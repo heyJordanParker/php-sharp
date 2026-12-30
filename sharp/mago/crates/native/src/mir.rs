@@ -670,6 +670,9 @@ pub enum Expression {
     InstanceOf(Box<Expression>, Box<Expression>),
     /// A new `List` of the elements of the first list, then of the second.
     ListJoin(Element, Box<Expression>, Box<Expression>),
+    /// The `List` with its values of the type in the order the function gives, which takes the last expression's value and
+    /// then two of the list's. It gives more than 0 where the second belongs before the first.
+    Sorted(FunctionId, Type, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
     Index(Box<Expression>, Box<Expression>, Type),
     /// Replaces the element of the list the place holds at the index, and gives the new value. Throws for an index the

@@ -83,6 +83,7 @@ mod layouts;
 mod lists;
 mod memory;
 mod parse;
+mod sorted;
 mod trace;
 mod web;
 
@@ -3170,6 +3171,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
+            Expression::Sorted(order, element, list, by) => self.sorted(*order, *element, list, by)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,

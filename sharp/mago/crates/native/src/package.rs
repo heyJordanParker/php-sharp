@@ -332,6 +332,11 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
             offsets.function(function);
             each(values, offsets);
         }
+        Expression::Sorted(function, _, list, by) => {
+            function.0 += offsets.functions;
+            expression(list, offsets);
+            expression(by, offsets);
+        }
         Expression::Parallel(function, values, count) => {
             offsets.function(function);
             each(values, offsets);

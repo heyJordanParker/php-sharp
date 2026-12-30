@@ -112,6 +112,7 @@ impl Direct {
                             write(to.0, local + 1, Some(value));
                         }
                     }
+                    Node::Expression(Expression::Sorted(to, _, _, by)) => write(to.0, 0, Some(by)),
                     Node::Expression(Expression::Parallel(to, ..)) => {
                         for local in 0..program.functions[to.0].parameters {
                             write(to.0, local, None);

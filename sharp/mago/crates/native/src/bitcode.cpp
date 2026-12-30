@@ -58,8 +58,13 @@ void share(Module &module) {
     promote(alias);
 }
 
+// The functions of the runtime that take a function of the program, and call it in a loop.
+bool asks(const Function &function) { return function.getName().starts_with("sharp_list_sorted_with_"); }
+
 // Whether a program's code takes a copy of the function in.
 bool taken(const Function &function) {
+  if (asks(function))
+    return !function.isDeclaration();
   return !function.isDeclaration() && !function.isInterposable() && !function.hasFnAttribute(Attribute::NoInline) &&
          !function.hasFnAttribute(Attribute::Cold) && function.getInstructionCount() <= Largest;
 }
@@ -240,6 +245,26 @@ Error take(Module &module, const char *path, bool memory) {
 
 } // namespace
 
+// Gives each call that names the program's function to one of the runtime's its own copy of that one, with the function
+// written into it, so the loop calls it by name and LLVM can inline it.
+static void askByName(Module &module) {
+  SmallVector<std::pair<CallInst *, unsigned>> found;
+  for (Function &function : module)
+    if (asks(function) && !function.isDeclaration())
+      for (User *user : function.users())
+        if (auto *call = dyn_cast<CallInst>(user); call && call->getCalledFunction() == &function)
+          for (unsigned at = 0; at < call->arg_size(); at++)
+            if (isa<Function>(call->getArgOperand(at)))
+              found.push_back({call, at});
+  for (auto [call, at] : found) {
+    ValueToValueMapTy values;
+    Function *copy = CloneFunction(call->getCalledFunction(), values);
+    copy->setLinkage(GlobalValue::InternalLinkage);
+    copy->getArg(at)->replaceAllUsesWith(call->getArgOperand(at));
+    call->setCalledFunction(copy);
+  }
+}
+
 // Optimizes `program`, with the code it calls of the runtime's bitcode at `path`, or alone where `path` is null. It gives
 // null, or a message LLVMDisposeMessage frees.
 extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path) {
@@ -250,6 +275,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     if (Error failed = take(module, path, /*memory=*/false))
       return refuse(Twine(path) + ": " + toString(std::move(failed)));
 
+  askByName(module);
   // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
   static bool ordered = [] {
     auto &options = cl::getRegisteredOptions();

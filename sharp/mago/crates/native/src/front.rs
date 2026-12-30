@@ -3180,14 +3180,14 @@ impl Tables {
 
     /// The function of a `List`'s `sortedWith`: a merge sort, which keeps equal values in their order.
     fn merge_sort(&self, element: Type, kind: Type) -> mir::FunctionId {
-        let comparison = || Box::new(mir::Expression::Local(mir::Local(1)));
+        let comparison = || Box::new(mir::Expression::Local(mir::Local(0)));
 
         self.merged(element, kind, |left, right| {
             mir::Expression::Invoke(0, Some(Type::Int), vec![*comparison(), left, right])
         })
     }
 
-    /// A merge sort of a list, which keeps in their order two values `compare` gives 0 for. The function takes the list,
+    /// The function that sorts a list, which keeps in their order two values `compare` gives 0 for. It takes the list,
     /// then a value of the type `kind`, which `compare` can read.
     fn merged(
         &self,
@@ -3195,75 +3195,14 @@ impl Tables {
         kind: Type,
         compare: impl FnOnce(mir::Expression, mir::Expression) -> mir::Expression,
     ) -> mir::FunctionId {
-        let [list, sorted, count, width, low, middle, high, left, right, source] =
-            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(mir::Local);
-        let read = |local| Box::new(mir::Expression::Local(local));
-        let int = |value| Box::new(mir::Expression::Int(value));
-        let math = |operator, lhs, rhs| mir::Expression::Binary(operator, Type::Int, lhs, rhs);
-        let at = |index| mir::Expression::Index(read(source), read(index), element);
-        let capped = |from| {
-            let end = || Box::new(math(mir::Binary::Add, read(from), read(width)));
-            let inside = Box::new(math(mir::Binary::Less, end(), read(count)));
-
-            mir::Expression::Conditional(inside, end(), read(count))
-        };
-        let taking = |index| {
-            vec![
-                mir::Statement::Append(mir::Place::Local(sorted), at(index)),
-                mir::Statement::Set(index, math(mir::Binary::Add, read(index), int(1))),
-            ]
-        };
-        let compared = compare(at(left), at(right));
-        let no_later = math(mir::Binary::LessOrEqual, Box::new(compared), int(0));
-        let right_done = math(mir::Binary::GreaterOrEqual, read(right), read(high));
-        let from_left = mir::Expression::And(
-            Box::new(math(mir::Binary::Less, read(left), read(middle))),
-            Box::new(mir::Expression::Or(Box::new(right_done), Box::new(no_later))),
-        );
-        let merge = mir::Statement::Loop {
-            condition: mir::Expression::Or(
-                Box::new(math(mir::Binary::Less, read(left), read(middle))),
-                Box::new(math(mir::Binary::Less, read(right), read(high))),
-            ),
-            body: vec![mir::Statement::If { condition: from_left, then: taking(left), otherwise: taking(right) }],
-            step: Vec::new(),
-            test_first: true,
-        };
-        let empty = || mir::Expression::List(element.element(), Vec::new());
-        let pass = mir::Statement::Loop {
-            condition: math(mir::Binary::Less, read(low), read(count)),
-            body: vec![
-                mir::Statement::Set(middle, capped(low)),
-                mir::Statement::Set(high, capped(middle)),
-                mir::Statement::Set(left, *read(low)),
-                mir::Statement::Set(right, *read(middle)),
-                merge,
-            ],
-            step: vec![mir::Statement::Set(low, *read(high))],
-            test_first: true,
-        };
-        let passes = mir::Statement::Loop {
-            condition: math(mir::Binary::Less, read(width), read(count)),
-            body: vec![mir::Statement::Set(sorted, empty()), mir::Statement::Set(low, *int(0)), pass],
-            step: vec![
-                mir::Statement::Set(source, *read(sorted)),
-                mir::Statement::Set(width, math(mir::Binary::Multiply, read(width), int(2))),
-            ],
-            test_first: true,
-        };
+        let read = |local| mir::Expression::Local(mir::Local(local));
+        // The order reads what `compare` does as its first local, and the function that sorts as its second.
+        let compared = vec![mir::Statement::Return(Some(compare(read(1), read(2))))];
+        let order = self.written("order", 3, vec![kind, element, element], Type::Int, compared);
         let whole = Type::List(element.element());
-        let mut locals = vec![whole, kind, whole];
-        locals.extend([Type::Int; 7]);
-        locals.push(whole);
-        let body = vec![
-            mir::Statement::Set(source, *read(list)),
-            mir::Statement::Set(count, mir::Expression::Count(read(list))),
-            mir::Statement::Set(width, *int(1)),
-            passes,
-            mir::Statement::Return(Some(*read(source))),
-        ];
+        let sorted = mir::Expression::Sorted(order, element, Box::new(read(0)), Box::new(read(1)));
 
-        self.written("sortedWith", 2, locals, whole, body)
+        self.written("sortedWith", 2, vec![whole, kind], whole, vec![mir::Statement::Return(Some(sorted))])
     }
 
     /// The function that says whether two values of the type are equal, or none for a type no `==` compares yet.

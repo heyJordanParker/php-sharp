@@ -197,6 +197,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Kept(one, two)
         | Expression::InstanceOf(one, two)
         | Expression::ListJoin(_, one, two)
+        | Expression::Sorted(_, _, one, two)
         | Expression::Index(one, two, _)
         | Expression::Find(one, two, _)
         | Expression::Lookup(one, two, ..)

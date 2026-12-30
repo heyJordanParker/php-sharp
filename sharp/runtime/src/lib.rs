@@ -79,6 +79,7 @@ pub mod secret;
 pub mod shared;
 pub mod signal;
 pub mod socket;
+pub mod ordered;
 pub mod sort;
 pub mod spread;
 pub mod statics;

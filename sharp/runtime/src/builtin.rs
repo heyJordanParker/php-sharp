@@ -8,6 +8,9 @@ use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStringExt;
 use std::sync::OnceLock;
 
+use crate::ordered::Ranked;
+use crate::ordered::ranked;
+use crate::ordered::words_by_ints;
 use crate::base64;
 use crate::bcmath;
 use crate::file;
@@ -1266,6 +1269,36 @@ where
     pairs.into_iter().map(|(_, value)| value.clone()).collect()
 }
 
+/// `values` in the order of `keys`, one key each, which are numbers. Values of equal keys keep their order.
+fn ranked_by<T: Clone, K: Ranked>(values: &[T], keys: &[K], descending: bool) -> Vec<T> {
+    ranked(keys, descending).into_iter().map(|(_, at)| values[at as usize].clone()).collect()
+}
+
+/// The functions that give a `List`'s values in the order of the numbers beside them.
+macro_rules! list_ranked {
+    ($($symbol:ident $element:ty, $key:ty, $sort:expr;)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(
+            values: ManuallyDrop<List<$element>>,
+            keys: ManuallyDrop<List<$key>>,
+            descending: bool,
+        ) -> List<$element> {
+            List::new($sort(&values, &keys, descending))
+        }
+    )* };
+}
+
+list_ranked! {
+    sharp_list_sorted_mixed_by_ints Held, i64, ranked_by;
+    sharp_list_sorted_mixed_by_floats Held, f64, ranked_by;
+    sharp_list_sorted_words_by_ints i64, i64, words_by_ints;
+    sharp_list_sorted_bytes_by_ints bool, i64, ranked_by;
+    sharp_list_sorted_references_by_ints Reference, i64, ranked_by;
+    sharp_list_sorted_words_by_floats i64, f64, ranked_by;
+    sharp_list_sorted_bytes_by_floats bool, f64, ranked_by;
+    sharp_list_sorted_references_by_floats Reference, f64, ranked_by;
+}
+
 /// The functions that give a `List`'s values in the order of the keys beside them.
 macro_rules! list_sorted {
     ($($symbol:ident $element:ty, $key:ty, $compare:expr;)*) => { $(
@@ -1306,15 +1339,7 @@ list_sorted! {
     sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
     sharp_list_sorted_references_by_nullables Reference, Held, nullable;
     sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
-    sharp_list_sorted_mixed_by_ints Held, i64, Ord::cmp;
-    sharp_list_sorted_mixed_by_floats Held, f64, floats;
     sharp_list_sorted_mixed_by_texts Held, Text, texts;
-    sharp_list_sorted_words_by_ints i64, i64, Ord::cmp;
-    sharp_list_sorted_bytes_by_ints bool, i64, Ord::cmp;
-    sharp_list_sorted_references_by_ints Reference, i64, Ord::cmp;
-    sharp_list_sorted_words_by_floats i64, f64, floats;
-    sharp_list_sorted_bytes_by_floats bool, f64, floats;
-    sharp_list_sorted_references_by_floats Reference, f64, floats;
     sharp_list_sorted_words_by_texts i64, Text, texts;
     sharp_list_sorted_bytes_by_texts bool, Text, texts;
     sharp_list_sorted_references_by_texts Reference, Text, texts;

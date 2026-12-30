@@ -410,7 +410,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
         let (writes, called) = (&mut found[id], &mut calls[id]);
         each_in(&function.body, &mut |node| {
             let place = match node {
-                Node::Expression(Expression::Call(function, _) | Expression::Parallel(function, ..)) => {
+                Node::Expression(Expression::Call(function, _) | Expression::Parallel(function, ..) | Expression::Sorted(function, ..)) => {
                     called.insert(function.0);
                     None
                 }
