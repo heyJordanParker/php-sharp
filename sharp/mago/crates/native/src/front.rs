@@ -680,6 +680,38 @@ fn late_methods(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The names of the static methods among `members` that read `Self` only to make an object: a `new Self`, and a `Self`
+/// they give. Each runs once for each class below, which `Self` then is.
+fn late_clones(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
+    let methods = members.iter().filter_map(|member| match member {
+        ClassLikeMember::Method(method) if is_static(method) => Some(method),
+        _ => None,
+    });
+
+    methods.filter(|method| makes_with_self(method)).map(|method| method.name.value.to_vec()).collect()
+}
+
+fn makes_with_self(method: &Method<'_>) -> bool {
+    let made: Vec<Span> = Node::Method(method)
+        .filter_map(|node| match node {
+            Node::Instantiation(made) if matches!(made.class, Expression::Self_(_)) => Some(made.class.span()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+    let returned = method.return_type_hint.as_ref().map(|hint| hint.hint.span());
+    let reads: Vec<Span> = Node::Method(method)
+        .filter_map(|node| match node {
+            Node::Hint(hint @ Hint::Self_(_)) => Some(hint.span()),
+            Node::Expression(expression @ Expression::Self_(_)) => Some(expression.span()),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
+
+    !made.is_empty() && reads.iter().all(|span| made.contains(span) || Some(*span) == returned)
+}
+
 /// The name a reflected type binds to the class it is read on, which no type parameter can have.
 const SELF: &[u8] = b"Self";
 
@@ -825,6 +857,8 @@ pub struct Declared {
     defaults: Vec<Vec<u8>>,
     /// The static methods that read `Self`, which is the class they are called on.
     late: Vec<Vec<u8>>,
+    /// The static methods among them that read `Self` only to make an object, which run once for each class below.
+    late_clones: Vec<Vec<u8>>,
     /// The interfaces the declaration names after `:`, with the type arguments it writes.
     implements: Heritage,
     /// The class of the program it extends.
@@ -1214,6 +1248,7 @@ pub fn bindings(
         effects: None,
         any_items: Cell::default(),
         plain: RefCell::default(),
+        late_self: RefCell::default(),
     };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
@@ -1948,6 +1983,26 @@ impl Tables {
                     signatures.insert((instance.clone(), method.name.clone(), types), Arc::new(taken));
                 }
             }
+            // A static method of a class above that reads `Self` only to make an object runs once for this class too.
+            if instance.arguments.is_empty() && !template.is_abstract {
+                let mut above = template.base.as_ref().and_then(|base| templates.get(base));
+                while let Some(class) = above {
+                    for method in class.methods.iter().filter(|method| class.late_clones.contains(&method.name)) {
+                        let key = (instance.clone(), method.name.clone(), Vec::new());
+                        if !class.type_parameters.is_empty()
+                            || template.methods.iter().any(|own| own.name == method.name)
+                            || signatures.contains_key(&key)
+                        {
+                            continue;
+                        }
+                        let function = mir::FunctionId(next);
+                        next += 1;
+                        let taken = signature(method, Vec::new(), function).ok_or_else(|| unknown(&method.name))?;
+                        signatures.insert(key, Arc::new(taken));
+                    }
+                    above = class.base.as_ref().and_then(|base| templates.get(base));
+                }
+            }
             if let (Some(main), Some(_)) = (main, constructor) {
                 entry_point = Some((instance.clone(), main));
             }
@@ -2273,6 +2328,7 @@ impl Tables {
                 name: b"singletons".to_vec(),
                 fields: kept.fields,
                 late: Vec::new(),
+                late_clones: Vec::new(),
                 methods: vec![None; slots.len()],
                 cases: vec![Vec::new()],
                 exception: None,
@@ -2676,6 +2732,7 @@ impl Tables {
             let cyclic = cycles::holds_objects(&fields);
             let class = mir::Class {
                 late: Vec::new(),
+                late_clones: Vec::new(),
                 name: name.to_vec(),
                 fields,
                 methods,
@@ -4097,6 +4154,7 @@ pub fn declare(
         effects,
         any_items: Cell::default(),
         plain: RefCell::default(),
+        late_self: RefCell::default(),
     };
 
     let statements = checked.program().statements.as_slice();
@@ -4146,6 +4204,7 @@ pub fn lower(
         effects: None,
         any_items: Cell::default(),
         plain: RefCell::default(),
+        late_self: RefCell::default(),
     };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
@@ -4177,6 +4236,43 @@ pub fn lower(
                         front.refused(tables, [owner, b"::", method.name].concat(), instance, signature, unsupported)
                     })?);
                 }
+            }
+        }
+    }
+
+    for class in front.classes(checked.program().statements.as_slice())? {
+        let key = front.key(class);
+        let Some(late) =
+            tables.templates.get(&key).map(|template| &template.late_clones).filter(|late| !late.is_empty())
+        else {
+            continue;
+        };
+        let mut below: Vec<(&Instance, &Arc<ClassInfo>)> = tables
+            .classes
+            .iter()
+            .filter(|(instance, _)| {
+                instance.class != key && inheritance::is_a(&tables.templates, &instance.class, &key)
+            })
+            .collect();
+        below.sort_by_key(|(_, info)| info.id.0);
+        for (instance, _) in below {
+            let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
+                .signatures
+                .iter()
+                .filter(|((held, name, _), _)| held == instance && late.contains(name))
+                .map(|((_, name, _), signature)| (name, signature))
+                .collect();
+            copies.sort_by_key(|(_, signature)| signature.id.0);
+            for (name, signature) in copies {
+                front.late_self.replace(Some(instance.clone()));
+                for method in methods_of(class).filter(|method| method.is_named(name)) {
+                    let owner = class.name.value;
+                    let written = front.method(tables, owner, instance, signature, method);
+                    functions.push(written.or_else(|unsupported| {
+                        front.refused(tables, [owner, b"::", method.name].concat(), instance, signature, unsupported)
+                    })?);
+                }
+                front.late_self.replace(None);
             }
         }
     }
@@ -4259,6 +4355,8 @@ struct Front<'program, 'check> {
     received: HashSet<Vec<u8>>,
     /// The effects the analysis solved, which each declared method records. Lowering a body reads none.
     effects: Option<&'check Effects>,
+    /// The class a static method that reads `Self` runs for, while it is lowered for a class below its own.
+    late_self: RefCell<Option<Instance>>,
     /// Whether the next value `expression_as` lowers lands where an `Iterable` of values of any type is read.
     any_items: Cell<bool>,
     /// Each class of plain PHP the code makes or calls, with each method it calls, where the method is empty for a
@@ -4771,6 +4869,7 @@ impl<'program, 'check> Front<'program, 'check> {
             methods,
             defaults,
             late: Vec::new(),
+            late_clones: Vec::new(),
             implements,
             base: None,
             constructs: false,
@@ -6243,6 +6342,7 @@ impl<'program, 'check> Front<'program, 'check> {
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
+            late_clones: late_clones(class.members),
             implements,
             base: None,
             constructs,
@@ -6526,6 +6626,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),
+                late_clones: Vec::new(),
                 // A case is what its enum is, so it implements the enum's interfaces.
                 implements: self.heritage(class.inheritance, &type_parameters)?,
                 base: None,
@@ -7738,13 +7839,20 @@ impl<'program, 'check> Front<'program, 'check> {
         body: &mut Body<'_>,
         expression: &Expression<'_>,
         instantiation: &Instantiation<'_>,
+        made: Option<Instance>,
         name: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         if instantiation.initializer.is_some() {
             return self.refuse(expression, "A named constructor with an object initializer");
         }
-        let found = self
-            .class_of(body, expression)
+        // A named constructor is not inherited, so the class declares it itself.
+        let found = made
+            .filter(|instance| {
+                body.tables
+                    .templates
+                    .get(&instance.class)
+                    .is_some_and(|template| template.methods.iter().any(|method| method.name == name))
+            })
             .and_then(|instance| self.method_of(body.tables, &instance, name, Vec::new()));
         let Some(constructor) = found.filter(|constructor| constructor.is_static) else {
             return self.refuse(expression, "A `new` of a named constructor of other than a class of the program");
@@ -10121,8 +10229,15 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
             }
             Expression::Instantiation(instantiation) => {
+                // A `new Self` in a method that runs for a class below its own makes that class.
+                let late = match instantiation.class {
+                    Expression::Self_(_) => self.late_self.borrow().clone(),
+                    _ => None,
+                };
                 if let Some(named) = &instantiation.constructor {
-                    return self.new_named(body, expression, instantiation, named.name.value);
+                    let made = late.or_else(|| self.class_of(body, expression));
+
+                    return self.new_named(body, expression, instantiation, made, named.name.value);
                 }
                 if self.holds_number(expression) {
                     return self.new_number(body, expression, instantiation.argument_list.as_ref());
@@ -10141,7 +10256,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 if self.class_of(body, expression).is_some_and(sharps) {
                     return self.thrown(body, expression);
                 }
-                let found = self.class_of(body, expression).and_then(|instance| {
+                let found = late.or_else(|| self.class_of(body, expression)).and_then(|instance| {
                     let class = self.info(body.tables, &instance)?;
                     let constructor = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new())?;
 
@@ -12979,9 +13094,20 @@ impl<'program, 'check> Front<'program, 'check> {
             if matches!(self.checked.names().binding(&called.name), Some(Binding::Class))
                 && target.as_deref() == Some(&*self.checked.names().get(&called.name).to_ascii_lowercase()));
         // A method that calls on `Self` is itself only called on the class that declares it.
-        if late && !calls_its_own && !on_self {
-            return self.refuse(expression, "A call of a method that reads `Self` on other than its own class");
-        }
+        let signature = if late && !calls_its_own && !on_self {
+            // The method runs once for each class below its own, when it reads `Self` only to make an object.
+            let own = target.as_ref().map(|class| {
+                (Instance { class: class.clone(), arguments: Vec::new() }, name.value.to_vec(), Vec::new())
+            });
+            match own.and_then(|key| tables.signatures.get(&key)) {
+                Some(clone) if clone.id != signature.id => Arc::clone(clone),
+                _ => {
+                    return self.refuse(expression, "A call of a method that reads `Self` on other than its own class");
+                }
+            }
+        } else {
+            signature
+        };
         let mut values = Vec::new();
         // An extension's method takes the value it is called on as its first argument.
         let extends = object.is_some_and(|object| !names_a_class(object))
