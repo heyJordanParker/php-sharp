@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6075,6 +6075,238 @@ Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or eq
 `chunked` takes a size of 1 or more, and it is smaller.
 OUTPUT
 echo "an Iterable's members read it one value at a time"
+}
+
+lists_of_classes() {
+# A written list of objects of several classes, which is a `List` of what they share.
+cd "$project"
+"$sharp" new console lists-of-classes-app
+cd lists-of-classes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const loud = new Loud();
+        List<Rule> named = [new Plain(), loud];
+        this.console.writeLine(named.map((Rule rule) => rule.show(1)).join(", "));
+        this.console.writeLine([new Plain(), loud].map((Rule rule) => rule.show(1)).join(", "));
+        const rules = [new Plain(), loud];
+        for (const rule of rules) {
+            this.console.writeLine(rule.show(2));
+        }
+        this.console.writeLine(rules.map((Rule rule) => rule.show(1)).join(", "));
+        this.console.writeLine(`${rules.count()} ${rules[1].show(3)}`);
+    }
+}
+SHARP
+cat > app/Loud.sharp <<'SHARP'
+namespace App;
+
+internal class Loud : Rule
+{
+    internal Loud() : super((int value) => `loud ${value}`)
+    {}
+
+    internal void quiet()
+    {
+        this.shown = (int value) => `quiet ${value}`;
+    }
+}
+SHARP
+cat > app/Plain.sharp <<'SHARP'
+namespace App;
+
+internal class Plain : Rule
+{
+    internal Plain() : super((int value) => `plain ${value}`)
+    {}
+}
+SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Rule
+{
+    protected Function<string(int) uses none> shown;
+
+    protected Rule(Function<string(int) uses none> shown)
+    {
+        this.shown = shown;
+    }
+
+    internal string show(int value) => this.shown(value);
+}
+SHARP
+"$sharp" debug native "$project/lists-of-classes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lists-of-classes" > lists-of-classes.out
+diff - lists-of-classes.out <<'OUTPUT'
+plain 1, loud 1
+plain 1, loud 1
+plain 2
+loud 2
+plain 1, loud 1
+2 loud 3
+OUTPUT
+echo "a list of several classes runs its members"
+}
+
+fixed_lambdas() {
+# Function values that are always one lambda, and those that are one of several.
+cd "$project"
+"$sharp" new console fixed-lambdas-app
+cd fixed-lambdas-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int twice(Function<int(int)> step, int value) => step(step(value));
+
+    private int once(Function<int(int)> step, int value) => step(value);
+
+    public void main()
+    {
+        const words = new Kept<string>((string word) => word.length() > 3);
+        this.console.writeLine(`${words.add("one").add("three").add("seven").count}`);
+        const even = new Kept<int>((int number) => number % 2 == 0);
+        const large = new Kept<int>((int number) => number > 5);
+        for (let number = 0; number < 10; number++) {
+            even.add(number).add(number + 1);
+            large.add(number);
+        }
+        this.console.writeLine(`${even.count} ${large.count}`);
+        const meter = new Meter(3);
+        const other = new Meter(5);
+        this.console.writeLine(`${meter.read(2)} ${other.read(2)}`);
+        meter.turn();
+        this.console.writeLine(`${meter.read(2)} ${other.read(2)}`);
+        const loud = new Loud();
+        const rules = [new Plain(), loud];
+        this.console.writeLine(rules.map((Rule rule) => rule.show(1)).join(", "));
+        loud.quiet();
+        this.console.writeLine(rules.map((Rule rule) => rule.show(2)).join(", "));
+        const added = even.count;
+        this.console.writeLine(`${this.twice((int value) => value * value + added, 2)}`);
+        this.console.writeLine(`${this.once((int value) => value + 1, 2)} ${this.once((int value) => value - 1, 2)}`);
+        let step = (int value) => value + 10;
+        this.console.writeLine(`${step(1)}`);
+        step = (int value) => value + 20;
+        this.console.writeLine(`${step(1)}`);
+    }
+}
+SHARP
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+internal class Kept<T>
+{
+    private List<T> items = [];
+
+    internal Kept(
+        private Function<bool(T)> takes,
+    ) {}
+
+    internal Kept<T> add(T item)
+    {
+        if (this.takes(item)) {
+            this.items.add(item);
+        }
+
+        return this;
+    }
+
+    internal int count => this.items.count();
+}
+SHARP
+cat > app/Loud.sharp <<'SHARP'
+namespace App;
+
+internal class Loud : Rule
+{
+    internal Loud() : super((int value) => `loud ${value}`)
+    {}
+
+    internal void quiet()
+    {
+        this.shown = (int value) => `quiet ${value}`;
+    }
+}
+SHARP
+cat > app/Meter.sharp <<'SHARP'
+namespace App;
+
+internal class Meter
+{
+    private Function<int(int)> scale;
+
+    internal Meter(int factor)
+    {
+        this.scale = (int value) => value * factor;
+    }
+
+    internal void turn()
+    {
+        const before = this.scale;
+        this.scale = (int value) => -before(value);
+    }
+
+    internal int read(int value) => this.scale(value);
+}
+SHARP
+cat > app/Plain.sharp <<'SHARP'
+namespace App;
+
+internal class Plain : Rule
+{
+    internal Plain() : super((int value) => `plain ${value}`)
+    {}
+}
+SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Rule
+{
+    protected Function<string(int) uses none> shown;
+
+    protected Rule(Function<string(int) uses none> shown)
+    {
+        this.shown = shown;
+    }
+
+    internal string show(int value) => this.shown(value);
+}
+SHARP
+"$sharp" debug native "$project/fixed-lambdas" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/fixed-lambdas" > fixed-lambdas.out
+diff - fixed-lambdas.out <<'OUTPUT'
+2
+10 4
+6 10
+-6 10
+plain 1, loud 1
+plain 2, quiet 2
+206
+3 1
+11
+21
+OUTPUT
+echo "a function value calls the lambda it holds"
 }
 
 text_parse() {
