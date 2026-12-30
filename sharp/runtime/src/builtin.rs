@@ -166,11 +166,6 @@ fn number(answer: Result<Vec<u8>, bcmath::Refused>) -> Option<Text> {
     answer.ok().map(Text::new)
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
-    first.max(second)
-}
-
 /// What `of` gives for two numbers of few digits, where both are and it answers.
 #[inline]
 fn of_few<T>(first: &Text, second: &Text, of: impl Fn(Decimal, Decimal) -> Option<T>) -> Option<T> {

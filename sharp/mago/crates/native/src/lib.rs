@@ -16,6 +16,8 @@ pub mod front;
 mod fuse;
 #[cfg(feature = "llvm")]
 mod given;
+#[cfg(feature = "llvm")]
+mod greatest;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod mir;

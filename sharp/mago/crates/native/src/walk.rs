@@ -327,6 +327,25 @@ pub(crate) enum Child<'body> {
     Statements(&'body mut [Statement]),
 }
 
+/// Calls `found` on each expression that is the child, or stands in it with no other around it.
+pub(crate) fn each_child(child: Child<'_>, found: &mut dyn FnMut(&mut Expression)) {
+    match child {
+        Child::Expression(expression) => found(expression),
+        Child::Place(Place::Field(object, ..)) => found(object),
+        Child::Place(Place::Element(outer, index)) => {
+            each_child(Child::Place(outer), found);
+            found(index);
+        }
+        Child::Place(Place::Local(_)) => {}
+        Child::Statement(statement) => parts(statement, &mut |child| each_child(child, found)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                parts(statement, &mut |child| each_child(child, found));
+            }
+        }
+    }
+}
+
 /// Calls `found` on what stands directly inside the expression, to change it.
 pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<'_>)) {
     match expression {

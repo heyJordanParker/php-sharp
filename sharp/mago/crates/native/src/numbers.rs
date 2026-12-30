@@ -10,13 +10,13 @@ use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::Local;
-use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::walk::Child;
 use crate::walk::Node;
 use crate::walk::children;
+use crate::walk::each_child;
 use crate::walk::each_in;
 use crate::walk::parts;
 
@@ -82,21 +82,7 @@ impl Numbers {
     }
 
     fn child(&self, child: Child<'_>) {
-        match child {
-            Child::Expression(expression) => self.expression(expression),
-            Child::Statement(statement) => parts(statement, &mut |child| self.child(child)),
-            Child::Statements(statements) => {
-                for statement in statements {
-                    parts(statement, &mut |child| self.child(child));
-                }
-            }
-            Child::Place(Place::Field(object, ..)) => self.expression(object),
-            Child::Place(Place::Element(outer, index)) => {
-                self.child(Child::Place(outer));
-                self.expression(index);
-            }
-            Child::Place(Place::Local(_)) => {}
-        }
+        each_child(child, &mut |expression| self.expression(expression));
     }
 
     fn expression(&self, expression: &mut Expression) {
