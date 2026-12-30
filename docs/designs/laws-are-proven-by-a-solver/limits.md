@@ -14,16 +14,16 @@ A law that multiplies unknowns asks whether an equation has a whole-number solut
 
 His bar is 3 processor seconds, not clock seconds, for the work a developer waits on. One law may spend at most the whole bar, counted in Z3 steps, so the count is the bar times the rate at which a law's whole work goes through Z3 steps. A law's whole work is assembling its question, unfolding, building, checking, confirming and the context, because a developer waits for all of it.
 
-**The rate on the test host.** The 830 laws are 867,455 Z3 steps over their 874 cases. One thread, cache cold, any core, a fresh clone each time, no probe, took 1.191, 1.292, 1.342, 1.359 and 1.369 processor seconds for the laws, counted as the process's own CPU time around them, median 1.342. That is 646,400 steps per processor second.
+**The rate on the test host.** The 830 laws are 843,223 Z3 steps over their 874 cases, with lists and maps defined by a quantifier (below). One thread, cache cold, any core, a fresh clone each time, no probe, took 1.423, 1.451, 1.492, 1.571 and 1.625 processor seconds for the laws, counted as the process's own CPU time around them, median 1.492. That is 565,200 steps per processor second. With lambdas, the encoding of revision 24, the same laws were 867,455 steps and a median of 1.342.
 
-**The rate on the Mac runner.** The 830 laws are a project's code and can't run there, so the 40 small law projects of [forms.md](forms.md) ran on `php-sharp-mac-2`, an Apple M1 Ultra (Virtual) with 8 CPUs, and on the test host, one thread, any core. Steps per second of Z3's check calls: 4.57 million on the runner, 6.06 million on the host. The runner is 0.756 of the host, so the laws' rate there is 646,400 times 0.756, 488,700 steps per processor second, and **3 processor seconds is 1,466,000 steps.** No core is named.
+**The rate on the Mac runner.** The 830 laws are a project's code and can't run there, so the 40 small law projects of [forms.md](forms.md) ran on `php-sharp-mac-2`, an Apple M1 Ultra (Virtual) with 8 CPUs, and on the test host, one thread, any core. Steps per second of Z3's check calls: 4.57 million on the runner, 6.06 million on the host. The runner is 0.756 of the host, so the laws' rate there is 565,200 times 0.756, 427,300 steps per processor second, and **3 processor seconds is 1,282,000 steps.** No core is named.
 
 - **The slower workload sets it.** The 40 projects' whole work goes through 1.79 million steps per second on the host, the 830 laws through 0.65 million, so the laws set the count.
 - **`php-sharp-mac-1` has not answered.** Both runners carry the same labels, so no job picks one, and a rule refused the push of a second measuring run. The count takes the slower of the two runners, so it falls if that one is under 0.756 of the host.
 - **The two figures for the same laws.** Revision 23 counted 3.068 on one thread and the title says 1.191 on 20. The 3.068 came from my own probe: with `SHARP_Z3_PROBE=1` the build prints a line and works out a shape for every case, inside the timed phases, and that took 2.7 times the work. Without it one thread takes a median of 1.342, and the title's 1.191 is the best of those five. On 20 threads, under the same counter and a load of 16 from other work on the host, five runs took 2.718, 2.885, 2.900, 3.116 and 3.139, median 2.900: more threads cost more processor seconds there, since they contend for caches and cores. So the laws' figure is 1.34 on one thread, and the bar of 3 holds for them on one thread and is passed by 20 threads on a loaded host.
 
 - **The unit is a Z3 step, not a second,** so one law gets the same verdict on every machine, in any order, and with any other law added. Seconds give verdicts that do not repeat, which is why Dafny's documentation prefers its resource limit to its time limit.
-- **The slowest true law of the large project takes 34,325 steps,** so the count is about 42.7 times it.
+- **The slowest true law of the large project takes 34,325 steps,** so the count is about 37 times it, by the 34,325 of the lambda encoding.
 - **A law of another project with a harder true proof** that needs more is reported unproven.
 - **A build can still pass 3 seconds:** ten laws that each spend the whole count take about 30 processor seconds. Nothing keeps every project under the bar, and this design says so.
 
@@ -32,10 +32,10 @@ Dafny sets the same kind of limit per method, `{:resource_limit N}`, and `--reso
 ## The nine cases with no verdict, and one more
 
 - `n-cubes` never ends. At the count, a law that never ends costs the whole 3 processor seconds, and the developer sees:
-  `error[law-unproven]: law noTwoCubesMakeACube is not proven`, the law's line, "its proof used up its 1,466,000 Z3 steps before it finished", and "no small value breaks it, so it may be true".
+  `error[law-unproven]: law noTwoCubesMakeACube is not proven`, the law's line, "its proof used up its 1,282,000 Z3 steps before it finished", and "no small value breaks it, so it may be true".
 - `s-filter-twice` is true and ends open at 63,952,031 steps, over the count. It gets the same error.
 - Seven are refused before Z3, each correctly: `q-set-get`, `q-sized`, `r-collatz`, `r-fib`, `r-gcd`, `r-gcd-divides`, `s-map-sum`. [forms.md](forms.md) gives what the developer writes for each.
-- **`n-triple` loses its value.** With no limit it is refused with `a = 12, b = 9, c = 15`, after 15,548,126 steps and 1.59 processor seconds of Z3's time on the test host. That is 10.6 times the count, so no step count that ends the cases below can give it. At 1,466,000 steps it ends open and gets the error above. The other six forms that show a value show it at the count, within 6,083 steps.
+- **`n-triple` loses its value.** With no limit it is refused with `a = 12, b = 9, c = 15`, after 15,548,126 steps and 1.59 processor seconds of Z3's time on the test host. That is 10.6 times the count, so no step count that ends the cases below can give it. At 1,282,000 steps it ends open and gets the error above. The other six forms that show a value show it at the count, within 6,083 steps.
 
 I added one intermediate law to each of the first two. For `n-cubes`, "when `c` is not above both `a` and `b`, the cubes differ" is proven in 406,489 steps, and the original still has the case with `c` above both. For `s-filter-twice`, "the filtered list keeps only items above 0" left the original open at the same steps.
 
@@ -54,7 +54,17 @@ The last one ends the case, and costs verdicts: with it the 830 true laws are st
 
 **Where Z3 counts, read in its source at tag z3-5.5.0.** A step is one call of `reslimit::inc` (`src/util/rlimit.cpp:41`). The solver makes it in `context::get_cancel_flag` (`src/smt/smt_context.cpp:105-111`, the call on line 110), which the search, each item of the propagation queues (lines 1440 and 1458) and each round of final checks call once. `theory_array_full.cpp` and `theory_array_base.cpp` never call it, so when the array theory builds the axioms of a lambda (`instantiate_default_lambda_def_axiom`, `theory_array_full.cpp:794`, called at line 1074 of `propagate`), each axiom is a clause and costs no step of its own. A case that builds 26,000 of them is charged for the few propagations that follow. The rest of Z3 that charges (`theory_lra.cpp:4722`, `smt_model_finder.cpp:471`) is not on this path.
 
-**Why our laws make lambdas.** A list is an array and a length. The operations that build a list from another one, the join of two lists (`list_join`), the slice (`seq.extract`), the merge of two maps and the values of a map, define the new array point by point, and a lambda is the only way to say that without a quantifier. An encoding with no lambda would say it with a `forall` over the place, which Z3 instantiates by its own search, and that is another part of Z3 that I have not measured. So the lambdas are not an accident of the encoding. Whether a quantified one gives the same verdicts within the count is the next thing to measure, and it is not measured yet.
+**Why our laws made lambdas.** A list is an array and a length. The operations that build a list from another one, the join of two lists, the slice (`seq.extract`), the merge of two maps and the values of a map, defined the new array point by point as a lambda.
+
+**The quantified encoding, measured.** Each of those five places now makes a fresh array and asserts `forall place. array[place] == body`, and no lambda is left. Against the lambda encoding, on the test host, at 1,282,000 steps with a single check:
+
+- **The slow case** that ran 11.08 processor seconds at 641,982 steps ends at 1,466,720 steps in 0.44 seconds, still open. The count now stops it in time.
+- **The longest case of the 830 false twins** takes 1.19 processor seconds, where one did not end in 270 seconds.
+- **The verdicts match.** 821 laws refused and 9 open, the same nine; the values each refusal prints, 1,283 lines, are the same lines as the lambda run printed.
+- **The 40 small projects** end as before, and two that the lambda run did not end in 60 seconds, `q-merge-false` and `s-filter-twice`, now end at the count, open. `n-triple` is not about lists and ends open as before.
+- **The 830 true laws** are all proven, 843,223 steps, a median of 1.492 processor seconds in five runs on one thread, 11 percent above the lambda encoding.
+
+The false-twin and small-project runs above used the earlier count, 1,466,000, and the verdicts at 1,282,000 are not measured. The count itself is worked out from the quantified encoding's rate of 565,200 steps a second.
 
 ## What the laws cost, and what they do not
 
@@ -64,7 +74,7 @@ One cold build of the whole project, one thread, on the efficiency cores under `
 
 ## What the count costs a false law
 
-I turned each of the 830 laws false and asked them once with 1,466,000 steps and no later round: 1,397 of 1,399 cases ended, since one law's case did not end in 270 seconds, on the test host.
+I turned each of the 830 laws false and asked them once with 1,282,000 steps and no later round: all 830 laws ended on the test host.
 
 - **821 laws are refused with a model, and 9 stay open.** All 821 find their model within 217,161 steps, 99% within 53,092. The 9 are laws `08311b81370c`, `39e1dfa9655e`, `4710ff085931`, `52d24f075a40`, `785191cea901`, `7e5b7afafdbe`, `9298077ca51d`, `e686779b02ac` and `ff21a0e68cd0`, by the first 12 digits of each law's hash. They end open at the count, and open after 2.6 million steps with the earlier rounds, so the count costs them nothing. They get the error above.
 - **718 of the 821 show values.** The other 103 are refused with nothing to print, which does not change with the count.
@@ -72,6 +82,6 @@ I turned each of the 830 laws false and asked them once with 1,466,000 steps and
 
 ```text
 error[law-unproven]: law <name> is not proven
-  its proof used up its 1,466,000 Z3 steps before it finished
+  its proof used up its 1,282,000 Z3 steps before it finished
   no small value breaks it, so it may be true
 ```

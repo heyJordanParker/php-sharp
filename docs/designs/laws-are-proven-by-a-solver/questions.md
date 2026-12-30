@@ -51,7 +51,7 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 ## One check, with one count
 
-A law is asked once. **One count of 1,466,000 Z3 steps serves the whole law,** all its cases and the search for values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says.
+A law is asked once. **One count of 1,282,000 Z3 steps serves the whole law,** all its cases and the search for values, and `evaluate` has a count of its own for confirming. A case takes from what the law has left. The counts end a law the same way on every machine with the same Z3 build. Its processor seconds are measured apart, per law, by the build's log, as Done when 2 says.
 
 - **The check:** the count, on a first build and on a save. A true law of the large project ends within 34,325 steps, and a false twin's model comes within 217,161.
 - **The values of a refusal take what the count leaves,** with no number of their own. The lists of 1, 2 and 3 items took at most 29,762 steps, and the search for smaller values at most 789,881, which was the whole of what it was given; a case that finds a model and then its values took 847,756 steps at most.
