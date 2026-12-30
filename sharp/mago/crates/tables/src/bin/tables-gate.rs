@@ -37,6 +37,14 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
+    let mut kinds = std::collections::BTreeMap::new();
+    for row in &tables.rows {
+        *kinds.entry(format!("{:?}", row.kind)).or_insert(0usize) += 1;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    println!("{:?}", &kinds[..kinds.len().min(30)]);
+
     Ok(())
 }
 
