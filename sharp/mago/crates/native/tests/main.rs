@@ -3079,6 +3079,69 @@ class Kept
 }
 
 #[test]
+fn a_package_s_closure_that_takes_a_parameter_by_reference_writes_the_caller_s_variable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $add = static function (string &$text, int $times): void {
+                $text = $text . $times;
+            };
+            $word = 'a';
+            $add($word, 1);
+            $add($word, 2);
+            $out = $word;
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(3)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "a12\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_closure_that_could_be_called_with_a_value_is_refused_when_it_takes_a_reference() {
+    let source = b"<?php
+
+class Kept
+{
+    public static function run(array $rows): array
+    {
+        $each = static function (string &$row): void {
+            $row = $row . '!';
+        };
+        array_map($each, $rows);
+
+        return $rows;
+    }
+}
+";
+    let refused = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1).err();
+
+    assert_eq!(
+        refused.map(|refused| refused.construct),
+        Some("A closure that takes a parameter by reference, used as a value")
+    );
+}
+
+#[test]
 fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let shared = b"<?php
 

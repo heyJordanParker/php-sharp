@@ -217,7 +217,9 @@ impl<'program> Front<'program> {
         if setting {
             let of = [self.classes[class].full, b"::$", held, b"::set"].concat();
             match &hook.parameter_list {
-                Some(list) => self.script_parameters(&of, &mut body, list, &mut statements)?,
+                Some(list) => {
+                    self.script_parameters(&of, &mut body, list, &mut statements)?;
+                }
                 None => {
                     self.store(&mut body, hook, b"$value", (Type::Mixed, None))?;
                 }

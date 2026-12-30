@@ -78,25 +78,41 @@ impl Front<'_> {
                 self.referenced_part(body, parameter, argument, told)
             };
         };
-        if let Some(&holder) = body.shared.get(variable.name) {
-            body.set.insert(variable.name.to_vec());
-            return Ok(mir::Expression::Local(holder));
-        }
-        if kept {
+        let shared = body.shared.contains_key(variable.name);
+        if kept && !shared {
             self.kept.insert(variable.name.to_vec());
             return self.refuse(argument, "A variable whose reference the call keeps");
         }
         // A text's function checks what it takes itself.
-        let element = if self.script { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
-        let set = self.dynamic() || body.set.contains(variable.name);
-        let (value, local) = match body.names.get(variable.name).copied().filter(|_| set) {
+        let element =
+            if self.script || shared { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
+
+        self.referenced_variable(body, variable.name, argument, element, told)
+    }
+
+    /// The shared value a parameter by reference takes of a variable that is no shared value, which the variable is
+    /// written back from when the call ends.
+    pub(super) fn referenced_variable(
+        &mut self,
+        body: &mut Body,
+        name: &[u8],
+        argument: &Expression<'_>,
+        element: (Type, Option<usize>),
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        if let Some(&holder) = body.shared.get(name) {
+            body.set.insert(name.to_vec());
+            return Ok(mir::Expression::Local(holder));
+        }
+        let set = self.dynamic() || body.set.contains(name);
+        let (value, local) = match body.names.get(name).copied().filter(|_| set) {
             Some(local) => {
                 if body.locals[local.0] != Type::Mixed && body.locals[local.0] != element.0 {
-                    self.widened.insert(variable.name.to_vec());
+                    self.widened.insert(name.to_vec());
                     return self.refuse(argument, assign::CHANGES);
                 }
                 // A call takes a variable that holds nothing by reference with no warning.
-                let value = if self.is_unsettled(variable.name) && element.0 == Type::Mixed {
+                let value = if self.is_unsettled(name) && element.0 == Type::Mixed {
                     mir::Expression::Local(local)
                 } else {
                     self.value_as(body, argument, element, told)?
@@ -104,7 +120,7 @@ impl Front<'_> {
                 (boxed(element.0, value), local)
             }
             None => {
-                let local = self.store(body, argument, variable.name, (Type::Mixed, None))?;
+                let local = self.store(body, argument, name, (Type::Mixed, None))?;
                 (mir::Expression::Null(Type::Mixed), local)
             }
         };
@@ -116,7 +132,7 @@ impl Front<'_> {
             kind => mir::Expression::Cast(kind, Box::new(left)),
         };
         body.back.push(mir::Statement::Set(local, left));
-        body.set.insert(variable.name.to_vec());
+        body.set.insert(name.to_vec());
         let made = mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![value]);
 
         Ok(mir::Expression::Assign(holder, Box::new(made)))

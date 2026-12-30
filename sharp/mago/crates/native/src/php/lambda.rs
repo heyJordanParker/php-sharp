@@ -11,6 +11,7 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::FunctionLikeReturnTypeHint;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Variable;
 
 use super::Body;
 use super::Declared;
@@ -19,6 +20,7 @@ use super::Field;
 use super::Front;
 use super::Used;
 use super::Value;
+use super::boxed;
 use super::closures::variables;
 use super::reads_this;
 use super::reference::declare_shared;
@@ -31,6 +33,10 @@ use crate::mir::Type;
 /// The name a closure's class has until it is numbered, and the class that declares what it holds.
 const CLOSURE: &[u8] = b"Closure";
 const INVOKE: &[u8] = b"__invoke";
+
+/// What a closure with a parameter by reference is refused as, where a call of its variable doesn't run it: the code
+/// that gets it could call it with a value.
+pub(super) const BY_REFERENCE_VALUE: &str = "A closure that takes a parameter by reference, used as a value";
 const MAKE: &[u8] = b"__make";
 
 /// The number of the next closure's class, which the table of names tells from every other.
@@ -134,6 +140,10 @@ impl Front<'_> {
             _ => return self.refuse(expression, "This expression"),
         };
 
+        let named = std::mem::take(&mut self.enclosing.named);
+        if !named && parameters.parameters.iter().any(|parameter| parameter.ampersand.is_some()) {
+            return self.refuse(expression, BY_REFERENCE_VALUE);
+        }
         let mut taken = Vec::new();
         let mut referenced = Vec::new();
         let mut reads = false;
@@ -313,13 +323,12 @@ impl Front<'_> {
             b"" => named.clone(),
             class => [class, b"::", &named].concat(),
         };
-        self.enclosing = Enclosing { class: outer.class.clone(), bound, written: named };
+        self.enclosing = Enclosing { class: outer.class.clone(), bound, written: named, ..Enclosing::default() };
         let mut statements = vec![mir::Statement::Shown(shown)];
         if bound {
             statements.push(mir::Statement::Instance);
         }
-        self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
-        let count = inner.locals.len();
+        let count = self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let passed = (1..=parameters.parameters.len()).map(mir::Local).collect();
         self.take_arguments(&mut inner, Node::Expression(expression), None, passed, &mut statements);
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
@@ -419,6 +428,24 @@ impl Front<'_> {
         Ok((mir::Expression::New(class, make, held), Type::Object))
     }
 
+    /// Keeps which parameters of the closure that `value` writes take a reference, for the variable it is assigned to, and
+    /// forgets what the variable held before.
+    pub(super) fn take_closure(&mut self, name: &[u8], value: &Expression<'_>) {
+        self.enclosing.named = false;
+        match value {
+            Expression::Closure(closure)
+                if closure.parameter_list.parameters.iter().any(|one| one.ampersand.is_some()) =>
+            {
+                let references = closure.parameter_list.parameters.iter().map(|one| one.ampersand.is_some()).collect();
+                self.enclosing.closures.insert(name.to_vec(), references);
+                self.enclosing.named = true;
+            }
+            _ => {
+                self.enclosing.closures.remove(name);
+            }
+        }
+    }
+
     /// A call of a value: a closure, a function's name, or a class or object and a method's name.
     pub(super) fn value_call(
         &mut self,
@@ -431,6 +458,40 @@ impl Front<'_> {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
 
+        self.value_called(callee, passed)
+    }
+
+    /// A call of a variable that holds a closure written in the code, which takes each variable that a parameter by
+    /// reference is passed as its shared value, and the variable holds what the closure left in it when the call ends.
+    pub(super) fn closure_call(
+        &mut self,
+        body: &mut Body,
+        callee: &Expression<'_>,
+        arguments: &[&Expression<'_>],
+        references: &[bool],
+    ) -> Result<Value, Unsupported> {
+        let from = body.back.len();
+        self.enclosing.calling = true;
+        let closure = self.value_of(body, callee, Type::Mixed);
+        self.enclosing.calling = false;
+        let mut passed = vec![closure?];
+        for (at, argument) in arguments.iter().enumerate() {
+            if !references.get(at).is_some_and(|referenced| *referenced) {
+                passed.push(self.value_of(body, argument, Type::Mixed)?);
+                continue;
+            }
+            let Expression::Variable(Variable::Direct(variable)) = argument else {
+                return self.refuse(argument, "A reference of this form");
+            };
+            let shared = self.referenced_variable(body, variable.name, argument, (Type::Mixed, None), super::UNTOLD)?;
+            passed.push(boxed(Type::Object, shared));
+        }
+        let (ran, kind) = self.value_called(callee, passed)?;
+
+        Ok((Self::written_back(body, from, ran), kind))
+    }
+
+    fn value_called(&mut self, callee: &Expression<'_>, passed: Vec<mir::Expression>) -> Result<Value, Unsupported> {
         if !self.script {
             (self.runs_text, self.raises) = (true, true);
         }

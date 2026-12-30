@@ -1999,9 +1999,8 @@ fn turns(
                     value!(to) = Shared::new(value!(from).clone()).into_value();
                 }
                 Instruction::SharedOf { to, from } => {
-                    if Shared::of_value(&value!(from)).is_none() {
-                        value!(to) = Shared::new(value!(from).clone()).into_value();
-                    }
+                    let held = value!(from).clone();
+                    value!(to) = Shared::of_value(&held).unwrap_or_else(|| Shared::new(held)).into_value();
                 }
                 Instruction::SharedRead { to, from } => {
                     let shared = Shared::of_value(&value!(from));

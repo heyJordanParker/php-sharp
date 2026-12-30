@@ -454,7 +454,7 @@ impl Writer<'_> {
             | Expression::Gave(_, value)
             | Expression::Around(_, value, _) => self.file_of(value)?,
             Expression::Conditional(_, then, _) => self.file_of(then)?,
-            Expression::Cast(kind, _) => file(*kind)?,
+            Expression::Cast(kind, _) | Expression::Unboxed(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
                 let callee = self.program.functions.get(function.0).ok_or("A call of no function")?;
                 callee.returns.map_or(Ok(File::Word), file)?
@@ -1652,6 +1652,8 @@ impl Writer<'_> {
                     });
                 }
             }
+            // An object a value of any type holds is that value, which the interpreter keeps in a register of its own.
+            Expression::Unboxed(Type::Object, value) => self.write_to(value, into)?,
             Expression::Cast(kind, value) => {
                 let from = self.operand(value)?;
                 self.instructions.push(match kind {
