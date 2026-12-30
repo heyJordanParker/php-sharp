@@ -2067,9 +2067,11 @@ async fn connection(
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
     let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
-    // One wait for the connection's life, since each new one takes the lock that every worker's connections share.
+    // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
+    // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
     let mut closing = std::pin::pin!(generation.closing.notified());
     closing.as_mut().enable();
+    let mut waits = false;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
@@ -2078,13 +2080,15 @@ async fn connection(
             }
             let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
             let read = std::future::poll_fn(|context| {
-                while closing.as_mut().poll(context).is_ready() {
+                while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
                         return std::task::Poll::Ready(None);
                     }
                     closing.set(generation.closing.notified());
                     closing.as_mut().enable();
+                    waits = false;
                 }
+                waits = true;
                 reading.as_mut().poll(context).map(Some)
             })
             .await;
