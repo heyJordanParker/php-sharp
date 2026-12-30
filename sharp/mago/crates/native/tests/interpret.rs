@@ -284,7 +284,7 @@ class Posting
 /// What PHP 8.5 gives for the same code: a write to a literal array leaves the literal as it was written.
 #[test]
 fn an_array_literal_is_as_written_each_time_it_runs() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 class Posting
 {
     public static function run(int $turns): int
