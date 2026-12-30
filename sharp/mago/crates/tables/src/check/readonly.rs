@@ -16,7 +16,8 @@ impl Checker<'_> {
     pub(super) fn freeze(&mut self, of: TypeId) -> TypeId {
         let made = &self.types.all[of as usize];
         let (shape, key, arguments) = (made.shape, made.key, made.arguments.clone());
-        if made.readonly {
+        // A collection or a union holding one readonly object may hold writable ones too.
+        if made.readonly && matches!(shape, Shape::Class | Shape::Object | Shape::Parameter) {
             return of;
         }
         match shape {
