@@ -203,6 +203,7 @@ impl NativeCommand {
                 .collect();
             match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
                 Ok(linked) => {
+                    eprintln!("MADE {:?} {:?}", made.iter().map(|m| String::from_utf8_lossy(&m.name).to_string()).collect::<Vec<_>>(), linked.made_by_name.iter().map(|m| String::from_utf8_lossy(m).to_string()).collect::<Vec<_>>());
                     let made: Vec<_> =
                         made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
                     mago_native::package::join(
