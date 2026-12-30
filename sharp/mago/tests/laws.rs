@@ -3951,22 +3951,18 @@ fn a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes() {
     let proven = signs(
         "            int m when m > 5 => { return; },\n            < 0 => { return; },\n            0 => { return; },\n            default => { return; },\n",
     );
-    let positive = signs("            int m when m > 5 => { return; },\n            default => { return; },\n")
-        .replace(
-            "law signBounded(int n) => Signs.sign(n) >= 0 && Signs.sign(n) <= 2",
-            "law signBounded(int n) => Signs.sign(n) == 2",
-        )
-        .replace("(n < 0 ? 0 : 1)", "(0 > n ? 0 : 1)");
-    let mut files =
-        vec![("app/Shared/Signs.sharp".to_owned(), proven), ("app/Shared/Status.sharp".to_owned(), status.to_owned())];
-    files.extend(apart("Breaking", &[("app/Shared/Signs.sharp", &positive), ("app/Shared/Status.sharp", status)]));
-    let directory = lawful_project(&borrowed(&files));
+    // A second law, false over the same code, stated last in the class.
+    let positive = "    law signIsTwo(int n) => Signs.sign(n) == 2\n    {\n        match (n) {\n            int m when m > 5 => { return; },\n            default => { return; },\n        }\n    }\n}\n";
+    let proven = format!("{}{positive}", proven.strip_suffix("}\n").unwrap());
+    let directory =
+        lawful_project(&[("app/Shared/Signs.sharp", proven.as_str()), ("app/Shared/Status.sharp", status)]);
     let root = directory.path();
     let output = compile(root);
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_file_proven(root, &output, "app/Shared/Signs.sharp");
+    assert!(printed(&output).contains("error[law-unproven]: law signIsTwo is not proven"), "{}", printed(&output));
+    assert_eq!(printed(&output).matches("error[").count(), 1, "{}", printed(&output));
     assert!(
-        printed(&output).contains(" = when !(n is int m && m > 5), still to show: (n > 5 ? 2 : 0 > n ? 0 : 1) == 2\n"),
+        printed(&output).contains(" = when !(n is int m && m > 5), still to show: (n > 5 ? 2 : n < 0 ? 0 : 1) == 2\n"),
         "{}",
         printed(&output)
     );
