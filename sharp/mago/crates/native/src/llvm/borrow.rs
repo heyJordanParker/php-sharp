@@ -92,17 +92,32 @@ impl<'program> Lender<'program> {
         if !lends {
             return lender;
         }
+        let first = lender.locals.clone();
+        lender.settle(function);
         if reads {
             let lent: Vec<bool> = taken.iter().map(|taken| !taken).collect();
-            lender.steady = steady(function, &lent, kills);
+            let mut steady = steady(function, &lent, kills);
+            // What is read from a lent local is lent for longer than what is read from a steady one.
+            steady.retain(|local| !lender.locals[local.0]);
+            if !steady.is_empty() {
+                lender.locals = first;
+                lender.steady = steady;
+                lender.settle(function);
+            }
         }
-        // A local that some statement gives a value it holds itself is not lent, nor is one that takes it from there.
+
+        lender
+    }
+
+    /// Finds the locals that are lent: none that some statement gives a value it holds itself, nor one that takes its
+    /// value from there.
+    fn settle(&mut self, function: &Function) {
         loop {
             let mut owned = Vec::new();
-            each_in(&function.body, &mut |node| lender.owns(node, function.parameters, &mut owned));
-            owned.retain(|local| !lender.steady.contains(local));
-            if !owned.iter().any(|local: &Local| std::mem::replace(&mut lender.locals[local.0], false)) {
-                return lender;
+            each_in(&function.body, &mut |node| self.owns(node, function.parameters, &mut owned));
+            owned.retain(|local| !self.steady.contains(local));
+            if !owned.iter().any(|local: &Local| std::mem::replace(&mut self.locals[local.0], false)) {
+                return;
             }
         }
     }
@@ -417,9 +432,27 @@ fn uses(function: &Function) -> Vec<Use> {
     uses
 }
 
-/// Whether the runtime's function works on texts and lists alone, and so runs none of the program's code.
+/// The starts of the names of the runtime's functions that work on numbers, texts and lists of them alone.
+const PLAIN: [&str; 14] = [
+    "sharp_characters",
+    "sharp_code_points",
+    "sharp_explode",
+    "sharp_float_",
+    "sharp_implode",
+    "sharp_int_",
+    "sharp_is_numeric",
+    "sharp_list_",
+    "sharp_mb_",
+    "sharp_number_",
+    "sharp_str_",
+    "sharp_strspn",
+    "sharp_substr",
+    "sharp_text_",
+];
+
+/// Whether the runtime's function works on [`PLAIN`] values, and so runs none of the program's code.
 pub(super) fn is_plain(symbol: &str) -> bool {
-    ["sharp_text_", "sharp_list_"].iter().any(|start| symbol.starts_with(start))
+    PLAIN.iter().any(|start| symbol.starts_with(start))
 }
 
 /// The local a change of the place changes, or none for a place in a field.
@@ -536,8 +569,10 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
             while let Some(held) = place {
                 place = match held {
                     Place::Element(outer, _) => Some(outer.as_ref()),
-                    Place::Field(_, class, index) => {
-                        writes.insert((class.0, *index));
+                    Place::Field(object, class, index) => {
+                        if !own(object) {
+                            writes.insert((class.0, *index));
+                        }
                         None
                     }
                     Place::Local(_) => None,
