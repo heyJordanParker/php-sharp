@@ -103,6 +103,7 @@ impl<'arena> Reader<'_, 'arena> {
 
         let span = node.span();
         let name = match node {
+            Node::Identifier(identifier) if identifier.span().start.offset as usize >= self.text.len() => 0,
             Node::Identifier(identifier) => match self.names.resolve(identifier) {
                 Some(resolved) => self.tables.names.intern(resolved),
                 None => self.source(identifier),
@@ -136,8 +137,13 @@ impl<'arena> Reader<'_, 'arena> {
 
     fn source(&mut self, node: &impl HasSpan) -> Name {
         let span = node.span();
+        let text = self.text.get(span.start.offset as usize..span.end.offset as usize);
+        if text.is_none() {
+            let start = span.start.offset;
+            panic!("a name at {start}..{} of a file of {} bytes", span.end.offset, self.text.len());
+        }
 
-        self.tables.names.intern(&self.text[span.start.offset as usize..span.end.offset as usize])
+        self.tables.names.intern(text.unwrap_or_default())
     }
 
     fn first_name(&self, row: usize) -> Name {
