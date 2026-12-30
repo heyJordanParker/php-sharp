@@ -221,7 +221,9 @@ fn graph_shows_the_callers_what_is_reached_the_listeners_the_tests_and_the_file(
          StripePayments (app/Shop/StripePayments.sharp), Receipts (app/Shop/Receipts.sharp)\n\
          Events: OrderPaid -> Receipts.send\n\
          Related tests: tests/Shop/CheckoutTests.sharp\n\
-         Nearest test: tests/Shop/CheckoutTests.sharp\n"
+         Nearest test: tests/Shop/CheckoutTests.sharp\n\
+         \x20 [Test]\n\
+         \x20 public async void pays(Checkout checkout)\n"
             .to_owned()
             + &numbered("app/Shop/Checkout.sharp", CHECKOUT)
     );
@@ -319,6 +321,49 @@ fn graph_names_the_test_nearest_to_the_declarations_folder() {
     let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
 
     assert!(shown.contains("\nNearest test: tests/Shop/BasketTests.sharp\n"), "{shown}");
+}
+
+#[test]
+fn graph_prints_the_nearest_tests_module_and_first_test() {
+    let project = shop();
+    write(
+        project.path(),
+        "tests/Shop/AaaTests.sharp",
+        "namespace App.Tests.Shop;\n\nimport App.Shop.Payments;\nimport App.Shop.StripePayments;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{\n    singleton Payments = StripePayments;\n}\n\npublic class AaaTests\n{\n    public void helps() {}\n\n    [Test]\n    public void first(Payments payments)\n    {\n    }\n\n    [Test]\n    public void second() {}\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(
+        shown.ends_with(
+            "Nearest test: tests/Shop/AaaTests.sharp\n\
+             \x20 module : App.Shop\n\
+             \x20 {\n\
+             \x20     singleton Payments = StripePayments;\n\
+             \x20 }\n\
+             \x20 [Test]\n\
+             \x20 public void first(Payments payments)\n"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_build_error_carries_what_the_fix_needs_from_the_other_file() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public void ring(Checkout checkout, Payments payments)\n    {\n        checkout.refund();\n        payments.charge();\n        payments.charge(1, 2);\n        payments.charge(\"three\");\n    }\n}\n",
+    );
+
+    let output = compile(project.path());
+    let shown = printed(&output);
+
+    assert!(shown.contains("`Checkout` has `pay`."), "{shown}");
+    assert_eq!(shown.matches("void charge(int amount);").count(), 3, "{shown}");
+    assert_eq!(shown.matches("Declared here.").count(), 3, "{shown}");
+    assert!(shown.contains("app/Shop/Payments.sharp:5"), "{shown}");
 }
 
 #[test]
