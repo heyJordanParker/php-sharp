@@ -8,6 +8,11 @@ struct CheckedLoops : llvm::PassInfoMixin<CheckedLoops> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a short function that calls itself do the work of several of its calls in one.
+struct Recursions : llvm::PassInfoMixin<Recursions> {
+  llvm::PreservedAnalyses run(llvm::Module &module, llvm::ModuleAnalysisManager &analyses);
+};
+
 // Has LLVM inline each function that is short but for what its failed checks do.
 struct ShortFunctions : llvm::PassInfoMixin<ShortFunctions> {
   llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &component, llvm::CGSCCAnalysisManager &analyses,

@@ -26,6 +26,8 @@
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
@@ -292,6 +294,16 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     PassBuilder builder(&target, tuning);
     builder.registerCGSCCOptimizerLateEPCallback(
         [](CGSCCPassManager &passes, OptimizationLevel) { passes.addPass(ShortFunctions()); });
+    builder.registerOptimizerEarlyEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
+      passes.addPass(Recursions());
+      FunctionPassManager cleans;
+      cleans.addPass(SROAPass(SROAOptions::ModifyCFG));
+      cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
+      cleans.addPass(InstCombinePass());
+      cleans.addPass(SimplifyCFGPass());
+      cleans.addPass(GVNPass());
+      passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
+    });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
       passes.addPass(CheckedLoops());
       passes.addPass(SimplifyCFGPass());

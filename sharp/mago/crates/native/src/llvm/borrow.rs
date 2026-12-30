@@ -110,6 +110,8 @@ impl<'program> Lender<'program> {
     fn keeps(&self, expression: &Expression, local: &dyn Fn(Local) -> bool) -> bool {
         match expression {
             Expression::Local(read) => local(*read),
+            // The local reads what it is given from its holder.
+            Expression::Assign(written, _) => self.local(*written),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {

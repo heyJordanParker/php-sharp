@@ -3580,6 +3580,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
+            Expression::Runtime("sharp_sqrt", _, arguments) if let [operand] = arguments.as_slice() => {
+                let operand = self.value(operand)?.into_float_value();
+                self.square_root(operand)?.into()
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -3744,6 +3748,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let value = match expression {
             Expression::Local(local) => self.load(local.0)?,
+            Expression::Assign(local, value) => {
+                let (value, _) = self.lend(value)?;
+                self.builder.build_store(self.locals[local.0], value)?;
+                value
+            }
             Expression::Case(class, index) => self.case(*class, *index)?.into(),
             Expression::Field(object, class, index) => {
                 let (object, lent, slot, kind) = self.field(object, *class, *index)?;

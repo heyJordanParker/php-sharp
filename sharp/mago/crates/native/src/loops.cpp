@@ -20,6 +20,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"
+#include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -790,4 +791,61 @@ PreservedAnalyses ShortFunctions::run(LazyCallGraph::SCC &component, CGSCCAnalys
   }
   function.addFnAttr(Attribute::AlwaysInline);
   return PreservedAnalyses::all();
+}
+
+// The instructions of the function that run where no check fails, with a call as five, and its calls of itself there.
+static unsigned measure(Function &function, SmallVectorImpl<CallBase *> &own) {
+  unsigned size = 0;
+  for (BasicBlock &block : function) {
+    if (isCold(&block))
+      continue;
+    for (Instruction &instruction : block) {
+      size++;
+      auto *call = dyn_cast<CallBase>(&instruction);
+      if (!call || isa<IntrinsicInst>(call))
+        continue;
+      size += 4;
+      if (call->getCalledFunction() == &function)
+        own.push_back(call);
+    }
+  }
+  return size;
+}
+
+PreservedAnalyses Recursions::run(Module &module, ModuleAnalysisManager &) {
+  constexpr unsigned Short = 60, Most = 400;
+  bool changed = false;
+  SmallVector<Function *> functions;
+  for (Function &function : module)
+    if (!function.isDeclaration() && !function.hasAvailableExternallyLinkage() &&
+        !function.hasFnAttribute(Attribute::NoInline) && !function.isPresplitCoroutine())
+      functions.push_back(&function);
+  for (Function *function : functions) {
+    SmallVector<CallBase *> own;
+    unsigned size = measure(*function, own);
+    if (own.empty() || size > Short)
+      continue;
+    ValueToValueMapTy values;
+    Function *once = CloneFunction(function, values);
+    once->setLinkage(GlobalValue::InternalLinkage);
+    // Each round has the function do one more level of its calls, whose own calls are of the whole function again.
+    for (bool grew = true; grew;) {
+      own.clear();
+      unsigned now = measure(*function, own);
+      grew = false;
+      if (now + own.size() * size > Most)
+        break;
+      for (CallBase *call : own) {
+        call->setCalledFunction(once);
+        InlineFunctionInfo info;
+        if (InlineFunction(*call, info).isSuccess())
+          grew = true;
+        else
+          call->setCalledFunction(function);
+      }
+      changed |= grew;
+    }
+    once->eraseFromParent();
+  }
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
