@@ -615,3 +615,134 @@ public class Kept
 
     public void pure() uses none {} // expect: invalid-effect
 }
+
+public struct Spot
+{
+    public int x { get; init; } = 0;
+}
+
+public class Rung
+{
+    public int qty { get; set; } = 0;
+
+    public void bump()
+    {
+        this.qty += 1;
+    }
+
+    public int twice() readonly => this.qty * 2;
+}
+
+public class Ladder
+{
+    public string number { get; set; } = "";
+    public Rung first { get; set; } = new Rung();
+    public List<Rung> rungs { get; set; } = [];
+    public List<int> sizes { get; set; } = [];
+
+    public void mark()
+    {
+        this.number = "p";
+    }
+
+    public readonly Rung head() readonly => this.first;
+
+    public Rung leak() readonly => this.first; // expect: invalid-return-statement
+
+    public void sneaky() readonly
+    {
+        this.number = "s"; // expect: invalid-property-write
+        this.mark(); // expect: missing-readonly-marker
+        this.sizes.add(1); // expect: invalid-property-write
+    }
+}
+
+public class Climber
+{
+    private Rung? kept = null;
+
+    public void writes(readonly Ladder ladder)
+    {
+        const number = ladder.number;
+        ladder.head();
+        ladder.mark(); // expect: missing-readonly-marker
+        ladder.number = "A"; // expect: invalid-property-write
+        ladder.first.qty = 2; // expect: invalid-property-write
+        ladder.first.qty += 1; // expect: invalid-property-write
+        ladder.first.qty++; // expect: invalid-property-write
+        ladder.rungs.add(new Rung()); // expect: invalid-property-write
+        ladder.sizes[0] = 1; // expect: invalid-property-write
+        ladder.head().qty = 3; // expect: invalid-property-write
+        ladder.first.bump(); // expect: missing-readonly-marker
+        ladder.first.twice();
+    }
+
+    public Rung give(readonly Ladder ladder) => ladder.first; // expect: invalid-return-statement
+
+    public void take(Rung rung) {}
+
+    public void passes(readonly Rung rung, readonly List<Rung> many)
+    {
+        this.take(rung); // expect: invalid-argument
+        this.kept = rung; // expect: invalid-property-assignment-value
+        let copy = many;
+        copy.add(new Rung());
+        this.take(copy[0]); // expect: invalid-argument
+        Rung local = rung; // expect: invalid-local-assignment-value
+        Any? loose = rung; // expect: invalid-local-assignment-value
+        Object wide = rung; // expect: invalid-local-assignment-value
+    }
+
+    public void generic(readonly Ladder ladder)
+    {
+        this.take(this.same(ladder.first)); // expect: invalid-argument, invalid-argument
+        this.same(ladder.first).bump(); // expect: invalid-argument, missing-readonly-marker
+    }
+
+    public T same<T>(T value) => value;
+
+    public void lambdas(readonly Rung rung)
+    {
+        const run = () => rung.bump(); // expect: missing-readonly-marker
+        run();
+    }
+
+    public void orNull(readonly Rung? rung)
+    {
+        rung?.bump(); // expect: missing-readonly-marker
+        this.take(rung ?? new Rung()); // expect: invalid-argument
+    }
+}
+
+public class Floor
+{
+    public virtual int area() readonly => 0;
+}
+
+public class Tile : Floor
+{
+    public override int area() => 1; // expect: incompatible-readonly-modifier
+}
+
+public class Tally
+{
+    public int count { get; set; } = 0;
+
+    public static Tally operator +(Tally a, Tally b)
+    {
+        a.count += b.count; // expect: invalid-property-write
+        return a; // expect: invalid-return-statement
+    }
+
+    public static readonly Tally operator -(Tally a, Tally b) => a;
+
+    public int hash() => this.count++; // expect: invalid-property-write
+
+    public string toString() => "tally";
+
+    public void idle(
+        readonly List<int> numbers, // expect: incompatible-readonly-modifier
+        readonly Spot spot, // expect: incompatible-readonly-modifier
+        readonly Rung rung,
+    ) {}
+}

@@ -130,7 +130,7 @@ impl Checker<'_> {
     }
 
     /// The type of the local, property or element at `at`, without checking it again.
-    fn type_at(&mut self, at: At) -> TypeId {
+    pub(super) fn type_at(&mut self, at: At) -> TypeId {
         if let Some(local) = self.read(at) {
             return self.now.types[local];
         }
@@ -145,11 +145,12 @@ impl Checker<'_> {
                 let uses = self.uses.len();
                 let found = self.find(of, called);
                 self.uses.truncate(uses);
-                found.map_or(crate::types::ANY, |(member, given)| {
+                let held = found.map_or(crate::types::ANY, |(member, given)| {
                     let value = self.value_of(member);
 
                     self.apply(value, &given)
-                })
+                });
+                if self.readonly_object(of) { self.freeze(held) } else { held }
             }
             (NodeKind::ArrayAccess, &[before, _]) => {
                 let of = self.type_at(before);
@@ -164,7 +165,7 @@ impl Checker<'_> {
     }
 
     /// Whether a value of `of` is copied where it goes, rather than shared as an object is.
-    fn copied_value(&mut self, of: TypeId) -> bool {
+    pub(super) fn copied_value(&mut self, of: TypeId) -> bool {
         match self.types.shape(of) {
             Shape::Any | Shape::Parameter | Shape::Variable => false,
             Shape::Class => {

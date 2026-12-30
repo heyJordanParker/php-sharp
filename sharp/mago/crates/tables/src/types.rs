@@ -52,16 +52,20 @@ pub struct Type {
     pub shape: Shape,
     pub key: u32,
     pub arguments: Box<[TypeId]>,
+    /// Whether it holds a readonly object.
+    pub readonly: bool,
 }
 
 pub struct Types {
     pub all: Vec<Type>,
     numbers: HashMap<(Shape, u32, Box<[TypeId]>), TypeId>,
+    /// The readonly type of each type that has one.
+    frozen: HashMap<TypeId, TypeId>,
 }
 
 impl Default for Types {
     fn default() -> Self {
-        let mut types = Types { all: Vec::new(), numbers: HashMap::default() };
+        let mut types = Types { all: Vec::new(), numbers: HashMap::default(), frozen: HashMap::default() };
         for shape in [
             Shape::Never,
             Shape::Null,
@@ -90,8 +94,26 @@ impl Types {
         }
 
         let number = self.all.len() as TypeId;
-        self.all.push(Type { shape, key, arguments: wanted.2.clone() });
+        let held =
+            matches!(shape, Shape::Union | Shape::List | Shape::Set | Shape::Map | Shape::Iterable | Shape::Tuple);
+        let readonly = held && arguments.iter().any(|&one| self.all[one as usize].readonly);
+        self.all.push(Type { shape, key, arguments: wanted.2.clone(), readonly });
         self.numbers.insert(wanted, number);
+
+        number
+    }
+
+    /// The readonly type of `of`, a type of an object.
+    pub fn frozen(&mut self, of: TypeId) -> TypeId {
+        if let Some(&number) = self.frozen.get(&of) {
+            return number;
+        }
+
+        let number = self.all.len() as TypeId;
+        let mut made = self.all[of as usize].clone();
+        made.readonly = true;
+        self.all.push(made);
+        self.frozen.insert(of, number);
 
         number
     }

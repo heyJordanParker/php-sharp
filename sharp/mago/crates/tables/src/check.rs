@@ -13,6 +13,7 @@ mod parallel;
 mod php;
 mod query;
 mod ranges;
+mod readonly;
 mod routes;
 mod shape;
 mod stored;
@@ -212,6 +213,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.declared_values();
     checker.imports();
     checker.effect_declarations();
+    checker.readonly_declarations();
     checker.unused_members();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();
@@ -368,6 +370,11 @@ impl Checker<'_> {
                 let key = self.function_cap(uses);
 
                 self.types.make(Shape::Function, key, &all)
+            }
+            NodeKind::ReadonlyHint => {
+                let inner = self.parts(at).last().map_or(ANY, |&inner| self.hint(inner, class, member));
+
+                self.freeze(inner)
             }
             NodeKind::GenericHint => {
                 let parts = self.parts(at);
@@ -559,6 +566,14 @@ impl Checker<'_> {
         if given.is_empty() {
             return of;
         }
+        let made = &self.types.all[of as usize];
+        if made.readonly && matches!(made.shape, Shape::Class | Shape::Object | Shape::Parameter) {
+            let (shape, key, arguments) = (made.shape, made.key, made.arguments.clone());
+            let writable = self.types.make(shape, key, &arguments);
+            let applied = self.apply(writable, given);
+
+            return self.freeze(applied);
+        }
         let shape = self.types.shape(of);
         if shape == Shape::Parameter || shape == Shape::Variable {
             return given.iter().find(|one| one.0 == of).map_or(of, |one| one.1);
@@ -615,7 +630,16 @@ impl Checker<'_> {
     /// Whether a value of `value` goes where `wanted` is taken.
     fn fits(&mut self, value: TypeId, wanted: TypeId) -> bool {
         let follows = |of: TypeId| matches!(self.types.shape(of), Shape::Conditional | Shape::Variable);
-        if value == wanted || value == NEVER || value == ANY || wanted == ANY || follows(value) || follows(wanted) {
+        if value == wanted || value == NEVER || value == ANY || follows(value) || follows(wanted) {
+            return true;
+        }
+        // A readonly value goes only where `readonly` is written, spec section 13. A union goes member by member.
+        let dropped = self.types.all[value as usize].readonly && !self.types.all[wanted as usize].readonly;
+        let split = |of: TypeId| self.types.shape(of) == Shape::Union;
+        if dropped && !split(value) && !split(wanted) {
+            return false;
+        }
+        if wanted == ANY && !dropped {
             return true;
         }
         if let Some(&answer) = self.fits.get(&(value, wanted)) {
@@ -938,8 +962,15 @@ impl Checker<'_> {
                 || self.declarations.members[member as usize].name == self.short_name(called);
         }
         self.default_values(at, member);
+        let frozen = self.readonly_method(member);
+        if frozen {
+            self.this = self.freeze(self.this);
+        }
         if let Some(receiver) = self.declarations.members[member as usize].extends {
             self.this = self.hint(receiver, class, member);
+            if frozen {
+                self.this = self.freeze(self.this);
+            }
             let called = self.declarations.classes[class as usize].receiver;
             if called != 0 {
                 self.declare(called, self.this, self.this);
@@ -948,7 +979,11 @@ impl Checker<'_> {
         }
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
-            let taken = self.parameter_of(member, number);
+            let mut taken = self.parameter_of(member, number);
+            // An operator's operands are readonly by definition.
+            if self.operator(at) {
+                taken = self.freeze(taken);
+            }
             self.declare(called, taken, taken);
             self.given_to_the_method();
         }
@@ -1846,6 +1881,7 @@ impl Checker<'_> {
                 let value = parts.first().map_or(ANY, |&one| self.value(one, ANY));
                 if let Some(&one) = parts.first() {
                     self.parallel_write(one);
+                    self.frozen_write(one);
                 }
                 match parts.first().and_then(|&one| self.read(one)) {
                     Some(local) => self.assigned(local),
@@ -1999,6 +2035,9 @@ impl Checker<'_> {
         if let Some(local) = local {
             let origin = self.origin(value);
             self.locals[local].origin = self.locals[local].origin.or(origin);
+        }
+        if self.kind(target) == NodeKind::ArrayAccess {
+            self.frozen_write(target);
         }
         let into_static = local.is_none() && self.wrote_static;
         let got = self.value(value, wanted);
@@ -2448,7 +2487,15 @@ impl Checker<'_> {
             // A method taken as a value may run wherever it goes, so its effects count here.
             self.effects.made.push(member | effects::TAKES_OTHER);
         }
-        let value = self.apply(value, &given);
+        let mut value = self.apply(value, &given);
+        if self.readonly_object(of) {
+            if self.writing == Some(at) {
+                self.found("invalid-property-write", at);
+            } else if sort == Sort::Method && !self.readonly_method(member) {
+                self.found("missing-readonly-marker", at);
+            }
+            value = self.freeze(value);
+        }
         if !named && sort == Sort::Property && self.kind(before) == NodeKind::ConstantAccess {
             let root = self.read(before);
             if root.is_none() {
@@ -2523,6 +2570,16 @@ impl Checker<'_> {
             let variable = self.types.make(Shape::Variable, (member << 8) | slot as u32, &[]);
             given.push((variable, written));
             self.learn(parameter, got, given);
+            // A method's own type parameter is writable unless `readonly` is written before it.
+            let declared = &self.types.all[parameter as usize];
+            if declared.shape == Shape::Parameter
+                && declared.key < 0x8000_0000
+                && !declared.readonly
+                && self.types.all[got as usize].readonly
+            {
+                self.found("invalid-argument", value);
+                continue;
+            }
             let wanted = self.apply(parameter, given);
             self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
         }
@@ -2607,6 +2664,7 @@ impl Checker<'_> {
             return self.unknown("a method of another type");
         };
         if alone && self.declarations.members[member as usize].mutates {
+            self.frozen_write(before);
             self.change(before);
             self.parallel_mutate(before);
         }
@@ -2619,6 +2677,9 @@ impl Checker<'_> {
         }
         self.query_call(of, before, called, arguments);
         self.route_call(of, called, arguments);
+        if !named && self.readonly_object(of) && self.frozen_refuses(member) {
+            self.found("missing-readonly-marker", at);
+        }
         let owner = &self.declarations.members[member as usize];
         let sort = owner.sort;
         self.reach(member, false, at, "invalid-method-access");
