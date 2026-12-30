@@ -13726,6 +13726,17 @@ impl<'program, 'check> Front<'program, 'check> {
         element: Type,
         argument: Option<&Expression<'_>>,
     ) -> Result<mir::Expression, Unsupported> {
+        if let (b"indexOf", Type::Int, Some(argument)) = (name, element, argument) {
+            let wanted = self.expression_as(body, argument, Some(Type::Int))?;
+            let found = body.temporary(Type::Int);
+            let place = mir::Expression::Runtime("sharp_list_place_of_int", Type::Int, vec![source, wanted]);
+            let place = Box::new(mir::Expression::Assign(found, Box::new(place)));
+            let none = mir::Expression::Binary(mir::Binary::Less, Type::Int, place, Box::new(mir::Expression::Int(0)));
+            let some = mir::Expression::Some(Box::new(mir::Expression::Local(found)));
+            let null = mir::Expression::Null(Type::MaybeInt);
+
+            return Ok(mir::Expression::Conditional(Box::new(none), Box::new(null), Box::new(some)));
+        }
         let mut values = vec![source];
         let argument = match argument {
             Some(argument) if name == b"indexOf" => {

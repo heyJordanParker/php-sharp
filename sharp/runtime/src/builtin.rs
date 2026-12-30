@@ -1501,6 +1501,44 @@ pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {
     math::min(&values).unwrap_or_default()
 }
 
+/// Where the first value that equals the one given stands.
+fn place_of(values: &[i64], wanted: i64) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if values.len() > 64 && is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has what the function is built for.
+        return unsafe { place_with_avx2(values, wanted) };
+    }
+
+    place_in_runs(values, wanted)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn place_with_avx2(values: &[i64], wanted: i64) -> Option<usize> {
+    place_in_runs(values, wanted)
+}
+
+#[inline(always)]
+fn place_in_runs(values: &[i64], wanted: i64) -> Option<usize> {
+    let mut runs = values.chunks_exact(16);
+    // Each of a run is compared with no jump, so the processor does so at once.
+    let at = runs.by_ref().position(|run| run.iter().filter(|value| **value == wanted).count() > 0);
+    let start = at.map_or(values.len() - runs.remainder().len(), |at| at * 16);
+
+    values[start..].iter().position(|value| *value == wanted).map(|at| start + at)
+}
+
+/// Where the first value of the `List` that equals the one given stands, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_place_of_int(values: ManuallyDrop<List<i64>>, wanted: i64) -> i64 {
+    place_of(&values, wanted).map_or(-1, |at| at as i64)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_has_int(values: ManuallyDrop<List<i64>>, wanted: i64) -> bool {
+    place_of(&values, wanted).is_some()
+}
+
 /// The functions of a `List` and a value that say whether it holds one that equals it, as `==` does.
 macro_rules! list_has {
     ($($symbol:ident $element:ty,)*) => { $(
