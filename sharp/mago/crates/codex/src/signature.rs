@@ -2,6 +2,7 @@ use mago_word::Word;
 
 use crate::method_code::MethodCode;
 use crate::method_code::MethodEntry;
+use crate::method_code::SHORTEST_METHOD;
 
 /// Represents a signature node for a definition (function, class, method, constant, etc.).
 ///
@@ -65,7 +66,7 @@ pub struct FileSignature {
 }
 
 impl FileSignature {
-    /// Each method of the file that has a body, with its code, as the file writes them.
+    /// Each method of the file that is long enough to repeat another, with its code, as the file writes them.
     #[must_use]
     pub fn method_codes(&self) -> Vec<MethodEntry> {
         let classes = self.ast_nodes.iter();
@@ -73,7 +74,8 @@ impl FileSignature {
         classes
             .flat_map(|class| {
                 class.children.iter().filter_map(|member| {
-                    let code = member.code.as_deref()?.clone();
+                    // A block is longer than the shortest method, so a shorter one holds neither.
+                    let code = member.code.as_deref().filter(|code| code.length >= SHORTEST_METHOD)?.clone();
 
                     Some(MethodEntry { class: class.name, method: member.name, code })
                 })

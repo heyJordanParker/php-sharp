@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use mago_codex::method_code::MethodEntry;
-use mago_codex::method_code::SHORTEST_METHOD;
 use mago_codex::signature::FileSignature;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
@@ -125,8 +124,12 @@ impl RepeatedIndex {
             let old_id = old.map(|old| ObjectId::from_bytes(old.codes));
             self.header.files.insert(file, Indexed { content, signature: signature.hash, codes: *id.as_bytes() });
             self.header_id = None;
-            if old_id != Some(id) {
-                self.codes.insert(id, Arc::clone(&entries));
+            if old_id == Some(id) {
+                continue;
+            }
+            self.codes.insert(id, Arc::clone(&entries));
+            // A new file with no such method changes no place.
+            if old_id.is_some() || !entries.is_empty() {
                 changed.push((file, old_id, Some(entries)));
             }
         }
@@ -157,10 +160,8 @@ impl RepeatedIndex {
             }
             for (index, entry) in new.iter().flat_map(|new| new.iter()).enumerate() {
                 let place = (*file, index as u32);
-                if entry.code.length >= SHORTEST_METHOD {
-                    places.methods.entry(entry.code.hash).or_default().push(place);
-                    methods.insert(entry.code.hash);
-                }
+                places.methods.entry(entry.code.hash).or_default().push(place);
+                methods.insert(entry.code.hash);
                 for &(hash, _) in &entry.code.blocks {
                     places.blocks.entry(hash).or_default().push(place);
                     blocks.insert(hash);
