@@ -8740,8 +8740,8 @@ fn a_view_s_parameter_an_async_lambda_reaches_is_one_the_developer_writes_by_han
                 "async int count(Function<Async<bool>(int)> check) => await Checks.counted(check)",
             )
             .replace(
-                "int forwarded(Function<bool(int)> given) => Checks",
-                "async int forwarded(Function<Async<bool>(int)> given) => await Checks",
+                "int forwarded(Function<bool(int)> given) => Checks.counted(given)",
+                "async int forwarded(Function<Async<bool>(int)> given) => await this.count(given)",
             ),
     );
     write(
