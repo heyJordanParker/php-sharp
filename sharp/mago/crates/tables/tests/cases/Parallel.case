@@ -19,5 +19,7 @@ public static class ListMembers
     extension<T>(ref List<T> list)
     {
         public void add(T value) {}
+
+        public void removeFirst() {}
     }
 }

@@ -1,5 +1,7 @@
 namespace Planted;
 
+import Sharp.Data.Database;
+
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
@@ -747,4 +749,94 @@ public class Tally
         readonly Spot spot, // expect: incompatible-readonly-modifier
         readonly Rung rung,
     ) {}
+}
+
+public class Tallied
+{
+    public int hits { get; set; } = 0;
+
+    public void visit()
+    {
+        this.hits += 1; // expect: async-shared-state
+    }
+}
+
+public class Shelf
+{
+    public Tallied find() => new Tallied();
+}
+
+public synchronized class Cashier
+{
+    private int sold = 0;
+    private static int all = 0;
+    private Tallied page = new Tallied();
+    private List<int> seen = [];
+
+    public Cashier(private Database database, private Shelf shelf) {}
+
+    public void counts()
+    {
+        let total = 0;
+        const found = this.shelf.find();
+        this.database.transaction(() => {
+            this.sold += 1; // expect: async-shared-state
+            this.sold++; // expect: async-shared-state
+            this.sold = this.sold + 1; // expect: async-shared-state
+            const had = this.sold;
+            this.sold = had + 1; // expect: async-shared-state
+            Cashier.all += 1; // expect: async-shared-state
+            total += 1; // expect: async-shared-state
+            this.seen.add(1); // expect: async-shared-state
+            this.seen.removeFirst(); // expect: async-shared-state
+            this.page.visit();
+            this.page.hits += 1; // expect: async-shared-state
+            this.bump();
+            found.hits += 1; // expect: async-shared-state
+            found.visit();
+            return total;
+        });
+    }
+
+    public int fine()
+    {
+        let total = 0;
+        this.database.transaction(() => {
+            const row = this.shelf.find();
+            row.hits += 1;
+            row.visit();
+            const made = new Tallied();
+            made.visit();
+            let own = 0;
+            own += 1;
+            let list = [1];
+            list.add(2);
+            this.sold = 7;
+            total = 5;
+            return own + list[0];
+        });
+        this.sold += 1;
+        total += 1;
+
+        return total;
+    }
+
+    public int taken(Tallied page)
+        => this.database.transaction(() => { page.hits += 1; return 1; }); // expect: async-shared-state
+
+    public int passed() => this.database.transaction(() => { this.touch(this.page); return 1; });
+
+    public int method() => this.database.transaction(this.count);
+
+    private int count() => this.sold++; // expect: async-shared-state
+
+    private void bump()
+    {
+        this.sold += 1; // expect: async-shared-state
+    }
+
+    private void touch(Tallied page)
+    {
+        page.hits += 1; // expect: async-shared-state
+    }
 }

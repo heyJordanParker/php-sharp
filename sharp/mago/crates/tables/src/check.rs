@@ -93,6 +93,8 @@ struct Local {
     kept: Option<locals::Kept>,
     /// Where the value it holds came from.
     origin: owned::Origin,
+    /// The value it was declared with.
+    from: Option<At>,
 }
 
 /// The namespace of the engine's own functions.
@@ -258,6 +260,13 @@ impl Checker<'_> {
         *self.report.why.entry(why).or_insert(0) += 1;
 
         ANY
+    }
+
+    /// Reports `code` at `at`, unless it stands there already.
+    fn found_once(&mut self, code: &'static str, at: At) {
+        if !self.report.found.iter().any(|one| one.file == at.file && one.row == at.row && one.code == code) {
+            self.found(code, at);
+        }
     }
 
     fn found(&mut self, code: &'static str, at: At) {
@@ -1100,7 +1109,7 @@ impl Checker<'_> {
     // ---- locals
 
     fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
-        self.locals.push(Local { name: called, declared, kept: None, origin: owned::Origin::Other });
+        self.locals.push(Local { name: called, declared, kept: None, origin: owned::Origin::Other, from: None });
         self.now.types.push(now);
         self.now.ranges.push(ranges::ALL);
     }
@@ -1514,6 +1523,7 @@ impl Checker<'_> {
             self.take(got, wanted, value, code, "assignment-type");
         }
         let origin = value.map_or(owned::Origin::Other, |value| self.origin(value));
+        let from = value;
         let got = got.map_or(NEVER, |one| one.1);
         let declared = wanted.unwrap_or(got);
         let Some(target) = target else {
@@ -1533,6 +1543,7 @@ impl Checker<'_> {
             self.declare(called, declared, if value.is_some() { got } else { declared });
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
+                local.from = from;
             }
             if !fixed && let Some(local) = self.locals.last_mut() {
                 local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
@@ -1884,6 +1895,7 @@ impl Checker<'_> {
                 if let Some(&one) = parts.first() {
                     self.parallel_write(one);
                     self.frozen_write(one);
+                    self.counted(one);
                 }
                 match parts.first().and_then(|&one| self.read(one)) {
                     Some(local) => self.assigned(local),
@@ -2040,6 +2052,15 @@ impl Checker<'_> {
         }
         if self.kind(target) == NodeKind::ArrayAccess {
             self.frozen_write(target);
+        }
+        // `??=` writes the same value on each run.
+        let counts = match operator.as_slice() {
+            b"=" => self.made_from(value, target, 0),
+            b"??=" => false,
+            _ => true,
+        };
+        if counts {
+            self.counted(target);
         }
         let into_static = local.is_none() && self.wrote_static;
         let got = self.value(value, wanted);
@@ -2677,6 +2698,16 @@ impl Checker<'_> {
         if alone && self.declarations.members[member as usize].mutates {
             self.frozen_write(before);
             self.change(before);
+            let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
+            // Each of these makes the list it leaves from the list it found.
+            if self.text(owner) == b"Sharp\\ListMembers"
+                && matches!(
+                    self.text(called),
+                    b"add" | b"insert" | b"remove" | b"removeAt" | b"removeFirst" | b"removeLast"
+                )
+            {
+                self.counted(before);
+            }
             self.parallel_mutate(before);
         }
         if let Some((local, read)) = receiver
@@ -2714,10 +2745,12 @@ impl Checker<'_> {
         }
         let receiver_kind = self.receiver_kind((!named).then_some(before));
         self.parallel_call((!named).then_some(before), member);
-        let parallel = self.parallel_start(member, of, arguments);
+        let site = self.parallel_start(member, of, arguments);
         let held = self.values_held();
         self.given(member, arguments, &mut given, at);
-        if parallel {
+        if site == Some(true) {
+            self.parallel_end(None);
+        } else if site == Some(false) {
             // `parallel()` refuses its function's effects itself, with what to write instead.
             self.drop_values(held);
             let mapped = self.text(called) == b"map";

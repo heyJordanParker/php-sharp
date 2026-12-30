@@ -10,6 +10,7 @@ use super::effects::OWN;
 use super::effects::Writes;
 use super::effects::called;
 use super::effects::is_effect;
+use super::owned::Origin;
 use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::Shape;
@@ -21,6 +22,8 @@ pub(super) struct Site {
     at: At,
     /// How many locals there were before it: the ones from there on are its own.
     before: usize,
+    /// Whether it is the body of a transaction, which may run again, and no function every core runs.
+    again: bool,
     /// Whether it is a lambda written in the call.
     written: bool,
     /// How many calls its body had made before it.
@@ -36,19 +39,22 @@ pub(super) struct Site {
 }
 
 impl Checker<'_> {
-    /// Takes the call of `member` of `class` on a value of `of` as a site, when `parallel()` runs its function.
-    pub(super) fn parallel_start(&mut self, member: u32, of: TypeId, arguments: Option<At>) -> bool {
-        let class = self.declarations.members[member as usize].class;
-        if self.text(self.declarations.classes[class as usize].name) != b"Sharp\\ParallelList" {
-            return false;
-        }
-        let Some(at) = arguments.and_then(|list| self.parts(list).first().copied()) else {
-            return false;
+    /// Takes the call of `member` on a value of `of` as a site, when `parallel()` runs its function or a transaction
+    /// runs its body. Says which: whether the site may run again.
+    pub(super) fn parallel_start(&mut self, member: u32, of: TypeId, arguments: Option<At>) -> Option<bool> {
+        let found = &self.declarations.members[member as usize];
+        let (class, called) = (found.class, found.name);
+        let again = match self.text(self.declarations.classes[class as usize].name) {
+            b"Sharp\\ParallelList" => false,
+            b"Sharp\\Data\\Database" if self.text(called) == b"transaction" => true,
+            _ => return None,
         };
+        let at = arguments.and_then(|list| self.parts(list).first().copied())?;
         let at = self.parts(at).last().copied().unwrap_or(at);
         let mut site = Site {
             at,
             before: self.locals.len(),
+            again,
             written: false,
             made: self.effects.made.len(),
             has_effect: false,
@@ -58,13 +64,13 @@ impl Checker<'_> {
             shared: Vec::new(),
             ran: Vec::new(),
         };
-        if self.types.shape(of) == Shape::Class {
+        if !again && self.types.shape(of) == Shape::Class {
             let item = self.types.argument(of, 0);
             site.uncopied = !self.copies(item, &mut HashSet::default());
         }
         self.sites_open.push(site);
 
-        true
+        Some(again)
     }
 
     /// Closes the innermost site, whose function gives `returned` to a `map`.
@@ -138,12 +144,69 @@ impl Checker<'_> {
         });
         for number in 0..self.sites_open.len() {
             let floor = self.sites_open[number].before;
-            if receiver.is_none_or(|receiver| !self.owned(receiver, floor)) {
+            let again = self.sites_open[number].again;
+            let taken =
+                receiver.is_none_or(|receiver| !self.owned(receiver, floor) && !(again && self.got(receiver, floor)));
+            if taken {
                 let site = &mut self.sites_open[number];
                 site.shared.push(callee);
                 site.unseen |= plain && receiver.is_some();
             }
         }
+    }
+
+    /// Whether a call inside the locals from `floor` on gave what a write into the value at `at` changes.
+    fn got(&mut self, at: At, floor: usize) -> bool {
+        let mut root = at;
+        while let Some(holder) = self.holder(root) {
+            root = holder;
+        }
+
+        self.written(at) == Origin::Got && self.read(root).is_none_or(|local| local >= floor)
+    }
+
+    /// Says the write at `at` makes a new value from the old one, which counts twice when the body around it runs
+    /// again. The standard library keeps its own state right then.
+    pub(super) fn counted(&mut self, at: At) {
+        let called = self.declarations.classes[self.class as usize].name;
+        if self.text(called).starts_with(b"Sharp\\") {
+            return;
+        }
+        for number in 0..self.sites_open.len() {
+            let (again, floor) = (self.sites_open[number].again, self.sites_open[number].before);
+            if again && !self.owned(at, floor) && !self.got(at, floor) {
+                self.found_once("async-shared-state", at);
+            }
+        }
+        let holds = self.written(at);
+        if holds != Origin::Got && !self.owned(at, 0) {
+            self.effects.counts.push((self.member, at, holds));
+        }
+    }
+
+    /// Whether the value at `value` is made from the place `target` names.
+    pub(super) fn made_from(&mut self, value: At, target: At, through: usize) -> bool {
+        if self.same(value, target) {
+            return true;
+        }
+        if through < 8
+            && let Some(local) = self.read(value)
+            && let Some(from) = self.locals[local].from
+            && self.made_from(from, target, through + 1)
+        {
+            return true;
+        }
+
+        self.parts(value).into_iter().any(|part| self.made_from(part, target, through))
+    }
+
+    fn same(&self, one: At, other: At) -> bool {
+        let (parts, others) = (self.parts(one), self.parts(other));
+
+        self.kind(one) == self.kind(other)
+            && self.name(one) == self.name(other)
+            && parts.len() == others.len()
+            && parts.into_iter().zip(others).all(|(one, other)| self.same(one, other))
     }
 
     /// Says the function calls the function value the local `local` holds.
@@ -223,6 +286,10 @@ impl Checker<'_> {
     /// and `writes` which write what was there before them.
     pub(super) fn refuse_sites(&mut self, has: &[bool], writes: &Writes) {
         for site in std::mem::take(&mut self.sites) {
+            if site.again {
+                self.refuse_counts(&site.ran, &site.shared);
+                continue;
+            }
             let reaches = |all: &[bool], entry: u32| all.get(called(entry).0 as usize) == Some(&true);
             // What the function calls on anything may write what it is given or a static, and what it calls on what
             // was there before may write that too.

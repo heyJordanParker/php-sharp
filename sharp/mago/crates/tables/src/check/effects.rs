@@ -105,6 +105,8 @@ pub(super) enum Held {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    /// Each write that makes a new value from the old one in what existed before the method, with what holds it.
+    pub(super) counts: Vec<(u32, At, Origin)>,
     /// What the method being checked has called, in the order it runs.
     pub(super) made: Vec<u32>,
     /// Whether it has mapped a route.
@@ -531,7 +533,7 @@ impl Checker<'_> {
             Origin::This if self.effects.building => return,
             Origin::This => CHANGE_THIS,
             Origin::Given => CHANGE_GIVEN,
-            Origin::Made | Origin::Other => CHANGE,
+            Origin::Made | Origin::Other | Origin::Got => CHANGE,
         };
         let start = self.effects.made.len();
         self.ran(at, false, callee, start);
@@ -547,7 +549,7 @@ impl Checker<'_> {
             Origin::This => THIS,
             _ if self.owned(receiver, 0) => OWN,
             Origin::Given => ON_GIVEN,
-            Origin::Made | Origin::Other => 0,
+            Origin::Made | Origin::Other | Origin::Got => 0,
         }
     }
 
@@ -570,7 +572,7 @@ impl Checker<'_> {
                 Origin::This if self.effects.building => 0,
                 Origin::This => TAKES_THIS,
                 Origin::Given => TAKES_GIVEN,
-                Origin::Made | Origin::Other => TAKES_OTHER,
+                Origin::Made | Origin::Other | Origin::Got => TAKES_OTHER,
             };
         }
 
@@ -583,6 +585,64 @@ impl Checker<'_> {
         self.effects.made.dedup();
         for &callee in &self.effects.made {
             self.effects.calls.push((member, callee));
+        }
+    }
+
+    /// Refuses each count the body of a transaction reaches through what it calls: `ran` is every call it makes, and
+    /// `shared` those on what existed before it.
+    pub(super) fn refuse_counts(&mut self, ran: &[u32], shared: &[u32]) {
+        let mut calls: HashMap<u32, Vec<u32>> = HashMap::default();
+        for &(caller, entry) in &self.effects.calls {
+            calls.entry(caller).or_default().push(entry);
+        }
+        let mut next: Vec<(u32, bool, bool)> = ran
+            .iter()
+            .map(|&entry| {
+                let (member, flags) = called(entry);
+                let given = flags & (TAKES_THIS | TAKES_GIVEN | TAKES_OTHER) != 0;
+
+                (member, shared.iter().any(|&one| called(one).0 == member), given)
+            })
+            .collect();
+        let mut walked = HashSet::default();
+        let mut found = Vec::new();
+        while let Some(one @ (member, this, given)) = next.pop() {
+            if !walked.insert(one) {
+                continue;
+            }
+            found.extend(
+                self.effects
+                    .counts
+                    .iter()
+                    .filter(|&&(by, _, holds)| {
+                        by == member
+                            && match holds {
+                                Origin::This => this,
+                                Origin::Given => given,
+                                Origin::Made | Origin::Got | Origin::Other => true,
+                            }
+                    })
+                    .map(|&(_, at, _)| at),
+            );
+            for &entry in calls.get(&member).into_iter().flatten() {
+                let (callee, flags) = called(entry);
+                let this = if flags & OWN != 0 {
+                    false
+                } else if flags & THIS != 0 {
+                    this
+                } else if flags & ON_GIVEN != 0 {
+                    given
+                } else {
+                    true
+                };
+                let given = (flags & TAKES_THIS != 0 && this)
+                    || (flags & TAKES_GIVEN != 0 && given)
+                    || flags & TAKES_OTHER != 0;
+                next.push((callee, this, given));
+            }
+        }
+        for at in found {
+            self.found_once("async-shared-state", at);
         }
     }
 

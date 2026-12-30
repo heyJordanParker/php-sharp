@@ -17,6 +17,8 @@ pub(super) enum Origin {
     This,
     /// It is a parameter, which a write changes for the caller.
     Given,
+    /// A call gave it, such as a row read from the database.
+    Got,
     Other,
 }
 
@@ -45,6 +47,22 @@ impl Checker<'_> {
         let parts = self.parts(at);
         match self.kind(at) {
             NodeKind::Instantiation => Origin::Made,
+            NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"await" => {
+                self.origin(parts[1])
+            }
+            // A member of a collection gives back what was in it before.
+            NodeKind::MethodCall | NodeKind::NullSafeMethodCall
+                if parts.first().is_some_and(|&of| {
+                    let of = self.type_at(of);
+                    matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set)
+                }) =>
+            {
+                Origin::Other
+            }
+            NodeKind::MethodCall
+            | NodeKind::NullSafeMethodCall
+            | NodeKind::StaticMethodCall
+            | NodeKind::FunctionCall => Origin::Got,
             NodeKind::Parenthesized => parts.first().map_or(Origin::Other, |&one| self.origin(one)),
             NodeKind::Conditional if parts.len() == 3 => {
                 let then = self.origin(parts[1]);
@@ -116,7 +134,7 @@ impl Checker<'_> {
     }
 
     /// What holds the value at `at`, when `at` names a collection or a struct inside it.
-    fn holder(&mut self, at: At) -> Option<At> {
+    pub(super) fn holder(&mut self, at: At) -> Option<At> {
         if !matches!(self.kind(at), NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess | NodeKind::ArrayAccess)
         {
             return None;

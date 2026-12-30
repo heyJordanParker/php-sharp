@@ -1,0 +1,6 @@
+namespace Sharp.Data;
+
+public class Database
+{
+    public T transaction<T>(Function<T()> body) => body();
+}
