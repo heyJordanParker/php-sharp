@@ -48,7 +48,7 @@
 - A PHP# developer can trust that a program that builds holds no mistake the compiler knows of.
 - A PHP# developer can state what a method or a constructor takes.
 - A PHP# developer can trust that every call meets that condition.
-- A PHP# developer can trust that no code stands twice in a project. (not built)
+- A PHP# developer can trust that no code stands twice in a project.
 - A PHP# developer can have a project's laws proven.
 - A PHP# developer can see the smallest value tried that breaks a law. (not built)
 - A PHP# developer can trust that no method reads a table and then writes it outside a transaction. (not built)
