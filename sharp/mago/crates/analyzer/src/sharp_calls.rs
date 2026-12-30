@@ -364,6 +364,8 @@ impl IssueCode {
             | Self::RenamedSdkName
             | Self::ReplacedBySyntax
             | Self::ReservedNameOutsideLibrary
+            | Self::SameBlock
+            | Self::SameMethod
             | Self::SelfOutsideClassScope
             | Self::ServiceCycle
             | Self::SkipInKeyedDestructuring
