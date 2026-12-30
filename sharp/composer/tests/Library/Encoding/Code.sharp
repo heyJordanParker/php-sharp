@@ -1,3 +1,0 @@
-namespace Sharp.Tests.Encoding;
-
-public struct Code : string {}
