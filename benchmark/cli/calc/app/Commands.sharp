@@ -1,0 +1,28 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> texts = [];
+        for (let index = 0; index < 1000; index++) {
+            texts.add(`(${index} + 3) * 12 - (7 * ${index % 10} + (4 - 2) * 5) * 2 + ${index * 3}`);
+        }
+        let total = 0;
+        for (let turn = 0; turn < 300; turn++) {
+            for (const text of texts) {
+                total += new Parser(text.codePoints()).whole().value();
+            }
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}

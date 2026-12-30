@@ -1,0 +1,18 @@
+namespace App;
+
+internal class Total
+{
+    public Total(
+        internal string city { get; },
+        internal int sum { get; private set; },
+        internal int most { get; private set; },
+    ) {}
+
+    internal void add(int amount)
+    {
+        this.sum += amount;
+        if (amount > this.most) {
+            this.most = amount;
+        }
+    }
+}

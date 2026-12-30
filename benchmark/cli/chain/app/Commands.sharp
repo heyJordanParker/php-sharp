@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let total = 0;
+        for (let turn = 0; turn < 30; turn++) {
+            Link? first = null;
+            for (let index = 0; index < 100000; index++) {
+                first = new Link(index, first);
+            }
+            Link? back = null;
+            while (first != null) {
+                const next = first.next;
+                first.next = back;
+                back = first;
+                first = next;
+            }
+            Link? at = back;
+            while (at != null) {
+                total = (total * 3 + at.value) % 1000003;
+                at = at.next;
+            }
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Shape> shapes = [];
+        for (let index = 0; index < 1000000; index++) {
+            const size = (float) (index % 100);
+            if (index % 3 == 0) {
+                shapes.add(new Circle(size));
+            } else if (index % 3 == 1) {
+                shapes.add(new Square(size));
+            } else {
+                shapes.add(new Oblong(size, size + 1.0));
+            }
+        }
+        let total = 0.0;
+        for (let turn = 0; turn < 20; turn++) {
+            for (const shape of shapes) {
+                total += shape.area();
+            }
+        }
+        const round = shapes.filter(shape => shape.corners() == 0).count();
+        this.console.writeLine(`${(int) total} ${round}`);
+
+        return ExitCode.success;
+    }
+}

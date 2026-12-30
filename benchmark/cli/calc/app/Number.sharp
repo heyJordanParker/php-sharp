@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Number : Node
+{
+    public Number(
+        private int held,
+    ) {}
+
+    public int value() => this.held;
+}

@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Link
+{
+    public Link(
+        internal int value { get; },
+        internal Link? next { get; set; },
+    ) {}
+}

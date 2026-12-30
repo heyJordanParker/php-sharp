@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const nodes = 300000;
+        List<List<int>> edges = [];
+        let seed = 1;
+        for (let node = 0; node < nodes; node++) {
+            List<int> next = [(node + 1) % nodes];
+            for (let edge = 0; edge < 4; edge++) {
+                seed = seed * 16807 % 2147483647;
+                next.add(seed % nodes);
+            }
+            edges.add(next);
+        }
+        let reached = 0;
+        let far = 0;
+        for (let start = 0; start < 10; start++) {
+            List<int> distances = [];
+            for (let node = 0; node < nodes; node++) {
+                distances.add(-1);
+            }
+            List<int> queue = [start];
+            distances[start] = 0;
+            for (let at = 0; at < queue.count(); at++) {
+                const node = queue[at];
+                for (const other of edges[node]) {
+                    if (distances[other] < 0) {
+                        distances[other] = distances[node] + 1;
+                        far = distances[other] > far ? distances[other] : far;
+                        queue.add(other);
+                    }
+                }
+            }
+            reached += queue.count();
+        }
+        this.console.writeLine(`${reached} ${far}`);
+
+        return ExitCode.success;
+    }
+}

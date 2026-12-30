@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Circle : Shape
+{
+    public Circle(
+        private float radius,
+    ) {}
+
+    public float area() => 3.0 * this.radius * this.radius;
+
+    public int corners() => 0;
+}

@@ -1,0 +1,6 @@
+namespace App;
+
+internal interface Node
+{
+    int value();
+}
