@@ -2,6 +2,7 @@
 //!
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
+mod mcp;
 mod php;
 mod query;
 mod routes;
@@ -142,6 +143,7 @@ pub fn check(tables: &mut Tables) -> Report {
     };
     checker.field_attributes();
     checker.route_paths();
+    checker.mcp_tools();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }

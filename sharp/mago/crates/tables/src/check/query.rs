@@ -45,7 +45,7 @@ impl Checker<'_> {
     }
 
     /// Whether the attribute row `at` writes `Sharp.Data`'s attribute `name`.
-    fn is_data_attribute(&mut self, at: At, name: &[u8]) -> bool {
+    pub(super) fn is_data_attribute(&mut self, at: At, name: &[u8]) -> bool {
         let Some(&written) = self.parts(at).first() else {
             return false;
         };
@@ -64,7 +64,7 @@ impl Checker<'_> {
     }
 
     /// The arguments of an attribute: each name it writes, or none, and its value as the source writes it.
-    fn attribute_arguments(&self, at: At) -> Vec<(Option<Name>, Vec<At>)> {
+    pub(super) fn attribute_arguments(&self, at: At) -> Vec<(Option<Name>, Vec<At>)> {
         let Some(list) = self.child(at, NodeKind::PartialArgumentList) else {
             return Vec::new();
         };

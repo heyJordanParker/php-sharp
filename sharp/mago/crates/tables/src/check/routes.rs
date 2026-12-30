@@ -56,9 +56,12 @@ impl Checker<'_> {
             return;
         }
         let class = self.types.all[of as usize].key;
-        let class = self.text(self.declarations.classes[class as usize].name);
-        let method = self.text(called);
+        let class = self.text(self.declarations.classes[class as usize].name).to_vec();
+        let class = class.as_slice();
+        let method = self.text(called).to_vec();
+        let method = method.as_slice();
         let (handler, defaults) = match (class, method) {
+            (ROUTES, b"mcp") => (usize::MAX, None),
             (ROUTES, b"get" | b"post" | b"put" | b"patch" | b"delete") => (1, Some((0, 2))),
             (ROUTES, b"map") => (2, Some((1, 3))),
             (ROUTES, b"group") => (1, None),
@@ -67,6 +70,18 @@ impl Checker<'_> {
             _ => return,
         };
         let written: Vec<At> = arguments.map(|list| self.parts(list)).unwrap_or_default();
+        if class == ROUTES && method == b"mcp" {
+            if let Some(&tools) = written.get(1)
+                && let Some(&value) = self.parts(tools).last()
+            {
+                let count = self.report.found.len();
+                let given = self.value(value, crate::types::ANY);
+                self.report.found.truncate(count);
+                self.mcp_server(given, value);
+            }
+
+            return;
+        }
         let value_of = |checker: &Self, argument: At| checker.parts(argument).last().copied();
         if let Some(value) = written.get(handler).and_then(|&argument| value_of(self, argument)) {
             self.handler(value);
