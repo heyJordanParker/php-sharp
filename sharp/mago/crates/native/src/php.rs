@@ -1222,6 +1222,30 @@ fn echoed(text: mir::Expression) -> mir::Statement {
     mir::Statement::Evaluate(mir::Expression::Given("sharp_echo", Type::Bool, vec![text]))
 }
 
+/// Whether the statements within it may be left before they run, or as they run.
+fn may_not_run(statement: &Statement<'_>) -> bool {
+    matches!(
+        statement,
+        Statement::While(_)
+            | Statement::DoWhile(_)
+            | Statement::For(_)
+            | Statement::Foreach(_)
+            | Statement::Switch(_)
+            | Statement::Try(_)
+    )
+}
+
+/// Takes each property of `$this` the statements write out of those still unset.
+fn settle(body: &mut Body, written: &[mir::Statement]) {
+    for statement in written {
+        if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = statement
+            && matches!(**object, mir::Expression::Local(mir::Local(0)))
+        {
+            body.unset.remove(index);
+        }
+    }
+}
+
 fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
 }
@@ -3141,13 +3165,7 @@ impl<'program> Front<'program> {
         for statement in rest {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
-            for written in &statements[before..] {
-                if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = written
-                    && matches!(**object, mir::Expression::Local(mir::Local(0)))
-                {
-                    body.unset.remove(index);
-                }
-            }
+            settle(&mut body, &statements[before..]);
         }
         if generator && !ends(&statements) {
             statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
@@ -3394,7 +3412,14 @@ impl<'program> Front<'program> {
     ) -> Result<Vec<mir::Statement>, Unsupported> {
         let mut written = Vec::new();
         for statement in statements {
+            let before = written.len();
+            // What a loop, a `switch` or a `try` sets may not run.
+            let unset = may_not_run(statement).then(|| body.unset.clone());
             self.statement(body, statement, &mut written)?;
+            match unset {
+                Some(unset) => body.unset = unset,
+                None => settle(body, &written[before..]),
+            }
         }
 
         Ok(written)
@@ -3611,21 +3636,33 @@ impl<'program> Front<'program> {
                 };
                 let condition = self.truth(body, r#if.condition)?;
                 let before = body.set.clone();
+                let unset = body.unset.clone();
                 let then = self.statements(body, std::slice::from_ref(branches.statement))?;
+                // What a branch that goes on leaves unset is unset after the `if`.
+                let mut left = if ends(&then) { HashSet::default() } else { body.unset.clone() };
                 let mut after = std::mem::replace(&mut body.set, before.clone());
                 let mut chain = Vec::new();
                 for clause in branches.else_if_clauses.iter() {
                     body.set = before.clone();
                     let condition = self.truth(body, clause.condition)?;
+                    body.unset.clone_from(&unset);
                     let then = self.statements(body, std::slice::from_ref(clause.statement))?;
+                    if !ends(&then) {
+                        left.extend(body.unset.iter().copied());
+                    }
                     after.retain(|name| body.set.contains(name));
                     chain.push((condition, then));
                 }
                 body.set = before;
+                body.unset = unset;
                 let mut otherwise = match &branches.else_clause {
                     Some(clause) => self.statements(body, std::slice::from_ref(clause.statement))?,
                     None => Vec::new(),
                 };
+                if !ends(&otherwise) {
+                    left.extend(body.unset.iter().copied());
+                }
+                body.unset = left;
                 after.retain(|name| body.set.contains(name));
                 body.set = after;
                 for (condition, then) in chain.into_iter().rev() {
