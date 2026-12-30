@@ -1318,6 +1318,7 @@ impl Checker<'_> {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
             let events = self.tables.names.intern(b"Sharp\\Events");
+            let events = self.effect_named(events, at);
             let emitted = self.effect_entry(vec![events]);
             self.ran(at, false, emitted, self.effects.made.len());
         }

@@ -13,6 +13,7 @@ use super::Checker;
 use super::owned::Origin;
 use crate::Name;
 use crate::declarations::At;
+use crate::declarations::Sort;
 use crate::types::NULL;
 use crate::types::Shape;
 use crate::types::TypeId;
@@ -111,11 +112,13 @@ pub(super) struct Effects {
     /// The calls each method runs after its first route, with what running each one calls.
     after: Vec<(u32, At, Vec<u32>)>,
     /// Whether each `extern` line gives an effect: to a class and its method, or to a class or function and no method.
-    externs: HashMap<(Vec<u8>, Vec<u8>), Vec<Name>>,
-    /// Each list of effects a call has of its own, which an entry names by its place.
-    given: Vec<Vec<Name>>,
+    externs: HashMap<(Vec<u8>, Vec<u8>), Vec<u32>>,
+    /// Each list of effects a call has of its own, which an entry names by its place. An effect is its class.
+    given: Vec<Vec<u32>>,
     /// What each body that overrides a declaration may have, one list for each it overrides.
-    allowed: HashMap<u32, Vec<Vec<Name>>>,
+    allowed: HashMap<u32, Vec<Vec<u32>>>,
+    /// The effects each called member is declared with.
+    declared: HashMap<u32, Vec<u32>>,
     /// The number of the body being walked, when it may have no effect, with what holds it to that.
     pub(super) pure: Option<(u32, Held)>,
     /// Whether the body being walked builds an object, which its writes of `this` are part of.
@@ -143,7 +146,7 @@ impl Checker<'_> {
                 for one in self.parts(uses) {
                     let effect = self.name(one);
                     if self.text(effect) != b"none" {
-                        gives.push(effect);
+                        gives.push(self.effect_named(effect, one));
                     }
                 }
                 let Some(target) = self.child(at, NodeKind::Identifier) else {
@@ -174,7 +177,7 @@ impl Checker<'_> {
     }
 
     /// The entry of a call that has `effects`.
-    pub(super) fn effect_entry(&mut self, effects: Vec<Name>) -> u32 {
+    pub(super) fn effect_entry(&mut self, effects: Vec<u32>) -> u32 {
         let place = self.effects.given.iter().position(|one| *one == effects).unwrap_or_else(|| {
             self.effects.given.push(effects);
             self.effects.given.len() - 1
@@ -214,12 +217,12 @@ impl Checker<'_> {
             if body.is_none() || self.has_attribute(&attributes, b"AcceptsAnyEffect") {
                 continue;
             }
-            let mut uses = self.declarations.members[member as usize].uses.clone();
+            let mut uses = self.listed(member);
             if self.is_effect_class(above) && self.modified(self.declarations.classes[above as usize].at, b"abstract") {
                 if effect_class {
                     continue;
                 }
-                uses.push(self.declarations.classes[above as usize].name);
+                uses.push(above);
             }
             allowed.push(uses);
         }
@@ -234,15 +237,54 @@ impl Checker<'_> {
         }
     }
 
-    fn is_effect_class(&self, class: u32) -> bool {
+    /// Whether `class` is written `effect`, or extends or implements a class that is.
+    fn is_effect_class(&mut self, class: u32) -> bool {
         let at = self.declarations.classes[class as usize].at;
+        if at.file as usize >= self.tables.files.len() {
+            return false;
+        }
+        if self.modified(at, b"effect") {
+            return true;
+        }
+        let instance = self.instance(class);
 
-        at.file as usize >= self.tables.files.len() || self.modified(at, b"effect")
+        self.above(instance).into_iter().any(|above| {
+            self.types.shape(above) == Shape::Class && self.is_effect_class(self.types.all[above as usize].key)
+        })
+    }
+
+    /// The effect written `called` at `at`: its class, and else one nothing allows.
+    pub(super) fn effect_named(&mut self, called: Name, at: At) -> u32 {
+        self.class_named(called, at).unwrap_or(u32::MAX)
+    }
+
+    /// The effects the `uses` of `member` lists.
+    fn listed(&mut self, member: u32) -> Vec<u32> {
+        let written = self.declarations.members[member as usize].uses.clone();
+
+        written.into_iter().map(|one| self.effect_named(self.name(one), one)).collect()
+    }
+
+    /// Notes what each called member is declared with: its `uses`, and its class when that is an effect.
+    pub(super) fn declare_effects(&mut self) {
+        let called: Vec<u32> = self.effects.calls.iter().map(|&(_, entry)| called(entry).0).collect();
+        for member in called {
+            if member as usize >= self.declarations.members.len() || self.effects.declared.contains_key(&member) {
+                continue;
+            }
+            let mut declared = self.listed(member);
+            let one = &self.declarations.members[member as usize];
+            let (class, held) = (one.class, one.sort == Sort::Method && !one.is_static);
+            if held && class != 0 && self.is_effect_class(class) {
+                declared.push(class);
+            }
+            self.effects.declared.insert(member, declared);
+        }
     }
 
     /// The effects each member has, of those a call of it can tell apart.
-    fn reaching_effects(&self) -> HashMap<u32, HashSet<Name>> {
-        let mut reached: HashMap<u32, HashSet<Name>> = HashMap::default();
+    fn reaching_effects(&self) -> HashMap<u32, HashSet<u32>> {
+        let mut reached: HashMap<u32, HashSet<u32>> = HashMap::default();
         loop {
             let mut more = false;
             for &(caller, entry) in &self.effects.calls {
@@ -261,31 +303,28 @@ impl Checker<'_> {
     }
 
     /// The effects running `entry` has.
-    fn effects_of(&self, entry: u32, reached: &HashMap<u32, HashSet<Name>>) -> Vec<Name> {
+    fn effects_of(&self, entry: u32, reached: &HashMap<u32, HashSet<u32>>) -> Vec<u32> {
         if is_effect(entry) {
             return self.effects.given[(entry - EFFECT) as usize].clone();
         }
         let member = called(entry).0;
-        let declared = self.declarations.members.get(member as usize).map(|one| one.uses.clone()).unwrap_or_default();
+        let declared = self.effects.declared.get(&member).into_iter().flatten();
 
-        declared.into_iter().chain(reached.get(&member).into_iter().flatten().copied()).collect()
+        declared.chain(reached.get(&member).into_iter().flatten()).copied().collect()
     }
 
-    /// Whether `effect` or a class above it is one of `allowed`.
-    fn covered(&mut self, effect: Name, allowed: &[Name]) -> bool {
+    /// Whether the effect `effect`, or a class above it, is one of `allowed`.
+    fn covered(&mut self, effect: u32, allowed: &[u32]) -> bool {
         if allowed.contains(&effect) {
             return true;
         }
-        let Some(&class) = self.declarations.by_name.get(&effect) else {
+        if effect as usize >= self.declarations.classes.len() {
             return false;
-        };
-        let instance = self.instance(class);
+        }
+        let instance = self.instance(effect);
 
         self.above(instance).into_iter().any(|above| {
-            self.types.shape(above) == Shape::Class && {
-                let name = self.declarations.classes[self.types.all[above as usize].key as usize].name;
-                self.covered(name, allowed)
-            }
+            self.types.shape(above) == Shape::Class && self.covered(self.types.all[above as usize].key, allowed)
         })
     }
 
@@ -301,8 +340,9 @@ impl Checker<'_> {
             let Some(lists) = allowed.get(body) else {
                 continue;
             };
-            let found: Vec<Name> = ran.iter().flat_map(|&entry| self.effects_of(entry, &reached)).collect();
-            let outside = found.into_iter().any(|effect| lists.iter().any(|list| !self.covered(effect, list)));
+            let mut found = ran.iter().flat_map(|&entry| self.effects_of(entry, &reached)).collect::<HashSet<u32>>();
+            found.retain(|&effect| lists.iter().any(|list| !self.covered(effect, list)));
+            let outside = !found.is_empty();
             if outside {
                 let kept = first.entry(*body).or_insert(*at);
                 if at.row < kept.row {
@@ -479,6 +519,9 @@ impl Checker<'_> {
     /// Which members have an effect: one declared with it, or one that calls what has one.
     fn reaching_effect(&self) -> Vec<bool> {
         let mut has: Vec<bool> = self.declarations.members.iter().map(|member| member.effect).collect();
+        for (&member, declared) in &self.effects.declared {
+            has[member as usize] |= !declared.is_empty();
+        }
         loop {
             let mut more = false;
             for &(caller, entry) in &self.effects.calls {
@@ -534,6 +577,7 @@ impl Checker<'_> {
         if after.is_empty() && held.is_empty() && self.sites.is_empty() {
             return;
         }
+        self.declare_effects();
         let has = self.reaching_effect();
         let writes = self.reaching_change();
         self.refuse_sites(&has, &writes);
