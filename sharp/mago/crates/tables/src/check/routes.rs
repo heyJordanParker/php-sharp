@@ -212,9 +212,7 @@ impl Checker<'_> {
             let count = self.report.found.len();
             let held = self.value(value, wanted);
             self.report.found.truncate(count);
-            if !self.fits(held, wanted) {
-                self.found("invalid-argument", value);
-            }
+            self.take(held, wanted, value, "invalid-argument", "invalid-argument");
         }
     }
 
