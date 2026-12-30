@@ -1,12 +1,31 @@
 namespace Planted;
 
 import Vendor.Mail;
+import Vendor.Mail.Courier;
 import Vendor.Mail.Mailer;
 import Vendor.Mail.Plugin;
 import Vendor.Mail.Sends;
 import Vendor.Pdf;
 
 public class Addressed {}
+
+public class Unlined
+{
+    public string run(Courier courier, Mailer mailer)
+    {
+        courier.track();
+        courier.dispatch(); // expect: missing-extern
+        mailer.flush();
+        new Courier(); // expect: missing-extern
+        new Mailer();
+        Pdf.render("");
+        Pdf.other(); // expect: missing-extern
+
+        return courier.id; // expect: missing-extern
+    }
+}
+
+extern Courier.track uses none;
 
 public class Sender
 {

@@ -6,3 +6,8 @@ function render(string $html): string
 {
     return $html;
 }
+
+function other(): string
+{
+    return '';
+}

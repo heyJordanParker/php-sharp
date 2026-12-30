@@ -137,6 +137,7 @@ impl Checker<'_> {
             // A line states the signature of the method the class that declares it has.
             if let Some(declaring) = self.prelude.get_declaring_method_class(owner, written) {
                 self.state(number, class, declaring.as_bytes(), &text);
+                self.plain_member(number, declaring.as_bytes(), &text);
             }
 
             number
@@ -164,6 +165,11 @@ impl Checker<'_> {
                 (None, Sort::Case) => self.instance(class),
                 (None, _) => ANY,
             };
+            // A property takes the line of the class that declares it, whose effects cover the class's members.
+            let declaring = match sort {
+                Sort::Property => declaring.map(|one| one.name),
+                _ => None,
+            };
             let number = self.declarations.members.len() as u32;
             self.declarations.members.push(Member {
                 attributes: Vec::new(),
@@ -186,6 +192,10 @@ impl Checker<'_> {
                 extends: None,
                 value: Some(value),
             });
+
+            if let Some(declaring) = declaring {
+                self.plain_member(number, declaring.as_bytes(), b"");
+            }
 
             number
         };
@@ -210,6 +220,7 @@ impl Checker<'_> {
         let (namespace, name) =
             split.map_or((b"".as_slice(), full.as_slice()), |split| (&full[..split], &full[split + 1..]));
         self.state(member, 0, namespace, name);
+        self.plain_member(member, namespace, name);
         self.declarations.functions.insert(called, member);
 
         Some(member)

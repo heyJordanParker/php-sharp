@@ -111,6 +111,10 @@ struct Checker<'tables> {
     plain: &'tables dyn load::Plain,
     /// The `extern` line that states the signature of each member, by its class and name in lowercase.
     stated: mago_hash::HashMap<(Vec<u8>, Vec<u8>), At>,
+    /// Each class and member a line declares, in lowercase.
+    lined: mago_hash::HashSet<(Vec<u8>, Vec<u8>)>,
+    /// The class and name a line declares each member of plain PHP by.
+    needs: mago_hash::HashMap<u32, (Vec<u8>, Vec<u8>)>,
     /// The plain PHP classes looked for.
     tried: mago_hash::HashSet<Vec<u8>>,
     functions_loaded: bool,
@@ -181,6 +185,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         tried: mago_hash::HashSet::default(),
         functions_loaded: false,
         stated: mago_hash::HashMap::default(),
+        lined: mago_hash::HashSet::default(),
+        needs: mago_hash::HashMap::default(),
         outside: HashMap::default(),
         tuples: Vec::new(),
         sites_open: Vec::new(),
@@ -2515,6 +2521,7 @@ impl Checker<'_> {
                 self.wrote(member);
             }
         }
+        self.needs_line(member, at);
         let mut value = self.value_of(member);
         if self.declarations.members[member as usize].sort == Sort::Method {
             let count = self.declarations.members[member as usize].parameters.len();
@@ -2777,6 +2784,7 @@ impl Checker<'_> {
         self.data_call(member, &given, at);
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
         let method = self.text(called).to_vec();
+        self.needs_line(member, at);
         let externed = self.externed(owner, &method);
         let reached = externed.unwrap_or(member);
         let returned = self.apply(returned, &given);
@@ -2859,6 +2867,7 @@ impl Checker<'_> {
         let (class, method) =
             if namespace.is_empty() { (short, 0) } else { (self.tables.names.intern(namespace), short) };
         let method = self.text(method).to_vec();
+        self.needs_line(member, at);
         let reached = self.externed(class, &method).unwrap_or(member);
         self.ran(at, false, reached, start);
         let value = self.value_of(member);
@@ -2982,12 +2991,14 @@ impl Checker<'_> {
         let externed = self.externed(called, b"__construct");
         match self.find(instance, named) {
             Some((constructor, _)) => {
+                self.needs_line(constructor, at);
                 self.given(constructor, arguments, &mut given, at);
                 let takes = self.takes(arguments);
                 let entry = externed.unwrap_or(constructor | effects::OWN | takes);
                 self.ran(at, false, entry, start);
             }
             None => {
+                self.needs_class_line(class, at);
                 self.loose(arguments);
                 if let Some(externed) = externed {
                     self.ran(at, false, externed, start);

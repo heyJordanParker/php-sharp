@@ -36,12 +36,12 @@ fn is_closure(one: &TAtomic) -> bool {
 }
 
 impl Checker<'_> {
-    /// Keeps where each line that states a signature is.
+    /// Keeps what each line declares, and where one states a signature.
     pub(super) fn stated_signatures(&mut self) {
         for file in 0..self.tables.files.len() as u32 {
             for row in 0..self.tables.files[file as usize].len() as u32 {
                 let at = At { file, row };
-                if self.kind(at) != NodeKind::Extern || self.child(at, NodeKind::FunctionLikeParameterList).is_none() {
+                if self.kind(at) != NodeKind::Extern {
                     continue;
                 }
                 let Some(line) = self.line(at) else {
@@ -49,7 +49,41 @@ impl Checker<'_> {
                 };
                 // The standard library names a built-in function through `global`, which is no namespace.
                 let full = if line.written.starts_with(b"global.") { Vec::new() } else { line.full };
-                self.stated.insert((full.to_ascii_lowercase(), line.member.to_ascii_lowercase()), at);
+                let declared = (full.to_ascii_lowercase(), line.member.to_ascii_lowercase());
+                if self.child(at, NodeKind::FunctionLikeParameterList).is_some() {
+                    self.stated.insert(declared.clone(), at);
+                }
+                self.lined.insert(declared);
+            }
+        }
+    }
+
+    /// Keeps the class and name a line declares the member `number` by, when it is plain PHP's: the standard library
+    /// states what its own do.
+    pub(super) fn plain_member(&mut self, number: u32, full: &[u8], member: &[u8]) {
+        let full = full.to_ascii_lowercase();
+        if !full.starts_with(b"sharp\\") {
+            self.needs.insert(number, (full, member.to_ascii_lowercase()));
+        }
+    }
+
+    /// Refuses the use at `at` of the member `member` of plain PHP that no line declares, itself or its class.
+    pub(super) fn needs_line(&mut self, member: u32, at: At) {
+        let Some(declared) = self.needs.get(&member) else {
+            return;
+        };
+        let class = !declared.0.is_empty() && self.lined.contains(&(declared.0.clone(), Vec::new()));
+        if !class && !self.lined.contains(declared) {
+            self.found_once("missing-extern", at);
+        }
+    }
+
+    /// Refuses the construction at `at` of a plain PHP class without a constructor that no line declares.
+    pub(super) fn needs_class_line(&mut self, class: u32, at: At) {
+        if self.declarations.classes[class as usize].at.file as usize >= self.tables.files.len() {
+            let full = self.text(self.declarations.classes[class as usize].name).to_ascii_lowercase();
+            if !full.starts_with(b"sharp\\") && !self.lined.contains(&(full, Vec::new())) {
+                self.found_once("missing-extern", at);
             }
         }
     }
