@@ -1509,7 +1509,9 @@ impl Checker<'_> {
         }
         let got = value.map(|value| (value, self.value(value, wanted.unwrap_or(ANY))));
         if let (Some(wanted), Some((value, got))) = (wanted, got) {
-            self.take(got, wanted, value, "assignment-type", "assignment-type");
+            let dropped = self.types.all[got as usize].readonly && !self.types.all[wanted as usize].readonly;
+            let code = if dropped { "invalid-local-assignment-value" } else { "assignment-type" };
+            self.take(got, wanted, value, code, "assignment-type");
         }
         let origin = value.map_or(owned::Origin::Other, |value| self.origin(value));
         let got = got.map_or(NEVER, |one| one.1);
@@ -2319,6 +2321,8 @@ impl Checker<'_> {
     }
 
     fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
+        // A readonly value has the same members, and refuses some of them.
+        let of = self.thaw(of);
         if of == ANY {
             return None;
         }

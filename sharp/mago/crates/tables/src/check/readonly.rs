@@ -37,7 +37,24 @@ impl Checker<'_> {
     }
 
     fn never_changes(&self, class: u32) -> bool {
-        matches!(self.declarations.classes[class as usize].kind, NodeKind::Struct | NodeKind::Enum)
+        let one = &self.declarations.classes[class as usize];
+
+        matches!(one.kind, NodeKind::Struct | NodeKind::Enum) || self.text(one.name) == b"Sharp\\Class"
+    }
+
+    /// `of` as a writable value holds it, to find the members a readonly one has.
+    pub(super) fn thaw(&mut self, of: TypeId) -> TypeId {
+        let made = &self.types.all[of as usize];
+        let (shape, key, arguments, readonly) = (made.shape, made.key, made.arguments.clone(), made.readonly);
+        if !readonly {
+            return of;
+        }
+        let thawed: Vec<TypeId> = arguments.iter().map(|&one| self.thaw(one)).collect();
+        if shape == Shape::Union {
+            return thawed.into_iter().fold(NEVER, |all, one| self.types.unite(all, one));
+        }
+
+        self.types.make(shape, key, &thawed)
     }
 
     /// Whether `of` is one readonly object, or nothing: a collection is a copy its holder may change.
@@ -52,7 +69,9 @@ impl Checker<'_> {
     pub(super) fn readonly_method(&mut self, member: u32) -> bool {
         let one = &self.declarations.members[member as usize];
         let (at, called) = (one.at, one.name);
-        if at.file as usize >= self.tables.files.len() || self.kind(at) != NodeKind::Method {
+        if at.file as usize >= self.tables.files.len()
+            || !matches!(self.kind(at), NodeKind::Method | NodeKind::Operator)
+        {
             return false;
         }
 
@@ -62,9 +81,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn operator(&self, at: At) -> bool {
-        self.parts(at)
-            .into_iter()
-            .any(|part| matches!(self.kind(part), NodeKind::BinaryOperator | NodeKind::UnaryPrefixOperator))
+        self.kind(at) == NodeKind::Operator
+            || self
+                .parts(at)
+                .into_iter()
+                .any(|part| matches!(self.kind(part), NodeKind::BinaryOperator | NodeKind::UnaryPrefixOperator))
     }
 
     /// Whether a readonly object refuses a call of `member`: an instance method of PHP# or of plain PHP that doesn't
@@ -159,16 +180,14 @@ impl Checker<'_> {
             NodeKind::Hint | NodeKind::NullableHint | NodeKind::ParenthesizedHint | NodeKind::TupleElementHint => {
                 parts.iter().any(|&one| self.can_change(one, plain))
             }
-            NodeKind::UnionHint | NodeKind::TupleHint => {
-                parts.into_iter().fold(false, |any, one| self.can_change(one, plain) || any)
-            }
+            NodeKind::UnionHint | NodeKind::TupleHint => self.any_change(parts, plain),
             NodeKind::FunctionHint => false,
             NodeKind::GenericHint => {
                 let called = parts.first().map_or(0, |&one| self.name(one));
                 let short = self.short_name(called);
                 let collection = matches!(self.text(short), b"List" | b"Set" | b"Map" | b"Iterable");
                 let given = parts.get(1).map(|&list| self.parts(list)).unwrap_or_default();
-                let held = given.into_iter().fold(false, |any, one| self.can_change(one, plain) || any);
+                let held = self.any_change(given, plain);
                 if collection { held } else { self.class_changes(called, hint, plain) }
             }
             NodeKind::LocalIdentifier | NodeKind::Identifier => {
@@ -177,6 +196,16 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Reads every hint of `hints`, so each plain PHP class among them is seen.
+    fn any_change(&mut self, hints: Vec<At>, plain: &mut bool) -> bool {
+        let mut any = false;
+        for one in hints {
+            any |= self.can_change(one, plain);
+        }
+
+        any
     }
 
     fn class_changes(&mut self, called: crate::Name, at: At, plain: &mut bool) -> bool {

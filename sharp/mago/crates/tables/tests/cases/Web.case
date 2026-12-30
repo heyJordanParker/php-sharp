@@ -216,7 +216,7 @@ public class Weighed // expect: impure-law, impure-law, impure-law, impure-law
 
     public static bool operator ==(Weighed a, Weighed b)
     {
-        a.seen = a.seen + 1;
+        a.seen = a.seen + 1; // expect: invalid-property-write
         return a.grams == b.grams;
     }
 
@@ -660,6 +660,8 @@ public class Ladder
 public class Climber
 {
     private Rung? kept = null;
+
+    public Rung? held() => this.kept;
 
     public void writes(readonly Ladder ladder)
     {
