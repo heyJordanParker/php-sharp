@@ -3117,6 +3117,31 @@ class Kept
 }
 
 #[test]
+fn a_package_s_closure_that_could_be_called_with_a_value_is_refused_when_it_takes_a_reference() {
+    let source = b"<?php
+
+class Kept
+{
+    public static function run(array $rows): array
+    {
+        $each = static function (string &$row): void {
+            $row = $row . '!';
+        };
+        array_map($each, $rows);
+
+        return $rows;
+    }
+}
+";
+    let refused = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1).err();
+
+    assert_eq!(
+        refused.map(|refused| refused.construct),
+        Some("A closure that takes a parameter by reference, used as a value")
+    );
+}
+
+#[test]
 fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let shared = b"<?php
 

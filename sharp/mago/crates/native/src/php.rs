@@ -835,6 +835,10 @@ struct Enclosing {
     written: Vec<u8>,
     /// The variables that hold a closure written in the code, each with which of its parameters take a reference.
     closures: HashMap<Vec<u8>, Vec<bool>>,
+    /// Whether the closure written next is the value of one of those variables.
+    named: bool,
+    /// Whether the variable read next is the closure a call runs.
+    calling: bool,
 }
 
 #[derive(Default)]
@@ -4925,6 +4929,11 @@ impl<'program> Front<'program> {
             Expression::Variable(Variable::Direct(variable)) => {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
+                }
+                // Only a call of the variable passes the variables its parameters by reference take.
+                let by_reference = self.enclosing.closures.get(variable.name).is_some_and(|taken| taken.contains(&true));
+                if by_reference && !std::mem::take(&mut self.enclosing.calling) {
+                    return self.refuse(expression, lambda::BY_REFERENCE_VALUE);
                 }
                 let global = body.globals.contains(variable.name);
                 let set = self.dynamic() || body.set.contains(variable.name) || global;

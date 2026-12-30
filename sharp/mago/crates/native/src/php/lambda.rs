@@ -30,6 +30,10 @@ use crate::mir::Type;
 /// The name a closure's class has until it is numbered, and the class that declares what it holds.
 const CLOSURE: &[u8] = b"Closure";
 const INVOKE: &[u8] = b"__invoke";
+
+/// What a closure with a parameter by reference is refused as, where a call of its variable doesn't run it: the code
+/// that gets it could call it with a value.
+pub(super) const BY_REFERENCE_VALUE: &str = "A closure that takes a parameter by reference, used as a value";
 const MAKE: &[u8] = b"__make";
 
 /// The number of the next closure's class, which the table of names tells from every other.
@@ -88,6 +92,10 @@ impl Front<'_> {
             _ => return self.refuse(expression, "This expression"),
         };
 
+        let named = std::mem::take(&mut self.enclosing.named);
+        if !named && parameters.parameters.iter().any(|parameter| parameter.ampersand.is_some()) {
+            return self.refuse(expression, BY_REFERENCE_VALUE);
+        }
         let mut taken = Vec::new();
         let mut referenced = Vec::new();
         let mut reads = false;
@@ -374,10 +382,12 @@ impl Front<'_> {
     /// Keeps which parameters of the closure that `value` writes take a reference, for the variable it is assigned to, and
     /// forgets what the variable held before.
     pub(super) fn take_closure(&mut self, name: &[u8], value: &Expression<'_>) {
+        self.enclosing.named = false;
         match value {
             Expression::Closure(closure) if closure.parameter_list.parameters.iter().any(|one| one.ampersand.is_some()) => {
                 let references = closure.parameter_list.parameters.iter().map(|one| one.ampersand.is_some()).collect();
                 self.enclosing.closures.insert(name.to_vec(), references);
+                self.enclosing.named = true;
             }
             _ => {
                 self.enclosing.closures.remove(name);
@@ -410,7 +420,10 @@ impl Front<'_> {
         references: &[bool],
     ) -> Result<Value, Unsupported> {
         let from = body.back.len();
-        let mut passed = vec![self.value_of(body, callee, Type::Mixed)?];
+        self.enclosing.calling = true;
+        let called = self.value_of(body, callee, Type::Mixed);
+        self.enclosing.calling = false;
+        let mut passed = vec![called?];
         for (at, argument) in arguments.iter().enumerate() {
             if !references.get(at).is_some_and(|referenced| *referenced) {
                 passed.push(self.value_of(body, argument, Type::Mixed)?);
