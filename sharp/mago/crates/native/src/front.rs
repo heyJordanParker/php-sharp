@@ -10215,19 +10215,16 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(tested);
                 }
                 // An enum with data and a machine hold which case they are, so their own object is tested.
-                let union = self.class_of(body, test.value).is_some_and(|instance| {
-                    body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Union)
-                });
+                let union = self.is_of(body, test.value, &[Kind::Union]);
                 if self.is_given_as(test.value, test.pattern)? {
                     return self.present(body, expression, test.value, test.pattern);
                 }
                 let (value, kind) = match self.raw(body, test.value)? {
                     Some(value) => (value, Type::Mixed),
-                    None if union && !self.may_be_null(body, test.value) => {
+                    None if union
+                        && (!self.may_be_null(body, test.value) || self.tests_case(body, test.value, test.pattern)) =>
+                    {
                         (self.expression(body, test.value)?, self.type_of(body, test.value)?)
-                    }
-                    None if union && self.tests_case(body, test.value, test.pattern) => {
-                        return self.case_or_null(body, test.value, test.pattern);
                     }
                     // An object is tested as a value of any type, which holds its class.
                     None if self.tests_class(test.pattern)
@@ -10895,7 +10892,9 @@ impl<'program, 'check> Front<'program, 'check> {
         // An `Any` may hold null, which its arms take as any other value.
         let (value, kind) = match self.raw(body, found.expression)? {
             Some(value) => (value, Type::Mixed),
-            None if self.may_be_null(body, found.expression) => {
+            None if self.may_be_null(body, found.expression)
+                && !self.is_of(body, found.expression, &[Kind::Enum, Kind::Union]) =>
+            {
                 return self.refuse(found.expression, "A `match` on a value that may be null");
             }
             None => (self.expression(body, found.expression)?, self.type_of(body, found.expression)?),
@@ -10911,12 +10910,8 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         // With no default, the checker proved the arms of an enum's `match` cover every case, so the last one is taken
         // when those before it are not.
-        let covered = self.class_of(body, found.expression).is_some_and(|instance| {
-            body.tables
-                .templates
-                .get(&instance.class)
-                .is_some_and(|template| matches!(template.kind, Kind::Enum | Kind::Union))
-        }) && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
+        let covered = self.is_of(body, found.expression, &[Kind::Enum, Kind::Union])
+            && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
         let last = default.is_some() || covered;
         arms.extend(default);
 
@@ -11003,36 +10998,28 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
-    /// `value is Enum.Case(…)`, for a `value` that may be null, which is no case.
-    fn case_or_null(
-        &self,
-        body: &mut Body<'_>,
-        value: &Expression<'_>,
-        pattern: &Pattern<'_>,
-    ) -> Result<mir::Expression, Unsupported> {
-        let (mut is_negated, mut inner) = (false, pattern);
-        loop {
-            inner = match inner {
-                Pattern::Parenthesized(inner) => inner.pattern,
-                Pattern::Not(not) => {
-                    is_negated = !is_negated;
+    /// Whether the value is of an enum of the kind.
+    fn is_of(&self, body: &Body<'_>, value: &Expression<'_>, kinds: &[Kind]) -> bool {
+        self.class_of(body, value).is_some_and(|instance| {
+            body.tables.templates.get(&instance.class).is_some_and(|template| kinds.contains(&template.kind))
+        })
+    }
 
-                    not.pattern
-                }
-                _ => break,
-            };
+    /// `test`, which reads the enum with data that `held` holds, for a subject that may also be null.
+    fn where_there(
+        &self,
+        body: &Body<'_>,
+        held: mir::Local,
+        subject: &Expression<'_>,
+        test: mir::Expression,
+    ) -> mir::Expression {
+        if !self.may_be_null(body, subject) {
+            return test;
         }
-        let held = body.temporary(self.type_of(body, value)?);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
         let is_there = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
-        let is_case = self.pattern(body, held, value, inner)?;
-        let mut found = mir::Expression::And(Box::new(is_there), Box::new(is_case));
-        if is_negated {
-            found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
-        }
 
-        Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
+        mir::Expression::And(Box::new(is_there), Box::new(test))
     }
 
     /// Whether `value is List<string>` asks for what a native function gives, or else null.
@@ -11279,7 +11266,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 let Some((class, tag)) = self.case_named(body, subject, access) else {
                     return self.refuse(subject, "This case");
                 };
-                is_case(held, class, tag)
+                self.where_there(body, held, subject, is_case(held, class, tag))
+            }
+            Pattern::Value(Expression::Literal(Literal::Null(_))) if kind.is_counted() => {
+                mir::Expression::IsNull(Box::new(mir::Expression::Local(held)))
             }
             Pattern::Value(value) => {
                 let value = self.compared(body, value, kind)?;
@@ -11302,7 +11292,9 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             // `Enum.Case(…)` tests the case, then each field it carries.
             Pattern::Type(tested @ TypePattern { hint: Hint::Identifier(_), properties: None, .. }) => {
-                self.data_pattern(body, held, subject, tested, None)?
+                let test = self.data_pattern(body, held, subject, tested, None)?;
+
+                self.where_there(body, held, subject, test)
             }
             _ => return self.refuse(subject, "This pattern"),
         })
