@@ -8,6 +8,7 @@ use mago_syntax::cst::NodeKind;
 use super::Checker;
 use super::effects::CHANGE;
 use super::effects::EFFECT;
+use super::effects::called;
 use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::Shape;
@@ -17,9 +18,10 @@ use crate::types::TypeId;
 pub(super) struct Site {
     /// The function it is given.
     at: At,
-    /// How many locals there were before it, and where those of its own start.
+    /// How many locals there were before it: the ones from there on are its own.
     before: usize,
-    own: usize,
+    /// Whether it is a lambda written in the call.
+    written: bool,
     /// How many calls its body had made before it.
     made: usize,
     pub(super) has_effect: bool,
@@ -46,7 +48,7 @@ impl Checker<'_> {
         let mut site = Site {
             at,
             before: self.locals.len(),
-            own: usize::MAX,
+            written: false,
             made: self.effects.made.len(),
             has_effect: false,
             writes: false,
@@ -74,7 +76,7 @@ impl Checker<'_> {
             site.uncopied |= !self.copies(returned, &mut HashSet::default());
         }
         // A function not written in the call is one the checker can't see into, but for a method taken as a value.
-        if site.own == usize::MAX {
+        if !site.written {
             if site.ran.is_empty() {
                 site.unseen = true;
             } else {
@@ -84,43 +86,42 @@ impl Checker<'_> {
         self.sites.push(site);
     }
 
-    /// Says the lambda being walked has declared its parameters, so the locals it declares from here are its own.
+    /// Says the lambda being walked is the function of the innermost site, unless that one has one already.
     pub(super) fn parallel_own(&mut self, asynchronous: bool) {
-        let count = self.locals.len();
         if let Some(site) = self.sites_open.last_mut()
-            && site.own == usize::MAX
+            && !site.written
         {
-            site.own = count;
+            site.written = true;
             site.has_effect |= asynchronous;
         }
     }
 
-    /// Whether the local `local` existed before the function of a site did, or is one of its parameters.
-    fn shared_local(site: &Site, local: usize) -> bool {
-        site.own == usize::MAX || local < site.own
-    }
-
-    /// The local at the root of the property or element `at` names.
-    fn root(&mut self, mut at: At) -> Option<usize> {
-        while matches!(
-            self.kind(at),
-            NodeKind::ArrayAccess | NodeKind::ArrayAppend | NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess
-        ) {
-            at = *self.parts(at).first()?;
-        }
-
-        self.read(at)
-    }
-
-    /// Says `at` writes what it names, which every core shares unless the function made it.
+    /// Says `at` is assigned, which every core shares unless the function made what is written into.
     pub(super) fn parallel_write(&mut self, at: At) {
         if self.sites_open.is_empty() {
             return;
         }
-        let root = self.root(at);
-        for site in &mut self.sites_open {
-            // A parameter is an element of the list, but assigning its name changes nothing outside.
-            site.writes |= root.is_none_or(|local| Self::shared_local(site, local));
+        match self.read(at) {
+            // A name the function declares, a parameter too, is its own to assign.
+            Some(local) => {
+                for site in &mut self.sites_open {
+                    site.writes |= local < site.before;
+                }
+            }
+            None => {
+                if let Some(&holder) = self.parts(at).first() {
+                    self.parallel_mutate(holder);
+                }
+            }
+        }
+    }
+
+    /// Says the value at `at` is changed.
+    pub(super) fn parallel_mutate(&mut self, at: At) {
+        for number in 0..self.sites_open.len() {
+            let floor = self.sites_open[number].before;
+            let owned = self.owned(at, floor);
+            self.sites_open[number].writes |= !owned;
         }
     }
 
@@ -129,16 +130,17 @@ impl Checker<'_> {
         if self.sites_open.is_empty() {
             return;
         }
-        let root = receiver.and_then(|receiver| self.root(receiver));
         let class = self.declarations.members.get(callee as usize).map(|member| member.class);
         let plain = class.is_some_and(|class| {
             self.outside.contains_key(&class)
                 && !self.text(self.declarations.classes[class as usize].name).starts_with(b"Sharp\\")
         });
-        for site in &mut self.sites_open {
-            if root.is_none_or(|local| Self::shared_local(site, local)) {
+        for number in 0..self.sites_open.len() {
+            let floor = self.sites_open[number].before;
+            if receiver.is_none_or(|receiver| !self.owned(receiver, floor)) {
+                let site = &mut self.sites_open[number];
                 site.shared.push(callee);
-                site.unseen |= plain && root.is_some();
+                site.unseen |= plain && receiver.is_some();
             }
         }
     }
@@ -146,7 +148,7 @@ impl Checker<'_> {
     /// Says the function calls the function value the local `local` holds.
     pub(super) fn parallel_value_call(&mut self, local: usize) {
         for site in &mut self.sites_open {
-            site.unseen |= Self::shared_local(site, local);
+            site.unseen |= local < site.before;
         }
     }
 
@@ -216,15 +218,18 @@ impl Checker<'_> {
         held && self.above(instance).into_iter().all(|above| self.copies(above, walked))
     }
 
-    /// Refuses each site for the first thing its function may not do, once `has` and `changes` say which members
-    /// reach an effect and a change.
-    pub(super) fn refuse_sites(&mut self, has: &[bool], changes: &[bool]) {
+    /// Refuses each site for the first thing its function may not do, once `has` says which members reach an effect,
+    /// and `writes` and `own_writes` which write what was there before them, other than their `this` or their `this`.
+    pub(super) fn refuse_sites(&mut self, has: &[bool], writes: &[bool], own_writes: &[bool]) {
         for site in std::mem::take(&mut self.sites) {
-            let reaches =
-                |all: &[bool], sought: u32, callee: u32| callee == sought || all.get(callee as usize) == Some(&true);
-            let code = if site.has_effect || site.ran.iter().any(|&one| reaches(has, EFFECT, one)) {
+            let reaches = |all: &[bool], entry: u32| all.get(called(entry).0 as usize) == Some(&true);
+            // What the function calls on anything may write what it is given or a static, and what it calls on what
+            // was there before may write that too.
+            let changes = site.ran.iter().any(|&entry| entry == CHANGE || reaches(writes, entry))
+                || site.shared.iter().any(|&member| reaches(writes, member) || reaches(own_writes, member));
+            let code = if site.has_effect || site.ran.iter().any(|&entry| entry == EFFECT || reaches(has, entry)) {
                 "parallel-effect"
-            } else if site.writes || site.shared.iter().any(|&one| reaches(changes, CHANGE, one)) {
+            } else if site.writes || changes {
                 "parallel-shared-write"
             } else if site.unseen {
                 "parallel-unknown-call"

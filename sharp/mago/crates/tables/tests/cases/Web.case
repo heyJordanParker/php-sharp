@@ -265,13 +265,7 @@ public struct Point
 
 public class Owned
 {
-    private Tallied kept;
     private List<int> seen = [];
-
-    public Owned(Tallied first)
-    {
-        this.kept = first;
-    }
 
     public List<int> run(List<Tallied> all, List<Point> points)
     {
@@ -291,7 +285,7 @@ public class Owned
             const c = b;
             c.count = 1;
             let list = [1];
-            list.add(2);
+            list[0] = 2;
             return c.count;
         });
         all.parallel().map(one => { // expect: parallel-shared-write

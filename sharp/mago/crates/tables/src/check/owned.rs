@@ -32,7 +32,7 @@ impl Checker<'_> {
         match self.kind(at) {
             NodeKind::Instantiation => true,
             NodeKind::Parenthesized => parts.first().is_some_and(|&one| self.owned(one, floor)),
-            _ => self.within(at).is_some_and(|holder| self.owned(holder, floor)),
+            _ => self.holder(at).is_some_and(|holder| self.owned(holder, floor)),
         }
     }
 
@@ -45,11 +45,11 @@ impl Checker<'_> {
             return self.local(short).is_none() && self.text(short) == b"this";
         }
 
-        self.within(at).is_some_and(|holder| self.of_this(holder))
+        self.holder(at).is_some_and(|holder| self.of_this(holder))
     }
 
     /// What holds the value at `at`, when `at` names a collection or a struct inside it.
-    fn within(&mut self, at: At) -> Option<At> {
+    fn holder(&mut self, at: At) -> Option<At> {
         if !matches!(self.kind(at), NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess | NodeKind::ArrayAccess)
         {
             return None;
