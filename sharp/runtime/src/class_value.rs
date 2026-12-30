@@ -621,11 +621,7 @@ fn function_type(text: &[u8]) -> Option<FunctionType<'_>> {
     let rest = inner.get(close + 1..)?;
     let effects = rest.strip_prefix(b" uses ").map_or_else(Vec::new, split_top);
 
-    Some(FunctionType {
-        returns: inner.get(..open)?,
-        parameters: split_top(inner.get(open + 1..close)?),
-        effects,
-    })
+    Some(FunctionType { returns: inner.get(..open)?, parameters: split_top(inner.get(open + 1..close)?), effects })
 }
 
 /// Whether a value of the type `held` is also one of the type `wanted`, by their texts.

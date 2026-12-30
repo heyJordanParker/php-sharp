@@ -13655,7 +13655,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let value = self
             .concrete(self.checked.types().expression_type(expression), body.arguments)
             .filter(|found| matches!(found, Concrete::Function(..)))
-            .and_then(|found| type_text(&body.tables.templates, &body.tables.interfaces, &found));
+            .and_then(|found| type_of::type_text(&body.tables.templates, &body.tables.interfaces, &found));
         let class = body.tables.add_valued_class(b"lambda", fields, Some(number), value);
 
         let mut inner = Body {
