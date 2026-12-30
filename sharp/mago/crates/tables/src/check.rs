@@ -498,8 +498,19 @@ impl Checker<'_> {
         match (from, to) {
             (Shape::Int, Shape::Float) => true,
             (Shape::Literal, Shape::Bool) => true,
+            (Shape::List | Shape::Tuple, Shape::Map) => {
+                let key = self.types.argument(wanted, 0);
+                let element = self.types.argument(wanted, 1);
+                let held = if from == Shape::List { self.types.argument(value, 0) } else { ANY };
+
+                self.fits(INT, key) && self.fits(held, element)
+            }
+            (Shape::List | Shape::Map | Shape::Set | Shape::Tuple, Shape::Class) => {
+                self.is_named(wanted, &[b"Countable", b"Traversable"])
+            }
             (Shape::Function, Shape::Class) => self.is_named(wanted, &[b"Closure"]),
-            (Shape::Class, Shape::Text) => self.is_named(value, &[b"Sharp\\Bytes"]),
+            (Shape::Class, Shape::Text) => self.is_named(value, &[b"Sharp\\Bytes", b"Sharp\\Class"]),
+            (Shape::Class, Shape::Iterable) if self.outside_iterates(self.types.all[value as usize].key) => true,
             (Shape::Class, Shape::Iterable)
                 if self.is_named(value, &[b"Traversable", b"Iterator", b"IteratorAggregate"]) =>
             {
@@ -2003,7 +2014,55 @@ impl Checker<'_> {
             self.now.dead = true;
         }
 
-        self.apply(value, &given)
+        let value = self.apply(value, &given);
+
+        self.provided(called, member, &given).unwrap_or(value)
+    }
+
+    /// What today's check knows of a function's result beyond what it declares, from the arguments it was given.
+    fn provided(&mut self, called: Name, member: u32, given: &Given) -> Option<TypeId> {
+        let argument = |checker: &mut Self, at: u32| {
+            let variable = checker.types.make(Shape::Variable, (member << 8) | at, &[]);
+
+            given.iter().find(|one| one.0 == variable).map(|one| one.1)
+        };
+        let first = argument(self, 0);
+        let listed = |checker: &Self, of: Option<TypeId>| of.filter(|&of| checker.types.shape(of) == Shape::List);
+        match self.text(called) {
+            b"str_replace" | b"str_ireplace" | b"preg_replace" => {
+                let subject = argument(self, 2)?;
+
+                (subject == TEXT).then_some(TEXT)
+            }
+            b"array_reverse" | b"array_slice" => listed(self, first),
+            b"array_values" => {
+                let first = first?;
+                let held = match self.types.shape(first) {
+                    Shape::List | Shape::Set => self.types.argument(first, 0),
+                    Shape::Map => self.types.argument(first, 1),
+                    _ => return None,
+                };
+
+                Some(self.types.make(Shape::List, 0, &[held]))
+            }
+            b"array_chunk" => {
+                let list = listed(self, first)?;
+
+                Some(self.types.make(Shape::List, 0, &[list]))
+            }
+            b"array_first" | b"array_last" => {
+                let list = listed(self, first)?;
+                let element = self.types.argument(list, 0);
+
+                Some(self.types.unite(element, NULL))
+            }
+            b"max" | b"min" => {
+                let list = listed(self, first)?;
+
+                Some(self.types.argument(list, 0))
+            }
+            _ => None,
+        }
     }
 
     fn instantiation(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
