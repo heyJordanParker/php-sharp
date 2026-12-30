@@ -5434,7 +5434,7 @@ class Posting
 /// What PHP 8.5 prints for the same code.
 #[test]
 fn a_compiled_package_reads_the_bytes_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = br"<?php
 namespace App;
 
 class Posting
@@ -5449,7 +5449,7 @@ class Posting
         return $bytes[0] . $bytes[$at] . $bytes[-1] . ord($bytes[$at]) . (isset($bytes[2]) ? 'held' : 'none');
     }
 }
-"#;
+";
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
@@ -5528,7 +5528,7 @@ abstract class Draft
 #[test]
 fn a_compiled_package_returns_early_from_a_constructor_that_set_every_property()
 -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = br"<?php
 namespace App;
 
 class Posting
@@ -5562,7 +5562,7 @@ class Posting
         return implode(' ', array_map(fn ($one) => $one->name . $one->rank, $made));
     }
 }
-"#;
+";
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
