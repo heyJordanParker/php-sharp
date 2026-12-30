@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, compiled, console, database, handlers, statics, throw, waits};
+use sharp_runtime::{budget, compiled, console, database, handlers, owners, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
 mod request;
@@ -71,6 +71,7 @@ struct Kept {
     handlers: handlers::Handlers,
     statics: statics::Statics,
     request: request::Held,
+    chain: u64,
 }
 
 impl Kept {
@@ -94,6 +95,7 @@ impl Kept {
             handlers: handlers::take(),
             statics: statics::take(),
             request: request::take(),
+            chain: owners::take_chain(),
         }
     }
 
@@ -107,6 +109,7 @@ impl Kept {
         handlers::put(self.handlers);
         statics::put(self.statics);
         request::put(self.request);
+        owners::put_chain(self.chain);
     }
 }
 
@@ -134,7 +137,7 @@ fn pause(longest: Option<Duration>) {
 ///
 /// `arguments` points at `count` strings that end in zero, `settings` at the `length` bytes of the program's
 /// `server.json`, and `handle`, `start` and `stop` each write an exception or nothing to their `thrown`. `start` and
-/// `stop` run on each thread that answers requests, as it starts and as it ends.
+/// `stop` run once, as the app starts, before any thread takes a request, and as it ends.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_serve(
     count: c_int,
@@ -208,17 +211,21 @@ const INTERNAL_ERROR: &[u8] = br#"{"type":"https://tools.ietf.org/html/rfc9110#s
 const PROBLEM: &[u8] = b"content-type: application/problem+json\n";
 
 impl App for Program {
+    fn start_app(&self) -> bool {
+        ran(self.start)
+    }
+
     fn start_worker(&self, timeout_seconds: i64) -> bool {
         SECONDS.set(timeout_seconds);
         waits::pause_with(pause);
-        ran(self.start)
+        true
     }
 
     fn waits(&self) -> bool {
         true
     }
 
-    fn stop_worker(&self) {
+    fn shut_down(&self) {
         ran(self.stop);
     }
 
@@ -270,6 +277,7 @@ impl App for Program {
         }
         sharp_runtime::handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
+        owners::end_chain();
         statics::forget();
         set_exiting(false);
         let head = request::take_head();

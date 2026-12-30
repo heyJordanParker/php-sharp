@@ -12108,7 +12108,12 @@ fn a_static_field_a_constant_and_a_computed_property_of_type_any_never_hold_null
 
     assert_eq!(
         issues(("src/Demo/Inbox.sharp", sharp), &[]),
-        ["5:29 invalid-constant-value", "9:26 mixed-return-statement", "13:9 invalid-property-assignment-value"]
+        [
+            "5:29 invalid-constant-value",
+            "7:24 async-shared-state",
+            "9:26 mixed-return-statement",
+            "13:9 invalid-property-assignment-value",
+        ]
     );
 }
 
@@ -25459,7 +25464,7 @@ fn an_effect_object_written_into_a_static_is_refused() {
         );
 
         assert_eq!(
-            worded(("app/Cache/Cache.sharp", cache), &[store, redis]),
+            without_shared_state(worded(("app/Cache/Cache.sharp", cache), &[store, redis])),
             [format!("9:{column} {message}")],
             "{write}"
         );
@@ -25492,7 +25497,36 @@ fn an_effect_object_behind_a_type_parameter_or_a_type_argument_is_refused_in_a_s
                 .into_boxed_str(),
         );
 
-        assert_eq!(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf]), expected, "{member}");
+        let found = without_shared_state(worded(("app/Cache/Cache.sharp", cache), &[store, redis, shelf]));
+        assert_eq!(found, expected, "{member}");
+    }
+}
+
+/// `issues` without what a static holds that every thread of the app shares, for a test of another rule of statics.
+fn without_shared_state(issues: Vec<String>) -> Vec<String> {
+    issues.into_iter().filter(|issue| !issue.contains("async-shared-state")).collect()
+}
+
+/// Every thread of an app reads a static and runs its behaviors, so neither is an object a call could change.
+#[test]
+fn a_static_holds_nothing_a_call_could_change() {
+    let held = (
+        "app/Shop/Held.sharp",
+        "namespace App.Shop;\n\npublic class RuleSet\n{\n    private List<string> names = [];\n\n    public void add(string name) { this.names.add(name); }\n}\n\npublic class Fixed\n{\n    public int rate { get; } = 3;\n}\n\npublic synchronized class Desk\n{\n    private int seen = 0;\n\n    public void see() { this.seen += 1; }\n}\n",
+    );
+    for (member, refused) in [
+        ("public static RuleSet rules { get; } = new RuleSet();", true),
+        ("public static List<RuleSet> rules { get; } = [];", true),
+        ("public static List<readonly RuleSet> rules { get; } = [];", false),
+        ("public static Fixed fixed { get; } = new Fixed();", false),
+        ("public static Desk desk { get; } = new Desk();", false),
+        ("public static Map<string, int> totals { get; set; } = [:];", false),
+    ] {
+        let prices =
+            Box::leak(format!("namespace App.Shop;\n\npublic class Prices\n{{\n    {member}\n}}\n").into_boxed_str());
+
+        let found = worded(("app/Shop/Prices.sharp", prices), &[held]);
+        assert_eq!(found.iter().any(|issue| issue.contains("async-shared-state")), refused, "{member}: {found:?}");
     }
 }
 
@@ -27045,14 +27079,14 @@ const JSON_VALUE: (&str, &str) = (
     include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
 );
 
-/// The checker reads which method writes its argument as JSON text from the `EncodedAsJson` mark on its parameter,
+/// The checker reads which method writes its argument as text from the `Encoded` mark on its parameter,
 /// never from a copy of the library's names, so a marked parameter of any standard library method refuses a `Map` key
-/// with no JSON text, and the refusal names that method.
+/// with no text, and the refusal names that method.
 #[test]
-fn a_parameter_marked_encoded_as_json_refuses_a_map_key_with_no_json_text() {
+fn a_parameter_marked_encoded_refuses_a_map_key_with_no_text() {
     let feed = (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Feed.sharp",
-        "namespace Sharp.Encoding;\n\nimport Sharp.Internal.EncodedAsJson;\n\npublic static class Feed\n{\n    public static string write(int indent, [EncodedAsJson] Any? value) => Json.encode(value);\n}\n",
+        "namespace Sharp.Encoding;\n\nimport Sharp.Internal.Encoded;\n\npublic static class Feed\n{\n    public static string write(int indent, [Encoded] Any? value) => Json.encode(value);\n}\n",
     );
     let report = (
         "app/Shop/Report.sharp",
@@ -27063,7 +27097,33 @@ fn a_parameter_marked_encoded_as_json_refuses_a_map_key_with_no_json_text() {
     assert_eq!(
         refusals(report, &[feed, JSON, JSON_VALUE]),
         [
-            "7:71 invalid-json-key `Feed.write` writes each `Map` key as JSON text, and a `float` key has none. | Encode a `Map` keyed by an `int`, a `string`, a backed enum or a struct backed by `int` or `string`."
+            "7:71 invalid-json-key `Feed.write` writes each `Map` key as text, and a `float` key has none. | Encode a `Map` keyed by an `int`, a `string`, a backed enum or a struct backed by `int` or `string`."
+        ]
+    );
+}
+
+/// A method whose parameter is marked `EncodedTable`, as `Toml.encode`'s is, writes a table, so it refuses a value that
+/// is no class, struct or `Map`.
+#[test]
+fn a_parameter_marked_encoded_table_refuses_a_value_that_is_no_table() {
+    let feed = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Feed.sharp",
+        "namespace Sharp.Encoding;\n\nimport Sharp.Internal.Encoded;\nimport Sharp.Internal.EncodedTable;\n\npublic static class Feed\n{\n    public static string write([Encoded] [EncodedTable] Any? value) => Json.encode(value);\n}\n",
+    );
+    let tables = (
+        "app/Shop/Tables.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Feed;\n\npublic class Tables\n{\n    public static string run(Map<string, int> counts) => Feed.write(counts);\n}\n",
+    );
+    let report = (
+        "app/Shop/Report.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Feed;\n\npublic class Report\n{\n    public static string run() => Feed.write(5);\n}\n",
+    );
+
+    assert_eq!(refusals(tables, &[feed, JSON, JSON_VALUE]), Vec::<String>::new());
+    assert_eq!(
+        refusals(report, &[feed, JSON, JSON_VALUE]),
+        [
+            "7:46 invalid-argument `Feed.write` writes a table, so it takes a class, a struct or a `Map`. | Put the value in a class or a struct, under the name its table holds it by."
         ]
     );
 }

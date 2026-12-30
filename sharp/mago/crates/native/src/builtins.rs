@@ -107,6 +107,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
 }
 
 /// `preg_match`'s `$matches`, a `Map<int|string, string>`, and `preg_match_all`'s, a `List` of them.
+/// The `Map<string, string>` of a `parse`'s problems.
+const PROBLEMS: Type = Type::Table { text: true, values: Element::Counted };
 pub(crate) const GROUPS: Type = Type::Table { text: false, values: Element::Counted };
 pub(crate) const SETS: Type = Type::List(Element::Counted);
 
@@ -245,6 +247,42 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             symbol: "sharp_json_decode",
             parameters: &[Type::Text],
             returns: Type::Mixed,
+            missing: false,
+        }),
+        b"yamlDecode" => Some(Builtin {
+            symbol: "sharp_yaml_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
+        b"yamlEncode" => Some(Builtin {
+            symbol: "sharp_yaml_encode",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"yamlPlaced" => Some(Builtin {
+            symbol: "sharp_yaml_placed",
+            parameters: &[Type::Text, PROBLEMS],
+            returns: PROBLEMS,
+            missing: false,
+        }),
+        b"tomlDecode" => Some(Builtin {
+            symbol: "sharp_toml_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
+        b"tomlEncode" => Some(Builtin {
+            symbol: "sharp_toml_encode",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"tomlPlaced" => Some(Builtin {
+            symbol: "sharp_toml_placed",
+            parameters: &[Type::Text, PROBLEMS],
+            returns: PROBLEMS,
             missing: false,
         }),
         b"compare" => Some(Builtin {

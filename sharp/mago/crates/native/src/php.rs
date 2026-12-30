@@ -1288,6 +1288,7 @@ impl<'program> Front<'program> {
                         cases,
                         exception,
                         cyclic,
+                        shared: false,
                         destructs: false,
                         numbered: false,
                         properties,
@@ -1368,6 +1369,7 @@ impl<'program> Front<'program> {
                     cases,
                     exception,
                     cyclic,
+                    shared: false,
                     destructs: self.method_of(used.declared, DESTRUCTOR).is_some(),
                     numbered: true,
                     properties,
@@ -1993,6 +1995,7 @@ impl<'program> Front<'program> {
             cases: Vec::new(),
             exception: None,
             cyclic: false,
+            shared: false,
             numbered: false,
             properties: Vec::new(),
             inherited: Vec::new(),
@@ -5060,6 +5063,16 @@ impl<'program> Front<'program> {
                     self.stepped(body, expression, unary.operand, true)
                 }
                 _ if self.script => self.loose_unary(body, expression, unary),
+                UnaryPrefixOperator::Plus(_) => {
+                    let (value, kind) = self.value(body, unary.operand)?;
+                    if matches!(kind, Type::Int | Type::Float) {
+                        return Ok((value, kind));
+                    }
+                    // A value of any other type is multiplied by 1, as a minus multiplies by -1.
+                    let by = (mir::Expression::Int(1), Type::Int);
+
+                    self.mixed(expression, MixedOperator::Multiply, (value, kind), by)
+                }
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::UnaryPostfix(unary) => self.stepped(body, expression, unary.operand, false),

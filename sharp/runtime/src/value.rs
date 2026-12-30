@@ -20,8 +20,10 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::atomic::fence;
 
 use crate::any::boxed;
 use crate::cycles::Each;
@@ -43,59 +45,73 @@ const LASTING: i64 = 1 << 61;
 /// holder. Compiled code leaves it out as it asks whether an object lost its last one.
 const BUFFERED: i64 = 1 << 60;
 
+/// The bit of the count that says the object is app state, which the threads of an app share, so no collection looks at
+/// it. It counts no holder.
+const APP: i64 = 1 << 59;
+
+/// The bits of the count that count no holder.
+const MARKS: i64 = BUFFERED | APP;
+
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
 pub struct Header {
-    pub(crate) holders: Cell<i64>,
+    pub(crate) holders: AtomicI64,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
     pub(crate) table: Cell<&'static Table>,
 }
 
 impl Header {
-    /// The count of holders as threads that share the object read and write it.
-    fn counted(&self) -> &AtomicI64 {
-        // SAFETY: a `Cell<i64>` is one aligned `i64`, and while threads share the object, each reads and writes it here.
-        unsafe { AtomicI64::from_ptr(self.holders.as_ptr()) }
-    }
-
+    /// The count of holders. It loads with `Acquire`, so a holder that finds itself the only one sees every read the
+    /// last other holder made before it let go.
     pub(crate) fn holders(&self) -> i64 {
-        self.counted().load(Ordering::Relaxed) & !BUFFERED
+        self.holders.load(Ordering::Acquire) & !MARKS
     }
 
     /// Whether the collector holds the object as a root.
     pub(crate) fn buffered(&self) -> bool {
-        self.counted().load(Ordering::Relaxed) & BUFFERED != 0
+        self.holders.load(Ordering::Relaxed) & BUFFERED != 0
+    }
+
+    /// Whether the object is app state.
+    pub(crate) fn app(&self) -> bool {
+        self.holders.load(Ordering::Relaxed) & APP != 0
+    }
+
+    /// Makes the object app state, and says whether it was not yet. What is never freed stays as it is, since no thread
+    /// writes its count.
+    pub(crate) fn share(&self) -> bool {
+        let held = self.holders.load(Ordering::Relaxed);
+
+        held < LASTING && held & APP == 0 && self.holders.fetch_or(APP, Ordering::Relaxed) & APP == 0
     }
 
     /// Says whether the collector holds the object as a root.
     pub(crate) fn buffer(&self, buffered: bool) {
-        if parallel::running() {
-            // Other threads count its holders now, so the bit alone changes.
-            if buffered {
-                self.counted().fetch_or(BUFFERED, Ordering::Relaxed);
-            } else {
-                self.counted().fetch_and(!BUFFERED, Ordering::Relaxed);
-            }
-            return;
+        // Other threads may count its holders now, so the bit alone changes.
+        if buffered {
+            self.holders.fetch_or(BUFFERED, Ordering::Relaxed);
+        } else {
+            self.holders.fetch_and(!BUFFERED, Ordering::Relaxed);
         }
-        let held = self.holders.get() & !BUFFERED;
-        self.holders.set(if buffered { held | BUFFERED } else { held });
     }
 
-    /// Counts `holders` more, or fewer, and gives how many there are then.
+    /// Counts `holders` more, or fewer, and gives how many there are then. Any thread may count.
     fn count(&self, holders: i64) -> i64 {
-        if parallel::running() {
-            // A text the source writes and a case are never freed, so no thread writes their counts.
-            let held = self.holders();
-            if held >= LASTING {
-                return held;
-            }
-            return (self.counted().fetch_add(holders, Ordering::AcqRel) + holders) & !BUFFERED;
+        // A text the source writes and a case are never freed, so no thread writes their counts.
+        let held = self.holders.load(Ordering::Relaxed);
+        if held >= LASTING {
+            return held & !MARKS;
         }
-        let counted = self.holders.get() + holders;
-        self.holders.set(counted);
+        if holders > 0 {
+            return (self.holders.fetch_add(holders, Ordering::Relaxed) + holders) & !MARKS;
+        }
+        let left = (self.holders.fetch_add(holders, Ordering::Release) + holders) & !MARKS;
+        if left == 0 {
+            // What frees the object sees every write its other holders made.
+            fence(Ordering::Acquire);
+        }
 
-        counted & !BUFFERED
+        left
     }
 }
 
@@ -347,7 +363,7 @@ impl Reference {
         T: Body,
     {
         let table = T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green);
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
     }
@@ -357,7 +373,7 @@ impl Reference {
     where
         T: 'static,
     {
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(table) };
         let object = Object { header, body: Numbered { number: Number::take(), held } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
@@ -418,9 +434,7 @@ impl Reference {
 
     /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
     pub(crate) fn let_go(self) -> i64 {
-        let left = self.holders() - 1;
-        let held = &self.header().holders;
-        held.set(held.get() - 1);
+        let left = self.header().count(-1);
         if left > 0 && self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
@@ -523,6 +537,10 @@ impl Reference {
             let copy = Self::new(unsafe { self.body::<T>() }.clone());
             let table = self.header().table.get();
             copy.header().table.set(unrecorded(table).unwrap_or(table));
+            // A copy that stands where app state stood is app state, so what holds it never holds what is not.
+            if self.header().app() {
+                copy.header().share();
+            }
             // The old holder goes once the copy stands in its place, so the collector reads no freed one.
             drop(std::mem::replace(self, copy));
         }
@@ -950,7 +968,12 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::new(self.to_vec())));
+            let copy = Self::new(self.to_vec());
+            // As `Reference::own`.
+            if self.0.header().app() {
+                copy.0.header().share();
+            }
+            drop(std::mem::replace(self, copy));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
@@ -1666,10 +1689,13 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The highest number any object of the process has taken, so no two objects that live at once share one.
+#[unsafe(export_name = "sharp_handles_last")]
+static LAST_HANDLE: AtomicU32 = AtomicU32::new(0);
+
 /// This thread's numbers of its objects, as `handles.c` lays them out and compiled code reads them.
 #[repr(C)]
 struct Handles {
-    last: u32,
     count: u32,
     room: u32,
     back: *mut u32,
@@ -1677,12 +1703,7 @@ struct Handles {
 
 pub const HANDLES: Layout = Layout {
     name: "handles",
-    offsets: &[
-        offset_of!(Handles, last),
-        offset_of!(Handles, count),
-        offset_of!(Handles, room),
-        offset_of!(Handles, back),
-    ],
+    offsets: &[offset_of!(Handles, count), offset_of!(Handles, room), offset_of!(Handles, back)],
     size: Some(size_of::<Handles>()),
 };
 
@@ -1717,9 +1738,7 @@ pub extern "C" fn take_handle() -> u32 {
         // SAFETY: no other reference to the list lives.
         let handles = unsafe { &mut *list };
         if handles.count == 0 {
-            handles.last += 1;
-
-            handles.last
+            LAST_HANDLE.fetch_add(1, Ordering::Relaxed) + 1
         } else {
             handles.count -= 1;
             // SAFETY: `back` holds `count` numbers that were given.
@@ -1928,7 +1947,7 @@ impl Reference {
     /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(&OWN) };
         let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
         let object = Object { header, body };
 
@@ -1962,7 +1981,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
         let number = if class == u32::MAX { Number::none() } else { Number::take() };
@@ -1973,7 +1992,7 @@ impl Reference {
 
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
         let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 

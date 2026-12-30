@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -1358,8 +1358,359 @@ OUTPUT
 echo "The native program's requests ran at once as expected."
 }
 
+shared() {
+# Spec section 34: every thread of an app reads a static, a singleton and a static's behavior, so none may be an object
+# a call could change.
+cd "$project"
+"$sharp" new console shared-app
+cd shared-app
+cat > app/RuleSet.sharp <<'SHARP'
+namespace App;
+
+internal class RuleSet
+{
+    private List<string> names = [];
+
+    internal void add(string name)
+    {
+        this.names.add(name);
+    }
+
+    internal int count => this.names.count();
+}
+SHARP
+cat > app/Counted.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Behavior;
+
+internal class Counted : Behavior<string>
+{
+    private int writes = 0;
+
+    public string get(string value) => value;
+
+    public string set(string value)
+    {
+        this.writes += 1;
+
+        return value;
+    }
+}
+SHARP
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+internal synchronized class Desk
+{
+    private int seen = 0;
+
+    internal void see()
+    {
+        this.seen += 1;
+    }
+}
+SHARP
+cat > app/Prices.sharp <<'SHARP'
+namespace App;
+
+internal class Prices
+{
+    internal static RuleSet rules { get; } = new RuleSet();
+
+    internal static string name { get; set; } via Counted = "";
+
+    internal static Map<string, readonly RuleSet> read { get; } = [:];
+
+    internal static Desk desk { get; } = new Desk();
+
+    internal static Map<string, int> totals { get; set; } = [:];
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    singleton RuleSet = RuleSet;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Prices.desk.see();
+        this.console.writeLine(`${Prices.rules.count} ${Prices.name} ${Prices.read.count()} ${Prices.totals.count()}`);
+    }
+}
+SHARP
+local output
+if output="$("$sharp" build 2>&1)"; then
+  echo "sharp build took shared state a thread can change: $output" >&2
+  exit 1
+fi
+for expected in '`Prices.rules` holds a `RuleSet`, which every thread of the app shares, and a `RuleSet` can be changed.' \
+  '`Prices.name` runs through a `Counted`, which every thread of the app shares, and a `Counted` can be changed.' \
+  '`RuleSet` is a singleton, which every thread of the app shares, and a `RuleSet` can be changed.' \
+  'found 3 issues'; do
+  if [[ $output != *"$expected"* ]]; then
+    echo "sharp build's errors for shared state miss '$expected': $output" >&2
+    exit 1
+  fi
+done
+echo "sharp build refused the shared state a thread could change."
+}
+
+waits() {
+# Spec section 34's waits, and a static's: a chain of calls enters its own `synchronized` object again, another waits
+# its turn, and a wait that would never end throws `DeadlockError`. A `static lazy` that threw computes on its next read.
+cd "$project"
+"$sharp" new console waits-app
+cd waits-app
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    internal static string lines { get; set; } = "";
+}
+SHARP
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+internal synchronized class Desk
+{
+    internal async void twice(Clock clock)
+    {
+        await this.step(clock, "a");
+        await this.step(clock, "b");
+    }
+
+    internal async int step(Clock clock, string name)
+    {
+        Log.lines += `${name} in\n`;
+        await clock.sleep(Duration.ofMilliseconds(10));
+        Log.lines += `${name} out\n`;
+
+        return 1;
+    }
+
+    internal async int after(Clock clock, Desk other)
+    {
+        await clock.sleep(Duration.ofMilliseconds(10));
+
+        return await other.step(clock, "other");
+    }
+}
+SHARP
+cat > app/Table.sharp <<'SHARP'
+namespace App;
+
+internal class Table
+{
+    internal static lazy int size => Table.size + 1;
+}
+SHARP
+cat > app/Left.sharp <<'SHARP'
+namespace App;
+
+internal class Left
+{
+    internal static lazy int value => Right.value + 1;
+}
+SHARP
+cat > app/Right.sharp <<'SHARP'
+namespace App;
+
+internal class Right
+{
+    internal static lazy int value => Left.value + 1;
+}
+SHARP
+cat > app/Rate.sharp <<'SHARP'
+namespace App;
+
+internal class Rate
+{
+    private static int tries = 0;
+
+    internal static lazy int value => Rate.load();
+
+    private static int load()
+    {
+        Rate.tries += 1;
+        if (Rate.tries == 1) {
+            throw new InvalidOperationException("not yet");
+        }
+
+        return 6 + Rate.tries;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(private Console console, private Clock clock) {}
+
+    public async void main()
+    {
+        const desk = new Desk();
+        await desk.twice(this.clock);
+        await Async.parallel(desk.step(this.clock, "x"), desk.step(this.clock, "y"));
+        const second = new Desk();
+        try {
+            await Async.parallel(desk.after(this.clock, second), second.after(this.clock, desk));
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        await desk.step(this.clock, "free");
+        this.console.writeLine(Log.lines);
+        try {
+            this.console.writeLine(`${Table.size}`);
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            this.console.writeLine(`${Left.value}`);
+        } catch (DeadlockError error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            this.console.writeLine(`${Rate.value}`);
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(`${Rate.value} ${Rate.value}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/waiting" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$(timeout 30 "$project/waiting")"
+expected='Deadlock: `Desk` waits for `Desk`, which is held by a call that waits for `Desk`.
+a in
+a out
+b in
+b out
+x in
+x out
+y in
+y out
+free in
+free out
+
+Deadlock: `Table.size` reads itself while it is computed.
+Deadlock: `Left.value` reads itself while it is computed.
+not yet
+8 8'
+if [[ $output != "$expected" ]]; then
+  echo "The native program's waits printed: $output" >&2
+  exit 1
+fi
+echo "The native program's waits ran as expected."
+
+# Across two requests: one holds a `synchronized` object and then reads a `static lazy` another computes, which waits for
+# that object.
+(cd .. && "$sharp" new web mixed-app)
+cd ../mixed-app
+rm -r app/Home tests
+cat > app/Desk.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+internal synchronized class Desk
+{
+    internal async string hold(Clock clock)
+    {
+        Count.holding = true;
+        await clock.sleep(Duration.ofMilliseconds(500));
+        try {
+            return `${Count.value}`;
+        } catch (DeadlockError error) {
+            return error.getMessage();
+        }
+    }
+
+    internal int count() => 7;
+}
+SHARP
+cat > app/Count.sharp <<'SHARP'
+namespace App;
+
+internal class Count
+{
+    internal static Desk desk { get; } = new Desk();
+    internal static bool holding { get; set; } = false;
+
+    internal static lazy int value => Count.desk.count();
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+
+public class Web
+{
+    public Web(private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        if (context.request.url.contains("/holding")) {
+            context.response.write(`${Count.holding}`);
+        } else if (context.request.url.contains("/hold")) {
+            context.response.write(await Count.desk.hold(this.clock));
+        } else {
+            context.response.write(`${Count.value}`);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/mixed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo mixed-address
+"$project/mixed" --listen 127.0.0.1:0 > mixed-address &
+local server=$! address holding
+read -r -t 30 _ _ _ address < mixed-address
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/hold" > held &
+holding=$!
+# The request of `/count` comes once the first holds the object, well before its sleep ends.
+local counted ask
+for ((ask = 0; ask < 200; ask++)); do
+  [[ $("$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/holding") == true ]] && break
+done
+counted="$("$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address/count")"
+wait "$holding"
+kill "$server"
+wait "$server"
+if [[ $(<held) != 'Deadlock: `Desk` waits for `Count.value`, which is held by a call that waits for `Desk`.' ||
+  $counted != 7 ]]; then
+  echo "The native web program's waits answered: $(<held) and $counted" >&2
+  exit 1
+fi
+echo "The native web program ended the wait of two requests for each other."
+}
+
 statics() {
-# A web program's statics are each request's own, also while one request waits and another runs on its thread.
+# A web program's statics are the app's: every request on every thread reads what the last one left, and no `+=` or
+# `add` is lost, also while one request waits and another runs on its thread.
 cd "$project"
 "$sharp" new web statics-app
 cd statics-app
@@ -1370,23 +1721,91 @@ namespace App;
 import Sharp.Net.HttpContext;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
+import Sharp.WeakMap;
 
 public class Web
 {
+    private static Node? kept = null;
+    private static Function<void(Node)> keeper = Web.keeping();
     private static int visits = 0;
     private static List<string> seen = [];
+    private static List<int> rates = [];
+    private static int fills = 0;
 
     public Web(private Clock clock) {}
 
     public async void main(HttpContext context)
     {
+        if (Web.rates.count() == 0) {
+            Web.fills++;
+            Web.rates.add(7);
+        }
         Web.visits += 1;
         Web.seen.add("before");
         await this.clock.sleep(Duration.ofMilliseconds(100));
         Web.visits += 1;
         Web.seen.add("after");
-        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}`);
+        const WeakMap<Node, bool> watched = new WeakMap();
+        this.capture(watched);
+        this.letGo(watched, false);
+        this.letGo(watched, true);
+        // Enough cycles that the collector runs on its own.
+        for (int made = 0; made < 20000; made++) {
+            this.churn();
+        }
+        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}, fills ${Web.fills}, ` +
+            `cycles left ${watched.count()}`);
     }
+
+    // A cycle that was app state is left alone, since another thread may still read it.
+    private void letGo(WeakMap<Node, bool> watched, bool shared)
+    {
+        const node = new Node();
+        node.next = node;
+        watched.set(node, shared);
+        if (shared) {
+            Web.kept = node;
+            if (Web.kept != null) {
+                Web.kept = null;
+            }
+        }
+    }
+
+    private static Function<void(Node)> keeping()
+    {
+        Node? held = null;
+
+        return (Node node) => {
+            held = node;
+            if (held != null) {
+                held = null;
+            }
+        };
+    }
+
+    // A cycle that a variable a static's function captured held is app state too.
+    private void capture(WeakMap<Node, bool> watched)
+    {
+        const node = new Node();
+        node.next = node;
+        watched.set(node, true);
+        const keep = Web.keeper;
+        keep(node);
+    }
+
+    private void churn()
+    {
+        const node = new Node();
+        node.next = node;
+    }
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal synchronized class Node
+{
+    public Node? next { get; set; } = null;
 }
 SHARP
 "$sharp" debug native "$project/counted" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -1394,6 +1813,7 @@ mkfifo counted-address
 "$project/counted" --listen 127.0.0.1:0 > counted-address &
 local server=$! address request
 read -r -t 30 _ _ _ address < counted-address
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-first
 local curls=()
 for ((request = 0; request < 64; request++)); do
   "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "counted-$request" &
@@ -1402,15 +1822,83 @@ done
 for request in "${curls[@]}"; do
   wait "$request"
 done
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-last
 kill "$server"
 wait "$server"
-for ((request = 0; request < 64; request++)); do
-  if [[ $(<"counted-$request") != "visits 2, seen 2" ]]; then
-    echo "The native web program shared its statics: $(<"counted-$request")" >&2
+if [[ $(<counted-first) != "visits 2, seen 2, fills 1, cycles left 2" ||
+  $(<counted-last) != "visits 132, seen 132, fills 1, cycles left 2" ]]; then
+  echo "The native web program's statics counted: $(<counted-first), then $(<counted-last)" >&2
+  exit 1
+fi
+echo "The native web program kept one app's statics for every request."
+}
+
+lazy_properties() {
+# Requests that first read a shared object's `lazy` property at the same time compute it once.
+cd "$project"
+"$sharp" new web lazy-app
+cd lazy-app
+rm -r app/Home tests
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    private static Shelf shelf = new Shelf();
+
+    public void main(HttpContext context)
+    {
+        const total = Web.shelf.total;
+        context.response.write(`total ${total}, computed ${Shelf.computed}`);
+    }
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf
+{
+    internal static int computed { get; set; } = 0;
+
+    internal lazy int total => Shelf.count();
+
+    // Slow enough that the other requests read the property before it is computed.
+    private static int count()
+    {
+        Shelf.computed++;
+        int sum = 0;
+        for (int at = 0; at < 100000000; at++) {
+            sum = (sum + at) % 1000003;
+        }
+
+        return sum;
+    }
+}
+SHARP
+"$sharp" debug native "$project/shelves" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo shelves-address
+"$project/shelves" --listen 127.0.0.1:0 > shelves-address &
+local server=$! address request
+read -r -t 30 _ _ _ address < shelves-address
+local curls=()
+for ((request = 0; request < 8; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "shelf-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+for ((request = 0; request < 8; request++)); do
+  if [[ $(<"shelf-$request") != *"computed 1" || $(<"shelf-$request") != "$(<shelf-0)" ]]; then
+    echo "The native web program computed a lazy property more than once: $(<"shelf-$request")" >&2
     exit 1
   fi
 done
-echo "The native web program kept each request's statics its own."
+echo "The native web program computed a shared object's lazy property once."
 }
 
 access() {
@@ -1960,6 +2448,61 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "The native web program queried PostgreSQL for 64 requests at once."
+# The requests of every thread share a `singleton` database, and each thread takes a connection of its own for it.
+cd "$project"
+"$sharp" new web pooled-app
+cd pooled-app
+rm -r app/Home tests
+cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    singleton Database = new SystemPostgresDatabase("$settings", "$user", "$password");
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        const connection = await this.database.scalar("SELECT pg_backend_pid()");
+        const committed = await this.database.transaction(
+            () => this.database.scalar("SELECT pg_backend_pid()"));
+        const asked = connection as int ?? 0;
+        context.response.write(`${committed as int == asked} ${asked}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/pooled" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo pooled-address
+"$project/pooled" --listen 127.0.0.1:0 > pooled-address &
+local server=$! address
+read -r -t 30 _ _ _ address < pooled-address
+# Each answer is written by one call, so those of 64 clients never mix.
+seq 2000 | xargs -P 64 -I{} bash -c 'printf "%s\n" "$(curl --silent --show-error --max-time 20 \
+  --write-out " %{http_code}" "$0")"' "$address" > answers
+kill "$server"
+wait "$server"
+local answered connections
+answered="$(grep -c '^true [0-9]* 200$' answers || true)"
+connections="$(awk '{print $2}' answers | sort -u | wc -l)"
+if ((answered != 2000 || connections < 2)); then
+  echo "The native web program with a singleton database answered $answered of 2000 on $connections connections:" >&2
+  grep -v '^true [0-9]* 200$' answers | sort | uniq -c | sort -rn | head -5 >&2
+  exit 1
+fi
+echo "The native web program answered 2000 requests from one singleton database."
 }
 
 cycles() {
@@ -3930,6 +4473,177 @@ Syntax error
 2
 OUTPUT
 echo "The native program's JSON ran as expected."
+}
+
+documents() {
+# `Yaml` and `Toml` read into typed values, name the line of what they refuse, and write what they read back.
+mkdir -p "$project/documents/app"
+cd "$project/documents"
+printf '[workspace]\nname = "app/documents"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Toml;
+import Sharp.Encoding.Yaml;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const rules = Yaml.parse<RuleSet>(
+            "name: no\nrules:\n- &first {pattern: on, severity: error}\n- *first\nports: {80: web}\n",
+        ).unwrap();
+        this.console.writeLine(`${rules.name} ${rules.rules.count()} ${rules.rules[1].pattern}`);
+        this.console.writeLine(rules.ports[80] ?? "none");
+        this.yaml("name: a\nrules:\n  - pattern: x\n    severity: loud\nports: {}\n");
+        this.yaml("name: a\n");
+        this.yaml("name: a\n---\nname: b\n");
+        this.yaml("name: [a\n");
+        this.yaml("? [a]\n: 1\n");
+        this.yaml("name: !!binary aGk=\n");
+        const project = Toml.parse<Project>(
+            "title = \"shop\"\nborn = 2026-12-30T10:00+02:00\n[[rules]]\npattern = \"x\"\nseverity = \"warning\"\n[ports]\n80 = \"web\"\n",
+        ).unwrap();
+        this.console.writeLine(`${project.title} ${project.born} ${project.rules.count()} ${project.note == null}`);
+        this.toml("title = \"a\"\nborn = \"b\"\nrules = []\n[ports]\nhttp = \"web\"\n");
+        this.toml("title = \n");
+        const written = new RuleSet("123", [new Rule("yes", Severity.Warning)], [8080: "null"]);
+        const read = Yaml.parse<RuleSet>(Yaml.encode(written)).unwrap();
+        this.console.writeLine(`${read.name} ${read.rules[0] == written.rules[0]} ${read.ports[8080] ?? "none"}`);
+        const moment = new Project("a\nb", project.born, written.rules, written.ports, null);
+        const back = Toml.parse<Project>(Toml.encode(moment)).unwrap();
+        this.console.writeLine(`${back.title == moment.title} ${back.born} ${back.note == null}`);
+        this.console.writeLine(Yaml.encode(written));
+        this.console.writeLine(Toml.encode(written));
+        const card = new Card("4242");
+        this.paid(Yaml.parse<Payment>(Yaml.encode(card)).unwrap());
+        this.paid(Toml.parse<Payment>(Toml.encode(card)).unwrap());
+    }
+
+    private void paid(Payment payment)
+    {
+        this.console.writeLine(payment is Card card ? `card ${card.last}` : "none");
+    }
+
+    private void yaml(string text)
+    {
+        match (Yaml.parse<RuleSet>(text)) {
+            Result.Ok(RuleSet rules) => this.console.writeLine(rules.name),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+
+    private void toml(string text)
+    {
+        match (Toml.parse<Project>(text)) {
+            Result.Ok(Project project) => this.console.writeLine(project.title),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal enum Severity : string
+{
+    case Error = "error";
+    case Warning = "warning";
+}
+SHARP
+mv app/Rule.sharp app/Severity.sharp
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal struct Rule
+{
+    public Rule(internal string pattern { get; }, internal Severity severity { get; }) {}
+}
+SHARP
+cat > app/RuleSet.sharp <<'SHARP'
+namespace App;
+
+internal class RuleSet
+{
+    public RuleSet(
+        internal string name { get; },
+        internal List<Rule> rules { get; },
+        internal Map<int, string> ports { get; },
+    ) {}
+}
+SHARP
+cat > app/Project.sharp <<'SHARP'
+namespace App;
+
+internal class Project
+{
+    public Project(
+        internal string title { get; },
+        internal string born { get; },
+        internal List<Rule> rules { get; },
+        internal Map<int, string> ports { get; },
+        internal string? note { get; },
+    ) {}
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("type")]
+internal abstract class Payment {}
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("card")]
+internal class Card : Payment
+{
+    public Card(internal string last { get; }) {}
+}
+SHARP
+"$sharp" --colors never debug native documents --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./documents > documents.out
+diff - documents.out <<'OUTPUT'
+no 2 on
+web
+4:15: rules[0].severity: expected error or warning, got string 'loud'
+1:1: rules: missing; 1:1: ports: missing
+2:1: a second document starts here, and one is read
+2:1: while parsing a flow sequence, expected ',' or ']'
+1:3: a key that is a list or a map
+1:7: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema
+shop 2026-12-30T10:00:00+02:00 1 true
+4:1: ports: expected Map<int, string>, got Map
+1:9: string values must be quoted, expected literal string
+123 true null
+true 2026-12-30T10:00:00+02:00 true
+name: "123"
+rules:
+- pattern: "yes"
+  severity: warning
+ports:
+  8080: "null"
+
+name = "123"
+
+[[rules]]
+pattern = "yes"
+severity = "warning"
+
+[ports]
+8080 = "null"
+
+card 4242
+card 4242
+OUTPUT
+echo "The native program's YAML and TOML ran as expected."
 }
 
 # A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.
@@ -6188,7 +6902,7 @@ echo "The native web program closed what each request left paused."
 }
 
 kept() {
-# Each thread that answers a web app's requests keeps its own `singleton`, which it disposes as it stops. A `scoped`
+# A web app builds each `singleton` once, which every thread shares and the app disposes as it stops. A `scoped`
 # service is one object for its request.
 mkdir -p "$project/kept-web/app"
 cd "$project/kept-web"
@@ -6209,7 +6923,7 @@ namespace App;
 
 import Sharp.IO.Console;
 
-internal class Journal : Disposable
+internal synchronized class Journal : Disposable
 {
     private int entries = 0;
 
@@ -6330,21 +7044,21 @@ kill "$server"
 timeout 10 cat <&3 > "$project/kept.log"
 wait "$server"
 exec 3<&-
-# The singletons hold the two entries of each of the three requests.
+# The one journal holds the two entries of each of the three requests.
 entries="$(awk '/^journal closed after / { sum += $4 } END { print sum + 0 }' "$project/kept.log")"
 journals="$(grep -c '^journal closed after ' "$project/kept.log" || true)"
-if ((entries != 6 || $(grep -c 'visit closed' "$project/kept.log") != 3)) ||
-  (($(grep -c '^rule closed' "$project/kept.log" || true) != journals)); then
+if ((entries != 6 || journals != 1 || $(grep -c 'visit closed' "$project/kept.log") != 3)) ||
+  (($(grep -c '^rule closed' "$project/kept.log" || true) != 1)); then
   echo "The native web program's services wrote: $(cat "$project/kept.log")" >&2
   exit 1
 fi
-echo "The native web program kept each singleton by its thread, and each scoped service by its request."
+echo "The native web program kept each singleton by its app, and each scoped service by its request."
 
-# A thread builds every singleton as it starts, so one that can't be built fails the start with its error.
+# The app builds every singleton as it starts, so one that can't be built fails the start with its error.
 cat > app/Journal.sharp <<'SHARP'
 namespace App;
 
-internal class Journal
+internal synchronized class Journal
 {
     private int entries = 0;
 
@@ -9174,7 +9888,7 @@ SHARP
 cat > app/Tally.sharp <<'SHARP'
 namespace App;
 
-internal class Tally
+internal synchronized class Tally
 {
     internal int count { get; set; } = 0;
 }
@@ -9198,7 +9912,7 @@ SHARP
 cat > app/Ticket.sharp <<'SHARP'
 namespace App;
 
-internal class Ticket
+internal synchronized class Ticket
 {
     internal int stamps { get; set; } = 0;
 }
@@ -10599,7 +11313,7 @@ SHARP
 cat > app/Shelf/Lamp.sharp <<'SHARP'
 namespace App.Shelf;
 
-internal class Lamp
+internal synchronized class Lamp
 {
     internal static Lamp made { get; set; } = Lamp.zero();
     internal static Lamp? spare { get; set; } = null;

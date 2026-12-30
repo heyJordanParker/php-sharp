@@ -13,6 +13,8 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -96,7 +98,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
     // SAFETY: the caller's contract above.
     let header = unsafe { object.as_ref() };
     // Most objects that lose a holder lose another one before a collection runs.
-    if header.buffered() {
+    if header.buffered() || header.app() {
         return;
     }
     // A thread that ends lets go of its arrays after its roots are gone.
@@ -203,6 +205,60 @@ pub(crate) fn keep_roots(roots: Vec<usize>) {
     ROOTS.with_borrow_mut(|kept| kept.extend(roots));
 }
 
+/// Marks `object` and what it holds as app state, which the threads of an app share.
+///
+/// # Safety
+///
+/// `object` is a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
+    unsafe extern "C" fn each(slot: *mut *mut Header, context: *mut c_void) {
+        // SAFETY: the visit gives a slot of its object.
+        if let Some(child) = NonNull::new(unsafe { slot.read() }) {
+            // SAFETY: `context` is the list `sharp_app_publish` passes.
+            unsafe { &mut *context.cast::<Vec<NonNull<Header>>>() }.push(child);
+        }
+    }
+
+    let mut pending = vec![object];
+    while let Some(object) = pending.pop() {
+        // SAFETY: the caller's contract, and a slot's object is live while the slot holds it.
+        let header = unsafe { object.as_ref() };
+        // What this thread listed it forgets first, which gives the object the table that visits it again.
+        if header.buffered() {
+            // SAFETY: as above.
+            unsafe { sharp_cycle_forget(object) };
+            header.buffer(false);
+        }
+        if let Some(seen) = value::unrecorded(header.table.get()) {
+            header.table.set(seen);
+        }
+        if header.share()
+            && let Some(visit) = header.table.get().visit
+        {
+            // SAFETY: the table is the object's own.
+            unsafe { visit(object, each, std::ptr::from_mut(&mut pending).cast()) };
+        }
+    }
+}
+
+/// As [`sharp_app_publish`], for what was written into `holder`: it is app state where `holder` is, or where `holder` is
+/// null, which stands for a class's statics.
+///
+/// # Safety
+///
+/// `holder` and `written` are each null or a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_app_written(holder: *const Header, written: *mut Header) {
+    // SAFETY: the caller's contract above.
+    if unsafe { holder.as_ref() }.is_none_or(Header::app)
+        && let Some(written) = NonNull::new(written)
+    {
+        // SAFETY: as above.
+        unsafe { sharp_app_publish(written) };
+    }
+}
+
 /// Forgets `object`, which is about to be freed.
 ///
 /// # Safety
@@ -276,6 +332,9 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
         // SAFETY: each root is live.
         let header = unsafe { root.as_ref() };
         header.buffer(false);
+        if header.app() {
+            continue;
+        }
         if let Some(seen) = value::unrecorded(header.table.get()) {
             header.table.set(seen);
         }
@@ -294,7 +353,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
         }
     }
 
-    pending.extend(roots);
+    pending.extend(roots.iter().filter(|root| colors.contains_key(*root)));
     while let Some(object) = pending.pop() {
         if colors.get(&object) != Some(&Color::Gray) {
             continue;
@@ -371,12 +430,11 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
-    let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };
     for &object in &garbage {
         // SAFETY: no object is freed yet.
         for (slot, _) in unsafe { children(object) } {
             // SAFETY: the slot is one of the object's, which only the collector reads now.
-            unsafe { slot.write(std::ptr::from_ref(&nothing).cast_mut()) };
+            unsafe { slot.write(std::ptr::from_ref(&NOTHING.0).cast_mut()) };
         }
     }
     // SAFETY: no object is freed yet.
@@ -390,6 +448,15 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
 
     Some(freed)
 }
+
+/// The object a slot of freed garbage takes. A shared variable outside the garbage may keep the slot past the run.
+struct Nothing(Header);
+
+// SAFETY: no thread writes it: its count never ends, so none is counted, and its table visits nothing, so none records
+// it as a root.
+unsafe impl Sync for Nothing {}
+
+static NOTHING: Nothing = Nothing(Header { holders: AtomicI64::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) });
 
 /// Keeps each of `objects` as a root for a later run.
 ///
@@ -432,7 +499,7 @@ unsafe fn hold_again(object: NonNull<Header>, colors: &mut HashMap<NonNull<Heade
 unsafe fn add_holders(object: NonNull<Header>, holders: i64) {
     // SAFETY: the caller's contract above.
     let held = unsafe { &object.as_ref().holders };
-    held.set(held.get() + holders);
+    held.fetch_add(holders, Ordering::Relaxed);
 }
 
 /// Each slot of `object` that holds an object which takes part, and that object.
@@ -447,7 +514,9 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
             return;
         };
         // SAFETY: a slot's object is live while the slot holds it.
-        if unsafe { child.as_ref() }.table.get().visit.is_some() {
+        let header = unsafe { child.as_ref() };
+        // Another thread may hold app state and change it now, so no collection looks at it.
+        if header.table.get().visit.is_some() && !header.app() {
             // SAFETY: `context` is the list `children` passes.
             unsafe { &mut *context.cast::<Vec<(*mut *mut Header, NonNull<Header>)>>() }.push((slot, child));
         }
@@ -601,6 +670,25 @@ mod tests {
         drop(parent);
         // The object and the array that holds it.
         assert_eq!((gc_collect_cycles(), LIVE.get()), (2, 0));
+    }
+
+    #[test]
+    fn what_app_state_holds_is_freed_by_a_thread_without_being_listed_by_another() {
+        let held = Reference::new(Parent { children: Array::new() });
+        let other = std::mem::ManuallyDrop::new(held.clone()).object_pointer().as_ptr().expose_provenance();
+        // SAFETY: the object is live.
+        unsafe { super::sharp_app_publish(held.object_pointer()) };
+        // Loses a holder here, with another left.
+        drop(held);
+        let freed = std::thread::spawn(move || {
+            if let Some(other) = NonNull::new(std::ptr::with_exposed_provenance_mut(other)) {
+                // SAFETY: `other` is the holder the clone above made.
+                drop(unsafe { Reference::unheld(other) });
+            }
+        });
+        assert!(freed.join().is_ok(), "the other thread frees it");
+
+        assert_eq!(super::ROOTS.with_borrow(hashbrown::HashSet::len), 0, "a freed object is listed");
     }
 
     #[test]

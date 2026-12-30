@@ -61,6 +61,7 @@ use crate::context::block::BlockContext;
 use crate::effects;
 use crate::effects::Body;
 use crate::error::AnalysisError;
+use crate::shared_state;
 use crate::statement::function_like::FunctionLikeBody;
 use crate::statement::function_like::analyze_function_like;
 use crate::statement::function_like::report_undefined_type;
@@ -287,6 +288,13 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
             && first(IssueCode::UnownedDisposable, at)
         {
             report_undisposed_owner(context, transient, class, at);
+        }
+        // Each test starts its own app, so a test module's fakes are shared with no other request.
+        if let Some((changeable, at)) = walk.changeable
+            && metadata.kind != ModuleKind::Test
+            && first(IssueCode::AsyncSharedState, at)
+        {
+            report_shared_singleton(context, binding, changeable, at);
         }
         (seen, classes) = (walk.seen, walk.classes);
     }
@@ -772,6 +780,8 @@ struct Walk<'services, 'ctx> {
     /// A transient `Disposable` service, the class that takes it and so owns it but isn't `Disposable`, and where it
     /// is reported.
     owner: Option<(&'ctx BindingMetadata, &'ctx ClassLikeMetadata, &'ctx BindingMetadata)>,
+    /// A class a singleton start binding holds that a thread could change, and the binding it is reported at.
+    changeable: Option<(Word, &'ctx BindingMetadata)>,
 }
 
 impl<'services, 'ctx> Walk<'services, 'ctx> {
@@ -796,6 +806,7 @@ impl<'services, 'ctx> Walk<'services, 'ctx> {
             cycle: None,
             captive: None,
             owner: None,
+            changeable: None,
         }
     }
 
@@ -826,6 +837,17 @@ impl<'services, 'ctx> Walk<'services, 'ctx> {
             if let Some(class) = built.class {
                 self.classes.insert(class.name);
                 self.path.push(class.original_name);
+                // The standard library's own classes keep their state where the runtime guards it.
+                if held
+                    && self.changeable.is_none()
+                    && !class.kind.is_interface()
+                    && !class.flags.is_abstract()
+                    && !class.name.as_bytes().get(..6).is_some_and(|start| start.eq_ignore_ascii_case(b"sharp\\"))
+                    && let Some(changeable) = shared_state::changeable_class(self.services.codebase, class.name)
+                    && let Some(at) = self.reported_at(None)
+                {
+                    self.changeable = Some((changeable, at));
+                }
             }
             for served in &built.served {
                 if let Some(class) = built.class
@@ -1417,6 +1439,30 @@ fn report_undisposed_owner(
     }
 
     context.collector.report_with_code(IssueCode::UnownedDisposable, issue);
+}
+
+/// Spec section 34: reports that the singleton `binding` holds an object of `changeable`, which a thread of the app
+/// could change while another reads it, at the binding `at`.
+fn report_shared_singleton(
+    context: &mut Context<'_, '_>,
+    binding: &BindingMetadata,
+    changeable: Word,
+    at: &BindingMetadata,
+) {
+    let service_name = display_sharp_type(context, &binding.service.type_union);
+    let held = display_class_like_name(context, changeable).to_string();
+    let message = if service_name == held {
+        format!("`{held}` is a singleton, which every thread of the app shares, and a `{held}` can be changed.")
+    } else {
+        format!(
+            "The singleton `{service_name}` holds a `{held}`, which every thread of the app shares, and a `{held}` can be changed."
+        )
+    };
+    let issue = Issue::error(message)
+        .with_annotation(Annotation::primary(at.span).with_message("Bound here."))
+        .with_help(format!("Make `{held}` synchronized, or bind it scoped."));
+
+    context.collector.report_with_code(IssueCode::AsyncSharedState, issue);
 }
 
 /// Reports that the singleton `binding` holds the scoped `captive`, at the binding `at`.

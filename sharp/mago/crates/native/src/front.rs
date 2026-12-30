@@ -360,13 +360,13 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
-/// What `called`, a call of `sharp_json_decode`, read. Text that is no JSON throws, as on the engine.
-fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+/// What `called`, a decode, read. Text it read none of throws what `error` says, where `failed` says so.
+fn decoded(body: &mut Body<'_>, called: mir::Expression, failed: &'static str, error: &'static str) -> mir::Expression {
     let held = body.temporary(Type::Mixed);
-    let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
+    let why = mir::Expression::Runtime(error, Type::Text, Vec::new());
     let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
     let read = mir::Expression::Conditional(
-        Box::new(mir::Expression::Runtime("sharp_json_failed", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Runtime(failed, Type::Bool, Vec::new())),
         Box::new(mir::Expression::Throw(Box::new(thrown), Type::Mixed)),
         Box::new(mir::Expression::Local(held)),
     );
@@ -811,6 +811,7 @@ struct Item<'program> {
     is_abstract: bool,
     /// Whether a class is an `effect`.
     is_effect: bool,
+    is_synchronized: bool,
     /// The type an enum's header gives its cases' values.
     backing: Option<&'program Hint<'program>>,
     type_parameters: Option<&'program TypeParameterList<'program>>,
@@ -838,6 +839,8 @@ pub struct Declared {
     file: Vec<u8>,
     key: Vec<u8>,
     name: Vec<u8>,
+    /// Spec section 34: whether one chain of calls at a time runs its methods.
+    synchronized: bool,
     type_parameters: Vec<Vec<u8>>,
     /// Each type parameter's bound, `Any?` where none is written, or none for one that is not compiled.
     bounds: Vec<Option<Written>>,
@@ -1055,15 +1058,16 @@ struct Statics {
     function: mir::FunctionId,
     /// The function of the static constructor.
     constructor: Option<mir::FunctionId>,
-    /// Each static's place, after [`STARTED`] and [`FAILURE`].
+    /// Each static's place, after the ready flag, [`STARTED`] and [`FAILURE`].
     fields: HashMap<Vec<u8>, (usize, Type)>,
 }
 
-/// The field of a class's statics that says their first use has begun.
-const STARTED: usize = 0;
+/// The field of a class's statics that says their first use has begun. The field before it says their first values
+/// have run, which sharp/runtime's `owners` reads and writes, as the object's first field.
+const STARTED: usize = 1;
 
 /// The field of a class's statics that holds why each later use throws, once its static constructor threw.
-const FAILURE: usize = 1;
+const FAILURE: usize = 2;
 
 /// An interface method: its place in a class's table, and what it takes and gives.
 #[derive(Debug, Clone)]
@@ -1881,6 +1885,7 @@ impl Tables {
                 cases,
                 exception: template.exception,
                 cyclic: false,
+                shared: false,
                 destructs: false,
                 numbered: false,
                 properties,
@@ -2068,7 +2073,8 @@ impl Tables {
                 layout.methods[slot.index] = Some(function);
             }
             if !shared.is_empty() {
-                let mut kinds = vec![Type::Bool, Type::Text];
+                // The ready flag, `STARTED` and `FAILURE`.
+                let mut kinds = vec![Type::Bool, Type::Bool, Type::Text];
                 let mut fields = HashMap::default();
                 for ((name, _), held) in template.statics.iter().zip(&shared) {
                     fields.insert(name.clone(), (kinds.len(), held.kind()));
@@ -2121,6 +2127,7 @@ impl Tables {
                     cases: vec![Vec::new()],
                     exception: None,
                     cyclic: false,
+                    shared: true,
                     destructs: false,
                     numbered: false,
                     properties: Vec::new(),
@@ -2334,6 +2341,7 @@ impl Tables {
                 cases: vec![Vec::new()],
                 exception: None,
                 cyclic: false,
+                shared: false,
                 destructs: false,
                 json: None,
                 writes: None,
@@ -2739,6 +2747,7 @@ impl Tables {
                 cases: Vec::new(),
                 exception: None,
                 cyclic,
+                shared: false,
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),
@@ -4705,6 +4714,10 @@ impl<'program, 'check> Front<'program, 'check> {
                     machine: false,
                     is_abstract: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))),
                     is_effect: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Effect(_))),
+                    is_synchronized: class
+                        .modifiers
+                        .iter()
+                        .any(|modifier| matches!(modifier, Modifier::Synchronized(_))),
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
                     event: None,
@@ -4719,6 +4732,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         machine: r#enum.is_machine(),
                         is_abstract: false,
                         is_effect: false,
+                        is_synchronized: false,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#enum.type_parameters.as_ref(),
                         event: None,
@@ -4734,6 +4748,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         machine: false,
                         is_abstract: false,
                         is_effect: false,
+                        is_synchronized: false,
                         backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
                         event: None,
@@ -4751,6 +4766,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     event: Some(&event.parameter_list),
                     is_abstract: false,
                     is_effect: false,
+                    is_synchronized: false,
                 }),
                 Statement::Interface(_) => {}
                 // Every `emit` compiles as the default dispatcher runs it, which the standard library's module binds.
@@ -4857,6 +4873,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 .split(|byte| *byte == b'\\')
                 .collect::<Vec<_>>()
                 .join(&b'.'),
+            synchronized: false,
             type_parameters,
             bounds,
             fields: Vec::new(),
@@ -6101,11 +6118,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     };
                     let declared =
                         self.run_property(&property.modifiers, property.variable.name, hint, &type_parameters)?;
-                    if declared.is_static {
-                        return self.refuse(member, "A static property with a body");
-                    }
-                    fields.push((storage(&declared.name, true), self.written(hint, &type_parameters)?));
-                    fields.push((lazy_flag(&declared.name), Written::Value(Type::Bool)));
+                    let kept = if declared.is_static { &mut statics } else { &mut fields };
+                    kept.push((storage(&declared.name, true), self.written(hint, &type_parameters)?));
+                    kept.push((lazy_flag(&declared.name), Written::Value(Type::Bool)));
                     methods.push(declared);
                 }
                 ClassLikeMember::Property(Property::Computed(property)) => {
@@ -6255,6 +6270,8 @@ impl<'program, 'check> Front<'program, 'check> {
                                     b"sharp\\listmembers".as_slice(),
                                     b"sharp\\text\\stringmembers",
                                     b"sharp\\encoding\\json",
+                                    b"sharp\\encoding\\toml",
+                                    b"sharp\\encoding\\yaml",
                                     b"sharp\\int",
                                     b"sharp\\float",
                                     b"sharp\\classmembers",
@@ -6383,6 +6400,7 @@ impl<'program, 'check> Front<'program, 'check> {
             exception,
             is_interface: false,
             is_abstract: class.is_abstract,
+            synchronized: class.is_synchronized,
             kind: if union { Kind::Union } else { class.kind },
             computes_value,
             value: None,
@@ -6686,6 +6704,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 exception: None,
                 is_interface: false,
                 is_abstract: false,
+                synchronized: false,
                 kind: Kind::Union,
                 cases,
                 constants: Vec::new(),
@@ -7492,8 +7511,23 @@ impl<'program, 'check> Front<'program, 'check> {
                 Box::new(read(FAILURE)),
             ))],
         };
-        let used = mir::Statement::If { condition: read(STARTED), then: vec![failed], otherwise: initial };
-        let mut body_statements = Vec::new();
+        // The first chain of calls that uses the statics runs their first values, while each other one waits.
+        let runtime = |name, kind| mir::Expression::Runtime(name, kind, vec![*object()]);
+        let named = mir::Expression::Text(instance.class.clone());
+        let state = body.temporary(Type::Int);
+        let is = |number| {
+            let held = Box::new(mir::Expression::Local(state));
+            let number = Box::new(mir::Expression::Int(number));
+
+            mir::Expression::Binary(mir::Binary::Equal, Type::Int, held, number)
+        };
+        let ready = mir::Statement::Evaluate(runtime("sharp_statics_ready", Type::Bool));
+        let run = vec![mir::Statement::Try { body: initial, catches: Vec::new(), finally: vec![ready] }];
+        let waited = mir::Statement::If { condition: is(2), then: vec![Self::deadlock()], otherwise: vec![failed] };
+        let entered = mir::Expression::Runtime("sharp_statics_enter", Type::Int, vec![*object(), named]);
+        let entered = mir::Statement::Set(state, entered);
+        let used = mir::Statement::If { condition: is(1), then: run, otherwise: vec![waited] };
+        let mut body_statements = vec![entered];
         // A use of a class's statics is a use of those of each class above it first.
         let above = inheritance::lineage(&tables.templates, &instance.class).into_iter().skip(1).find_map(|above| {
             let above = Instance { class: above.key.clone(), arguments: Vec::new() };
@@ -7727,28 +7761,17 @@ impl<'program, 'check> Front<'program, 'check> {
                 vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))]
             }
             Code::Effect(value) => vec![self.effect(&mut body, value)?],
+            Code::Lazy(value) if signature.is_static => {
+                self.static_lazy(&mut body, instance, owner, method.name, &method.name_span, value)?
+            }
             Code::Lazy(value) => {
                 let kept = self.field_of_this(&body, &storage(method.name, true), &method.name_span)?;
-                let flag = self.field_of_this(&body, &lazy_flag(method.name), &method.name_span)?;
+                let (_, _, flag, _) = self.field_of_this(&body, &lazy_flag(method.name), &method.name_span)?;
                 let (object, class, index, kind) = kept;
                 let value = self.expression_as(&mut body, value, Some(kind))?;
-                let write = |index, value| {
-                    mir::Statement::Evaluate(mir::Expression::SetField(
-                        Box::new(object.clone()),
-                        class,
-                        index,
-                        Box::new(value),
-                    ))
-                };
-                // A body that throws leaves the flag, so the next read runs it again.
-                let computes = vec![write(index, value), write(flag.2, mir::Expression::Bool(true))];
-                let condition = mir::Expression::Field(Box::new(object.clone()), class, flag.2);
-                let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+                let named = [owner, b".", method.name].concat();
 
-                vec![
-                    mir::Statement::If { condition, then: Vec::new(), otherwise: computes },
-                    mir::Statement::Return(Some(read)),
-                ]
+                Self::lazy(&mut body, object, class, (index, flag), &named, value)
             }
             Code::Extern(key) => self.extern_body(&mut body, instance, signature, &method, key)?,
             Code::Store => {
@@ -7795,6 +7818,13 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
 
+        let synchronized = !signature.is_static
+            && method.name != CONSTRUCTOR
+            && yields.is_none()
+            && tables.templates.get(&instance.class).is_some_and(|template| template.synchronized);
+        if synchronized {
+            shared = self.monitored(&mut body, owner, asynchronous, shared);
+        }
         let locals = body.locals;
 
         Ok((signature.id, mir::Function { name, parameters, locals, returns, asynchronous, yields, body: shared }))
@@ -7897,6 +7927,145 @@ impl<'program, 'check> Front<'program, 'check> {
         };
 
         Ok(mir::Expression::Call(constructor.id, values))
+    }
+
+    /// Spec section 34: `statements`, run while the chain of calls that runs them holds `this`. An `async` method pauses
+    /// while another chain holds it, and lets the calls beside it go on.
+    fn monitored(
+        &self,
+        body: &mut Body<'_>,
+        owner: &[u8],
+        asynchronous: bool,
+        statements: Vec<mir::Statement>,
+    ) -> Vec<mir::Statement> {
+        let Some(this) = body.this.as_ref().map(|(local, _)| *local) else {
+            return statements;
+        };
+        let object = || mir::Expression::Local(this);
+        let entry = body.temporary(Type::Int);
+        let is = |number| {
+            let entry = Box::new(mir::Expression::Local(entry));
+
+            mir::Expression::Binary(mir::Binary::Equal, Type::Int, entry, Box::new(mir::Expression::Int(number)))
+        };
+        let asks = |native| {
+            let named = mir::Expression::Text(owner.to_vec());
+
+            mir::Statement::Set(entry, mir::Expression::Runtime(native, Type::Int, vec![object(), named]))
+        };
+        let refused = mir::Statement::If { condition: is(2), then: vec![Self::deadlock()], otherwise: Vec::new() };
+        let leave =
+            mir::Statement::Evaluate(mir::Expression::Runtime("sharp_synchronized_leave", Type::Bool, vec![object()]));
+        if asynchronous {
+            let pause = mir::Statement::If {
+                condition: is(1),
+                then: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
+                otherwise: vec![mir::Statement::Break(0)],
+            };
+            let mut held = vec![
+                mir::Statement::Loop {
+                    condition: mir::Expression::Bool(true),
+                    body: vec![asks("sharp_synchronized_try"), pause],
+                    step: Vec::new(),
+                    test_first: true,
+                },
+                refused,
+            ];
+            held.extend(statements);
+
+            return vec![mir::Statement::Try { body: held, catches: Vec::new(), finally: vec![leave] }];
+        }
+        // A call that entered beside a paused one of its request holds nothing to leave.
+        let entered = mir::Statement::If { condition: is(0), then: vec![leave], otherwise: Vec::new() };
+
+        vec![
+            asks("sharp_synchronized_lock"),
+            refused,
+            mir::Statement::Try { body: statements, catches: Vec::new(), finally: vec![entered] },
+        ]
+    }
+
+    /// The throw of the `DeadlockError` of the wait the runtime just refused.
+    fn deadlock() -> mir::Statement {
+        let message = mir::Expression::Runtime("sharp_deadlock", Type::Text, Vec::new());
+
+        mir::Statement::Throw(mir::Expression::Exception(mir::Exception::Deadlock, Box::new(message)))
+    }
+
+    /// The body of a `static lazy`, which is that of a `lazy` property of the class's statics.
+    fn static_lazy(
+        &self,
+        body: &mut Body<'_>,
+        instance: &Instance,
+        owner: &[u8],
+        name: &[u8],
+        span: &Span,
+        value: &Expression<'_>,
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        let statics = body.tables.classes.get(instance).and_then(|class| class.statics.as_ref());
+        let found = statics.and_then(|statics| {
+            let kept = *statics.fields.get(&storage(name, true))?;
+            let flag = *statics.fields.get(&lazy_flag(name))?;
+
+            Some((statics.class, statics.function, kept, flag))
+        });
+        let Some((class, function, (index, kind), (flag, _))) = found else {
+            return self.refuse(span, "This `static lazy`");
+        };
+        let object = body.temporary(Type::Object);
+        let named = [owner, b".", name].concat();
+        let value = self.expression_as(body, value, Some(kind))?;
+        let mut statements = vec![mir::Statement::Set(object, mir::Expression::Call(function, Vec::new()))];
+        statements.extend(Self::lazy(body, mir::Expression::Local(object), class, (index, flag), &named, value));
+
+        Ok(statements)
+    }
+
+    /// The body of a `lazy` property of the object: the first read computes the value, under the claim of its chain of
+    /// calls, so others wait, and a throw leaves it for the next read.
+    fn lazy(
+        body: &mut Body<'_>,
+        object: mir::Expression,
+        class: mir::ClassId,
+        (index, flag): (usize, usize),
+        named: &[u8],
+        value: mir::Expression,
+    ) -> Vec<mir::Statement> {
+        let held = || object.clone();
+        let computed = || mir::Expression::Field(Box::new(held()), class, flag);
+        let slot = || mir::Expression::Int(i64::try_from(index).unwrap_or(0));
+        let fence = |native| mir::Statement::Evaluate(mir::Expression::Runtime(native, Type::Bool, Vec::new()));
+        let write = |index, value| {
+            mir::Statement::Evaluate(mir::Expression::SetField(Box::new(held()), class, index, Box::new(value)))
+        };
+        let fills = vec![write(index, value), fence("sharp_publish"), write(flag, mir::Expression::Bool(true))];
+        let entry = body.temporary(Type::Int);
+        let named = mir::Expression::Text(named.to_vec());
+        let entered = mir::Expression::Runtime("sharp_lazy_enter", Type::Int, vec![held(), slot(), named]);
+        let refused = mir::Statement::If {
+            condition: mir::Expression::Binary(
+                mir::Binary::Equal,
+                Type::Int,
+                Box::new(mir::Expression::Local(entry)),
+                Box::new(mir::Expression::Int(2)),
+            ),
+            then: vec![Self::deadlock()],
+            otherwise: Vec::new(),
+        };
+        let leave =
+            mir::Statement::Evaluate(mir::Expression::Runtime("sharp_lazy_leave", Type::Bool, vec![held(), slot()]));
+        let again = mir::Statement::If { condition: computed(), then: Vec::new(), otherwise: fills };
+        let first = vec![
+            mir::Statement::Set(entry, entered),
+            refused,
+            mir::Statement::Try { body: vec![again], catches: Vec::new(), finally: vec![leave] },
+        ];
+
+        vec![
+            mir::Statement::If { condition: computed(), then: Vec::new(), otherwise: first },
+            fence("sharp_acquire"),
+            mir::Statement::Return(Some(mir::Expression::Field(Box::new(held()), class, index))),
+        ]
     }
 
     fn field_of_this(
@@ -9686,6 +9855,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 if kind == mir::Exception::Argument {
                     kinds.push(mir::Exception::ArgumentOutOfRange);
                 }
+                // `DeadlockError` extends `InvalidOperationException`.
+                if kind == mir::Exception::InvalidOperation {
+                    kinds.push(mir::Exception::Deadlock);
+                }
                 // PHP's `ArgumentCountError` extends `TypeError`.
                 if kind == mir::Exception::Type {
                     kinds.push(mir::Exception::ArgumentCount);
@@ -10622,17 +10795,32 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     return Ok(self.narrowed(body, expression, kind, held));
                 }
+                let mut first = None;
+                let locked = Self::statics_written(body, &target);
                 let value = match operator {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
                     Some(operator) => {
-                        let rhs = self.expression(body, assignment.rhs)?;
+                        let mut rhs = self.expression(body, assignment.rhs)?;
                         let sides = (self.type_of(body, assignment.lhs)?, self.type_of(body, assignment.rhs)?);
+                        // The right side runs before the statics lock, which is held over no code of the program.
+                        if locked.is_some() {
+                            let held = body.temporary(sides.1);
+                            first = Some(mir::Expression::Assign(held, Box::new(rhs)));
+                            rhs = mir::Expression::Local(held);
+                        }
                         let read = self.narrowed(body, assignment.lhs, kind, read);
                         let value = self.binary(expression, operator, sides, read, rhs)?;
                         if kind.is_maybe() { mir::Expression::Some(Box::new(value)) } else { value }
                     }
                 };
-                self.narrowed(body, expression, kind, write(target, value))
+                let mut written = write(target, value);
+                if let (Some((object, class)), Some(_)) = (locked, operator) {
+                    written = mir::Expression::Locked(Box::new(object), class, Box::new(written));
+                }
+                if let Some(first) = first {
+                    written = mir::Expression::Then(Box::new(first), Box::new(written));
+                }
+                self.narrowed(body, expression, kind, written)
             }
             Expression::Conditional(conditional) if self.never_holds(body, conditional.condition) => {
                 let kind = self.type_of(body, conditional.r#else)?;
@@ -11854,6 +12042,19 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// The object and the class of the statics a write of `target` changes, when it changes one.
+    fn statics_written(body: &Body<'_>, target: &Target) -> Option<(mir::Expression, mir::ClassId)> {
+        let (object, class) = match target {
+            Target::Field(object, class, _) | Target::Element(mir::Place::Field(object, class, _), _) => {
+                (object, *class)
+            }
+            _ => return None,
+        };
+        let statics = body.tables.classes.values().filter_map(|info| info.statics.as_ref());
+
+        statics.into_iter().any(|statics| statics.class == class).then(|| (object.clone(), class))
+    }
+
     /// Adds or takes one from `target`, and gives its new value.
     fn step(
         &self,
@@ -11880,7 +12081,11 @@ impl<'program, 'check> Front<'program, 'check> {
             value = mir::Expression::Some(Box::new(value));
         }
 
-        let written = write(written, value);
+        let locked = Self::statics_written(body, &written);
+        let mut written = write(written, value);
+        if let Some((object, class)) = locked {
+            written = mir::Expression::Locked(Box::new(object), class, Box::new(written));
+        }
         Ok(match old {
             Some(old) => (mir::Expression::Then(Box::new(written), Box::new(mir::Expression::Local(old))), stored),
             None => (written, stored),
@@ -12379,11 +12584,15 @@ impl<'program, 'check> Front<'program, 'check> {
                 None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
             };
 
-            if matches!(builtin.symbol, "sharp_json_encode" | "sharp_stored_value") {
-                return Ok(json_written(body, called, builtin.returns));
-            }
-            if builtin.symbol == "sharp_json_decode" {
-                return Ok(json_decoded(body, called));
+            match builtin.symbol {
+                "sharp_json_encode" | "sharp_stored_value" | "sharp_yaml_encode" | "sharp_toml_encode" => {
+                    return Ok(json_written(body, called, builtin.returns));
+                }
+                "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
+                "sharp_yaml_decode" | "sharp_toml_decode" => {
+                    return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
+                }
+                _ => {}
             }
 
             return Ok(if builtin.missing {

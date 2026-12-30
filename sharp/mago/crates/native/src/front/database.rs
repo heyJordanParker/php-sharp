@@ -23,6 +23,8 @@ impl Front<'_, '_> {
             b"databaseOpen" => ("sharp_database_open", Type::Int, &[Type::Text; 4]),
             b"databaseQuery" => ("sharp_database_query", Type::Int, &[Type::Int, Type::Text, strings]),
             b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Text]),
+            b"databaseHeld" => ("sharp_database_held", Type::Mixed, &[Type::Text]),
+            b"databaseHold" => ("sharp_database_hold", Type::Bool, &[Type::Text, Type::Mixed]),
             b"databaseClose" => ("sharp_database_close", Type::Bool, &[Type::Int]),
             b"databaseAwait" => ("sharp_database_over", Type::Bool, &[Type::Int]),
             b"databaseFailure" => ("sharp_database_failure", strings, &[Type::Int]),

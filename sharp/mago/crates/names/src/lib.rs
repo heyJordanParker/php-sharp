@@ -68,11 +68,14 @@ pub const DYNAMICALLY_ACCESSED: &str = "Sharp\\DynamicallyAccessed";
 /// `public Result<ExitCode, TError> main()` as its script, and the engine builds the class and calls it.
 pub const PROGRAM_ENTRY: &str = "main";
 
-/// The mark of a parameter whose argument a method writes as JSON text.
+/// The mark of a parameter whose argument a method writes in its stored form, as text.
 ///
-/// The standard library marks `Json.encode`'s, so the checker refuses a `Map` key JSON can't write. The checker reads
-/// the mark, so it copies no library name.
-pub const ENCODED_AS_JSON: &str = "Sharp\\Internal\\EncodedAsJson";
+/// The standard library marks each `encode`'s, so the checker refuses a `Map` key with no text. The checker reads the
+/// mark, so it copies no library name.
+pub const ENCODED_ARGUMENT: &str = "Sharp\\Internal\\Encoded";
+
+/// The mark of a parameter whose argument a method writes as a table, as `Toml.encode`'s.
+pub const ENCODED_TABLE: &str = "Sharp\\Internal\\EncodedTable";
 
 /// The mark of a method without a body whose implementations may have any effect.
 ///

@@ -303,8 +303,11 @@ function programs(string $root, string $runtime, string $system, string $sharp):
     $tests = "$root/Zend/tests/sharp";
     $prefixes = prefixes($tests);
     $externs = extern_lines($tests);
-    $work = build_folder($root) . '/native-programs-' . getmypid();
-    remove($work);
+    $work = build_folder($root) . '/native-programs';
+    // A run that was killed leaves its folder, so each run removes this one and every older one beside it.
+    foreach (glob("$work*") ?: [] as $left) {
+        remove($left);
+    }
     mkdir($work, 0777, true);
     register_shutdown_function(remove(...), $work);
 

@@ -1398,7 +1398,9 @@ fn features_of_locked_packages(directory: &Path) -> Option<Vec<(String, Vec<Box<
         return None;
     }
     let text = std::fs::read_to_string(directory.join(crate::project::LOCK)).ok()?;
-    let lock: serde_json::Value = serde_norway::from_str(&text)
+    let lock = sharp_yaml::read(&text)
+        .map_err(|error| error.to_string())
+        .and_then(|read| serde_json::to_value(read).map_err(|error| error.to_string()))
         .inspect_err(|error| {
             tracing::warn!("Failed to parse `{}`: {error}.", directory.join(crate::project::LOCK).display())
         })
