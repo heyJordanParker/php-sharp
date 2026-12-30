@@ -87,6 +87,9 @@ struct Local {
     kept: Option<locals::Kept>,
 }
 
+/// The namespace of the engine's own functions.
+const ENGINE: &[u8] = b"Sharp\\Internal";
+
 /// The substitution of the type parameters of one call.
 type Given = Vec<(TypeId, TypeId)>;
 
@@ -374,6 +377,22 @@ impl Checker<'_> {
             Some(found) => self.types.make(Shape::Class, found, given),
             None => self.unknown("a class the sources do not declare"),
         }
+    }
+
+    /// The type `typeof(…)` at `at` names.
+    fn type_of(&mut self, at: At) -> TypeId {
+        self.child(at, NodeKind::Hint).map_or(ANY, |hint| self.hint(hint, self.class, self.member))
+    }
+
+    /// The member `called` of the class value `typeof(of)`, which the class itself does not declare.
+    fn class_value(&mut self, before: At, of: TypeId, called: Name) -> Option<(u32, Given)> {
+        if self.kind(before) != NodeKind::TypeOf {
+            return None;
+        }
+        let class = self.prelude(b"Sharp\\Class")?;
+        let value = self.types.make(Shape::Class, class, &[of]);
+
+        self.find(value, called)
     }
 
     fn prelude(&mut self, full: &[u8]) -> Option<u32> {
@@ -1724,7 +1743,13 @@ impl Checker<'_> {
 
                 all
             }
-            NodeKind::TypeOf => self.unknown("a type as a value"),
+            // `typeof(X)` is the class's name, which stands for the class wherever a class is taken.
+            NodeKind::TypeOf => {
+                let written = self.type_of(at);
+                let wanted = self.types.without(wanted, NULL);
+
+                if matches!(self.types.shape(wanted), Shape::Class | Shape::Parameter) { written } else { TEXT }
+            }
             _ => {
                 for one in parts {
                     self.value(one, ANY);
@@ -2051,6 +2076,9 @@ impl Checker<'_> {
         if let Some(named) = self.static_target(before) {
             return (named, true, false);
         }
+        if self.kind(before) == NodeKind::TypeOf {
+            return (self.type_of(before), true, false);
+        }
         let mut of = self.value(before, ANY);
         let nullable = self.types.holds(of, NULL);
         let guarded = guarded || self.skips(before);
@@ -2221,7 +2249,12 @@ impl Checker<'_> {
             return ANY;
         };
         if self.global(before) {
-            return self.native_call(after, self.child(at, NodeKind::ArgumentList), at);
+            let called = self.name(after);
+
+            return self.native_call(called, b"", self.child(at, NodeKind::ArgumentList), at);
+        }
+        if let Some(called) = self.engine_function(before, after) {
+            return self.native_call(called, ENGINE, self.child(at, NodeKind::ArgumentList), at);
         }
         let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
@@ -2230,7 +2263,8 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
-        let Some((member, mut given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
+        let found = self.find(of, called).or_else(|| self.extension(of, called));
+        let Some((member, mut given)) = found.or_else(|| self.class_value(before, of, called)) else {
             self.loose(arguments);
             if self.types.shape(of) == Shape::Class {
                 let class = self.types.all[of as usize].key;
@@ -2335,9 +2369,22 @@ impl Checker<'_> {
         self.text(short) == b"global" && self.local(short).is_none()
     }
 
+    /// The full name of `Internal.name(…)`, a function of the engine's, which only the standard library calls.
+    fn engine_function(&mut self, before: At, after: At) -> Option<Name> {
+        if self.kind(before) != NodeKind::ConstantAccess {
+            return None;
+        }
+        let named = self.parts(before).first().map_or(0, |&one| self.name(one));
+        if self.text(named) != ENGINE {
+            return None;
+        }
+        let full = [ENGINE, b"\\", self.tables.names.text(self.name(after))].concat();
+
+        Some(self.tables.names.intern(&full))
+    }
+
     /// A call of one of PHP's functions, as the prelude declares it.
-    fn native_call(&mut self, called: At, arguments: Option<At>, at: At) -> TypeId {
-        let called = self.name(called);
+    fn native_call(&mut self, called: Name, namespace: &[u8], arguments: Option<At>, at: At) -> TypeId {
         let Some(member) = self.outside_global(called) else {
             self.loose(arguments);
 
@@ -2347,7 +2394,9 @@ impl Checker<'_> {
         let start = self.effects.made.len();
         self.given(member, arguments, &mut given, at);
         let short = self.short_name(called);
-        let reached = if self.externed(self.text(short), b"") { effects::EFFECT } else { member };
+        let (class, method) =
+            if namespace.is_empty() { (short, 0) } else { (self.tables.names.intern(namespace), short) };
+        let reached = if self.externed(self.text(class), self.text(method)) { effects::EFFECT } else { member };
         self.ran(at, None, reached, start);
         let value = self.value_of(member);
         if value == NEVER {
