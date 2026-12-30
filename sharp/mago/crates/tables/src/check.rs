@@ -159,6 +159,8 @@ struct Checker<'tables> {
     lambda: Option<TypeId>,
     /// Who uses each class and member.
     reached: wide::Reached,
+    /// Each namespace an `extern namespace` line gives, in lowercase, with the folder it gives it to.
+    renamed: Vec<(Vec<u8>, Vec<u8>)>,
     /// Whether the value being typed is one a pattern tests another against.
     testing: bool,
     /// The target an assignment writes, and the read `??` guards.
@@ -228,9 +230,11 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         wrote_static: false,
         testing: false,
         reached: wide::Reached::default(),
+        renamed: Vec::new(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.record_reaches();
+    checker.root_namespaces();
     checker.externs();
     checker.stated_signatures();
     for class in 1..checker.declarations.classes.len() as u32 {
@@ -241,6 +245,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.route_paths();
     checker.mcp_tools();
     checker.project_shape();
+    checker.extern_properties();
     checker.written_type_arguments();
     checker.use_rules();
     checker.family_keys();
@@ -342,6 +347,16 @@ impl Checker<'_> {
             None => [Some(called), near.filter(|_| !resolved), Some(prelude), Some(short)],
         };
         for one in order.into_iter().flatten() {
+            if !self.renamed.is_empty() && !self.library(at.file) {
+                let written = self.tables.names.text(one).to_vec();
+                if let Some(root) = self.root_name(&written) {
+                    let root = self.tables.names.intern(&root);
+                    return self.outside_class(root);
+                }
+                if self.hidden(&written) {
+                    continue;
+                }
+            }
             if let Some(&class) = self.declarations.by_name.get(&one) {
                 return Some(class);
             }
@@ -518,8 +533,8 @@ impl Checker<'_> {
 
     /// Whether a class has one above it that the sources do not declare, whose members nothing here names.
     fn open(&mut self, class: u32) -> bool {
-        if self.outside_is_open(class) {
-            return true;
+        if self.declarations.classes[class as usize].at.file as usize >= self.tables.files.len() {
+            return self.outside_is_open(class);
         }
         let above = self.declarations.classes[class as usize].above.clone();
 
@@ -529,7 +544,8 @@ impl Checker<'_> {
 
             made.shape != Shape::Class || {
                 let key = made.key;
-                self.open(key)
+                // A plain class's magic methods reach no member a PHP# class below it doesn't declare.
+                !self.outside.contains_key(&key) && self.open(key)
             }
         })
     }
@@ -2874,6 +2890,10 @@ impl Checker<'_> {
             return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
         }
         self.loose(arguments);
+        // PHP# code names no function on its own.
+        if !self.library(named.file) {
+            self.found("non-existent-function", at);
+        }
 
         self.unknown("a function whose types nothing declares")
     }

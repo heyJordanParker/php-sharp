@@ -1,0 +1,46 @@
+namespace App;
+
+import Stubs.Old;
+import Stubs.Old.Legacy;
+import Vendor.Magic.Shelf;
+import Vendor.Magic.Store;
+
+extern namespace Stubs.Old for Legacy;
+extern Legacy.make uses none;
+extern Store uses none;
+extern Shelf uses none;
+
+internal class Record : Store
+{
+    internal extern int price { get; set; }
+
+    internal void wrong()
+    {
+        this.price = "no"; // expect: invalid-property-assignment-value
+        this.gone = 1; // expect: non-existent-property
+        const x = this.other; // expect: non-existent-property
+        this.send(); // expect: non-existent-method
+        const sum = Legacy.make();
+        strlen("x"); // expect: non-existent-function
+    }
+}
+
+internal class Lost
+{
+    internal extern int price { get; } // expect: missing-magic-method
+}
+
+internal class Kept : Shelf
+{
+    internal extern int price { get; set; } // expect: missing-magic-method
+}
+
+internal class Stores
+{
+    private void main()
+    {
+        new Record().wrong();
+        const lost = new Lost().price;
+        const kept = new Kept().price;
+    }
+}

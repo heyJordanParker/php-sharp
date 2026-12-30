@@ -161,6 +161,7 @@ impl Checker<'_> {
                 || at.file as usize >= self.tables.files.len()
                 || name == own
                 || self.modified(at, b"protected")
+                || self.modified(at, b"extern")
                 || above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name))
                 || self.called_by_the_library(class, name)
                 || self.marked(&attributes)

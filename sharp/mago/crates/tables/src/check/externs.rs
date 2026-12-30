@@ -13,6 +13,7 @@ use super::Checker;
 use super::php::Scope;
 use crate::declarations::At;
 use crate::declarations::Parameter;
+use crate::declarations::Sort;
 use crate::types::ANY;
 use crate::types::INT;
 use crate::types::NEVER;
@@ -165,7 +166,7 @@ impl Checker<'_> {
     }
 
     /// Whether the file `file` is the standard library's, which declares the namespace `Sharp` or one inside it.
-    fn library(&self, file: u32) -> bool {
+    pub(super) fn library(&self, file: u32) -> bool {
         let rows = self.tables.files[file as usize].len() as u32;
         let Some(namespace) = (0..rows).map(|row| At { file, row }).find(|&at| self.kind(at) == NodeKind::Namespace)
         else {
@@ -179,7 +180,7 @@ impl Checker<'_> {
         name == b"Sharp" || name.starts_with(b"Sharp\\")
     }
 
-    fn line(&self, at: At) -> Option<Line> {
+    fn line(&mut self, at: At) -> Option<Line> {
         let text = self.text(self.name(at));
         let (event, written) = match text.strip_prefix(b"event ") {
             Some(written) => (true, written),
@@ -195,7 +196,15 @@ impl Checker<'_> {
             written.extend_from_slice(after);
         }
 
-        Some(Line { at, event, written, full: self.text(self.name(target)).to_vec(), member })
+        let mut full = self.text(self.name(target)).to_vec();
+        // A namespace a line gives a library's folder stands for PHP's root namespace.
+        if let Some(root) = self.root_name(&full) {
+            full = root;
+        } else if !member.is_empty() && self.root_name(&[full.as_slice(), b"\\", &member].concat()).is_some() {
+            full = Vec::new();
+        }
+
+        Some(Line { at, event, written, full, member })
     }
 
     fn extern_target(&mut self, line: &Line) {
@@ -217,7 +226,10 @@ impl Checker<'_> {
             self.extern_member(line);
             return;
         }
-        let function = [line.full.as_slice(), b"\\", &line.member].concat();
+        let function = match line.full.as_slice() {
+            [] => line.member.clone(),
+            full => [full, b"\\", &line.member].concat(),
+        };
         if !line.member.is_empty() && self.plain_function(&function) {
             // Reading a declaration decodes it, which only a stated signature needs.
             if self.child(line.at, NodeKind::FunctionLikeParameterList).is_some()
@@ -441,5 +453,80 @@ impl Checker<'_> {
         let file = file.as_bytes();
 
         Some(file[..file.iter().rposition(|&byte| byte == b'/').unwrap_or(0)].to_vec())
+    }
+
+    /// Keeps the namespace each `extern namespace` line gives, before any name is read.
+    pub(super) fn root_namespaces(&mut self) {
+        let mut renamed = Vec::new();
+        for file in 0..self.tables.files.len() as u32 {
+            for row in 0..self.tables.files[file as usize].len() as u32 {
+                let at = At { file, row };
+                if self.kind(at) != NodeKind::Extern {
+                    continue;
+                }
+                let named: Vec<At> =
+                    self.parts(at).into_iter().filter(|&part| self.kind(part) == NodeKind::Identifier).collect();
+                let [target, name] = named[..] else {
+                    continue;
+                };
+                let namespace = self.text(self.name(target)).to_ascii_lowercase();
+                let name = self.text(self.name(name)).to_vec();
+                let name = name.rsplit(|&byte| byte == b'\\').next().unwrap_or_default();
+                if let Some(folder) = self.root_folder(name) {
+                    renamed.push((namespace, folder));
+                }
+            }
+        }
+        self.renamed = renamed;
+    }
+
+    /// The name of PHP's root namespace that `full` stands for, when a line gives its folder the namespace of `full`.
+    pub(super) fn root_name(&mut self, full: &[u8]) -> Option<Vec<u8>> {
+        let split = full.iter().rposition(|&byte| byte == b'\\')?;
+        let (namespace, name) = (full[..split].to_ascii_lowercase(), &full[split + 1..]);
+        if !self.renamed.iter().any(|(given, _)| *given == namespace) {
+            return None;
+        }
+        let folder = self.root_folder(name)?;
+
+        self.renamed.contains(&(namespace, folder)).then(|| name.to_vec())
+    }
+
+    /// Whether `name` is one of PHP's root namespace that code reaches through a given namespace alone.
+    pub(super) fn hidden(&mut self, name: &[u8]) -> bool {
+        if name.contains(&b'\\') {
+            return false;
+        }
+        let Some(folder) = self.root_folder(name) else {
+            return false;
+        };
+
+        self.renamed.iter().any(|(_, given)| *given == folder)
+    }
+
+    /// Refuses each `extern` property whose class inherits no magic method to serve it.
+    pub(super) fn extern_properties(&mut self) {
+        let get = self.tables.names.intern(b"__get");
+        let set = self.tables.names.intern(b"__set");
+        for number in 1..self.declarations.members.len() as u32 {
+            let declared = &self.declarations.members[number as usize];
+            let (at, class) = (declared.at, declared.class);
+            if at.file as usize >= self.tables.files.len()
+                || declared.sort != Sort::Property
+                || !self.modified(at, b"extern")
+            {
+                continue;
+            }
+            let writes = self.child(at, NodeKind::PropertyHookList).is_some_and(|list| {
+                self.parts(list).into_iter().any(|hook| {
+                    self.child(hook, NodeKind::LocalIdentifier)
+                        .is_some_and(|one| matches!(self.text(self.name(one)), b"set" | b"init"))
+                })
+            });
+            let instance = self.instance(class);
+            if self.find(instance, get).is_none() || writes && self.find(instance, set).is_none() {
+                self.found("missing-magic-method", at);
+            }
+        }
     }
 }

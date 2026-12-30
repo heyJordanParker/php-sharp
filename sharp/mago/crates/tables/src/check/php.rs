@@ -206,6 +206,13 @@ impl Checker<'_> {
 
     /// The prelude's function `called`, taking it in the first time.
     pub(super) fn outside_global(&mut self, called: Name) -> Option<u32> {
+        if !self.renamed.is_empty() {
+            let written = self.tables.names.text(called).to_vec();
+            if let Some(root) = self.root_name(&written) {
+                let root = self.tables.names.intern(&root);
+                return self.outside_global(root);
+            }
+        }
         if let Some(&member) = self.declarations.functions.get(&called) {
             return Some(member);
         }
