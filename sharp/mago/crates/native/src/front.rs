@@ -1854,6 +1854,7 @@ impl Tables {
                 parent: Vec::new(),
                 above: Vec::new(),
                 interface: false,
+                case_of: None,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
@@ -2076,6 +2077,7 @@ impl Tables {
                     parent: Vec::new(),
                     above: Vec::new(),
                     interface: false,
+                    case_of: None,
                     restricted: Vec::new(),
                     signatures: Vec::new(),
                     uses: Vec::new(),
@@ -2084,6 +2086,13 @@ impl Tables {
             }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
+        }
+        let mut enums: HashMap<Instance, usize> = HashMap::default();
+        for (instance, info) in &classes {
+            if let Some(of) = enum_of(&templates, instance) {
+                let number = enums.len();
+                layouts[info.id.0].case_of = Some(*enums.entry(of).or_insert(number));
+            }
         }
         // What `Json.encode` writes is read once every method has its signature, since a `get` body may be what it reads.
         for (instance, info) in &classes {
@@ -2295,6 +2304,7 @@ impl Tables {
                 parent: Vec::new(),
                 above: Vec::new(),
                 interface: false,
+                case_of: None,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
@@ -2689,6 +2699,7 @@ impl Tables {
                 parent: Vec::new(),
                 above: Vec::new(),
                 interface: false,
+                case_of: None,
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),

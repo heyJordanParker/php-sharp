@@ -19,6 +19,8 @@ pub mod interpret;
 pub mod mir;
 pub mod package;
 pub mod php;
+#[cfg(feature = "llvm")]
+mod sums;
 mod walk;
 pub mod web;
 

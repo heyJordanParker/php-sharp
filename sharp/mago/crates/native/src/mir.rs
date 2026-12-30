@@ -186,6 +186,8 @@ pub struct Class {
     pub parent: Vec<u8>,
     pub above: Vec<Vec<u8>>,
     pub interface: bool,
+    /// The number of the enum with data whose case the class is, which every other case of it has too.
+    pub case_of: Option<usize>,
     /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
     /// visibility numbers who may.
     pub restricted: Vec<(FunctionId, u8)>,

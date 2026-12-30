@@ -15,6 +15,7 @@
 
 use mago_hash::HashMap;
 
+use crate::mir::CaseValue;
 use crate::mir::Class;
 use crate::mir::Element;
 use crate::mir::Expression;
@@ -28,6 +29,7 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::sums::Sums;
 use crate::walk::Child;
 use crate::walk::children;
 use crate::walk::parts;
@@ -101,11 +103,12 @@ pub(crate) fn flatten(program: &mut Program) {
         return;
     }
     let plain_keys = crate::fuse::plain_keys(program);
+    let sums = crate::sums::sums(program);
     let safe = constructors(program);
     let originals = program.functions.len();
     let copied = copy_calls(program);
     let mut functions = std::mem::take(&mut program.functions);
-    let mut flattens = Flattens::new(&program.classes, &functions, safe, plain_keys);
+    let mut flattens = Flattens::new(&program.classes, &functions, sums, safe, plain_keys);
     let worker = program.worker.map(|worker| [worker.start.0, worker.stop.0]);
     for function in std::iter::once(program.main.0).chain(worker.into_iter().flatten()) {
         flattens.called_from_outside(function);
@@ -230,6 +233,26 @@ fn may_be_flat(class: &Class) -> bool {
         && class.fields.iter().any(|kind| !matches!(kind, Type::Bool | Type::MaybeBool))
 }
 
+/// The values of the fields of each case that is one object of an enum with data.
+fn values(classes: &[Class], sums: &Sums) -> HashMap<(usize, usize), Vec<(usize, Expression)>> {
+    let mut values = HashMap::default();
+    for (index, class) in classes.iter().enumerate().filter(|(index, _)| sums.is_case(*index)) {
+        for (case, held) in class.cases.iter().enumerate() {
+            let held = held.iter().enumerate().map(|(field, value)| {
+                let value = match value {
+                    CaseValue::Int(value) => Expression::Int(*value),
+                    CaseValue::Text(value) => Expression::Text(value.clone()),
+                };
+
+                (sums.place(index, field), value)
+            });
+            values.insert((index, case), held.collect());
+        }
+    }
+
+    values
+}
+
 /// Gives each call of a function that is no method a copy of its own, and says for each copy what it was made of.
 fn copy_calls(program: &mut Program) -> Vec<usize> {
     let mut copied = Vec::new();
@@ -326,7 +349,7 @@ fn drop_copies(program: &mut Program, originals: usize, copied: &[usize], change
 }
 
 /// Whether a value of the type is an object or holds some, whose way to be held is followed.
-fn is_followed(kind: Type) -> bool {
+pub(crate) fn is_followed(kind: Type) -> bool {
     matches!(
         kind,
         Type::Object | Type::Tuple(_) | Type::Function(_) | Type::List(Element::Counted) | Type::Table { .. }
@@ -358,6 +381,9 @@ struct Flattens {
     fields: Vec<Vec<Option<Node>>>,
     /// The classes whose objects can be held as their fields.
     may_be_flat: Vec<bool>,
+    sums: Sums,
+    /// The values of the fields of each case of an enum with data that is one object.
+    values: HashMap<(usize, usize), Vec<(usize, Expression)>>,
     /// Whether each function does nothing with its object but read and write its fields.
     safe: Vec<bool>,
     /// The classes whose objects a table tells apart by what they hold alone.
@@ -374,7 +400,7 @@ struct Flattens {
 }
 
 impl Flattens {
-    fn new(classes: &[Class], functions: &[Function], safe: Vec<bool>, plain_keys: Vec<bool>) -> Self {
+    fn new(classes: &[Class], functions: &[Function], sums: Sums, safe: Vec<bool>, plain_keys: Vec<bool>) -> Self {
         let mut made = Self {
             parents: Vec::new(),
             sizes: Vec::new(),
@@ -383,6 +409,8 @@ impl Flattens {
             returns: Vec::new(),
             fields: Vec::new(),
             may_be_flat: classes.iter().map(may_be_flat).collect(),
+            values: values(classes, &sums),
+            sums,
             safe,
             plain_keys,
             accesses: Vec::new(),
@@ -407,6 +435,9 @@ impl Flattens {
                 let field = made.fields.last().and_then(|fields: &Vec<_>| fields.get(unset.field).copied().flatten());
                 made.pin(field);
             }
+        }
+        for [class, field, whole, place] in made.sums.fields() {
+            made.moves(made.fields[class][field], made.fields[whole][place]);
         }
 
         made
@@ -823,9 +854,18 @@ impl Flattens {
                         }
                     }
                 }
+                let whole = self.sums.constructors.get(&constructor.0).copied();
+                if let Some(whole) = whole.filter(|_| !self.writes) {
+                    let (own, other) = (self.locals[constructor.0].clone(), self.locals[whole.0].clone());
+                    self.pin(other.first().copied().flatten());
+                    for (own, other) in own.into_iter().zip(other).skip(1) {
+                        self.moves(own, other);
+                    }
+                }
                 if let Some(flat) = self.held(Some(node)) {
                     self.changes += 1;
-                    *expression = Expression::Value(flat, *constructor, std::mem::take(arguments));
+                    let constructor = whole.unwrap_or(*constructor);
+                    *expression = Expression::Value(flat, constructor, std::mem::take(arguments));
                 }
 
                 Some(node)
@@ -846,6 +886,16 @@ impl Flattens {
                     self.changes += 1;
                     let from = (!made).then(|| Box::new(std::mem::replace(&mut **object, Expression::Int(0))));
                     *expression = Expression::Fields(flat, from, std::mem::take(values));
+                }
+
+                node
+            }
+            Expression::Case(class, case) if self.sums.is_case(class.0) => {
+                let node = Some(self.of_class(class.0));
+                if let Some(flat) = self.held(node) {
+                    self.changes += 1;
+                    let values = self.values.get(&(class.0, *case)).cloned().unwrap_or_default();
+                    *expression = Expression::Fields(flat, None, values);
                 }
 
                 node
@@ -873,7 +923,7 @@ impl Flattens {
                 let node = self.fields[class.0][*field];
                 if self.held(from).is_some() {
                     let object = std::mem::replace(&mut **object, Expression::Int(0));
-                    *expression = Expression::Part(Box::new(object), *field);
+                    *expression = Expression::Part(Box::new(object), self.sums.place(class.0, *field));
                 }
 
                 node
@@ -1294,6 +1344,9 @@ impl Flattens {
                 // The code knows the object as a class that its own one extends, whose fields come first in it.
                 for class in self.known[object].classes.clone() {
                     let above = &program.classes[access.class].name;
+                    if self.sums.are_of_one(class, access.class) {
+                        continue;
+                    }
                     if class != access.class && !program.classes[class].above.contains(above) {
                         // The code asked for the object's class first, so this read never runs on this object.
                         changed |= !std::mem::replace(&mut self.know(object).pinned, true);
@@ -1432,11 +1485,13 @@ impl Flattens {
     fn class_of(&self, node: Node) -> Option<usize> {
         let known = &self.known[self.root(node)];
         let kept = known.pinned || known.leaves || known.arrives || known.element.is_some();
-        let [class] = known.classes.as_slice() else {
+        let (first, others) = known.classes.split_first()?;
+        let class = self.sums.whole(*first);
+        if others.iter().any(|other| self.sums.whole(*other) != class) {
             return None;
-        };
+        }
 
-        (!kept && self.may_be_flat[*class]).then_some(*class)
+        (!kept && self.may_be_flat[class]).then_some(class)
     }
 
     /// How an object of the class is held as its fields, or the class that has to stay one of objects: this one, where

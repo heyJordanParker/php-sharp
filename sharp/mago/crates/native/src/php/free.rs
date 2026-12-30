@@ -376,6 +376,7 @@ impl<'program> Front<'program> {
             above: Vec::new(),
             destructs: false,
             interface: true,
+            case_of: None,
             restricted: Vec::new(),
             signatures,
             uses: Vec::new(),
