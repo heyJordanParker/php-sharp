@@ -681,15 +681,27 @@ fn late_methods(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The names of the static methods among `members` that read `Self` only to make an object: a `new Self`, and a `Self`
-/// they give. Each runs once for each class below, which `Self` then is.
+/// The names of the methods among `members` that read `Self` only to make an object, to give one, or to name one of its
+/// members. Each runs once for each class below, which `Self` then is.
 fn late_clones(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
     let methods = members.iter().filter_map(|member| match member {
-        ClassLikeMember::Method(method) if is_static(method) => Some(method),
+        ClassLikeMember::Method(method) if is_static(method) || reads_named_self(method) => Some(method),
         _ => None,
     });
 
     methods.filter(|method| makes_with_self(method)).map(|method| method.name.value.to_vec()).collect()
+}
+
+/// Whether the method names a member of `Self`, as `Self.NAME` does.
+fn reads_named_self(method: &Method<'_>) -> bool {
+    Node::Method(method)
+        .filter_map(|node| match node {
+            Node::PropertyAccess(access) if matches!(access.object, Expression::Self_(_)) => Some(()),
+            _ => None,
+        })
+        .into_iter()
+        .next()
+        .is_some()
 }
 
 fn makes_with_self(method: &Method<'_>) -> bool {
