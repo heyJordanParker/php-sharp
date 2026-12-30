@@ -960,27 +960,34 @@ impl Checker<'_> {
         let mut atoms = Vec::new();
         self.atoms(condition, true, &mut atoms);
         for atom in &atoms {
-            for known in &self.known {
-                if known.local == atom.local && known.test == atom.test {
-                    let always = known.holds == atom.holds;
-                    let null = atom.test < 1 << 32 && self.text(atom.test as u32) == b"null";
-                    match self.kind(condition) {
-                        NodeKind::Binary => self.found("redundant-comparison", condition),
-                        NodeKind::Is => {
-                            if !always {
-                                self.found("impossible-type-comparison", condition);
-                            }
-                            if null {
-                                self.found("redundant-comparison", condition);
-                            }
-                        }
-                        _ => {}
+            let null = atom.test < 1 << 32 && self.text(atom.test as u32) == b"null";
+            let repeated = self.known.iter().find(|known| known.local == atom.local && known.test == atom.test);
+            let always = match repeated {
+                Some(known) => known.holds == atom.holds,
+                None => {
+                    let current = self.now.types[atom.local as usize];
+                    if !null || current == ANY || self.types.holds(current, NULL) {
+                        continue;
                     }
-                    self.found(if always { "redundant-condition" } else { "impossible-condition" }, condition);
 
-                    return;
+                    !atom.holds
                 }
+            };
+            match self.kind(condition) {
+                NodeKind::Binary => self.found("redundant-comparison", condition),
+                NodeKind::Is => {
+                    if !always {
+                        self.found("impossible-type-comparison", condition);
+                    }
+                    if null {
+                        self.found("redundant-comparison", condition);
+                    }
+                }
+                _ => {}
             }
+            self.found(if always { "redundant-condition" } else { "impossible-condition" }, condition);
+
+            return;
         }
     }
 
@@ -1484,7 +1491,10 @@ impl Checker<'_> {
                 self.types.unite(then, otherwise)
             }
             NodeKind::Is if parts.len() == 2 => {
+                // A pattern tests a missing key as it tests `null`.
+                self.quiet = Some(parts[0]);
                 self.value(parts[0], ANY);
+                self.quiet = None;
                 let pattern = parts[1];
                 self.bind(pattern);
 
@@ -1617,6 +1627,13 @@ impl Checker<'_> {
             _ => {
                 let left = self.value(parts[0], ANY);
                 let right = self.value(parts[2], ANY);
+                let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
+                let class = |of: TypeId| self.types.shape(of) == Shape::Class;
+                if compares && (class(left) != class(right)) {
+                    self.found("invalid-operand", at);
+
+                    return ANY;
+                }
                 if self.types.holds(left, NULL) || self.types.holds(right, NULL) {
                     let both = self.types.unite(left, right);
                     self.nullable(both, at, "possibly-null-operand", "null-operand");
@@ -1988,6 +2005,12 @@ impl Checker<'_> {
                 if self.open(class) {
                     return self.unknown("a member of a class above");
                 }
+                self.found("non-existent-method", at);
+
+                return ANY;
+            }
+
+            if matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set) {
                 self.found("non-existent-method", at);
 
                 return ANY;
