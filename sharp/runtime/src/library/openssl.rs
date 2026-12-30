@@ -128,7 +128,7 @@ impl Certificate {
         put("hash", Mixed::text(format!("{hash:08x}").as_bytes()));
         put("issuer", self.name(1, short));
         // SAFETY: as above.
-        put("version", Mixed::Int(unsafe { (openssl.version)(self.held) }.into()));
+        put("version", Mixed::Int(unsafe { (openssl.version)(self.held) }));
         // SAFETY: as above.
         put("serialNumber", self.written(unsafe { (openssl.serial)(self.held, 0) })?);
         // SAFETY: as above.
