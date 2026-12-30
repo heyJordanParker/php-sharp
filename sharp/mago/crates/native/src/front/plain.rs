@@ -625,6 +625,7 @@ impl Tables {
         method: &super::DeclaredMethod,
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
         let types = if method.type_parameters.is_empty() { Vec::new() } else { raw_bounds(&method.bounds)? };
+        if !types.is_empty() { eprintln!("DBG {:?} {:?} {:?}", String::from_utf8_lossy(&method.name), types, self.signatures.keys().filter(|k| k.1 == method.name).collect::<Vec<_>>()); }
         let signature = self.signatures.get(&(instance.clone(), method.name.clone(), types))?;
         if signature.by_ref.is_some() || signature.is_static {
             return None;
