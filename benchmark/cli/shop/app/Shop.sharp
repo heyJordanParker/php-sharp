@@ -1,0 +1,64 @@
+namespace App;
+
+internal class Shop
+{
+    private Map<string, Product> products = [:];
+
+    private List<Discount> discounts = [];
+
+    internal Map<string, int> spent { get; private set; } = [:];
+
+    private Map<string, int> sold = [:];
+
+    internal int refused { get; private set; } = 0;
+
+    internal void offer(Product product)
+    {
+        this.products[product.code] = product;
+    }
+
+    internal void allow(Discount discount)
+    {
+        this.discounts.add(discount);
+    }
+
+    internal Order order(int id, string customer, List<string> codes)
+    {
+        const order = new Order(id, customer);
+        for (const [index, code] of codes.entries()) {
+            const product = this.products.get(code);
+            if (product == null) {
+                this.refused++;
+                continue;
+            }
+            const quantity = (id + index) % 5 + 1;
+            match (product.take(quantity)) {
+                Result.Ok(int left) => order.add(new Line(product, quantity)),
+                Result.Err(OutOfStock error) => {
+                    this.refused++;
+                    product.fill(200 - error.left);
+                },
+            }
+        }
+
+        return order;
+    }
+
+    internal int pay(Order order)
+    {
+        let off = 0;
+        for (const discount of this.discounts) {
+            off = Math.max(off, discount.off(order));
+        }
+        const paid = order.total() - off;
+        this.spent[order.customer] = (this.spent.get(order.customer) ?? 0) + paid;
+        for (const line of order.lines) {
+            const category = line.product.category;
+            this.sold[category] = (this.sold.get(category) ?? 0) + line.quantity;
+        }
+
+        return paid;
+    }
+
+    internal int soldOf(string category) => this.sold.get(category) ?? 0;
+}

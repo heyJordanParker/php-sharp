@@ -1,0 +1,18 @@
+namespace App;
+
+internal class Order
+{
+    internal List<Line> lines { get; private set; } = [];
+
+    public Order(
+        internal int id { get; },
+        internal string customer { get; },
+    ) {}
+
+    internal void add(Line line)
+    {
+        this.lines.add(line);
+    }
+
+    internal int total() => this.lines.sumOf((Line line) => line.total);
+}
