@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 use std::mem::needs_drop;
 use std::mem::offset_of;
 use std::ops::Deref;
@@ -1018,6 +1019,46 @@ changes! {
     Reference: sharp_list_own_references sharp_list_grow_references
         sharp_list_expect_references,
     Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed,
+}
+
+/// The fields of an object of a small class, which a `List` holds as they are, in so many words.
+pub type Flat<const WORDS: usize> = [MaybeUninit<u64>; WORDS];
+
+/// The functions of a `List` of the fields of objects, by how many words they take.
+macro_rules! fields {
+    ($($words:literal: $new:ident $join:ident $own:ident $grow:ident $expect:ident,)*) => {
+        $(
+            /// The `List` of the `count` values at `values`.
+            ///
+            /// # Safety
+            ///
+            /// `values` points at `count` values.
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $new(values: *const Flat<$words>, count: usize) -> List<Flat<$words>> {
+                // SAFETY: the caller's contract above.
+                List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+            }
+
+            /// The `List` of the values of `left`, then of `right`.
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $join(left: List<Flat<$words>>, right: List<Flat<$words>>) -> List<Flat<$words>> {
+                List::new([&*left, &*right].concat())
+            }
+        )*
+
+        changes! { $(Flat<$words>: $own $grow $expect,)* }
+    };
+}
+
+fields! {
+    1: sharp_list_flat1 sharp_list_join_flat1 sharp_list_own_flat1 sharp_list_grow_flat1 sharp_list_expect_flat1,
+    2: sharp_list_flat2 sharp_list_join_flat2 sharp_list_own_flat2 sharp_list_grow_flat2 sharp_list_expect_flat2,
+    3: sharp_list_flat3 sharp_list_join_flat3 sharp_list_own_flat3 sharp_list_grow_flat3 sharp_list_expect_flat3,
+    4: sharp_list_flat4 sharp_list_join_flat4 sharp_list_own_flat4 sharp_list_grow_flat4 sharp_list_expect_flat4,
+    5: sharp_list_flat5 sharp_list_join_flat5 sharp_list_own_flat5 sharp_list_grow_flat5 sharp_list_expect_flat5,
+    6: sharp_list_flat6 sharp_list_join_flat6 sharp_list_own_flat6 sharp_list_grow_flat6 sharp_list_expect_flat6,
+    7: sharp_list_flat7 sharp_list_join_flat7 sharp_list_own_flat7 sharp_list_grow_flat7 sharp_list_expect_flat7,
+    8: sharp_list_flat8 sharp_list_join_flat8 sharp_list_own_flat8 sharp_list_grow_flat8 sharp_list_expect_flat8,
 }
 
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as

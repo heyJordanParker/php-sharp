@@ -7,6 +7,8 @@
 use inkwell::AddressSpace;
 use inkwell::AtomicOrdering;
 use inkwell::IntPredicate;
+use inkwell::types::BasicTypeEnum;
+use inkwell::types::StructType;
 use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
@@ -31,10 +33,26 @@ const LENGTH: u32 = 3;
 const CAPACITY: u32 = 4;
 
 /// What the runtime names each [`Element`] in its functions.
-const NAMES: [&str; 4] = ["words", "bytes", "references", "mixed"];
+pub(super) fn name_of(element: Element) -> &'static str {
+    match element {
+        Element::Word => "words",
+        Element::Byte => "bytes",
+        Element::Counted => "references",
+        Element::Mixed => "mixed",
+        Element::Flat(flat) => flat_name(flat.words()),
+    }
+}
+
+/// What the runtime names the lists of elements of so many words.
+fn flat_name(words: usize) -> &'static str {
+    ["flat1", "flat2", "flat3", "flat4", "flat5", "flat6", "flat7", "flat8"][words - 1]
+}
 
 /// The bit of a count that says the collector holds the object as a root.
 pub(super) const BUFFERED: u64 = 1 << 60;
+
+/// The bit of a count that says nothing ever frees the object.
+pub(super) const LASTING: u64 = 1 << 61;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The first element's address and the number of elements of the list `object`.
@@ -95,7 +113,42 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
 
-        Memory::Element(held).read(self.context, self.builder.build_load(held, slot, "")?)
+        self.load_element(held, slot)
+    }
+
+    /// The element at the slot, whose fields are read one by one.
+    pub(super) fn load_element(
+        &self,
+        held: BasicTypeEnum<'context>,
+        slot: PointerValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let Some(fields) = fields_of(held) else {
+            return Memory::Element(held).read(self.context, self.builder.build_load(held, slot, "")?);
+        };
+        let mut value = held.into_struct_type().get_undef();
+        for (index, kind) in fields.get_field_types_iter().enumerate() {
+            let place = u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+            let slot = self.builder.build_struct_gep(fields, slot, place, "")?;
+            let field = Memory::Element(kind).read(self.context, self.builder.build_load(kind, slot, "")?)?;
+            value = self.with_field(value, index, field)?;
+        }
+
+        Ok(value.into())
+    }
+
+    /// Writes the element, which becomes a holder of the value, over what the slot held before.
+    fn store_element(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let Some(fields) = fields_of(value.get_type()) else {
+            return Memory::Element(value.get_type()).tag(self.context, self.builder.build_store(slot, value)?);
+        };
+        let value = self.builder.build_extract_value(value.into_struct_value(), 0, "")?.into_struct_value();
+        for index in 0..fields.count_fields() {
+            let field = self.builder.build_extract_value(value, index, "")?;
+            let slot = self.builder.build_struct_gep(fields, slot, index, "")?;
+            Memory::Element(field.get_type()).tag(self.context, self.builder.build_store(slot, field)?)?;
+        }
+
+        Ok(())
     }
 
     /// The slot of the `List` at `index`, in the `List` at `outer`, which no other holder reads from then on.
@@ -109,7 +162,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
-        let list = self.changing(slot, Element::Counted, false, self.is_owned(outer))?;
+        let list = self.changing(slot, held_by(Element::Counted), false, self.is_owned(outer))?;
         let (start, length) = self.elements(list)?;
         self.within(index, length)?;
         self.kept.truncate(mark);
@@ -145,7 +198,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
         // The list holds the value, and so does what reads the assignment.
         self.retain(value)?;
-        self.store_as(Memory::Element(value.get_type()), element, value)?;
+        if held_as(value).is_flat {
+            self.store_element(element, value)?;
+        } else {
+            self.store_as(Memory::Element(value.get_type()), element, value)?;
+        }
         if let Some(object) = object {
             self.release(object)?;
         }
@@ -166,7 +223,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (start, length) = self.elements(list)?;
         // SAFETY: the list has room for one more element.
         let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[length], "")? };
-        Memory::Element(value.get_type()).tag(self.context, self.builder.build_store(element, value)?)?;
+        self.store_element(element, value)?;
         let longer = self.builder.build_int_nuw_add(length, length.get_type().const_int(1, false), "")?;
         let slot = self.builder.build_struct_gep(layouts::list(self.context), list, LENGTH, "")?;
         Memory::Length.tag(self.context, self.builder.build_store(slot, longer)?)?;
@@ -185,7 +242,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (held, after) = (self.block("held"), self.block("after"));
         self.builder.build_conditional_branch(missing, after, held)?;
         self.builder.position_at_end(held);
-        self.changing(slot, element, false, false)?;
+        self.changing(slot, held_by(element), false, false)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         self.owned.push(local);
@@ -220,7 +277,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             };
             let count = self.builder.build_int_mul(turns, integer.const_int(*times, false), "")?;
-            let name = format!("sharp_list_expect_{}", NAMES[element as usize]);
+            let name = format!("sharp_list_expect_{}", name_of(element));
             let signature = self.context.void_type().fn_type(&[pointer.into(), integer.into()], false);
             let function =
                 self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None));
@@ -240,7 +297,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn changing(
         &self,
         slot: PointerValue<'context>,
-        element: Element,
+        element: Held,
         room: bool,
         owned: bool,
     ) -> Result<PointerValue<'context>, Failure> {
@@ -257,7 +314,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         .map_err(|_| Failure::new("a load takes no ordering"))?;
                 }
             }
-            let holders = if matches!(element, Element::Counted | Element::Mixed) {
+            let holders = if element.is_counted {
                 self.builder.build_and(holders, integer.const_int(!BUFFERED, false), "")?
             } else {
                 holders
@@ -277,7 +334,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (moves, goes_on) = (self.block("moves"), self.block("goes_on"));
         self.builder.build_conditional_branch(fits, goes_on, moves)?;
         self.builder.position_at_end(moves);
-        let name = format!("sharp_list_{}_{}", if room { "grow" } else { "own" }, NAMES[element as usize]);
+        let name = format!("sharp_list_{}_{}", if room { "grow" } else { "own" }, element.name);
         let function = self
             .module
             .get_function(&name)
@@ -293,12 +350,56 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 }
 
+/// How the runtime names the lists of an element, and what a change of one asks.
+#[derive(Clone, Copy)]
+struct Held {
+    name: &'static str,
+    is_counted: bool,
+    is_flat: bool,
+}
+
+fn held_by(element: Element) -> Held {
+    let (is_counted, is_flat) =
+        (matches!(element, Element::Counted | Element::Mixed), matches!(element, Element::Flat(_)));
+
+    Held { name: name_of(element), is_counted, is_flat }
+}
+
 /// How a list holds the value.
-fn held_as(value: BasicValueEnum<'_>) -> Element {
-    match value {
+fn held_as(value: BasicValueEnum<'_>) -> Held {
+    if let Some(fields) = fields_of(value.get_type()) {
+        return Held { name: flat_name(words(fields)), is_counted: false, is_flat: true };
+    }
+
+    held_by(match value {
         _ if is_mixed(value) => Element::Mixed,
         BasicValueEnum::PointerValue(_) => Element::Counted,
         BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => Element::Byte,
         _ => Element::Word,
+    })
+}
+
+/// The fields of the type of a [`Type::Struct`], the one struct that holds a struct alone.
+fn fields_of(kind: BasicTypeEnum<'_>) -> Option<StructType<'_>> {
+    let BasicTypeEnum::StructType(outer) = kind else {
+        return None;
+    };
+
+    match outer.get_field_types().as_slice() {
+        [BasicTypeEnum::StructType(fields)] => Some(*fields),
+        _ => None,
     }
+}
+
+/// How many words of 8 bytes the fields take, as [`crate::mir::Flat::words`] counts them.
+fn words(fields: StructType<'_>) -> usize {
+    let mut end = 0usize;
+    for kind in fields.get_field_types_iter() {
+        end = match kind {
+            BasicTypeEnum::IntType(kind) if kind.get_bit_width() == 1 => end + 1,
+            _ => end.next_multiple_of(8) + 8,
+        };
+    }
+
+    end.div_ceil(8)
 }

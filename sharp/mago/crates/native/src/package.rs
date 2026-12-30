@@ -323,6 +323,20 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
             *slot += offsets.slots;
             each(values, offsets);
         }
+        Expression::Value(flat, function, values) => {
+            flat.class += offsets.classes;
+            offsets.function(function);
+            each(values, offsets);
+        }
+        Expression::Fields(flat, from, values) => {
+            flat.class += offsets.classes;
+            if let Some(from) = from {
+                expression(from, offsets);
+            }
+            for (_, value) in values {
+                expression(value, offsets);
+            }
+        }
         Expression::New(class, function, values) => {
             offsets.class(class);
             offsets.function(function);
@@ -391,6 +405,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::Boxed(_, value)
         | Expression::Some(value)
         | Expression::Unwrap(value)
+        | Expression::Part(value, _)
         | Expression::IsNull(value)
         | Expression::Collected(_, value)
         | Expression::Parsed(_, value, ..)

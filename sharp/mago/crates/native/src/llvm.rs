@@ -42,8 +42,10 @@ use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
+use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
+use crate::flat;
 use crate::link::MACOS;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -53,6 +55,7 @@ use crate::mir::ClassId;
 use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Expression;
+use crate::mir::Flat;
 use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::Item;
@@ -160,7 +163,9 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    let mut program = program.clone();
+    flat::flatten(&mut program);
+    let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
@@ -198,6 +203,11 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
                 _ => BasicTypeEnum::from(context.bool_type()),
             };
             context.struct_type(&[held, context.bool_type().into()], false).into()
+        }
+        // The struct in a struct is no other type's, so a value says that it is one.
+        Type::Struct(flat) => {
+            let fields: Vec<BasicTypeEnum<'_>> = flat.fields.iter().map(|kind| value_type(context, *kind)).collect();
+            context.struct_type(&[context.struct_type(&fields, false).into()], false).into()
         }
     }
 }
@@ -252,9 +262,6 @@ struct Runtime<'context> {
     text_compare: FunctionValue<'context>,
     exception_class: FunctionValue<'context>,
     exception_class_value: FunctionValue<'context>,
-    /// By [`Element`]: what builds a list, and what joins two.
-    lists: [FunctionValue<'context>; 4],
-    joins: [FunctionValue<'context>; 4],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
@@ -271,14 +278,7 @@ fn emit<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
     let text = [pointer.into(), integer.into()];
-    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references", "sharp_list_mixed"]
-        .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
-    let joins =
-        ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references", "sharp_list_join_mixed"]
-            .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
     let runtime = Runtime {
-        lists,
-        joins,
         tables: Tables::new(context, module),
         arrays: Arrays::new(context, module),
         record: module.add_function(
@@ -1391,7 +1391,7 @@ impl<'context, 'module> Counting<'context, 'module> {
     /// What releases a value of the type.
     fn releases(&self, kind: Type) -> FunctionValue<'context> {
         match kind {
-            Type::Text | Type::List(Element::Word | Element::Byte) => self.release_plain,
+            Type::Text | Type::List(Element::Word | Element::Byte | Element::Flat(_)) => self.release_plain,
             _ => self.release,
         }
     }
@@ -2504,12 +2504,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Byte => self.context.bool_type().into(),
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
             Element::Mixed => value_type(self.context, Type::Mixed),
+            Element::Flat(flat) => value_type(self.context, Type::Struct(flat)),
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
 
         // The list becomes the holder of each value.
-        self.called(self.runtime.lists[element as usize], &[array.into(), count.into()])
+        self.called(self.of_lists("sharp_list", element, count.get_type().into()), &[array.into(), count.into()])
+    }
+
+    /// The runtime's function of the name for lists that hold their elements so, which takes a list or where values
+    /// are, then `second`.
+    fn of_lists(&self, name: &str, element: Element, second: BasicTypeEnum<'context>) -> FunctionValue<'context> {
+        let name = format!("{name}_{}", lists::name_of(element));
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let signature = pointer.fn_type(&[pointer.into(), second.into()], false);
+
+        self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None))
     }
 
     fn list_join(
@@ -2525,7 +2536,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.kept.truncate(mark);
 
         // The new list holds each element, and each of the two loses this holder.
-        self.called(self.runtime.joins[element as usize], &[left.into(), right.into()])
+        self.called(self.of_lists("sharp_list_join", element, right.get_type()), &[left.into(), right.into()])
     }
 
     /// The values, one after another, each in a slot of the type.
@@ -2793,6 +2804,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Word | Element::Byte => 0,
             Element::Counted => 1,
             Element::Mixed => 2,
+            Element::Flat(_) => return Err(Failure::new("a table of the fields of objects")),
         };
         let kind = self.context.i8_type().const_int(kind, false);
         // The table becomes the holder of each key and value.
@@ -3373,6 +3385,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
+            Expression::Value(flat, constructor, arguments) => self.fields_of_new(*flat, constructor.0, arguments)?,
+            Expression::Fields(flat, from, values) => self.fields(*flat, from.as_deref(), values)?,
+            Expression::Part(value, index) => {
+                let value = self.value(value)?.into_struct_value();
+                let fields = self.builder.build_extract_value(value, 0, "")?.into_struct_value();
+                let index = u32::try_from(*index).map_err(|_| Failure::new("a class has too many fields"))?;
+
+                self.builder.build_extract_value(fields, index, "")?
+            }
             Expression::Allocate(class) => self.allocate(*class)?.into(),
             Expression::Case(class, index) => {
                 let case = self.case(*class, *index)?;
@@ -3487,6 +3508,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     | Type::Tuple(_)
                     | Type::Async
                     | Type::Array
+                    | Type::Struct(_)
                     | Type::Mixed => {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
@@ -4669,6 +4691,73 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.kept.truncate(mark);
 
         Ok(object.into())
+    }
+
+    /// The fields of a new object of the class, which stands on the stack while its constructor runs.
+    fn fields_of_new(
+        &mut self,
+        flat: Flat,
+        constructor: usize,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let class = ClassId(flat.class);
+        let mark = self.kept.len();
+        let arguments = self.passed(arguments)?;
+        let layout = &self.classes[flat.class];
+        let (table, header) = (layout.table, layout.object);
+        let object = self.room(header.into())?;
+        self.builder.build_store(object, header.const_zero())?;
+        // One holder more than ever lets it go, so nothing frees it.
+        self.builder.build_store(object, self.context.i64_type().const_int(lists::LASTING + 1, false))?;
+        let slot = self.builder.build_struct_gep(header, object, 1, "")?;
+        self.builder.build_store(slot, table)?;
+        let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
+        values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
+        let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
+        self.returned(mark)?;
+        self.result(call.try_as_basic_value().basic())?;
+        let mut fields = value_type(self.context, Type::Struct(flat)).into_struct_type().get_undef();
+        for (index, kind) in flat.fields.iter().enumerate() {
+            let slot = self.slot(object, class, index)?;
+            let kind = value_type(self.context, *kind);
+            let value = Memory::Field(index, kind).read(self.context, self.builder.build_load(kind, slot, "")?)?;
+            fields = self.with_field(fields, index, value)?;
+        }
+
+        Ok(fields.into())
+    }
+
+    /// The fields as `from` has them, or zero, with each of `values` in its place.
+    fn fields(
+        &mut self,
+        flat: Flat,
+        from: Option<&'body Expression>,
+        values: &'body [(usize, Expression)],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mut fields = match from {
+            Some(from) => self.value(from)?.into_struct_value(),
+            None => value_type(self.context, Type::Struct(flat)).into_struct_type().const_zero(),
+        };
+        for (index, value) in values {
+            let value = self.value(value)?;
+            fields = self.with_field(fields, *index, value)?;
+        }
+
+        Ok(fields.into())
+    }
+
+    /// The value of a [`Type::Struct`] with another value of the field.
+    fn with_field(
+        &self,
+        held: StructValue<'context>,
+        index: usize,
+        value: BasicValueEnum<'context>,
+    ) -> Result<StructValue<'context>, Failure> {
+        let index = u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+        let fields = self.builder.build_extract_value(held, 0, "")?.into_struct_value();
+        let fields = self.builder.build_insert_value(fields, value, index, "")?;
+
+        Ok(self.builder.build_insert_value(held, fields, 0, "")?.into_struct_value())
     }
 
     fn invoke(

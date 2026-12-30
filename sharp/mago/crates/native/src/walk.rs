@@ -134,6 +134,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Null(_) => {}
         Expression::Join(values)
         | Expression::New(_, _, values)
+        | Expression::Value(_, _, values)
         | Expression::Invoke(_, _, values)
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
@@ -149,6 +150,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Unary(_, value)
         | Expression::Copy(_, value)
         | Expression::Field(value, ..)
+        | Expression::Part(value, _)
         | Expression::IsWritten(value, ..)
         | Expression::ClassOf(value)
         | Expression::Throw(value, _)
@@ -223,6 +225,14 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
                 each(value, found);
             }
         }
+        Expression::Fields(_, from, values) => {
+            if let Some(from) = from {
+                each(from, found);
+            }
+            for (_, value) in values {
+                each(value, found);
+            }
+        }
         Expression::Parallel(_, values, count) => {
             for value in values {
                 each(value, found);
@@ -278,6 +288,194 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
                     Item::At(key, value) => {
                         each(key, found);
                         each(value, found);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What stands directly inside an expression.
+pub(crate) enum Child<'body> {
+    Expression(&'body mut Expression),
+    Place(&'body mut Place),
+    Statement(&'body mut Statement),
+    Statements(&'body mut [Statement]),
+}
+
+/// Calls `found` on what stands directly inside the expression, to change it.
+pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<'_>)) {
+    match expression {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Local(_)
+        | Expression::Allocate(_)
+        | Expression::Case(..)
+        | Expression::Facts
+        | Expression::Address(_)
+        | Expression::Pause
+        | Expression::Valid(_)
+        | Expression::Current(..)
+        | Expression::Statics(_)
+        | Expression::Null(_) => {}
+        Expression::Join(values)
+        | Expression::New(_, _, values)
+        | Expression::Value(_, _, values)
+        | Expression::Invoke(_, _, values)
+        | Expression::Call(_, values)
+        | Expression::Runtime(_, _, values)
+        | Expression::Given(_, _, values)
+        | Expression::List(_, values) => {
+            for value in values {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::IntToText(value)
+        | Expression::Assign(_, value)
+        | Expression::Replace(_, value)
+        | Expression::Unary(_, value)
+        | Expression::Copy(_, value)
+        | Expression::Field(value, ..)
+        | Expression::Part(value, _)
+        | Expression::IsWritten(value, ..)
+        | Expression::ClassOf(value)
+        | Expression::Throw(value, _)
+        | Expression::Await(value, _)
+        | Expression::Wait(value)
+        | Expression::Begin(value)
+        | Expression::Poll(value)
+        | Expression::Failed(value)
+        | Expression::Taken(value, _)
+        | Expression::Cancel(value)
+        | Expression::Origin(value)
+        | Expression::Exception(_, value)
+        | Expression::ExceptionMessage(value)
+        | Expression::ExceptionPrevious(value)
+        | Expression::ExceptionClass(value)
+        | Expression::Boxed(_, value)
+        | Expression::Instance(value, ..)
+        | Expression::Some(value)
+        | Expression::Unwrap(value)
+        | Expression::IsNull(value)
+        | Expression::Collected(_, value)
+        | Expression::Parsed(_, value, ..)
+        | Expression::IsKind(_, value)
+        | Expression::IsOf(_, value)
+        | Expression::ThrownIs(_, value)
+        | Expression::Unboxed(_, value)
+        | Expression::Size(value)
+        | Expression::Places(value)
+        | Expression::Keys(value, _)
+        | Expression::Values(value, _)
+        | Expression::Count(value)
+        | Expression::At(_, value)
+        | Expression::Called(_, value)
+        | Expression::Gave(_, value)
+        | Expression::IntToFloat(value)
+        | Expression::ArrayCount(value)
+        | Expression::TextLength(value)
+        | Expression::Cast(_, value)
+        | Expression::Checked(_, value, ..)
+        | Expression::FloatToInt(value) => found(Child::Expression(value)),
+        Expression::Then(one, two)
+        | Expression::SetField(one, _, _, two)
+        | Expression::Binary(_, _, one, two)
+        | Expression::And(one, two)
+        | Expression::Or(one, two)
+        | Expression::Caused(one, two)
+        | Expression::Kept(one, two)
+        | Expression::InstanceOf(one, two)
+        | Expression::ListJoin(_, one, two)
+        | Expression::Sorted(_, _, one, two)
+        | Expression::Index(one, two, _)
+        | Expression::Find(one, two, _)
+        | Expression::IsGone(one, two)
+        | Expression::EntryKey(one, two, _)
+        | Expression::EntryValue(one, two, _)
+        | Expression::Lookup(one, two, ..)
+        | Expression::Has(one, two, _)
+        | Expression::ArrayGet(one, two)
+        | Expression::ArrayIsset(one, two)
+        | Expression::Mixed(_, one, two) => {
+            found(Child::Expression(one));
+            found(Child::Expression(two));
+        }
+        Expression::Conditional(one, two, three) => {
+            found(Child::Expression(one));
+            found(Child::Expression(two));
+            found(Child::Expression(three));
+        }
+        Expression::Initialize(object, _, values) => {
+            found(Child::Expression(object));
+            for (_, value) in values {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::Fields(_, from, values) => {
+            if let Some(from) = from {
+                found(Child::Expression(from));
+            }
+            for (_, value) in values {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::Parallel(_, values, count) => {
+            for value in values {
+                found(Child::Expression(value));
+            }
+            found(Child::Expression(count));
+        }
+        Expression::Mutate(_, place, values, _) => {
+            found(Child::Place(place));
+            for value in values {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::Named(name, values) => {
+            found(Child::Expression(name));
+            for value in values {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::Around(before, value, after) => {
+            found(Child::Statements(before));
+            found(Child::Expression(value));
+            found(Child::Statements(after));
+        }
+        Expression::Leave(statement, _) => found(Child::Statement(statement)),
+        Expression::SetElement(place, index, value) => {
+            found(Child::Place(place));
+            found(Child::Expression(index));
+            found(Child::Expression(value));
+        }
+        Expression::Table { entries, .. } => {
+            for (key, value) in entries {
+                found(Child::Expression(key));
+                if let Some(value) = value {
+                    found(Child::Expression(value));
+                }
+            }
+        }
+        Expression::Put(place, key, value, _) => {
+            found(Child::Place(place));
+            found(Child::Expression(key));
+            if let Some(value) = value {
+                found(Child::Expression(value));
+            }
+        }
+        Expression::Remove(place, key, _) => {
+            found(Child::Place(place));
+            found(Child::Expression(key));
+        }
+        Expression::ArrayOf(items) => {
+            for item in items {
+                match item {
+                    Item::Next(value) | Item::Spread(value) => found(Child::Expression(value)),
+                    Item::At(key, value) => {
+                        found(Child::Expression(key));
+                        found(Child::Expression(value));
                     }
                 }
             }

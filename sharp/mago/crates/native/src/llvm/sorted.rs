@@ -74,7 +74,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_return(Some(&integer.const_zero()))?;
         self.builder.position_at_end(after);
 
-        let kind = ["words", "bytes", "references", "mixed"][element.element() as usize];
+        let kind = super::lists::name_of(element.element());
         let name = format!("sharp_list_sorted_with_{kind}");
         let sort = self
             .module

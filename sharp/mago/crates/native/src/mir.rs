@@ -272,6 +272,34 @@ pub enum Type {
     MaybeBool,
     /// PHP's array, whose values and keys are of any type.
     Array,
+    /// The fields of an object of a class, held as they are and by no reference, which [`crate::flat`] puts in the place
+    /// of [`Type::Object`] where nothing tells the two apart.
+    Struct(Flat),
+}
+
+/// A class whose objects are held as their fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Flat {
+    pub class: usize,
+    /// The type of each field, none of them counted.
+    pub fields: &'static [Type],
+}
+
+impl Flat {
+    /// How many words of 8 bytes the fields take, one after another, each at a multiple of its own size.
+    #[must_use]
+    pub fn words(self) -> usize {
+        let mut end = 0usize;
+        for field in self.fields {
+            end = match field {
+                Type::Bool => end + 1,
+                Type::Struct(held) => end.next_multiple_of(8) + held.words() * 8,
+                _ => end.next_multiple_of(8) + 8,
+            };
+        }
+
+        end.div_ceil(8)
+    }
 }
 
 /// How a `List` holds each element.
@@ -285,6 +313,8 @@ pub enum Element {
     Counted,
     /// A value of any type, in its two words.
     Mixed,
+    /// The fields of a [`Type::Struct`].
+    Flat(Flat),
 }
 
 impl Type {
@@ -343,6 +373,7 @@ impl Type {
             | Type::Async
             | Type::Array => Element::Counted,
             Type::Mixed => Element::Mixed,
+            Type::Struct(flat) => Element::Flat(flat),
         }
     }
 }
@@ -576,6 +607,12 @@ pub enum Expression {
     New(ClassId, FunctionId, Vec<Expression>),
     /// A new object of the class, whose fields are zero or null until they are set.
     Allocate(ClassId),
+    /// The fields of a new object of the class, once its constructor, the function, ran on it.
+    Value(Flat, FunctionId, Vec<Expression>),
+    /// The fields of an object of the class, each given by its index, or else as the first value has it, or zero.
+    Fields(Flat, Option<Box<Expression>>, Vec<(usize, Expression)>),
+    /// The field of a [`Type::Struct`], by its index.
+    Part(Box<Expression>, usize),
     /// The one object of an enum's case, by its index.
     Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.
