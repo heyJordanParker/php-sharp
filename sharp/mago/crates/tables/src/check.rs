@@ -1634,6 +1634,23 @@ impl Checker<'_> {
 
                         number.map_or(ANY, |number| self.types.argument(of, number))
                     }
+                    Shape::Text => {
+                        let index = self.value(parts[1], INT);
+                        self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
+
+                        TEXT
+                    }
+                    // A class is indexed through its indexer, spec section 20.
+                    Shape::Class => {
+                        let this = self.tables.names.intern(b"this");
+                        self.value(parts[1], ANY);
+                        let Some((member, given)) = self.find(of, this) else {
+                            return self.unknown("an index of another type");
+                        };
+                        let held = self.value_of(member);
+
+                        self.apply(held, &given)
+                    }
                     _ => {
                         self.value(parts[1], ANY);
 
