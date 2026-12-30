@@ -116,3 +116,25 @@ fn a_zone_answers_as_php_does() {
     }
     assert_eq!(zone_of(b"Nowhere", 0), None);
 }
+
+#[test]
+fn a_zone_changes_its_offset_at_the_second_it_does() {
+    let offset = |timestamp| zone_of(b"Europe/Sofia", timestamp).map(|zone| zone.offset);
+    // Summer time starts on 2026-03-29 at 01:00 UTC, and ends on 2026-10-25 at 01:00 UTC.
+    let (starts, ends) = (1_774_746_000, 1_792_890_000);
+    for (timestamp, expected) in [
+        (starts - 40 * 86_400, 7200),
+        (starts - 1, 7200),
+        (starts, 10800),
+        (starts - 1, 7200),
+        (starts + 86_400, 10800),
+        (ends - 1, 10800),
+        (ends, 7200),
+        (ends + 30 * 86_400, 7200),
+        (starts, 10800),
+        (-3_000_000_000, 5596),
+        (4_102_444_800, 7200),
+    ] {
+        assert_eq!(offset(timestamp), Some(expected), "{timestamp}");
+    }
+}

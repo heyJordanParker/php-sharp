@@ -1,5 +1,6 @@
 //! ext/date's functions, over timelib and the timezone database PHP compiles in.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -9,6 +10,9 @@ use std::ffi::c_int;
 use std::ffi::c_longlong;
 use std::ffi::c_void;
 use std::io::Write as _;
+use std::ops::Range;
+
+use foldhash::fast::RandomState;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -144,7 +148,11 @@ mod timelib {
             offset: *mut c_longlong,
             changes: *mut c_int,
         ) -> c_int;
-        pub(super) fn sharp_date_zone_offset(rules: *mut c_void, timestamp: c_longlong) -> c_longlong;
+        pub(super) fn sharp_date_zone_offset(
+            rules: *mut c_void,
+            timestamp: c_longlong,
+            since: *mut c_longlong,
+        ) -> c_longlong;
         pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
         pub(super) fn sharp_date_offset(
             zone: *mut c_void,
@@ -268,17 +276,55 @@ pub struct ZoneAt {
 }
 
 /// What a zone's name says.
-#[derive(Debug, Clone, Copy)]
 enum Named {
-    /// A zone of the database, with timelib's rules, which this thread keeps.
-    Rules { rules: *mut c_void, changes: bool },
+    /// A zone of the database, with timelib's rules, which this thread keeps, and the offset it last told.
+    Rules { rules: *mut c_void, changes: bool, told: Cell<Told> },
     /// An offset or an abbreviation.
     Fixed(i64),
 }
 
+/// An offset, and the times a zone has it at.
+#[derive(Clone, Copy)]
+struct Told {
+    since: i64,
+    until: i64,
+    offset: i64,
+}
+
+impl Told {
+    /// How many days ahead a zone is asked whether it still has the same offset, the furthest first.
+    const DAYS: [i64; 6] = [128, 64, 32, 16, 4, 1];
+    const DAY: i64 = 86_400;
+
+    const NOTHING: Self = Self { since: 0, until: 0, offset: 0 };
+
+    fn times(self) -> Range<i64> {
+        self.since..self.until
+    }
+
+    fn of(rules: *mut c_void, timestamp: i64) -> Self {
+        let ask = |timestamp| {
+            let mut since = i64::MIN;
+            // SAFETY: the rules are timelib's, which this thread keeps as long as it runs.
+            let offset = unsafe { timelib::sharp_date_zone_offset(rules, timestamp, &raw mut since) };
+
+            (offset, since)
+        };
+        let (offset, since) = ask(timestamp);
+        if since == i64::MIN {
+            return Self { offset, ..Self::NOTHING };
+        }
+        // A zone that changed at the same time last has not changed in between.
+        let ahead = Self::DAYS.iter().map(|days| timestamp.saturating_add(days * Self::DAY));
+        let until = ahead.into_iter().find(|&later| ask(later).1 == since).unwrap_or(timestamp);
+
+        Self { since, until, offset }
+    }
+}
+
 thread_local! {
     /// Each name this thread has asked of, read once.
-    static NAMED: RefCell<HashMap<Box<[u8]>, Named>> = RefCell::default();
+    static NAMED: RefCell<HashMap<Box<[u8]>, Named, RandomState>> = RefCell::default();
 }
 
 fn read(name: &[u8]) -> Option<Named> {
@@ -289,7 +335,7 @@ fn read(name: &[u8]) -> Option<Named> {
         unsafe { timelib::sharp_date_zone_read(name.as_ptr(), &raw mut rules, &raw mut offset, &raw mut changes) };
 
     match found {
-        1 => Some(Named::Rules { rules, changes: changes == 1 }),
+        1 => Some(Named::Rules { rules, changes: changes == 1, told: Cell::new(Told::NOTHING) }),
         0 => Some(Named::Fixed(offset)),
         _ => None,
     }
@@ -302,22 +348,29 @@ pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
     if name == b"UTC" {
         return Some(ZoneAt { offset: 0, rules: true, changes: false });
     }
-    let named = NAMED.with_borrow(|kept| kept.get(name).copied()).or_else(|| {
-        let named = read(name)?;
-        NAMED.with_borrow_mut(|kept| kept.insert(name.into(), named));
+    if let Some(zone) = NAMED.with_borrow(|kept| kept.get(name).map(|named| named.at(timestamp))) {
+        return Some(zone);
+    }
+    let named = read(name)?;
+    let zone = named.at(timestamp);
+    NAMED.with_borrow_mut(|kept| kept.insert(name.into(), named));
 
-        Some(named)
-    })?;
+    Some(zone)
+}
 
-    Some(match named {
-        Named::Rules { rules, changes } => {
-            // SAFETY: the rules are timelib's, which this thread keeps as long as it runs.
-            let offset = unsafe { timelib::sharp_date_zone_offset(rules, timestamp) };
+impl Named {
+    fn at(&self, timestamp: i64) -> ZoneAt {
+        match self {
+            Self::Rules { rules, changes, told } => {
+                if !told.get().times().contains(&timestamp) {
+                    told.set(Told::of(*rules, timestamp));
+                }
 
-            ZoneAt { offset, rules: true, changes }
+                ZoneAt { offset: told.get().offset, rules: true, changes: *changes }
+            }
+            Self::Fixed(offset) => ZoneAt { offset: *offset, rules: false, changes: false },
         }
-        Named::Fixed(offset) => ZoneAt { offset, rules: false, changes: false },
-    })
+    }
 }
 
 /// PHP's `date_default_timezone_set`: false for a name no zone has.

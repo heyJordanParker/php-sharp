@@ -44,19 +44,22 @@ public struct Instant : string
 
     public string toString()
     {
-        const seconds = this.epochSeconds.mod(86400);
-        const time =
-            Date.padded(seconds / 3600, 2)
-                + ":"
-                + Date.padded(seconds.mod(3600) / 60, 2)
-                + ":"
-                + Date.padded(seconds.mod(60), 2);
-
         return Date.ofEpochDay(this.epochSeconds.floorDiv(86400)).toString()
         + "T"
-        + time
+        + Instant.clockText(this.epochSeconds)
         + Duration.fractionOf(this.nanosecond)
         + "Z";
+    }
+
+    internal static string clockText(int epochSeconds)
+    {
+        const seconds = epochSeconds.mod(86400);
+
+        return Date.padded(seconds / 3600, 2)
+            + ":"
+            + Date.padded(seconds.mod(3600) / 60, 2)
+            + ":"
+            + Date.padded(seconds.mod(60), 2);
     }
 
     public string toHttpDate()
