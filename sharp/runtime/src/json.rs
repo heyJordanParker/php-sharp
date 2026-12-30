@@ -413,12 +413,15 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
 /// # Safety
 ///
 /// `at` points at a value of the shape.
+#[expect(clippy::cast_ptr_alignment, reason = "a value lies where its own type may")]
 unsafe fn is_null(at: *const u8, shape: &[u8]) -> bool {
+    // SAFETY: the flag of a `T?` that is not counted follows its value, whose size this is.
+    let flag = |size: usize| unsafe { at.add(size) };
     match shape {
-        // SAFETY: the flag of a `T?` that is not counted follows its value.
-        [b'?', b'i' | b'f'] => unsafe { at.add(8).read() == 0 },
         // SAFETY: as above.
-        [b'?', b'b'] => unsafe { at.add(1).read() == 0 },
+        [b'?', b'i' | b'f'] => unsafe { flag(8).read() == 0 },
+        // SAFETY: as above.
+        [b'?', b'b'] => unsafe { flag(1).read() == 0 },
         // SAFETY: a value of any type is its two words.
         [b'a'] | [b'?', b'a'] => matches!(Mixed::of_slot(unsafe { &*at.cast::<Slot>() }), Mixed::Null),
         // SAFETY: a counted `T?` is the pointer a `T` is, null for none.
@@ -676,6 +679,7 @@ impl Encoder {
     /// # Safety
     ///
     /// `at` points at a value of the shape.
+    #[expect(clippy::cast_ptr_alignment, reason = "a value lies where its own type may")]
     unsafe fn shaped(&mut self, at: *const u8, shape: &[u8]) -> Result<(), JsonError> {
         match shape {
             // SAFETY: the caller's contract above.
@@ -714,7 +718,9 @@ impl Encoder {
                         }
                         self.line();
                         // SAFETY: the index is one the list has.
-                        unsafe { self.shaped(start.add(index * size), element) }?;
+                        let at = unsafe { start.add(index * size) };
+                        // SAFETY: as above.
+                        unsafe { self.shaped(at, element) }?;
                     }
                     self.level -= 1;
                     self.line();

@@ -8,6 +8,7 @@ use addr2line::gimli;
 use addr2line::gimli::Endianity;
 use inkwell::AddressSpace;
 use inkwell::attributes::AttributeLoc;
+use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::debug_info::AsDIScope;
 use inkwell::debug_info::DICompileUnit;
@@ -101,6 +102,25 @@ impl<'context> Traces<'context> {
                 .borrow_mut()
                 .insert(name, Listed { name: shown(body).to_vec(), file: site.file.clone(), instance });
         }
+    }
+
+    /// Has the code that follows in `function`, which no source writes, say that it is of no line. The program's own
+    /// functions keep their lines where LLVM puts them in place of a call only inside code that says one.
+    pub(super) fn unlisted(
+        &self,
+        context: &'context Context,
+        writer: &Builder<'context>,
+        function: FunctionValue<'context>,
+    ) {
+        let file = self.unit.get_file();
+        let kind = self.builder.create_subroutine_type(file, None, &[], DIFlags::PUBLIC);
+        let scope = self.unit.as_debug_info_scope();
+        let name = function.get_name().to_string_lossy();
+        let subprogram =
+            self.builder.create_function(scope, &name, None, file, 0, kind, true, true, 0, DIFlags::PUBLIC, true);
+        function.set_subprogram(subprogram);
+        let scope = subprogram.as_debug_info_scope();
+        writer.set_current_debug_location(self.builder.create_debug_location(context, 0, 0, scope, None));
     }
 
     pub(super) fn builder(&self) -> &DebugInfoBuilder<'context> {

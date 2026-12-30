@@ -8,6 +8,7 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 use crate::json;
+use crate::value;
 use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -86,6 +87,7 @@ struct Case {
 /// # Safety
 ///
 /// The plan is one compiled code wrote for the slot's type.
+#[expect(clippy::cast_ptr_alignment, reason = "the slot is a pointer's")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_json_typed(text: ManuallyDrop<Text>, plan: &'static Plan, out: *mut u8) -> bool {
     let mut reader = Reader { json: &text, at: 0, plan, depth: 0, words: Vec::new(), held: Vec::new() };
@@ -159,6 +161,7 @@ impl Reader<'_> {
     /// # Safety
     ///
     /// `to` is a slot of the shape's type.
+    #[expect(clippy::cast_ptr_alignment, reason = "a value lies where its own type may")]
     unsafe fn read(&mut self, shape: &[u8], to: *mut u8) -> Option<()> {
         self.space();
         match shape {
@@ -174,7 +177,9 @@ impl Reader<'_> {
                     _ => return Some(()),
                 };
                 // SAFETY: the flag of a `T?` that is not counted follows its value.
-                unsafe { to.add(there).write(1) };
+                let flag = unsafe { to.add(there) };
+                // SAFETY: as above.
+                unsafe { flag.write(1) };
             }
             [b'i'] => {
                 let int = self.int()?;
@@ -215,7 +220,9 @@ impl Reader<'_> {
 
     fn object(&mut self, place: usize) -> Option<Reference> {
         // SAFETY: a shape names a class of the plan's.
-        let class = unsafe { &*self.plan.classes.add(place) };
+        let class = unsafe { self.plan.classes.add(place) };
+        // SAFETY: as above.
+        let class = unsafe { &*class };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         self.enter(b'{')?;
@@ -230,13 +237,15 @@ impl Reader<'_> {
                     Some(found) => {
                         self.expect(b':')?;
                         // The usual way keeps the last of two members of one name.
-                        if seen >> found & 1 == 1 {
+                        if (seen >> found) & 1 == 1 {
                             return None;
                         }
                         seen |= 1 << found;
                         let field = &fields[found];
                         // SAFETY: the offset is of a slot of the field's shape, which nothing has written.
-                        unsafe { self.read(field.shape.get(), start.add(field.offset)) }?;
+                        let slot = unsafe { start.add(field.offset) };
+                        // SAFETY: as above.
+                        unsafe { self.read(field.shape.get(), slot) }?;
                         next = found + 1;
                     }
                     None => {
@@ -252,7 +261,7 @@ impl Reader<'_> {
         }
         self.depth -= 1;
         for (at, field) in fields.iter().enumerate() {
-            if seen >> at & 1 == 0 && field.optional == 0 {
+            if (seen >> at) & 1 == 0 && field.optional == 0 {
                 return None;
             }
         }
@@ -371,7 +380,9 @@ impl Reader<'_> {
 
     fn case(&mut self, place: usize) -> Option<Reference> {
         // SAFETY: a shape names an enum of the plan's.
-        let cases = unsafe { &*self.plan.enums.add(place) };
+        let cases = unsafe { self.plan.enums.add(place) };
+        // SAFETY: as above.
+        let cases = unsafe { &*cases };
         // SAFETY: compiled code writes `count` cases at `cases`, which are constants.
         let cases = unsafe { std::slice::from_raw_parts(cases.cases, cases.count) };
         let found = if self.json.get(self.at) == Some(&b'"') {
@@ -419,9 +430,6 @@ impl Reader<'_> {
     }
 
     fn float(&mut self) -> Option<f64> {
-        const POWERS: [f64; 19] =
-            [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18];
-
         let from = self.at;
         let negative = self.word(b"-");
         let zero = self.json.get(self.at) == Some(&b'0');
@@ -444,10 +452,7 @@ impl Reader<'_> {
             && let mantissa = whole * 10u64.pow(u32::try_from(places).ok()?) + fraction
             && mantissa <= 1 << 53
         {
-            #[expect(clippy::cast_precision_loss, reason = "a `float` holds each whole number up to here")]
-            let value = mantissa as f64 / POWERS[places];
-
-            return Some(if negative { -value } else { value });
+            return Some(quotient(mantissa, places, negative));
         }
 
         std::str::from_utf8(&self.json[from..self.at]).ok()?.parse().ok()
@@ -478,6 +483,18 @@ impl Reader<'_> {
     }
 }
 
+/// The `float` of a whole number it holds exactly, `places` of whose digits stand after the point.
+#[expect(clippy::cast_precision_loss, reason = "a `float` holds each whole number up to 2 to the power of 53")]
+#[expect(clippy::float_arithmetic, reason = "the JSON's own number")]
+fn quotient(mantissa: u64, places: usize, negative: bool) -> f64 {
+    const POWERS: [f64; 19] =
+        [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18];
+
+    let value = mantissa as f64 / POWERS[places];
+
+    if negative { -value } else { value }
+}
+
 /// How many bytes go before the first quote, backslash or control character, and whether each of them is ASCII.
 #[inline]
 fn plain_run(bytes: &[u8]) -> (usize, bool) {
@@ -489,10 +506,10 @@ fn plain_run(bytes: &[u8]) -> (usize, bool) {
     // A byte's high bit is set where it is zero, or less than what is taken from it.
     let zero = |word: u64| word.wrapping_sub(ONES) & !word & HIGH;
     while let Some(eight) = bytes.get(at..at + 8).and_then(|eight| <[u8; 8]>::try_from(eight).ok()) {
-        let word = u64::from_le_bytes(eight);
+        let word = value::word(eight);
         let ends = zero(word ^ (ONES * u64::from(b'"')))
             | zero(word ^ (ONES * u64::from(b'\\')))
-            | word.wrapping_sub(ONES * 0x20) & !word & HIGH;
+            | (word.wrapping_sub(ONES * 0x20) & !word & HIGH);
         if ends != 0 {
             break;
         }
@@ -510,7 +527,7 @@ fn plain_run(bytes: &[u8]) -> (usize, bool) {
 
 /// The holder a counted value is, which is one pointer.
 fn reference<T>(value: T) -> Reference {
-    const { assert!(size_of::<T>() == size_of::<Reference>()) };
+    const { assert!(size_of::<T>() == size_of::<Reference>(), "a counted value is one pointer") };
     // SAFETY: a text, a list and a table are each one `Reference`, which the value gives up.
     unsafe { std::mem::transmute_copy(&ManuallyDrop::new(value)) }
 }
@@ -525,7 +542,7 @@ fn new_object(class: &Class) -> Reference {
         crate::throw::sharp_out_of_memory();
     };
     // SAFETY: the image and the object are both of the class's size.
-    unsafe { object.copy_from_nonoverlapping(NonNull::new_unchecked(class.image.cast_mut()), class.size) };
+    unsafe { object.as_ptr().copy_from_nonoverlapping(class.image, class.size) };
 
     // SAFETY: the image is of an object with one holder.
     unsafe { Reference::given(object.cast()) }

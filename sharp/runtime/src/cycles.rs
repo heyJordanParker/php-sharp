@@ -291,16 +291,15 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     let mut next = 0;
     while let Some(&object) = seen.get(next) {
         next += 1;
+        let mut found = |_: *mut *mut Header, child| {
+            add_holders(child, -1);
+            if color(child) == 0 {
+                paint(child, GRAY);
+                seen.push(child);
+            }
+        };
         // SAFETY: a root, or an object a live one holds.
-        unsafe {
-            each_child(object, &mut |_, child| {
-                add_holders(child, -1);
-                if color(child) == 0 {
-                    paint(child, GRAY);
-                    seen.push(child);
-                }
-            });
-        }
+        unsafe { each_child(object, &mut found) };
     }
     SEEN.set(seen.len());
 
@@ -394,8 +393,10 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     // an object that stands for nothing.
     let nothing = NOTHING.with(|nothing| *nothing);
     for &object in &garbage {
-        // SAFETY: no object is freed yet, and only the collector reads its slots now.
-        unsafe { each_child(object, &mut |slot, _| slot.write(std::ptr::from_ref(nothing).cast_mut())) };
+        // SAFETY: only the collector reads the slots now.
+        let mut empty = |slot: *mut *mut Header, _| unsafe { slot.write(std::ptr::from_ref(nothing).cast_mut()) };
+        // SAFETY: no object is freed yet.
+        unsafe { each_child(object, &mut empty) };
     }
     // SAFETY: no object is freed yet.
     let freed = garbage.iter().filter(|&&object| unsafe { value::counted_as_freed(object) }).count();
@@ -433,16 +434,15 @@ unsafe fn hold_again(object: NonNull<Header>) {
     paint(object, 0);
     let mut pending = vec![object];
     while let Some(object) = pending.pop() {
+        let mut found = |_: *mut *mut Header, child| {
+            add_holders(child, 1);
+            if color(child) != 0 {
+                paint(child, 0);
+                pending.push(child);
+            }
+        };
         // SAFETY: the caller's contract above.
-        unsafe {
-            each_child(object, &mut |_, child| {
-                add_holders(child, 1);
-                if color(child) != 0 {
-                    paint(child, 0);
-                    pending.push(child);
-                }
-            });
-        }
+        unsafe { each_child(object, &mut found) };
     }
 }
 
@@ -456,14 +456,12 @@ fn color(object: NonNull<Header>) -> u32 {
 fn paint(object: NonNull<Header>, color: u32) {
     // SAFETY: a collection names live objects alone.
     let held = unsafe { &object.as_ref().holders };
-    held.set(held.get() & !COLORS | color);
+    held.set((held.get() & !COLORS) | color);
 }
 
-/// # Safety
-///
-/// `object` is live.
-unsafe fn add_holders(object: NonNull<Header>, holders: i32) {
-    // SAFETY: the caller's contract above.
+/// Counts so many more holders of a live object, or fewer below 0.
+fn add_holders(object: NonNull<Header>, holders: i32) {
+    // SAFETY: a collection names live objects alone.
     let held = unsafe { &object.as_ref().holders };
     held.set(held.get().wrapping_add_signed(holders));
 }

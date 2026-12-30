@@ -18,6 +18,7 @@ use crate::number;
 use crate::process;
 use crate::string;
 use crate::url;
+use crate::value;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -310,6 +311,7 @@ mod text {
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    use crate::value;
     use crate::value::Key;
     use crate::value::Keyed;
     use crate::value::List;
@@ -755,14 +757,14 @@ mod text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
         let length = rest.first().map_or(0, |&byte| mbstring::character_length(byte).min(rest.len()).min(4));
         *place = if length == rest.len() { -1 } else { *place + length as i64 };
-        let bytes = rest[..length].iter().rev().fold(0, |bytes, &byte| bytes << 8 | i64::from(byte));
+        let bytes = rest[..length].iter().rev().fold(0, |bytes, &byte| (bytes << 8) | i64::from(byte));
 
-        bytes | (length as i64) << 32
+        bytes | ((length as i64) << 32)
     }
 
     /// The bytes of a character that is one number, and how many they are.
     fn letter(letter: i64) -> ([u8; 8], usize) {
-        ((letter & 0xFFFF_FFFF).to_le_bytes(), (letter >> 32) as usize)
+        (value::word_bytes(letter.cast_unsigned() & 0xFFFF_FFFF), (letter >> 32) as usize)
     }
 
     /// The character that is one number, as a `string`.
@@ -786,7 +788,7 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_letter_append(text: &mut Text, character: i64) {
         let (bytes, length) = letter(character);
-        text.push_word(u64::from_le_bytes(bytes), length);
+        text.push_word(value::word(bytes), length);
     }
 
     /// Where a walk over the code points of the text starts, below 0 for a text that has none, and -2 for one that is
@@ -822,9 +824,9 @@ mod text {
         let part = |at: usize| text.get(at).map_or(0, |byte| i64::from(byte & 0x3F));
         match text.first().copied().unwrap_or_default() {
             first @ 0..=0x7F => (i64::from(first), 1),
-            first @ 0x80..=0xDF => (i64::from(first & 0x1F) << 6 | part(1), 2),
-            first @ 0xE0..=0xEF => (i64::from(first & 0xF) << 12 | part(1) << 6 | part(2), 3),
-            first => (i64::from(first & 7) << 18 | part(1) << 12 | part(2) << 6 | part(3), 4),
+            first @ 0x80..=0xDF => ((i64::from(first & 0x1F) << 6) | part(1), 2),
+            first @ 0xE0..=0xEF => ((i64::from(first & 0xF) << 12) | (part(1) << 6) | part(2), 3),
+            first => ((i64::from(first & 7) << 18) | (part(1) << 12) | (part(2) << 6) | part(3), 4),
         }
     }
 
@@ -1136,14 +1138,15 @@ mod text {
 
         List::beside(
             parts,
-            (0..parts).map(|_| {
+            std::iter::repeat_with(|| {
                 let rest = &text[from..];
                 let found = near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest));
                 let length = found.unwrap_or(rest.len());
                 from += length + 1;
 
                 Text::cut(rest, length)
-            }),
+            })
+            .take(parts),
         )
     }
 
@@ -1174,7 +1177,7 @@ mod text {
     fn near(byte: u8, rest: &[u8]) -> Option<Option<usize>> {
         const ONES: u64 = 0x0101_0101_0101_0101;
 
-        let first = u64::from_le_bytes(*rest.first_chunk()?) ^ (ONES * u64::from(byte));
+        let first = value::word(*rest.first_chunk()?) ^ (ONES * u64::from(byte));
         let found = first.wrapping_sub(ONES) & !first & (ONES << 7);
 
         (found != 0).then(|| Some(found.trailing_zeros() as usize / 8))
@@ -1555,7 +1558,7 @@ where
     let mut order: Vec<u64> = keys
         .iter()
         .zip(0u64..)
-        .map(|(key, place)| (if descending { most.abs_diff(*key) } else { key.abs_diff(least) }) << places | place)
+        .map(|(key, place)| ((if descending { most.abs_diff(*key) } else { key.abs_diff(least) }) << places) | place)
         .collect();
     order.sort_unstable();
     let place = (1u64 << places) - 1;
@@ -1572,6 +1575,7 @@ where
         return sorted_by(values, keys, descending, floats);
     }
     // The bits of a `float` are in its order once a negative one's are turned, and both zeros are one key.
+    #[expect(clippy::float_arithmetic, reason = "0.0 more makes a negative zero the other one")]
     let bits = |key: &f64| {
         let bits = (key + 0.0).to_bits().cast_signed();
 
@@ -1603,7 +1607,7 @@ where
             let length = rest.len().min(8);
             start[..length].copy_from_slice(&rest[..length]);
 
-            (u64::from_be_bytes(start), place)
+            (value::word(start).swap_bytes(), place)
         })
         .collect();
     let compare = |left: &(u64, usize), right: &(u64, usize)| {

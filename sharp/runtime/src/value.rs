@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::DerefMut;
@@ -40,7 +41,7 @@ use crate::shared::SHARED;
 const LASTING: u32 = 1 << 28;
 
 /// The count compiled code gives an object that is never freed, as far as can be from where the bit would go.
-const HELD_FOR_GOOD: u32 = LASTING | LASTING >> 1;
+const HELD_FOR_GOOD: u32 = LASTING | (LASTING >> 1);
 
 /// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
 /// holder. Compiled code leaves it out as it asks whether an object lost its last one.
@@ -361,12 +362,13 @@ impl<T: Body> Object<T> {
 
     unsafe extern "C" fn drop_beside(object: NonNull<Header>) {
         // SAFETY: the last holder is gone, and the memory is read no more once the object is dropped.
-        unsafe {
-            std::ptr::drop_in_place(object.cast::<Self>().as_ptr());
-            let size = crate::allocator::size_of_block(object.as_ptr().cast());
-            let layout = std::alloc::Layout::from_size_align_unchecked(size, align_of::<Header>());
-            std::alloc::dealloc(object.as_ptr().cast(), layout);
-        }
+        unsafe { std::ptr::drop_in_place(object.cast::<Self>().as_ptr()) };
+        // SAFETY: the memory is a block of its own.
+        let size = unsafe { crate::allocator::size_of_block(object.as_ptr().cast()) };
+        // SAFETY: the alignment is a power of two, and the block was given with it.
+        let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(size, align_of::<Header>()) };
+        // SAFETY: as above, and nothing holds the object any more.
+        unsafe { std::alloc::dealloc(object.as_ptr().cast(), layout) };
     }
 
     unsafe extern "C" fn drop_box(object: NonNull<Header>) {
@@ -679,7 +681,7 @@ impl Drop for Reference {
 static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
 
 /// The seed of the hash of a short `string`.
-static TEXT_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (TEXT_HASHER.hash_one(1_u8), TEXT_HASHER.hash_one(2_u8)));
+static TEXT_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (TEXT_HASHER.hash_one(1u8), TEXT_HASHER.hash_one(2u8)));
 
 /// The longest text that keeps no hash.
 const UNKEPT: usize = 2 * WORD;
@@ -687,29 +689,44 @@ const UNKEPT: usize = 2 * WORD;
 /// The bytes of a word.
 const WORD: usize = size_of::<u64>();
 
+/// The word of the eight bytes, the first of them lowest.
+#[expect(clippy::little_endian_bytes, reason = "the first byte is the lowest one on every processor")]
+#[inline]
+pub(crate) const fn word(bytes: [u8; WORD]) -> u64 {
+    u64::from_le_bytes(bytes)
+}
+
+/// The eight bytes of [`word`].
+#[expect(clippy::little_endian_bytes, reason = "as in `word`")]
+#[inline]
+pub(crate) const fn word_bytes(word: u64) -> [u8; WORD] {
+    word.to_le_bytes()
+}
+
 /// The word of `bytes` at `from`, with 0 for each byte past the end. No read crosses from one word to the next, as a
 /// processor waits for a write that a later read covers only a part of.
+#[expect(clippy::little_endian_bytes, reason = "as in `word`")]
 #[inline]
 fn word_of(bytes: &[u8], from: usize) -> u64 {
     let rest = bytes.get(from..).unwrap_or_default();
-    if let Some(word) = rest.first_chunk() {
-        return u64::from_le_bytes(*word);
+    if let Some(whole) = rest.first_chunk() {
+        return word(*whole);
     }
     let (mut word, mut at) = (0, 0);
     if let Some(part) = rest.first_chunk::<4>() {
         (word, at) = (u64::from(u32::from_le_bytes(*part)), 4);
     }
     if let Some(part) = rest.get(at..).and_then(<[u8]>::first_chunk::<2>) {
-        (word, at) = (word | u64::from(u16::from_le_bytes(*part)) << (8 * at), at + 2);
+        (word, at) = (word | (u64::from(u16::from_le_bytes(*part)) << (8 * at)), at + 2);
     }
 
-    rest.get(at).map_or(word, |&last| word | u64::from(last) << (8 * at))
+    rest.get(at).map_or(word, |&last| word | (u64::from(last) << (8 * at)))
 }
 
 /// The word the first bytes of `rest` are, `length` of them, with 0 for the others.
 #[inline]
 fn first_word(rest: &[u8; WORD], length: usize) -> u64 {
-    u64::from_le_bytes(*rest) & u64::MAX.unbounded_shr(64 - 8 * length as u32)
+    word(*rest) & u64::MAX.unbounded_shr(64 - 8 * length as u32)
 }
 
 const UTF8_VALID: u64 = 1 << 55;
@@ -888,18 +905,21 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn copied(bytes: &[u8]) -> Self {
-        // SAFETY: the copy writes each of the bytes, and the room goes on to a whole word.
-        unsafe {
-            Self::inline(bytes.len(), |room| {
-                if bytes.len() > 32 {
-                    return room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-                }
-                let words = room.cast::<u64>();
-                for place in 0..bytes.len().div_ceil(WORD) {
-                    words.add(place).write_unaligned(word_of(bytes, place * WORD));
-                }
-            })
-        }
+        let copy = |room: *mut u8| {
+            if bytes.len() > 32 {
+                // SAFETY: the room takes the bytes.
+                return unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            }
+            for from in (0..bytes.len()).step_by(WORD) {
+                // SAFETY: the room goes on to a whole word.
+                let at = unsafe { room.add(from) };
+                // SAFETY: as above.
+                unsafe { at.cast::<[u8; WORD]>().write(word_bytes(word_of(bytes, from))) };
+            }
+        };
+
+        // SAFETY: the copy writes each of the bytes.
+        unsafe { Self::inline(bytes.len(), copy) }
     }
 
     /// A text of the first `length` bytes of `rest`. More bytes mostly follow them, so a short one is read as a word.
@@ -909,7 +929,10 @@ impl Text {
             Some(first) if (1..=WORD).contains(&length) => {
                 let word = first_word(first, length);
                 // SAFETY: the room goes on to the end of the word.
-                unsafe { Self::inline(length, |room| room.cast::<u64>().write_unaligned(word)) }
+                let write = |room: *mut u8| unsafe { room.cast::<[u8; WORD]>().write(word_bytes(word)) };
+
+                // SAFETY: the word holds each of the bytes.
+                unsafe { Self::inline(length, write) }
             }
             _ => Self::copied(&rest[..length]),
         }
@@ -918,28 +941,32 @@ impl Text {
     /// A text of each byte changed by `change`.
     #[must_use]
     pub fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
-        // SAFETY: the copy writes each of the bytes.
-        unsafe {
-            Self::inline(bytes.len(), |room| {
-                for (place, byte) in bytes.iter().enumerate() {
-                    room.add(place).write(change(byte));
-                }
-            })
-        }
+        let write = |room: *mut u8| {
+            // SAFETY: the room takes the bytes, and no byte needs a drop, so it can hold any.
+            let room = unsafe { std::slice::from_raw_parts_mut(room.cast::<MaybeUninit<u8>>(), bytes.len()) };
+            for (place, byte) in room.iter_mut().zip(bytes) {
+                place.write(change(byte));
+            }
+        };
+
+        // SAFETY: the change writes each of the bytes.
+        unsafe { Self::inline(bytes.len(), write) }
     }
 
     /// A text of the parts, one after another.
     pub(crate) fn of_parts<'part>(parts: impl Iterator<Item = &'part [u8]> + Clone) -> Self {
         let length = parts.clone().map(<[u8]>::len).sum();
-        // SAFETY: the parts are as long together as the text.
-        unsafe {
-            Self::inline(length, |mut room| {
-                for part in parts {
-                    room.copy_from_nonoverlapping(part.as_ptr(), part.len());
-                    room = room.add(part.len());
-                }
-            })
-        }
+        let write = |mut room: *mut u8| {
+            for part in parts {
+                // SAFETY: the parts are as long together as the text.
+                unsafe { room.copy_from_nonoverlapping(part.as_ptr(), part.len()) };
+                // SAFETY: as above.
+                room = unsafe { room.add(part.len()) };
+            }
+        };
+
+        // SAFETY: the parts are each of the bytes.
+        unsafe { Self::inline(length, write) }
     }
 
     /// The memory of a text of this length, whose bytes fill whole words, and of its hash where it keeps one.
@@ -965,14 +992,19 @@ impl Text {
         };
         // SAFETY: the memory goes on for `length` bytes from here.
         let start = unsafe { object.add(size_of::<Object<Bytes>>()) };
-        if length % WORD != 0 {
+        let words = start.cast::<u64>();
+        if !length.is_multiple_of(WORD) {
             // The bytes past the end are 0, so a key is hashed and compared by whole words.
             // SAFETY: the memory goes on to the end of the word the last byte is in.
-            unsafe { start.add(length - length % WORD).cast::<u64>().write(0) };
+            let last = unsafe { words.add(length / WORD) };
+            // SAFETY: as above.
+            unsafe { last.write(0) };
         }
         if length > UNKEPT {
             // SAFETY: the word after the bytes is the hash's.
-            unsafe { start.add(length.next_multiple_of(WORD)).cast::<u64>().write(0) };
+            let hash = unsafe { words.add(length.div_ceil(WORD)) };
+            // SAFETY: as above.
+            unsafe { hash.write(0) };
         }
         write(start.as_ptr());
         let header = Header { holders: Cell::new(1), table: TableCell::new(&INLINE) };
@@ -1015,7 +1047,9 @@ impl Text {
             return false;
         }
         // SAFETY: the buffer has room for a word past the last byte.
-        unsafe { bytes.start.add(bytes.length).cast::<u64>().write_unaligned(word()) };
+        let end = unsafe { bytes.start.add(bytes.length) };
+        // SAFETY: as above.
+        unsafe { end.cast::<[u8; WORD]>().write(word_bytes(word())) };
         bytes.length += length;
         grown.held.hash = AtomicU64::new(0);
 
@@ -1025,9 +1059,11 @@ impl Text {
     /// Adds the first `length` bytes of the word at the end, at most 8.
     pub(crate) fn push_word(&mut self, word: u64, length: usize) {
         if !self.add_word(|| word, length) {
-            let bytes = word.to_le_bytes();
-            // SAFETY: the word has the bytes.
-            unsafe { self.append(length, |room| room.copy_from_nonoverlapping(bytes.as_ptr(), length)) };
+            let bytes = &word_bytes(word)[..length];
+            // SAFETY: the room takes the bytes.
+            let write = |room: *mut u8| unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            // SAFETY: the copy writes each of the bytes.
+            unsafe { self.append(length, write) };
         }
     }
 
@@ -1038,17 +1074,17 @@ impl Text {
     /// `write` writes each of the bytes from the pointer it gets.
     unsafe fn append(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
         let length = self.len() + more;
-        let grows = std::ptr::eq(self.0.header().table.get(), &raw const GROWN) && self.holders() == 1;
-        if !grows {
+        if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
             if length <= VIEWED {
                 let held: &[u8] = self;
-                // SAFETY: the held bytes are written first, and `write` writes the rest.
-                let longer = unsafe {
-                    Self::inline(length, |room| {
-                        room.copy_from_nonoverlapping(held.as_ptr(), held.len());
-                        write(room.add(held.len()));
-                    })
+                let both = |room: *mut u8| {
+                    // SAFETY: the room takes the held bytes and `more` after them.
+                    unsafe { room.copy_from_nonoverlapping(held.as_ptr(), held.len()) };
+                    // SAFETY: as above.
+                    write(unsafe { room.add(held.len()) });
                 };
+                // SAFETY: the held bytes are written first, and `write` writes the rest.
+                let longer = unsafe { Self::inline(length, both) };
                 *self = longer;
                 return;
             }
@@ -1128,7 +1164,7 @@ impl Text {
         let Some(kept) = self.kept() else {
             let seed: &(u64, u64) = &TEXT_SEED;
             let (first, last) = self.words();
-            let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ (self.len() as u64) << 56);
+            let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ ((self.len() as u64) << 56));
 
             return ((mixed as u64) ^ (mixed >> 64) as u64) & !UTF8_CHECKED;
         };
@@ -1139,7 +1175,7 @@ impl Text {
         let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
         // A plain write, as one that keeps a mark another thread sets now takes twenty times as long. The mark is then
         // worked out again.
-        kept.store(kept.load(Ordering::Relaxed) & UTF8_CHECKED | hash, Ordering::Relaxed);
+        kept.store((kept.load(Ordering::Relaxed) & UTF8_CHECKED) | hash, Ordering::Relaxed);
 
         hash
     }
@@ -1154,7 +1190,9 @@ impl Text {
         }
         if std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
             // SAFETY: the word after the bytes of an inline text of this length is its hash's.
-            return Some(unsafe { bytes.start.add(bytes.length.next_multiple_of(WORD)).cast::<AtomicU64>().as_ref() });
+            let hash = unsafe { bytes.start.add(bytes.length.next_multiple_of(WORD)) };
+            // SAFETY: as above, and it lies as long as the text does.
+            return Some(unsafe { hash.cast::<AtomicU64>().as_ref() });
         }
 
         // SAFETY: any other text's object starts with a `Hashed`.
@@ -1168,15 +1206,20 @@ impl Text {
         if !std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
             return (word_of(bytes, 0), word_of(bytes, WORD));
         }
-        let start = bytes.as_ptr().cast::<u64>();
-        // SAFETY: an inline text starts where a word does, and its memory goes on to the end of the last one.
-        unsafe {
-            match bytes.len() {
-                0 => (0, 0),
-                1..=WORD => (start.read(), 0),
-                _ => (start.read(), start.add(1).read()),
-            }
+        let start = self.bytes().start.cast::<u64>();
+        if bytes.is_empty() {
+            return (0, 0);
         }
+        // SAFETY: an inline text starts where a word does, and its memory goes on to the end of the last one.
+        let first = unsafe { start.read() };
+        if bytes.len() <= WORD {
+            return (first, 0);
+        }
+        // SAFETY: a second word holds the bytes past the first.
+        let next = unsafe { start.add(1) };
+
+        // SAFETY: as above.
+        (first, unsafe { next.read() })
     }
 
     /// Whether the two are the same bytes, which mostly short keys are asked.
@@ -1220,7 +1263,7 @@ impl Parts<'_> {
     #[inline]
     fn each(&self, mut each: impl FnMut(Result<&Text, i64>)) {
         for (place, word) in self.words.iter().enumerate() {
-            if place < 64 && self.ints >> place & 1 == 1 {
+            if place < 64 && (self.ints >> place) & 1 == 1 {
                 each(Err(word.cast_signed()));
             } else {
                 // SAFETY: the word is a text's, which is one pointer that is never null.
@@ -1293,14 +1336,20 @@ unsafe fn write_decimal(value: i64, room: *mut u8, length: usize) {
         left /= 100;
         end -= 2;
         // SAFETY: the caller's contract above: the digits left take the bytes before `end`.
-        unsafe { room.add(end).cast::<[u8; 2]>().write(pair) };
+        let place = unsafe { room.add(end) };
+        // SAFETY: as above.
+        unsafe { place.cast::<[u8; 2]>().write(pair) };
     }
     let [ten, one] = PAIRS[usize::try_from(left).unwrap_or(0)];
     // SAFETY: as above.
-    unsafe { room.add(end - 1).write(one) };
+    let place = unsafe { room.add(end - 1) };
+    // SAFETY: as above.
+    unsafe { place.write(one) };
     if left >= 10 {
         // SAFETY: as above.
-        unsafe { room.add(end - 2).write(ten) };
+        let place = unsafe { room.add(end - 2) };
+        // SAFETY: as above.
+        unsafe { place.write(ten) };
     }
     if value < 0 {
         // SAFETY: the sign is the first byte.
@@ -1319,7 +1368,10 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const u64, count: usize, ints: 
     let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
 
     // SAFETY: the parts write as many bytes as they are long.
-    unsafe { Text::inline(parts.length(), |room| parts.write(room)) }
+    let write = |room: *mut u8| unsafe { parts.write(room) };
+
+    // SAFETY: as above.
+    unsafe { Text::inline(parts.length(), write) }
 }
 
 /// Adds the parts at the end of the text in the slot, as [`sharp_text_join`] joins them. A text no one else holds grows
@@ -1345,7 +1397,9 @@ pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, c
     // A second holder has the text copied, so the part stays as it is.
     let held = itself.then(|| text.clone());
     // SAFETY: the parts write as many bytes as they are long.
-    unsafe { text.append(parts.length(), |room| parts.write(room)) };
+    let write = |room: *mut u8| unsafe { parts.write(room) };
+    // SAFETY: as above.
+    unsafe { text.append(parts.length(), write) };
     drop(held);
 }
 
@@ -1355,7 +1409,10 @@ pub extern "C" fn sharp_text_int(value: i64) -> Text {
     let length = decimal_length(value);
 
     // SAFETY: the number writes as many bytes as it is long.
-    unsafe { Text::inline(length, |room| write_decimal(value, room, length)) }
+    let write = |room: *mut u8| unsafe { write_decimal(value, room, length) };
+
+    // SAFETY: as above.
+    unsafe { Text::inline(length, write) }
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
@@ -1434,10 +1491,9 @@ impl<T> Elements<T> {
         if self.are_beside() {
             let mut held = Vec::with_capacity(room.max(self.length));
             // SAFETY: the room takes them all, and the place they leave is read no more.
-            unsafe {
-                self.start.as_ptr().copy_to_nonoverlapping(held.as_mut_ptr(), self.length);
-                held.set_len(self.length);
-            }
+            unsafe { self.start.as_ptr().copy_to_nonoverlapping(held.as_mut_ptr(), self.length) };
+            // SAFETY: the copy wrote each of them.
+            unsafe { held.set_len(self.length) };
             std::mem::forget(std::mem::replace(self, Self::new(held)));
         }
     }
@@ -1615,7 +1671,9 @@ impl<T: Element> List<T> {
         for element in elements.take(count) {
             leads |= T::COUNTS && element.leads();
             // SAFETY: there is a place for each of `count` elements.
-            unsafe { start.add(length).write(element) };
+            let place = unsafe { start.add(length) };
+            // SAFETY: as above.
+            unsafe { place.write(element) };
             length += 1;
         }
         let table =
@@ -1634,18 +1692,20 @@ impl<T: Element> List<T> {
         T: Copy,
     {
         assert!(part.len() <= self.len().saturating_sub(at), "a part past the end of its list");
-        // SAFETY: the object holds `Elements<T>`, and no reference to its elements lives.
-        let start = unsafe { (*self.0.0.cast::<Object<Elements<T>>>().as_ptr()).body.start };
-        // SAFETY: the list has an element at each place, and the caller says that no other thread uses them.
-        unsafe { start.add(at).copy_from_nonoverlapping(NonNull::from(part).cast(), part.len()) };
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        let start = unsafe { self.0.body::<Elements<T>>() }.start;
+        // SAFETY: the list has an element at each place.
+        let place = unsafe { start.add(at) };
+        // SAFETY: as above, and the caller says that no other thread uses them.
+        unsafe { place.copy_from_nonoverlapping(NonNull::from(part).cast(), part.len()) };
     }
 
     /// Has the collector look at the list from now on, as it holds what leads to others.
     #[cold]
     fn lead(&self) {
-        let beside =
-            self.0.header().table.get().free as usize == Object::<Elements<T>>::drop_beside as *const () as usize;
-        let table = if beside { Object::<Elements<T>>::BESIDE } else { Object::<Elements<T>>::TABLE };
+        let beside: unsafe extern "C" fn(NonNull<Header>) = Object::<Elements<T>>::drop_beside;
+        let is_beside = std::ptr::fn_addr_eq(self.0.header().table.get().free, beside);
+        let table = if is_beside { Object::<Elements<T>>::BESIDE } else { Object::<Elements<T>>::TABLE };
         self.0.header().table.set(table);
     }
 
@@ -1747,21 +1807,28 @@ impl<T: Element> List<T> {
     }
 
     /// Takes the element at `index` out. A list with other holders becomes a copy first.
+    ///
+    /// # Panics
+    ///
+    /// When the list has no element at `index`.
     pub fn remove(&mut self, index: usize) -> T
     where
         T: Clone,
     {
         let elements = self.own();
         assert!(index < elements.length, "a list has the element that goes");
-        // SAFETY: the element is one of the list's, and what stood after it takes its place.
-        unsafe {
-            let place = elements.start.add(index);
-            let removed = place.read();
-            place.copy_from(place.add(1), elements.length - index - 1);
-            elements.length -= 1;
+        let later = elements.length - index - 1;
+        // SAFETY: the element is one of the list's.
+        let place = unsafe { elements.start.add(index) };
+        // SAFETY: as above, and what stood after it takes its place.
+        let removed = unsafe { place.read() };
+        // SAFETY: the element after it is one of the list's too, or the end.
+        let next = unsafe { place.add(1) };
+        // SAFETY: the `later` elements are the ones from there on.
+        unsafe { place.copy_from(next, later) };
+        elements.length -= 1;
 
-            removed
-        }
+        removed
     }
 }
 
@@ -2196,8 +2263,10 @@ impl Entry {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
     }
 
-    /// Whether the entry's key is `key`, whose hash is `hash`.
-    #[inline]
+    /// Whether the entry's key is `key`, whose hash is `hash`. It is asked of each entry a lookup passes, where a call
+    /// would cost more than the question.
+    #[expect(clippy::inline_always, reason = "LLVM otherwise calls it once `same` grows a little")]
+    #[inline(always)]
     fn is(&self, hash: u64, key: &Key) -> bool {
         match key {
             Key::Word(word) => self.mark == 0 && self.word == word.cast_unsigned(),
@@ -3241,12 +3310,6 @@ impl Keyed {
         self.entries().listed.len()
     }
 
-    /// The key and the value of the entry at a place below [`Self::places`], unless it was removed.
-    #[inline]
-    pub(crate) fn pair(&self, place: usize) -> Option<(KeyRef<'_>, &Slot)> {
-        self.entries().listed.pair(place)
-    }
-
     fn entries(&self) -> &Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
@@ -3299,6 +3362,7 @@ impl Keyed {
 
     /// Each entry of a `Map<string, string>`, read where it lies.
     pub(crate) fn borrowed_strings(&self) -> impl ExactSizeIterator<Item = (ManuallyDrop<Text>, ManuallyDrop<Text>)> {
+        #[expect(clippy::needless_collect, reason = "the caller asks how many there are before it reads them")]
         let entries: Vec<_> = self
             .iter()
             .filter_map(|(key, value)| {

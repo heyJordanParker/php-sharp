@@ -233,6 +233,7 @@ unsafe extern "C" {
 ///
 /// `held` is an object of `size` bytes that no code writes.
 #[unsafe(no_mangle)]
+#[expect(clippy::cast_ptr_alignment, reason = "mimalloc gives memory that any type may lie in")]
 pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 {
     if let Some(copy) = COPIED.with_borrow(|copied| copied.iter().find(|one| one.0 == held).map(|one| one.1)) {
         return copy.cast().as_ptr();

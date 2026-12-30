@@ -70,6 +70,7 @@ fn call(payload: &[u8]) -> Result<Answer, String> {
             Ok(metadata) if metadata.is_file() => {
                 let mut result = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default() + 2);
                 result.push(b'+');
+                #[expect(clippy::verbose_file_reads, reason = "it reads the file after the sign, with no copy")]
                 let read = fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut result));
 
                 read.map(|_| Answer::Marked(result)).map_err(|error| error.to_string())

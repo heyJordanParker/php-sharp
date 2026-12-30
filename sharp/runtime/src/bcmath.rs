@@ -567,13 +567,14 @@ impl Few {
             return Some(Self { value: self.at(scale)?, scale });
         }
         let unit = 10i64.checked_pow(self.scale - scale)?;
-        let (kept, dropped) = (self.value / unit, (self.value % unit).abs());
+        let kept = self.value / unit;
+        let dropped = (self.value - kept * unit).abs();
         let half = dropped.cmp(&(unit / 2));
         let away = match mode {
             RoundingMode::HalfAwayFromZero => half.is_ge(),
             RoundingMode::HalfTowardsZero => half.is_gt(),
-            RoundingMode::HalfEven => half.is_gt() || (half.is_eq() && kept % 2 != 0),
-            RoundingMode::HalfOdd => half.is_gt() || (half.is_eq() && kept % 2 == 0),
+            RoundingMode::HalfEven => half.is_gt() || (half.is_eq() && kept & 1 == 1),
+            RoundingMode::HalfOdd => half.is_gt() || (half.is_eq() && kept & 1 == 0),
             RoundingMode::TowardsZero => false,
             RoundingMode::AwayFromZero => dropped > 0,
             RoundingMode::NegativeInfinity => self.value < 0 && dropped > 0,
