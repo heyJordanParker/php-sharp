@@ -269,8 +269,6 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	zval compile_command_report;
 	/* NULL, or why the request's compile command failed: how it ended and the last lines it wrote to stderr. */
 	zend_string *compile_command_failure;
-	/* The descriptor of the project's compile lock while the request holds it, else -1. See sharp_lock_compiles. */
-	int compile_lock;
 	zval arguments;
 	/* The types and argument lists first read from input this request, NULL until there is one. See sharp_types. */
 	HashTable *request_types;
@@ -2225,10 +2223,6 @@ static zend_string *sharp_command_failure(const char *root, const char *start_ca
 	return failure.s;
 }
 
-/* The file in a project's .sharp folder whose lock a request holds while it checks its file again and runs
- * sharp.compile_command, so the project compiles once at a time. mago compile keeps it. */
-#define SHARP_COMPILE_LOCK "compile.lock"
-
 /* Whether the wait of a request ended because the request did: it timed out, or FrankenPHP stops its worker. Either
  * interrupts a wait on Linux, where the timer and FrankenPHP's stop signal the thread. */
 static bool sharp_request_ending(void)
@@ -2236,68 +2230,46 @@ static bool sharp_request_ending(void)
 	return zend_atomic_bool_load_ex(&EG(timed_out));
 }
 
-static void sharp_unlock_compiles(void)
-{
-	if (SHARP_G(compile_lock) >= 0) {
-		close(SHARP_G(compile_lock));
-		SHARP_G(compile_lock) = -1;
-	}
-}
+/* The folder, in a project's .sharp folder, that holds a file for each compile that runs now, which the compile keeps
+ * locked until it published what it wrote. mago keeps it. */
+#define SHARP_LIVE_RUNS "runs/live"
 
-/* Waits until the request holds the compile lock of the project whose root is the first root_length bytes of path, a
- * compile another request runs there first included, and keeps its descriptor in compile_lock. Returns false, holding
- * nothing, when the request ends while it waits, and the request then runs no compile. A lock that can't be taken, as
- * in a folder the request can't write, leaves the request to run the command, which reports the folder. */
-static bool sharp_lock_compiles(const char *path, size_t root_length)
-{
-	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_COMPILE_LOCK, (int) root_length, path);
-	int fd = open(ZSTR_VAL(lock), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-
-	zend_string_release(lock);
-	while (fd >= 0 && flock(fd, LOCK_EX) != 0) {
-		if (errno != EINTR || sharp_request_ending()) {
-			close(fd);
-			fd = -1;
-		}
-	}
-	SHARP_G(compile_lock) = fd;
-	if (sharp_request_ending()) {
-		sharp_unlock_compiles();
-		return false;
-	}
-	/* A compile another request ran while this one waited wrote a newer generation, which the request reads from now. */
-	sharp_forget_generation(path, root_length);
-
-	return true;
-}
-
-#define SHARP_WRITE_LOCK "write.lock"
-
-/* Waits while a compile of the project whose root is the first root_length bytes of path holds .sharp/write.lock, which
- * every mago compile holds while it writes the folder, then lets go of the generation the request reads, so the request
- * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock, the
- * request ends while it waits, or the process runs inside a compile, as mago and every process it starts do, since the
- * compile that holds the lock is its own. */
+/* Waits while a compile of the project whose root is the first root_length bytes of path runs, those that run as the
+ * wait starts, then lets go of the generation the request reads, so the request reads the one they published. Returns
+ * false when no compile ever ran there, the request ends while it waits, or the process runs inside a compile, as mago
+ * and every process it starts do, since the compile that runs is its own. */
 static bool sharp_wait_for_compile(const char *path, size_t root_length)
 {
 	if (getenv(SHARP_COMPILING)) {
 		return false;
 	}
 
-	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_WRITE_LOCK, (int) root_length, path);
-	int fd = open(ZSTR_VAL(lock), O_RDONLY | O_CLOEXEC);
+	zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_LIVE_RUNS, (int) root_length, path);
+	DIR *runs = opendir(ZSTR_VAL(folder));
+	struct dirent *entry;
 
-	zend_string_release(lock);
-	while (fd >= 0 && flock(fd, LOCK_SH) != 0) {
-		if (errno != EINTR || sharp_request_ending()) {
+	zend_string_release(folder);
+	while (runs && !sharp_request_ending() && (entry = readdir(runs)) != NULL) {
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+			continue;
+		}
+
+		int fd = openat(dirfd(runs), entry->d_name, O_RDONLY | O_CLOEXEC);
+
+		/* The run holds a shared lock, so this one is had once the run ended. */
+		while (fd >= 0 && flock(fd, LOCK_EX) != 0 && errno == EINTR && !sharp_request_ending()) {
+		}
+		if (fd >= 0) {
 			close(fd);
-			fd = -1;
 		}
 	}
-	if (fd < 0) {
+	if (!runs) {
 		return false;
 	}
-	close(fd);
+	closedir(runs);
+	if (sharp_request_ending()) {
+		return false;
+	}
 	sharp_forget_generation(path, root_length);
 
 	return true;
@@ -2489,21 +2461,15 @@ static bool sharp_check_current(sharp_compiled *compiled, const char *filename, 
 
 	sharp_locate(compiled, filename);
 	state = sharp_check(compiled, source, source_length);
-	/* A file with no root has no project to compile, and the current folder is no guess for one. A compile another
-	 * request ran while this one waited for the lock may have compiled the file. */
+	/* A file with no root has no project to compile, and the current folder is no guess for one. A compile that runs
+	 * now may publish the file's edit. */
 	if (state != SHARP_CURRENT && compiled->rooted
-			&& sharp_compiles_on_demand() && Z_ISUNDEF(SHARP_G(compile_command_report))
-			&& sharp_lock_compiles(ZSTR_VAL(compiled->source), compiled->root_length)) {
-		state = sharp_check_again(compiled, filename, source, source_length);
-		if (state != SHARP_CURRENT) {
-			sharp_run_compile_command(ZSTR_VAL(compiled->source), compiled->root_length);
-			state = sharp_check_again(compiled, filename, source, source_length);
-		}
-		sharp_unlock_compiles();
-	}
-	/* A compile that no request started publishes the file's edit before it lets its write lock go. */
-	if (state != SHARP_CURRENT && compiled->rooted && !sharp_compiles_on_demand()
 			&& sharp_wait_for_compile(ZSTR_VAL(compiled->source), compiled->root_length)) {
+		state = sharp_check_again(compiled, filename, source, source_length);
+	}
+	if (state != SHARP_CURRENT && compiled->rooted && !sharp_request_ending()
+			&& sharp_compiles_on_demand() && Z_ISUNDEF(SHARP_G(compile_command_report))) {
+		sharp_run_compile_command(ZSTR_VAL(compiled->source), compiled->root_length);
 		state = sharp_check_again(compiled, filename, source, source_length);
 	}
 	if (state != SHARP_CURRENT && compiled->rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
@@ -18121,15 +18087,13 @@ static HashTable *sharp_listener_table(const char *path, size_t root_length)
 		return Z_ARRVAL_P(known);
 	}
 	sharp_read_listener_table_of(path, root_length, &table_path, &table);
-	/* A compile another request ran while this one waited for the lock may have written the registry, in a newer
-	 * generation, as the compile the request runs does. */
-	if (sharp_listener_table_stale(path, root_length, &table) && sharp_lock_compiles(path, root_length)) {
+	/* A compile that runs now may write the registry, in a newer generation, as the compile the request runs does. */
+	if (sharp_listener_table_stale(path, root_length, &table) && sharp_wait_for_compile(path, root_length)) {
 		sharp_read_listener_table_of(path, root_length, &table_path, &table);
-		if (sharp_listener_table_stale(path, root_length, &table)) {
-			sharp_run_compile_command(path, root_length);
-			sharp_read_listener_table_of(path, root_length, &table_path, &table);
-		}
-		sharp_unlock_compiles();
+	}
+	if (!sharp_request_ending() && sharp_listener_table_stale(path, root_length, &table)) {
+		sharp_run_compile_command(path, root_length);
+		sharp_read_listener_table_of(path, root_length, &table_path, &table);
 	}
 	if (Z_ISUNDEF(table)) {
 		zval none;
@@ -23835,7 +23799,6 @@ static PHP_RINIT_FUNCTION(sharp)
 	SHARP_G(sort) = NULL;
 	ZVAL_UNDEF(&SHARP_G(compile_command_report));
 	SHARP_G(compile_command_failure) = NULL;
-	SHARP_G(compile_lock) = -1;
 	SHARP_G(silenced_warning) = NULL;
 	SHARP_G(seal_path) = NULL;
 	SHARP_G(included_global) = false;
@@ -23929,8 +23892,6 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 		zend_string_release(SHARP_G(silenced_warning));
 		SHARP_G(silenced_warning) = NULL;
 	}
-	/* A fatal error while the request held the lock, as one reading the listener table it compiled, ends it here. */
-	sharp_unlock_compiles();
 	sharp_let_generations_go();
 	zend_hash_destroy(&SHARP_G(request_generations));
 	zval_ptr_dtor(&SHARP_G(arguments));
