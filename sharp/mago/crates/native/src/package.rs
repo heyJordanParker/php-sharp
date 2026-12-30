@@ -204,7 +204,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
             expression(line, offsets);
             expression(value, offsets);
         }
-        Statement::Clear(held) => place(held, offsets),
+        Statement::Clear(held, _) => place(held, offsets),
         Statement::Append(held, value) | Statement::ArrayPush(held, value) | Statement::ArrayIncrement(held, value) => {
             place(held, offsets);
             expression(value, offsets);
@@ -413,8 +413,8 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
         | Expression::Places(value)
-        | Expression::Keys(value, _)
-        | Expression::Values(value, _)
+        | Expression::Keys(value, ..)
+        | Expression::Values(value, ..)
         | Expression::Count(value)
         | Expression::At(_, value)
         | Expression::Called(_, value)
@@ -435,9 +435,9 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::ListJoin(_, one, two)
         | Expression::Index(one, two, _)
         | Expression::Find(one, two, _)
-        | Expression::IsGone(one, two)
-        | Expression::EntryKey(one, two, _)
-        | Expression::EntryValue(one, two, _)
+        | Expression::IsGone(one, two, _)
+        | Expression::EntryKey(one, two, ..)
+        | Expression::EntryValue(one, two, ..)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)
         | Expression::ArrayGet(one, two)

@@ -61,6 +61,26 @@ pub(crate) fn fuse(program: &mut Program) {
     program.functions = chains.functions;
 }
 
+/// Whether each function of the classes' `==` and `hash()` only works its result out from what it is given.
+pub(crate) fn plain_keys(program: &mut Program) -> Vec<bool> {
+    let mut chains = Chains {
+        effects: HashMap::default(),
+        classes: std::mem::take(&mut program.classes),
+        functions: std::mem::take(&mut program.functions),
+        loops: HashMap::default(),
+    };
+    let mut plain = Vec::with_capacity(chains.classes.len());
+    for class in 0..chains.classes.len() {
+        plain.push(chains.classes[class].keyed.is_some_and(|(equals, hash)| {
+            chains.effect(equals, false).max(chains.effect(hash, false)) == Effect::None
+        }));
+    }
+    program.classes = chains.classes;
+    program.functions = chains.functions;
+
+    plain
+}
+
 struct Chains {
     classes: Vec<Class>,
     functions: Vec<Function>,
@@ -268,7 +288,12 @@ impl Chains {
                         Effect::None
                     }
                     Expression::Field(_, class, _) if self.classes[class.0].late.is_empty() => Effect::None,
-                    Expression::Runtime(symbol, ..) if symbol.starts_with("sharp_text_") => Effect::None,
+                    Expression::Runtime(symbol, ..)
+                        if symbol.starts_with("sharp_text_")
+                            || symbol.starts_with("sharp_hash_") && *symbol != "sharp_hash_any" =>
+                    {
+                        Effect::None
+                    }
                     Expression::Index(list, ..) if own && **list == Expression::Local(LIST) => Effect::None,
                     Expression::SetField(object, ..) if own && **object == Expression::Local(LIST) => Effect::None,
                     Expression::Unary(Unary::Not | Unary::BitwiseNot | Unary::NegateFloat, _) => Effect::None,

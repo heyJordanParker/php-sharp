@@ -345,7 +345,7 @@ fn missing_index(held: mir::Local, kind: Type) -> mir::Expression {
 
 fn clearing(element: Type) -> &'static str {
     match element.element() {
-        mir::Element::Word => "sharp_list_clear_words",
+        mir::Element::Word | mir::Element::Maybe => "sharp_list_clear_words",
         mir::Element::Byte => "sharp_list_clear_bytes",
         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_clear_references",
         mir::Element::Mixed => "sharp_list_clear_mixed",
@@ -354,7 +354,7 @@ fn clearing(element: Type) -> &'static str {
 
 fn removing(element: Type) -> &'static str {
     match element.element() {
-        mir::Element::Word => "sharp_list_remove_at_words",
+        mir::Element::Word | mir::Element::Maybe => "sharp_list_remove_at_words",
         mir::Element::Byte => "sharp_list_remove_at_bytes",
         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_remove_at_references",
         mir::Element::Mixed => "sharp_list_remove_at_mixed",
@@ -529,7 +529,7 @@ fn sorting(element: Type, key: Type) -> Option<&'static str> {
     };
 
     Some(match element.element() {
-        mir::Element::Word => words,
+        mir::Element::Word | mir::Element::Maybe => words,
         mir::Element::Byte => bytes,
         mir::Element::Counted | mir::Element::Flat(_) => references,
         mir::Element::Mixed => mixed,
@@ -2878,7 +2878,7 @@ impl Tables {
                     return None;
                 };
                 let extending = match gathered {
-                    mir::Element::Word => "sharp_list_extend_words",
+                    mir::Element::Word | mir::Element::Maybe => "sharp_list_extend_words",
                     mir::Element::Byte => "sharp_list_extend_bytes",
                     mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_extend_references",
                     mir::Element::Mixed => "sharp_list_extend_mixed",
@@ -3089,8 +3089,8 @@ impl Tables {
         };
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
         let body = vec![
-            mir::Statement::Set(keys, mir::Expression::Keys(read(map), key)),
-            mir::Statement::Set(values, mir::Expression::Values(read(map), value)),
+            mir::Statement::Set(keys, mir::Expression::Keys(read(map), key, None)),
+            mir::Statement::Set(values, mir::Expression::Values(read(map), value, None)),
             mir::Statement::Set(index, mir::Expression::Int(0)),
             mir::Statement::Loop {
                 condition: mir::Expression::Binary(
@@ -4518,7 +4518,7 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 let set = Box::new(mir::Expression::Call(walk, vec![list.clone()]));
 
-                return Ok(mir::Expression::Keys(set, element));
+                return Ok(mir::Expression::Keys(set, element, None));
             }
         }
         let (values, types): (Vec<_>, Vec<_>) = given.into_iter().unzip();
@@ -8484,18 +8484,18 @@ impl<'program, 'check> Front<'program, 'check> {
             Some((key, None)) => {
                 let set = self.expression(body, each.expression)?;
 
-                vec![(key, mir::Expression::Keys(Box::new(set), key))]
+                vec![(key, mir::Expression::Keys(Box::new(set), key, None))]
             }
             Some((key, Some(value))) => {
                 let map = body.temporary(Type::Table { text: false, values: value.element() });
                 before.push(mir::Statement::Set(map, self.expression(body, each.expression)?));
                 if self.holds_null(body, each.expression) {
                     nulls = Some((map, key, value));
-                    vec![(key, mir::Expression::Keys(read(map), key))]
+                    vec![(key, mir::Expression::Keys(read(map), key, None))]
                 } else {
-                    let values = mir::Expression::Values(read(map), value);
+                    let values = mir::Expression::Values(read(map), value, None);
 
-                    vec![(key, mir::Expression::Keys(read(map), key)), (value, values)]
+                    vec![(key, mir::Expression::Keys(read(map), key, None)), (value, values)]
                 }
             }
             None => {
@@ -8570,10 +8570,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let map = body.temporary(Type::Table { text: key == Type::Text, values });
         let source = self.expression(body, each.expression)?;
         let place = body.temporary(Type::Int);
-        let mut parts = vec![(key, mir::Expression::EntryKey(read(map), read(place), key))];
-        parts.extend(value.map(|value| (value, mir::Expression::EntryValue(read(map), read(place), value))));
+        let mut parts = vec![(key, mir::Expression::EntryKey(read(map), read(place), key, None))];
+        parts.extend(value.map(|value| (value, mir::Expression::EntryValue(read(map), read(place), value, None))));
         let mut turn = vec![mir::Statement::If {
-            condition: mir::Expression::IsGone(read(map), read(place)),
+            condition: mir::Expression::IsGone(read(map), read(place), None),
             then: vec![mir::Statement::Continue(0)],
             otherwise: Vec::new(),
         }];
@@ -8923,7 +8923,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let table = Type::Table { text: key == Type::Text, values: value.element() };
         let pairs = self.pairs(body, key, value);
         let answer = mir::Expression::Invoke(0, Some(table), vec![*read(taken), *read(held)]);
-        let keys = mir::Expression::Keys(read(answered), key);
+        let keys = mir::Expression::Keys(read(answered), key, None);
         let entries = mir::Expression::Call(pairs, vec![keys, *read(answered)]);
         let place = Box::new(mir::Place::Local(result));
         let extend = mir::Expression::Mutate("sharp_list_extend_references", place, vec![entries], None);
@@ -9198,7 +9198,7 @@ impl<'program, 'check> Front<'program, 'check> {
             && call.argument_list.arguments.is_empty()
             && matches!(self.table_of(body, call.object)?, Some((_, None)))
         {
-            return Ok(mir::Statement::Clear(self.place(body, call.object)?));
+            return Ok(mir::Statement::Clear(self.place(body, call.object)?, None));
         }
 
         if let Expression::Assignment(assignment) = expression.unparenthesized()
@@ -9566,6 +9566,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         | Type::Async
                         | Type::List(_)
                         | Type::Table { .. }
+                        | Type::Packed(_)
                         | Type::Function(_)
                         | Type::Tuple(_)
                         | Type::Struct(_)
@@ -11696,6 +11697,7 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Type::List(_)
             | Type::Table { .. }
+            | Type::Packed(_)
             | Type::Function(_)
             | Type::Tuple(_)
             | Type::Async
@@ -12324,9 +12326,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 (b"has", Some(_), [held]) | (b"contains", None, [held]) => {
                     mir::Expression::Has(table, Box::new(self.expression_as(body, held, Some(key))?), key)
                 }
-                (b"keys", Some(_), []) | (b"toList", None, []) => mir::Expression::Keys(table, key),
+                (b"keys", Some(_), []) | (b"toList", None, []) => mir::Expression::Keys(table, key, None),
                 (b"toList", Some(value), []) => {
-                    let keys = mir::Expression::Keys(table.clone(), key);
+                    let keys = mir::Expression::Keys(table.clone(), key, None);
                     let pairs = self.pairs(body, key, value);
                     mir::Expression::Call(pairs, vec![keys, *table])
                 }
@@ -12336,12 +12338,12 @@ impl<'program, 'check> Front<'program, 'check> {
                         && !value.is_maybe()
                         && !self.holds_null(body, object) =>
                 {
-                    mir::Expression::Values(table, value)
+                    mir::Expression::Values(table, value, None)
                 }
                 // A `Map` of a `T?` reads its values as the values of any type a `List` of a `T?` holds.
                 (b"sortedBy", Some(value), [argument]) if value.is_maybe() || self.holds_null(body, object) => {
                     let values = self.mixed_values(body, key, value);
-                    let keys = mir::Expression::Keys(table.clone(), key);
+                    let keys = mir::Expression::Keys(table.clone(), key, None);
                     let source = mir::Expression::Call(values, vec![keys, *table]);
                     return self.walked(body, expression, b"sortedBy", source, Type::Mixed, Some(argument));
                 }
@@ -12352,7 +12354,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some(value),
                     [argument],
                 ) if !value.is_maybe() && !self.holds_null(body, object) => {
-                    let source = mir::Expression::Values(table, value);
+                    let source = mir::Expression::Values(table, value, None);
                     return self.walked(body, expression, walked, source, value, Some(argument));
                 }
                 (
@@ -12361,7 +12363,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     [argument],
                 ) => {
                     let walked = if walked == b"filter" { b"filterElements" } else { walked };
-                    let source = mir::Expression::Keys(table, key);
+                    let source = mir::Expression::Keys(table, key, None);
                     return self.walked(body, expression, walked, source, key, Some(argument));
                 }
                 (b"filter", Some(value), [argument]) if !value.is_maybe() => {
@@ -12373,13 +12375,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     let function = self.expression_as(body, argument, Some(kind))?;
                     let walk = body.tables.filter_entries(key, value, kind);
-                    let keys = mir::Expression::Keys(table.clone(), key);
+                    let keys = mir::Expression::Keys(table.clone(), key, None);
                     mir::Expression::Call(walk, vec![keys, function, *table])
                 }
                 (b"union" | b"intersect" | b"subtract" | b"isSubsetOf", None, [other]) => {
                     let set = Type::Table { text: key == Type::Text, values: mir::Element::Word };
                     let other = self.expression_as(body, other, Some(set))?;
-                    let keys = |table| mir::Expression::Keys(Box::new(table), key);
+                    let keys = |table| mir::Expression::Keys(Box::new(table), key, None);
                     // A union adds the other set's values to this one. Each other member walks this set's values.
                     let (source, taken) =
                         if name.value == b"union" { (keys(other), *table) } else { (keys(*table), other) };
@@ -12506,7 +12508,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
                     let past = outside(held, at, *list, mir::Binary::Greater);
                     let symbol = match element.element() {
-                        mir::Element::Word => "sharp_list_insert_words",
+                        mir::Element::Word | mir::Element::Maybe => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
                         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_insert_references",
                         mir::Element::Mixed => return self.refuse(expression, "`insert` of a `List` of `Any?`"),
@@ -12573,7 +12575,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
                     let past = outside(held, at, *list, mir::Binary::GreaterOrEqual);
                     let symbol = match element.element() {
-                        mir::Element::Word => "sharp_list_set_words",
+                        mir::Element::Word | mir::Element::Maybe => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
                         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_set_references",
                         mir::Element::Mixed => "sharp_list_set_mixed",
@@ -13071,7 +13073,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let list = self.expression(body, source)?;
         let whole = Type::List(element.element());
         let references = match element.element() {
-            mir::Element::Word => 0,
+            mir::Element::Word | mir::Element::Maybe => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted | mir::Element::Flat(_) => 2,
             mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of `Any?`"),
@@ -13107,7 +13109,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     return self.refuse(expression, "`distinct` of a `List` of these values");
                 };
 
-                mir::Expression::Keys(Box::new(mir::Expression::Call(walk, vec![list])), element)
+                mir::Expression::Keys(Box::new(mir::Expression::Call(walk, vec![list])), element, None)
             }
             _ => return self.refuse(expression, "`distinct` of a `List` of these values"),
         }))

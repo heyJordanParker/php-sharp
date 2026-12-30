@@ -45,6 +45,7 @@ use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
+use self::entries::Key;
 use crate::flat;
 use crate::fuse;
 use crate::link::MACOS;
@@ -62,6 +63,7 @@ use crate::mir::FunctionId;
 use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
+use crate::mir::Pack;
 use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -91,6 +93,7 @@ mod keys;
 mod layouts;
 mod lists;
 mod memory;
+mod packed;
 mod parse;
 mod sorted;
 mod stacked;
@@ -199,6 +202,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         | Type::Text
         | Type::List(_)
         | Type::Table { .. }
+        | Type::Packed(_)
         | Type::Function(_)
         | Type::Tuple(_)
         | Type::Async
@@ -1460,7 +1464,9 @@ impl<'context, 'module> Counting<'context, 'module> {
     /// What releases a value of the type.
     fn releases(&self, kind: Type) -> FunctionValue<'context> {
         match kind {
-            Type::Text | Type::List(Element::Word | Element::Byte) => self.release_plain,
+            Type::Text | Type::List(Element::Word | Element::Byte) | Type::Packed(Pack { leads: false, .. }) => {
+                self.release_plain
+            }
             Type::List(Element::Flat(flat)) if !flat.leads() => self.release_plain,
             _ => self.release,
         }
@@ -2280,9 +2286,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::ForEach { array, site, key, value, body } => {
                 self.for_each(*array, site.as_ref(), *key, *value, body)?;
             }
-            Statement::Clear(place) => {
+            Statement::Clear(place, pack) => {
                 let (object, slot) = self.place(place)?;
-                self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
+                if pack.is_some() {
+                    self.clear_packed(slot)?;
+                } else {
+                    self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
+                }
                 if let Some(object) = object {
                     self.release(object)?;
                 }
@@ -2679,7 +2689,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let values = self.values(values)?;
         self.kept.truncate(mark);
         let slot = match element {
-            Element::Word => self.context.i64_type().into(),
+            Element::Word | Element::Maybe => self.context.i64_type().into(),
             Element::Byte => self.context.bool_type().into(),
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
             Element::Mixed => value_type(self.context, Type::Mixed),
@@ -2960,11 +2970,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The one word the runtime takes a key of the type as, and whether it is a `string`, which a key held as a value of
     /// any type says in its tag.
-    fn word(
-        &self,
-        key: BasicValueEnum<'context>,
-        kind: Type,
-    ) -> Result<(IntValue<'context>, IntValue<'context>), Failure> {
+    fn word(&self, key: BasicValueEnum<'context>, kind: Type) -> Result<Key<'context>, Failure> {
+        if let Type::Packed(pack) = kind {
+            return Ok(Key::Packed(self.packed_key(key, pack)?));
+        }
         let of = self.context.i8_type();
         if kind == Type::Mixed {
             let held = key.into_struct_value();
@@ -2973,7 +2982,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let string = self.context.i64_type().const_int(COUNTED_TAG, false);
             let text = self.builder.build_int_compare(IntPredicate::EQ, tag, string, "")?;
 
-            return Ok((word, self.builder.build_int_z_extend(text, of, "")?));
+            return Ok(Key::Word(word, self.builder.build_int_z_extend(text, of, "")?));
         }
         let word = match key {
             BasicValueEnum::PointerValue(object) => {
@@ -2982,7 +2991,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             key => key.into_int_value(),
         };
 
-        Ok((word, of.const_int(key_kind(kind), false)))
+        Ok(Key::Word(word, of.const_int(key_kind(kind), false)))
     }
 
     /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
@@ -2996,6 +3005,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         held: Element,
         entries: &'body [(Expression, Option<Expression>)],
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Type::Packed(pack) = key {
+            return self.packed_table(pack, entries);
+        }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mark = self.kept.len();
         let mut keys = Vec::new();
@@ -3003,7 +3015,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for (held, value) in entries {
             let held = self.value(held)?;
             self.keep(held);
-            keys.push(if key == Type::Mixed { held } else { self.word(held, key)?.0.into() });
+            keys.push(match self.word(held, key)? {
+                Key::Word(word, _) if key != Type::Mixed => word.into(),
+                _ => held,
+            });
             if let Some(value) = value {
                 let value = self.value(value)?;
                 self.keep(value);
@@ -3028,7 +3043,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         // As `sharp_table_new` reads it.
         let kind = match held {
-            Element::Word | Element::Byte => 0,
+            Element::Word | Element::Maybe | Element::Byte => 0,
             Element::Counted => 1,
             Element::Mixed => 2,
             Element::Flat(_) => return Err(Failure::new("a table of the fields of objects")),
@@ -3046,6 +3061,37 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.key_threw(key, &[table])?;
 
         Ok(table)
+    }
+
+    /// The table with the entries, each of which it becomes the holder of.
+    fn packed_table(
+        &mut self,
+        pack: Pack,
+        entries: &'body [(Expression, Option<Expression>)],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let mut held = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let key = self.value(key)?;
+            self.keep(key);
+            let value = value.as_ref().map(|value| self.value(value)).transpose()?;
+            if let Some(value) = value {
+                self.keep(value);
+            }
+            held.push((key, value));
+        }
+        self.kept.truncate(mark);
+        let table = self.new_packed(pack)?;
+        if held.is_empty() {
+            return Ok(table);
+        }
+        let slot = self.room(table.get_type())?;
+        self.builder.build_store(slot, table)?;
+        for (key, value) in held {
+            self.put_packed(slot, (self.packed_key(key, pack)?, key), value)?;
+        }
+
+        Ok(self.builder.build_load(table.get_type(), slot, "")?)
     }
 
     /// Throws here what an object's `==` or `hash()` threw while the runtime looked for it as a key. `held` is what
@@ -3165,7 +3211,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(value) = value {
             self.retain(value)?;
         }
-        let new = self.add_entry(slot, self.word(key, kind)?, value)?;
+        let new = self.add_entry(slot, (self.word(key, kind)?, key), value)?;
         let held: Vec<_> = object.into_iter().chain(value).collect();
         self.key_threw(kind, &held)?;
         if let Some(object) = object {
@@ -3188,9 +3234,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let key = self.value(key)?;
         self.kept.truncate(mark);
-        let (word, text) = self.word(key, kind)?;
-        let arguments = [slot.into(), word.into(), text.into()];
-        let had = self.called(self.runtime.tables.remove, &arguments)?;
+        let had = match self.word(key, kind)? {
+            Key::Packed(key) => self.remove_packed(slot, key)?,
+            Key::Word(word, text) => {
+                self.called(self.runtime.tables.remove, &[slot.into(), word.into(), text.into()])?
+            }
+        };
         let held: Vec<_> = object.into_iter().chain([key]).collect();
         self.key_threw(kind, &held)?;
         self.release(key)?;
@@ -3450,9 +3499,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
             Expression::Places(table) => self.places(table)?,
-            Expression::IsGone(table, place) => self.is_gone(table, place)?,
-            Expression::EntryKey(table, place, kind) => self.entry_at(table, place, *kind, true)?,
-            Expression::EntryValue(table, place, kind) => self.entry_at(table, place, *kind, false)?,
+            Expression::IsGone(table, place, pack) => self.is_gone(table, place, *pack)?,
+            Expression::EntryKey(table, place, kind, pack) => self.entry_at(table, place, (*kind, *pack), true)?,
+            Expression::EntryValue(table, place, kind, pack) => self.entry_at(table, place, (*kind, *pack), false)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
             Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,
@@ -3462,7 +3511,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(table)?;
                 length.into()
             }
-            Expression::Keys(table, kind) => {
+            Expression::Keys(table, kind, Some(pack)) | Expression::Values(table, kind, Some(pack)) => {
+                let (table, lent) = self.glance(table)?;
+                let list = self.listed_packed(table, *pack, *kind, matches!(expression, Expression::Keys(..)))?;
+                self.let_go(table, lent)?;
+                list
+            }
+            Expression::Keys(table, kind, None) => {
                 let table = self.value(table)?;
                 let keys = if *kind == Type::Mixed {
                     self.called(self.runtime.tables.any_keys, &[table.into()])?
@@ -3473,7 +3528,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(table)?;
                 keys
             }
-            Expression::Values(table, kind) => {
+            Expression::Values(table, kind, None) => {
                 let table = self.value(table)?;
                 let size = self.context.i64_type().const_int(if *kind == Type::Bool { 1 } else { 8 }, false);
                 let values = self.called(self.runtime.tables.values, &[table.into(), size.into()])?;
@@ -3741,6 +3796,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     | Type::Text
                     | Type::List(_)
                     | Type::Table { .. }
+                    | Type::Packed(_)
                     | Type::Function(_)
                     | Type::Tuple(_)
                     | Type::Async

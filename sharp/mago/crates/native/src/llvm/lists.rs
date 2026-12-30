@@ -35,7 +35,7 @@ const CAPACITY: u32 = 4;
 /// What the runtime names each [`Element`] in its functions.
 pub(super) fn name_of(element: Element) -> &'static str {
     match element {
-        Element::Word => "words",
+        Element::Word | Element::Maybe => "words",
         Element::Byte => "bytes",
         Element::Counted => "references",
         Element::Mixed => "mixed",
@@ -142,7 +142,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Writes the element, which becomes a holder of the value, over what the slot held before.
-    fn store_element(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+    pub(super) fn store_element(
+        &self,
+        slot: PointerValue<'context>,
+        value: BasicValueEnum<'context>,
+    ) -> Result<(), Failure> {
         if fields_of(value.get_type()).is_none() {
             return Memory::Element(value.get_type()).tag(self.context, self.builder.build_store(slot, value)?);
         }

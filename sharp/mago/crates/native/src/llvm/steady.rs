@@ -92,7 +92,7 @@ impl Kills {
                 _ => false,
             },
             Node::Statement(statement) => match statement {
-                Statement::Append(place, _) | Statement::Clear(place) => of(place),
+                Statement::Append(place, _) | Statement::Clear(place, _) => of(place),
                 Statement::Set(..)
                 | Statement::Evaluate(_)
                 | Statement::If { .. }

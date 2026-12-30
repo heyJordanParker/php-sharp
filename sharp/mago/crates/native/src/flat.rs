@@ -23,6 +23,7 @@ use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::JsonRead;
 use crate::mir::Local;
+use crate::mir::Pack;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
@@ -66,8 +67,10 @@ type Node = usize;
 /// What is known of the values that reach a node.
 #[derive(Debug, Clone, Default)]
 struct Known {
-    /// The node of a `List`'s elements.
+    /// The node of a `List`'s elements, or of a table's keys that are objects.
     element: Option<Node>,
+    /// What is known of a `Map` or a `Set`, where the values are some.
+    table: Option<Table>,
     /// The classes of the objects.
     classes: Vec<usize>,
     /// Something needs an object, or a `List` of them, here.
@@ -78,16 +81,31 @@ struct Known {
     arrives: bool,
 }
 
+/// What the code does with a `Map` or a `Set` says of its entries.
+#[derive(Debug, Clone, Copy)]
+struct Table {
+    /// The type of a key, once the code gives one: a table that is made empty says nothing of it.
+    key: Option<Type>,
+    values: Element,
+    /// Whether it has values.
+    is_map: bool,
+    /// Whether each value is a `string`.
+    texts: bool,
+    /// The node of the values that are objects or hold some.
+    value: Option<Node>,
+}
+
 /// Holds what can be held as its fields so, in the whole program.
 pub(crate) fn flatten(program: &mut Program) {
-    if !is_known(program) || !program.classes.iter().any(may_be_flat) {
+    if !is_known(program) {
         return;
     }
+    let plain_keys = crate::fuse::plain_keys(program);
     let safe = constructors(program);
     let originals = program.functions.len();
     let copied = copy_calls(program);
     let mut functions = std::mem::take(&mut program.functions);
-    let mut flattens = Flattens::new(&program.classes, &functions, safe);
+    let mut flattens = Flattens::new(&program.classes, &functions, safe, plain_keys);
     let worker = program.worker.map(|worker| [worker.start.0, worker.stop.0]);
     for function in std::iter::once(program.main.0).chain(worker.into_iter().flatten()) {
         flattens.called_from_outside(function);
@@ -95,8 +113,7 @@ pub(crate) fn flatten(program: &mut Program) {
     for (index, function) in functions.iter_mut().enumerate() {
         flattens.function(index, function);
     }
-    let left = flattens.settle(program, &functions);
-    flattens.decide(&program.classes);
+    let left = flattens.decide(program, &functions);
     flattens.writes = true;
     flattens.fresh.reverse();
     let mut changed = Vec::with_capacity(functions.len());
@@ -310,7 +327,10 @@ fn drop_copies(program: &mut Program, originals: usize, copied: &[usize], change
 
 /// Whether a value of the type is an object or holds some, whose way to be held is followed.
 fn is_followed(kind: Type) -> bool {
-    matches!(kind, Type::Object | Type::Tuple(_) | Type::Function(_) | Type::List(Element::Counted))
+    matches!(
+        kind,
+        Type::Object | Type::Tuple(_) | Type::Function(_) | Type::List(Element::Counted) | Type::Table { .. }
+    )
 }
 
 /// A read or a write of a field of an object, by the class the code knows the object as.
@@ -340,6 +360,8 @@ struct Flattens {
     may_be_flat: Vec<bool>,
     /// Whether each function does nothing with its object but read and write its fields.
     safe: Vec<bool>,
+    /// The classes whose objects a table tells apart by what they hold alone.
+    plain_keys: Vec<bool>,
     accesses: Vec<Access>,
     invoked: Vec<Invoked>,
     /// The nodes made for expressions, in the order the walk makes them, which the second walk takes them in.
@@ -352,7 +374,7 @@ struct Flattens {
 }
 
 impl Flattens {
-    fn new(classes: &[Class], functions: &[Function], safe: Vec<bool>) -> Self {
+    fn new(classes: &[Class], functions: &[Function], safe: Vec<bool>, plain_keys: Vec<bool>) -> Self {
         let mut made = Self {
             parents: Vec::new(),
             sizes: Vec::new(),
@@ -362,6 +384,7 @@ impl Flattens {
             fields: Vec::new(),
             may_be_flat: classes.iter().map(may_be_flat).collect(),
             safe,
+            plain_keys,
             accesses: Vec::new(),
             invoked: Vec::new(),
             fresh: Vec::new(),
@@ -398,7 +421,71 @@ impl Flattens {
     }
 
     fn node_of(&mut self, kind: Type) -> Option<Node> {
-        is_followed(kind).then(|| self.node())
+        let node = is_followed(kind).then(|| self.node())?;
+        if let Type::Table { values, .. } = kind {
+            self.know(node).table = Some(Table::of(values));
+        }
+
+        Some(node)
+    }
+
+    /// The node of the table's keys of the type, which the code gives or reads, where they are objects.
+    fn key(&mut self, table: Option<Node>, kind: Type) -> Option<Node> {
+        let table = table?;
+        if !self.writes {
+            let known = self.know(table);
+            known.pinned |= match &mut known.table {
+                Some(held) if held.key.is_none_or(|key| key == kind) => {
+                    held.key = Some(kind);
+
+                    !matches!(kind, Type::Int | Type::Text | Type::Object)
+                }
+                _ => true,
+            };
+        }
+
+        if kind == Type::Object { self.element(Some(table)) } else { None }
+    }
+
+    /// The node of the values of the table, of the type where the code knows it, where they are objects or hold some.
+    fn value(&mut self, table: Option<Node>, kind: Option<Type>) -> Option<Node> {
+        let table = self.root(table?);
+        if !self.writes {
+            let known = &mut self.known[table];
+            let Some(held) = &mut known.table else {
+                known.pinned = true;
+                return None;
+            };
+            held.is_map = true;
+            held.texts |= kind == Some(Type::Text);
+            if held.value.is_none() {
+                let value = self.node();
+                if let Some(held) = &mut self.known[table].table {
+                    held.value = Some(value);
+                }
+            }
+        }
+        let value = self.known[table].table.as_ref().and_then(|held| held.value);
+        value.filter(|_| kind.is_none_or(is_followed))
+    }
+
+    /// What the entries of the table are, where only the program's own code reads them.
+    fn pack(&mut self, table: Option<Node>) -> Option<Pack> {
+        match self.decided.get(&self.root(table?)) {
+            Some(Type::Packed(pack)) if self.writes => {
+                self.changes += 1;
+
+                Some(*pack)
+            }
+            _ => None,
+        }
+    }
+
+    /// Writes that the key of the type is in a table with such entries.
+    fn packs(&mut self, table: Option<Node>, kind: &mut Type) {
+        if let Some(pack) = self.pack(table) {
+            *kind = Type::Packed(pack);
+        }
     }
 
     /// The node of a value the expression that is walked makes.
@@ -449,6 +536,22 @@ impl Flattens {
                 if !known.classes.contains(&class) {
                     known.classes.push(class);
                 }
+            }
+            match (&mut known.table, taken.table) {
+                (Some(one), Some(other)) => {
+                    known.pinned |= one.values != other.values
+                        || one.key.is_some_and(|key| other.key.is_some_and(|other| key != other));
+                    one.key = one.key.or(other.key);
+                    one.is_map |= other.is_map;
+                    one.texts |= other.texts;
+                    match (one.value, other.value) {
+                        (Some(one), Some(other)) => pending.push((one, other)),
+                        (None, value) => one.value = value,
+                        _ => {}
+                    }
+                }
+                (None, table) => known.table = table,
+                _ => {}
             }
             match (known.element, taken.element) {
                 (Some(one), Some(other)) => pending.push((one, other)),
@@ -519,10 +622,10 @@ impl Flattens {
     fn function(&mut self, index: usize, function: &mut Function) {
         self.at = index;
         if !self.writes && (function.asynchronous || function.yields.is_some()) {
-            for local in self.locals[index].clone() {
-                self.pin(local);
+            for local in self.locals[index].clone().into_iter().chain([self.returns[index]]) {
+                // A table is one reference, however its entries are.
+                self.pin(local.filter(|local| self.known[self.root(*local)].table.is_none()));
             }
-            self.pin(self.returns[index]);
         }
         self.statements(&mut function.body);
     }
@@ -551,6 +654,10 @@ impl Flattens {
                 let value = self.expression(value);
                 let element = self.element(list);
                 self.moves(value, element);
+            }
+            Statement::Clear(place, pack) => {
+                let table = self.place(place);
+                *pack = self.pack(table);
             }
             Statement::If { .. } | Statement::Loop { .. } | Statement::WriteLine(_) | Statement::Respond(_) => {
                 parts(statement, &mut |child| self.child(child));
@@ -864,10 +971,116 @@ impl Flattens {
 
                 None
             }
+            Expression::Table { key, values, entries } => {
+                let table = Some(self.made());
+                if let Some(node) = table.filter(|_| !self.writes) {
+                    self.know(node).table = Some(Table::of(*values));
+                }
+                for (held, value) in entries {
+                    let given = self.expression(held);
+                    let keys = self.key(table, *key);
+                    self.moves(given, keys);
+                    if let Some(value) = value {
+                        let given = self.expression(value);
+                        let values = self.value(table, None);
+                        self.fills(given, values);
+                    }
+                }
+                self.packs(table, key);
+
+                table
+            }
+            Expression::Lookup(table, key, kind, value) => {
+                let table = self.expression(table);
+                let given = self.expression(key);
+                let keys = self.key(table, *kind);
+                self.moves(given, keys);
+                self.packs(table, kind);
+
+                self.value(table, Some(*value))
+            }
+            Expression::Has(table, key, kind) => {
+                let table = self.expression(table);
+                let given = self.expression(key);
+                let keys = self.key(table, *kind);
+                self.moves(given, keys);
+                self.packs(table, kind);
+
+                None
+            }
+            Expression::Put(place, key, value, kind) => {
+                let table = self.place(place);
+                let given = self.expression(key);
+                let keys = self.key(table, *kind);
+                self.moves(given, keys);
+                self.packs(table, kind);
+                let value = value.as_mut()?;
+                let given = self.expression(value);
+                let values = self.value(table, None);
+                self.fills(given, values);
+
+                given
+            }
+            Expression::Remove(place, key, kind) => {
+                let table = self.place(place);
+                let given = self.expression(key);
+                let keys = self.key(table, *kind);
+                self.moves(given, keys);
+                self.packs(table, kind);
+
+                None
+            }
+            Expression::Size(table) | Expression::Places(table) => {
+                self.expression(table);
+
+                None
+            }
+            Expression::IsGone(table, place, pack) => {
+                let table = self.expression(table);
+                self.expression(place);
+                *pack = self.pack(table);
+
+                None
+            }
+            Expression::EntryKey(table, place, kind, pack) => {
+                let table = self.expression(table);
+                self.expression(place);
+                let keys = self.key(table, *kind);
+                *pack = self.pack(table);
+                self.write(keys, kind);
+
+                keys
+            }
+            Expression::EntryValue(table, place, kind, pack) => {
+                let table = self.expression(table);
+                self.expression(place);
+                *pack = self.pack(table);
+
+                self.value(table, Some(*kind))
+            }
+            Expression::Keys(table, kind, pack) => {
+                let table = self.expression(table);
+                let keys = self.key(table, *kind);
+                *pack = self.pack(table);
+
+                self.list_of(keys, *kind)
+            }
+            Expression::Values(table, kind, pack) => {
+                let table = self.expression(table);
+                let values = self.value(table, Some(*kind));
+                *pack = self.pack(table);
+
+                self.list_of(values, *kind)
+            }
             Expression::Null(kind) => {
                 let node = self.made();
-                // A `List` stays a reference, which can be null.
-                if !matches!(kind, Type::List(_)) {
+                if let Type::Table { values, .. } = kind
+                    && !self.writes
+                {
+                    self.know(node).table = Some(Table::of(*values));
+                }
+                // A `List` and a table stay references, which can be null.
+                if !matches!(kind, Type::List(_) | Type::Table { .. } | Type::Packed(_)) {
                     self.pin(Some(node));
                 }
                 self.write(Some(node), kind);
@@ -878,6 +1091,7 @@ impl Flattens {
                 let node = self.expression(value);
                 if let Some(node) = node.filter(|_| !self.writes)
                     && self.know(node).element.is_none()
+                    && self.know(node).table.is_none()
                 {
                     self.pin(Some(node));
                 }
@@ -1008,6 +1222,27 @@ impl Flattens {
         }
     }
 
+    /// A new list of the elements of the node, which are of the type.
+    fn list_of(&mut self, elements: Option<Node>, kind: Type) -> Option<Node> {
+        let list = Some(self.made());
+        if kind.element() != Element::Counted {
+            return None;
+        }
+        let held = self.element(list);
+        if elements.is_some() {
+            self.moves(elements, held);
+        }
+
+        list
+    }
+
+    /// A value goes into a table whose values the node is of. One that no node follows is no object.
+    fn fills(&mut self, given: Option<Node>, values: Option<Node>) {
+        if given.is_some() {
+            self.moves(given, values);
+        }
+    }
+
     /// Code that is not known calls the function.
     fn called_from_outside(&mut self, function: usize) -> bool {
         if self.writes {
@@ -1104,6 +1339,9 @@ impl Flattens {
                     continue;
                 }
                 let known = self.known[node].clone();
+                if let Some(table) = known.table {
+                    changed |= self.settle_table(node, table, &program.classes);
+                }
                 if let Some(element) = known.element
                     && (known.pinned || known.leaves || known.arrives)
                 {
@@ -1136,6 +1374,43 @@ impl Flattens {
         }
 
         left
+    }
+
+    /// Has the keys of a table that stays the runtime's own be objects, which the runtime compares, and those of any
+    /// other what the class's `==` and `hash()` take. Says whether that changed anything.
+    fn settle_table(&mut self, node: Node, table: Table, classes: &[Class]) -> bool {
+        let known = self.known[node].clone();
+        let mut changed = false;
+        if known.pinned || known.leaves || known.arrives {
+            if let Some(keys) = known.element {
+                let keys = self.know(keys);
+                changed |= !(keys.pinned && keys.leaves && keys.arrives);
+                (keys.pinned, keys.leaves, keys.arrives) = (true, true, true);
+            }
+            if let Some(values) = table.value {
+                let values = self.know(values);
+                changed |= !values.pinned || known.leaves && !values.leaves || known.arrives && !values.arrives;
+                values.pinned = true;
+                values.leaves |= known.leaves;
+                values.arrives |= known.arrives;
+            }
+
+            return changed;
+        }
+        let Some(keys) = known.element else {
+            return false;
+        };
+        for class in self.know(keys).classes.clone() {
+            let Some((equals, hash)) = classes[class].keyed.filter(|_| self.plain_keys[class]) else {
+                self.know(node).pinned = true;
+                return true;
+            };
+            for parameter in [self.locals[equals.0][0], self.locals[equals.0][1], self.locals[hash.0][0]] {
+                changed |= self.joins(Some(keys), parameter);
+            }
+        }
+
+        changed
     }
 
     /// [`Self::moves`] once the walk is done, which says whether that changed anything.
@@ -1184,8 +1459,8 @@ impl Flattens {
         if words <= WORDS && counted.count_ones() <= COUNTED { Ok(flat) } else { Err(class) }
     }
 
-    /// Decides how the values of each node are held.
-    fn decide(&mut self, classes: &[Class]) {
+    /// How an object of each class is held as its fields, where it can be.
+    fn flats(&mut self, classes: &[Class]) -> Vec<Option<Flat>> {
         let mut flats: Vec<Option<Flat>> = vec![None; classes.len()];
         let mut class = 0;
         while class < classes.len() {
@@ -1203,6 +1478,58 @@ impl Flattens {
             }
             class += 1;
         }
+
+        flats
+    }
+
+    /// What the entries of the node's table are, where it can be the program's own.
+    fn packed(&self, node: Node, flats: &[Option<Flat>], classes: &[Class]) -> Option<Pack> {
+        let known = &self.known[node];
+        let table = known.table.filter(|_| !(known.pinned || known.leaves || known.arrives))?;
+        if table.values == Element::Mixed {
+            return None;
+        }
+        let (key, keyed, leads) = match table.key.unwrap_or(Type::Int) {
+            Type::Object => {
+                let class = self.class_of(known.element?)?;
+                let (equals, hash) = classes[class].keyed?;
+                let flat = flats[class]?;
+
+                (Type::Struct(flat), Some((equals.0, hash.0)), flat.leads())
+            }
+            key => (key, None, false),
+        };
+        let value = table.is_map.then_some(table.values);
+        let leads = leads || value == Some(Element::Counted) && !table.texts;
+
+        Some(Pack { key: Box::leak(Box::new(key)), value, keyed, leads })
+    }
+
+    /// Decides how the values of each node are held, and says of each class whether code that is not known gets an
+    /// object of it.
+    fn decide(&mut self, program: &Program, functions: &[Function]) -> Vec<bool> {
+        let classes = &program.classes;
+        let (left, flats, packs) = loop {
+            let left = self.settle(program, functions);
+            let flats = self.flats(classes);
+            let tables = (0..self.parents.len()).filter(|&node| self.parents[node] == node);
+            let tables: Vec<Node> = tables.filter(|&node| self.known[node].table.is_some()).collect();
+            let packs: Vec<_> = tables.iter().map(|&node| (node, self.packed(node, &flats, classes))).collect();
+            let mut settled = true;
+            for (node, pack) in &packs {
+                // What the runtime's own table holds are objects, so the rest is worked out again.
+                settled &= pack.is_some() || std::mem::replace(&mut self.known[*node].pinned, true);
+                // A value is held by one reference, whether or not the code reads it.
+                let value = self.known[*node].table.and_then(|table| table.value);
+                if let Some(value) = value.filter(|&value| self.class_of(value).is_some()) {
+                    self.know(value).pinned = true;
+                    settled = false;
+                }
+            }
+            if settled {
+                break (left, flats, packs);
+            }
+        };
         for node in 0..self.parents.len() {
             if self.parents[node] == node
                 && let Some(flat) = self.class_of(node).and_then(|class| flats[class])
@@ -1212,12 +1539,20 @@ impl Flattens {
         }
         for node in 0..self.parents.len() {
             if self.parents[node] == node
+                && self.known[node].table.is_none()
                 && let Some(element) = self.known[node].element
                 && let Some(Type::Struct(flat)) = self.decided.get(&self.root(element)).copied()
             {
                 self.decided.insert(node, Type::List(Element::Flat(flat)));
             }
         }
+        for (node, pack) in packs {
+            if let Some(pack) = pack {
+                self.decided.insert(node, Type::Packed(pack));
+            }
+        }
+
+        left
     }
 
     fn kind(&self, node: Node, kind: Type) -> Type {
@@ -1232,6 +1567,12 @@ impl Flattens {
         if let Some(kind) = &mut function.returns {
             self.write(self.returns[index], kind);
         }
+    }
+}
+
+impl Table {
+    const fn of(values: Element) -> Self {
+        Self { key: None, values, is_map: false, texts: false, value: None }
     }
 }
 

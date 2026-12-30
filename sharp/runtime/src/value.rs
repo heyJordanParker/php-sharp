@@ -44,6 +44,7 @@ pub use text::sharp_text_int;
 pub use text::sharp_text_join;
 
 mod fields;
+mod packed;
 mod text;
 
 /// One holder in an object's first word, which counts its holders above what the collector keeps of it. Compiled code

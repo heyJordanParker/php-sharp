@@ -67,7 +67,7 @@ pub(super) fn stacked(function: &Function) -> HashSet<*const Expression> {
 /// Whether the list holds nothing it has to let go of.
 fn holds_nothing(element: Element, values: &[Expression]) -> bool {
     match element {
-        Element::Word | Element::Byte => true,
+        Element::Word | Element::Maybe | Element::Byte => true,
         Element::Flat(flat) => !Type::Struct(flat).is_counted(),
         Element::Counted => values.iter().all(|value| matches!(bare(value), Expression::Text(_))),
         Element::Mixed => false,

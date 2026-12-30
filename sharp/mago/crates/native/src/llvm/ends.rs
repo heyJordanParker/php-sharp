@@ -18,6 +18,7 @@ use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
+use crate::mir::Pack;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
@@ -138,7 +139,9 @@ pub(super) fn end_matters(program: &Program) -> bool {
 /// Which of the function's locals each statement is the last to read, of those it holds itself.
 pub(super) fn ends(function: &Function, lender: &Lender<'_>, matters: bool) -> Ends {
     let is_plain = |kind: Type| match kind {
-        Type::Text | Type::List(Element::Word | Element::Byte | Element::Flat(_)) => true,
+        Type::Text
+        | Type::List(Element::Word | Element::Byte | Element::Flat(_))
+        | Type::Packed(Pack { leads: false, .. }) => true,
         kind => kind.is_counted() && !matters,
     };
     let owned: Vec<bool> = function

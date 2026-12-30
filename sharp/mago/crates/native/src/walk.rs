@@ -76,7 +76,7 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
             each(line, found);
             each(value, found);
         }
-        Statement::Clear(place) => each_place(place, found),
+        Statement::Clear(place, _) => each_place(place, found),
         Statement::Append(place, value)
         | Statement::ArrayPush(place, value)
         | Statement::ArrayIncrement(place, value) => {
@@ -179,8 +179,8 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
         | Expression::Places(value)
-        | Expression::Keys(value, _)
-        | Expression::Values(value, _)
+        | Expression::Keys(value, ..)
+        | Expression::Values(value, ..)
         | Expression::Count(value)
         | Expression::At(_, value)
         | Expression::Called(_, value)
@@ -203,9 +203,9 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Sorted(_, _, one, two)
         | Expression::Index(one, two, _)
         | Expression::Find(one, two, _)
-        | Expression::IsGone(one, two)
-        | Expression::EntryKey(one, two, _)
-        | Expression::EntryValue(one, two, _)
+        | Expression::IsGone(one, two, _)
+        | Expression::EntryKey(one, two, ..)
+        | Expression::EntryValue(one, two, ..)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)
         | Expression::ArrayGet(one, two)
@@ -367,8 +367,8 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
         | Expression::Places(value)
-        | Expression::Keys(value, _)
-        | Expression::Values(value, _)
+        | Expression::Keys(value, ..)
+        | Expression::Values(value, ..)
         | Expression::Count(value)
         | Expression::At(_, value)
         | Expression::Called(_, value)
@@ -391,9 +391,9 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Sorted(_, _, one, two)
         | Expression::Index(one, two, _)
         | Expression::Find(one, two, _)
-        | Expression::IsGone(one, two)
-        | Expression::EntryKey(one, two, _)
-        | Expression::EntryValue(one, two, _)
+        | Expression::IsGone(one, two, _)
+        | Expression::EntryKey(one, two, ..)
+        | Expression::EntryValue(one, two, ..)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)
         | Expression::ArrayGet(one, two)
@@ -517,7 +517,7 @@ pub(crate) fn parts(statement: &mut Statement, found: &mut dyn FnMut(Child<'_>))
             found(Child::Statements(body));
             found(Child::Statements(step));
         }
-        Statement::Clear(place) => found(Child::Place(place)),
+        Statement::Clear(place, _) => found(Child::Place(place)),
         Statement::Append(place, value)
         | Statement::ArrayPush(place, value)
         | Statement::ArrayIncrement(place, value) => {

@@ -162,6 +162,18 @@ impl FieldList {
         Self(if leads { Reference::new(Leading(fields)) } else { Reference::new(Plain(fields)) })
     }
 
+    /// The list of the elements the words are, whose references it holds once more.
+    pub(super) fn holding(words: Vec<u64>, size: u32, counted: u32, leads: bool) -> Self {
+        let shape = Shape { words: size, counted };
+        shape.hold(&words);
+
+        Self::new(Fields::new(words, shape), leads)
+    }
+
+    pub(super) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     fn fields(&self) -> &Fields {
         // SAFETY: the object's body is `Fields`, whichever of the two tables it has.
         unsafe { &self.0.body::<Plain>().0 }

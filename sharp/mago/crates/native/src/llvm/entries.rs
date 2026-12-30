@@ -10,16 +10,18 @@ use inkwell::values::PointerValue;
 use super::Failure;
 use super::Writer;
 use super::layouts;
+use super::packed::PackedKey;
 use super::value_type;
 use crate::mir::Expression;
 use crate::mir::Local;
+use crate::mir::Pack;
 use crate::mir::Place;
 use crate::mir::Type;
 use crate::walk::Node;
 use crate::walk::each;
 
 /// Where [`layouts::keyed`] holds the entries and their number, the removed ones included.
-const LISTED: u32 = 3;
+pub(super) const LISTED: u32 = 3;
 const PLACES: u32 = 4;
 
 /// Where [`layouts::entry`] holds each part.
@@ -28,7 +30,15 @@ const WORD: u32 = 1;
 const NEXT: u32 = 3;
 
 /// The `next` of an entry that was removed.
-const GONE: u64 = u32::MAX as u64 - 1;
+pub(super) const GONE: u64 = u32::MAX as u64 - 1;
+
+/// A key as the runtime looks it up.
+#[derive(Clone, Copy)]
+pub(super) enum Key<'context> {
+    /// Its one word, and what the word is.
+    Word(IntValue<'context>, IntValue<'context>),
+    Packed(PackedKey<'context>),
+}
 
 /// The slot a write found its key in, which the read of the same key in what it writes takes.
 #[derive(Clone, Copy)]
@@ -54,8 +64,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         table: &'body Expression,
         place: &'body Expression,
+        pack: Option<Pack>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, lent) = self.glance(table)?;
+        if let Some(pack) = pack {
+            let place = self.value(place)?.into_int_value();
+            let gone = self.packed_is_gone(self.packed_at(table.into_pointer_value(), place, pack, None)?)?;
+            self.let_go(table, lent)?;
+
+            return Ok(gone.into());
+        }
         let next = self.entry_part(table, place, NEXT)?;
         let next = self.builder.build_load(self.context.i32_type(), next, "")?.into_int_value();
         let gone = self.context.i32_type().const_int(GONE, false);
@@ -70,12 +88,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         table: &'body Expression,
         place: &'body Expression,
-        kind: Type,
+        (kind, pack): (Type, Option<Pack>),
         key: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, lent) = self.glance(table)?;
-        let slot = self.entry_part(table, place, if key { WORD } else { VALUE })?;
-        let value = self.builder.build_load(value_type(self.context, kind), slot, "")?;
+        let value = if let Some(pack) = pack {
+            let place = self.value(place)?.into_int_value();
+            let slot = self.packed_at(table.into_pointer_value(), place, pack, Some(key))?;
+            self.load_element(value_type(self.context, kind), slot)?
+        } else {
+            let slot = self.entry_part(table, place, if key { WORD } else { VALUE })?;
+            self.builder.build_load(value_type(self.context, kind), slot, "")?
+        };
         self.retain(value)?;
         self.let_go(table, lent)?;
 
@@ -104,9 +128,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     pub(super) fn found(
         &self,
         table: BasicValueEnum<'context>,
-        (word, kind): (IntValue<'context>, IntValue<'context>),
+        key: Key<'context>,
         of: Type,
     ) -> Result<PointerValue<'context>, Failure> {
+        let (word, kind) = match key {
+            Key::Word(word, kind) => (word, kind),
+            Key::Packed(key) => return self.packed_slot(table, key),
+        };
         let pointer = self.context.ptr_type(AddressSpace::default());
         let integer = self.context.i64_type();
         let (name, key): (_, BasicMetadataValueEnum<'context>) = match of {
@@ -182,7 +210,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if lent {
             self.retain(key)?;
         }
-        self.add_entry(self.locals[table.0], word, Some(written))?;
+        self.add_entry(self.locals[table.0], (word, key), Some(written))?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
 
@@ -193,9 +221,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     pub(super) fn add_entry(
         &self,
         table: PointerValue<'context>,
-        (word, kind): (IntValue<'context>, IntValue<'context>),
+        (key, held): (Key<'context>, BasicValueEnum<'context>),
         value: Option<BasicValueEnum<'context>>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (word, kind) = match key {
+            Key::Word(word, kind) => (word, kind),
+            Key::Packed(key) => return self.put_packed(table, (key, held), value),
+        };
         let integer = self.context.i64_type();
         let nothing = integer.const_zero();
         // The runtime takes the value in two words.
@@ -251,7 +283,7 @@ fn reads_same<'body>(
         return None;
     };
     let key = bare(key);
-    if !matches!(kind, Type::Int | Type::Text)
+    if !matches!(kind, Type::Int | Type::Text | Type::Packed(_))
         || !matches!(key, Expression::Local(_) | Expression::Int(_) | Expression::Text(_))
     {
         return None;

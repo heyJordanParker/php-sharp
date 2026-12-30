@@ -176,7 +176,7 @@ impl<'program> Front<'program, '_> {
         };
         let locals = vec![kind, Type::List(Type::Object.element()), Type::Int, Type::Object, table];
         let function = vec![
-            mir::Statement::Set(keys, mir::Expression::Keys(read(map), Type::Object)),
+            mir::Statement::Set(keys, mir::Expression::Keys(read(map), Type::Object, None)),
             mir::Statement::Set(index, mir::Expression::Int(0)),
             mir::Statement::Set(
                 result,

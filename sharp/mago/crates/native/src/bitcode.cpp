@@ -61,7 +61,9 @@ void share(Module &module) {
 }
 
 // The functions of the runtime that take a function of the program, and call it in a loop.
-bool asks(const Function &function) { return function.getName().starts_with("sharp_list_sorted_with_"); }
+bool asks(const Function &function) {
+  return function.getName().starts_with("sharp_list_sorted_with_") || function.getName() == "sharp_packed_find_fields";
+}
 
 // Whether a program's code takes a copy of the function in.
 bool taken(const Function &function) {

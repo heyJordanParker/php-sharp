@@ -1,0 +1,592 @@
+//! A `Map` or a `Set` whose entries take the bytes their types need: a key that is a small object lies in its entry as
+//! its fields, and an entry of an `int` key has no room for more. Compiled code holds one where nothing but its own code
+//! reads the table, and says the [`Shape`] of its entries each time, so the reads that are written into it know them.
+//!
+//! It keeps its entries in the order they were added, and chains them, as [`super::Keyed`] does. Each entry starts with
+//! the place of the next one in its chain and the low half of its key's hash, and then come its key and its value.
+
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one entry are safe for one reason")]
+
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
+use std::ptr::null_mut;
+
+use super::Body;
+use super::GONE;
+use super::Header;
+use super::LEAST;
+use super::List;
+use super::Object;
+use super::Reference;
+use super::Text;
+use super::fields::FieldList;
+use super::heads_of;
+use crate::cycles::Each;
+use crate::cycles::Visit;
+
+/// What the entries of a table are.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Shape {
+    /// The words of a key and of a value.
+    key: u32,
+    value: u32,
+    /// A bit for each word of the key and then of the value that is a counted reference or null.
+    counted: u32,
+    kind: Kind,
+    equals: Option<Equals>,
+}
+
+/// The `==` of a class on where two keys lie, which gives 0 where they differ.
+type Equals = unsafe extern "C" fn(*const u64, *const u64) -> u8;
+
+/// What tells two keys apart, which compiled code says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+#[expect(dead_code, reason = "compiled code makes each of them")]
+enum Kind {
+    /// Their one word: a number, or the address of an object with no `==`.
+    Int,
+    /// The bytes of their `string`.
+    Text,
+    /// The `==` of their class, on their fields.
+    Fields,
+}
+
+/// The place that ends a chain, and what an empty table reads as the start of each.
+const END: u32 = u32::MAX;
+
+static NO_HEADS: [u32; 2] = [END; 2];
+
+/// The word an entry starts with, before its key.
+const HEAD: usize = 1;
+
+#[repr(C)]
+struct Entries {
+    /// How many entries there are, which compiled code reads.
+    length: usize,
+    start: NonNull<u64>,
+    /// How many places are filled, the removed ones included.
+    places: usize,
+    room: usize,
+    /// The place of the first entry of each chain. A hash's product shifted by `shift` is its chain.
+    heads: *const u32,
+    shift: u32,
+    shape: Shape,
+}
+
+/// A table whose entries lead to no object that can be in a cycle, and one whose entries may.
+#[repr(transparent)]
+struct Plain(Entries);
+
+#[repr(transparent)]
+struct Leading(Entries);
+
+impl Body for Plain {}
+
+impl Body for Leading {
+    const VISIT: Option<Visit> = Some(visit);
+}
+
+/// The table as compiled code holds it.
+#[repr(transparent)]
+pub struct Packed(Reference);
+
+impl Shape {
+    #[inline(always)]
+    const fn size(&self) -> usize {
+        HEAD + self.key as usize + self.value as usize
+    }
+
+    /// Calls `each` with each counted word of the entry at `entry`.
+    #[inline]
+    fn each(&self, entry: *mut u64, mut each: impl FnMut(*mut u64)) {
+        let mut left = self.counted;
+        while left != 0 {
+            // SAFETY: the bits are of words the entry has.
+            each(unsafe { entry.add(HEAD + left.trailing_zeros() as usize) });
+            left &= left - 1;
+        }
+    }
+}
+
+/// The hash of a `string` that is a key.
+fn hash_of(text: &Text) -> u64 {
+    text.key_hash() & u64::from(u32::MAX)
+}
+
+fn is_one(one: &Text, other: &Text) -> bool {
+    one.0.0 == other.0.0 || one.same(other)
+}
+
+fn object(word: u64) -> Option<NonNull<Header>> {
+    NonNull::new(std::ptr::with_exposed_provenance_mut(word as usize))
+}
+
+/// Takes one more holder of the object a counted word refers to.
+fn hold(word: *mut u64) {
+    // SAFETY: the word is one of an entry, and refers to a live object or is null.
+    if let Some(object) = object(unsafe { word.read() }) {
+        // SAFETY: as above.
+        std::mem::forget(unsafe { Reference::hold(object) });
+    }
+}
+
+/// Lets the holder that a counted word is go.
+fn let_go(word: *mut u64) {
+    // SAFETY: the word is one of an entry, which gives its holder up here.
+    if let Some(object) = object(unsafe { word.read() }) {
+        // SAFETY: as above.
+        drop(unsafe { Reference::given(object) });
+    }
+}
+
+/// The next entry of the chain, and the half of its hash the entry holds.
+#[inline(always)]
+const fn head(next: u32, hash: u64) -> u64 {
+    next as u64 | (hash << 32)
+}
+
+/// Whether the entry holds the half of the hash.
+#[inline(always)]
+fn holds_hash(entry: *const u64, hash: u64) -> bool {
+    // SAFETY: each entry starts with its head.
+    (unsafe { entry.read() } >> 32) as u32 == hash as u32
+}
+
+#[inline(always)]
+fn holds_int(entry: *const u64, key: u64) -> bool {
+    // SAFETY: each entry holds its key after its head.
+    unsafe { entry.add(HEAD).read() == key }
+}
+
+#[inline(always)]
+fn holds_text(entry: *const u64, hash: u64, key: &Text) -> bool {
+    // SAFETY: as above, and the key of this one is a `string`.
+    holds_hash(entry, hash) && is_one(unsafe { &*entry.add(HEAD).cast::<ManuallyDrop<Text>>() }, key)
+}
+
+#[inline(always)]
+fn chain(hash: u64, shift: u32) -> usize {
+    // As `super::chain_of`.
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(shift) as usize
+}
+
+impl Entries {
+    fn new(shape: Shape) -> Self {
+        Self { length: 0, start: NonNull::dangling(), places: 0, room: 0, heads: NO_HEADS.as_ptr(), shift: 63, shape }
+    }
+
+    /// The entry at a place, which the table has.
+    #[inline(always)]
+    fn at(&self, place: usize, size: usize) -> *mut u64 {
+        // SAFETY: the table has as many entries as it has places.
+        unsafe { self.start.as_ptr().add(place * size) }
+    }
+
+    /// The entry of `size` words that `is` says is the one of the key with the hash, or null.
+    #[inline(always)]
+    fn find(&self, hash: u64, size: usize, is: impl Fn(*const u64) -> bool) -> *mut u64 {
+        // SAFETY: the shift leaves a chain the table has.
+        let mut place = unsafe { self.heads.add(chain(hash, self.shift)).read() };
+        while place != END {
+            let entry = self.at(place as usize, size);
+            if is(entry) {
+                return entry;
+            }
+            // SAFETY: a chain leads to entries of the table alone.
+            place = unsafe { entry.read() } as u32;
+        }
+
+        null_mut()
+    }
+
+    /// The entry of the key at `key`, or null.
+    ///
+    /// # Safety
+    ///
+    /// `key` points at a key of the table, whose hash is `hash`.
+    unsafe fn find_any(&self, key: *const u64, hash: u64) -> *mut u64 {
+        let size = self.shape.size();
+        match self.shape.kind {
+            Kind::Int => self.find(hash, size, |entry| holds_int(entry, hash)),
+            Kind::Text => {
+                // SAFETY: the caller's contract above.
+                let key = unsafe { &*key.cast::<ManuallyDrop<Text>>() };
+
+                self.find(hash, size, |entry| holds_text(entry, hash, key))
+            }
+            Kind::Fields => self.find(hash, size, |entry| {
+                // SAFETY: as above, and the function is of keys of the shape.
+                holds_hash(entry, hash)
+                    && self.shape.equals.is_some_and(|same| unsafe { same(entry.add(HEAD), key) } != 0)
+            }),
+        }
+    }
+
+    fn is_gone(entry: *const u64) -> bool {
+        // SAFETY: each entry starts with its head.
+        unsafe { entry.read() as u32 == GONE }
+    }
+
+    /// The entries that were not removed.
+    fn each(&self) -> impl DoubleEndedIterator<Item = *mut u64> {
+        let size = self.shape.size();
+
+        (0..self.places).map(move |place| self.at(place, size)).filter(|entry| !Self::is_gone(*entry))
+    }
+
+    fn heads(&mut self) -> &mut [u32] {
+        if self.room == 0 {
+            return &mut [];
+        }
+        // SAFETY: a table with room has as many heads for it, which it alone holds.
+        unsafe { std::slice::from_raw_parts_mut(self.heads.cast_mut(), heads_of(self.room)) }
+    }
+
+    /// The words of all the room, as the `Vec` they came from.
+    fn words(&mut self) -> Vec<u64> {
+        let size = self.shape.size();
+
+        // SAFETY: the parts are a `Vec`'s, which whoever takes it gives back or drops.
+        unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.places * size, self.room * size) }
+    }
+
+    /// Takes the gaps out when they are more than one entry in 32, and else doubles the room.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) {
+        let size = self.shape.size();
+        if self.places > self.length + (self.length >> 5) {
+            let mut kept = 0;
+            for place in 0..self.places {
+                let entry = self.at(place, size);
+                if !Self::is_gone(entry) {
+                    // SAFETY: both are places of the table, and the first is no later than the second.
+                    unsafe { std::ptr::copy(entry, self.at(kept, size), size) };
+                    kept += 1;
+                }
+            }
+            self.places = kept;
+        } else {
+            let room = (self.room * 2).max(LEAST);
+            let mut words = ManuallyDrop::new(self.words());
+            let more = room * size - words.len();
+            words.reserve_exact(more);
+            // SAFETY: a `Vec`'s pointer is never null.
+            self.start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
+            let old = self.heads();
+            if !old.is_empty() {
+                // SAFETY: the heads were a boxed slice, and new ones take their place.
+                drop(unsafe { Box::from_raw(std::ptr::from_mut(old)) });
+            }
+            self.room = room;
+            let heads = heads_of(room);
+            self.shift = 64 - heads.ilog2();
+            self.heads = Box::leak(vec![END; heads].into_boxed_slice()).as_ptr();
+        }
+        self.chain_all();
+    }
+
+    fn chain_all(&mut self) {
+        let (size, shift, places, start) = (self.shape.size(), self.shift, self.places, self.start.as_ptr());
+        let heads = self.heads();
+        heads.fill(END);
+        let is_int = self.shape.kind == Kind::Int;
+        let heads = self.heads();
+        for place in 0..places {
+            // SAFETY: the table has as many entries, each of a head and a key at least.
+            unsafe {
+                let entry = start.add(place * size);
+                let held = entry.read();
+                if held as u32 == GONE {
+                    continue;
+                }
+                let hash = if is_int { entry.add(HEAD).read() } else { held >> 32 };
+                let first = &mut heads[chain(hash, shift)];
+                entry.write(head(*first, held >> 32));
+                *first = place as u32;
+            }
+        }
+    }
+
+    /// Lets go of what the entries hold.
+    fn let_go(&self) {
+        if self.shape.counted != 0 {
+            self.each().for_each(|entry| self.shape.each(entry, let_go));
+        }
+    }
+
+    fn copy(&self) -> Self {
+        let size = self.shape.size();
+        let mut copy = Self::new(self.shape);
+        if self.length == 0 {
+            return copy;
+        }
+        let room = self.length.next_power_of_two().max(LEAST);
+        let mut words = ManuallyDrop::new(Vec::with_capacity(room * size));
+        for entry in self.each() {
+            self.shape.each(entry, hold);
+            // SAFETY: the entry has as many words.
+            words.extend_from_slice(unsafe { std::slice::from_raw_parts(entry, size) });
+        }
+        // SAFETY: a `Vec`'s pointer is never null.
+        copy.start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
+        (copy.length, copy.places, copy.room) = (self.length, self.length, room);
+        let heads = heads_of(room);
+        copy.shift = 64 - heads.ilog2();
+        copy.heads = Box::leak(vec![END; heads].into_boxed_slice()).as_ptr();
+        copy.chain_all();
+
+        copy
+    }
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        self.let_go();
+        if self.room > 0 {
+            drop(self.words());
+            let heads = std::ptr::from_mut(self.heads());
+            // SAFETY: the heads were a boxed slice, which nothing reads after this.
+            drop(unsafe { Box::from_raw(heads) });
+        }
+    }
+}
+
+unsafe extern "C" fn visit(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only a table whose entries may lead to a cycle has this visit in its table.
+    let entries = unsafe { &object.cast::<Object<Leading>>().as_ref().body.0 };
+    for entry in entries.each() {
+        // SAFETY: the word is one of the table's own, and a counted reference or null.
+        entries.shape.each(entry, |word| unsafe { each(word.cast::<*mut Header>(), context) });
+    }
+}
+
+impl Packed {
+    fn new(entries: Entries, leads: bool) -> Self {
+        Self(if leads { Reference::new(Leading(entries)) } else { Reference::new(Plain(entries)) })
+    }
+
+    #[inline(always)]
+    fn entries(&self) -> &Entries {
+        // SAFETY: the object's body is `Entries`, whichever of the two tables it has.
+        unsafe { &self.0.body::<Plain>().0 }
+    }
+
+    /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
+    fn own(&mut self) -> &mut Entries {
+        if self.0.holders() > 1 {
+            let leads = self.0.header().table.get().visit.is_some();
+            *self = Self::new(self.entries().copy(), leads);
+        }
+
+        // SAFETY: as in `entries`, and no other holder reads it.
+        unsafe { &mut self.0.0.cast::<Object<Plain>>().as_mut().body.0 }
+    }
+}
+
+/// A `Map` or a `Set` with no entries, of which `leads` says whether one can lead to an object that is in a cycle.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_new(shape: &Shape, leads: bool) -> Packed {
+    Packed::new(Entries::new(*shape), leads)
+}
+
+/// The hash of a `string` that is a key, for the functions that take one. That of an `int` is the number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_hash_text(key: ManuallyDrop<Text>) -> u64 {
+    hash_of(&key)
+}
+
+/// The entry of an `int`, or null. Each entry has `size` words.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_find_int(table: ManuallyDrop<Packed>, key: u64, size: usize) -> *mut u64 {
+    table.entries().find(key, size, |entry| holds_int(entry, key))
+}
+
+/// The entry of a `string`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_find_text(
+    table: ManuallyDrop<Packed>,
+    key: ManuallyDrop<Text>,
+    hash: u64,
+    size: usize,
+) -> *mut u64 {
+    table.entries().find(hash, size, |entry| holds_text(entry, hash, &key))
+}
+
+/// The entry of the fields at `key`, or null. A program writes the function it gives into its own copy of this one.
+///
+/// # Safety
+///
+/// `key` points at a key of the table, whose hash is `hash`, and `equals` compares two such keys.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_packed_find_fields(
+    table: ManuallyDrop<Packed>,
+    key: *const u64,
+    hash: u64,
+    size: usize,
+    equals: Equals,
+) -> *mut u64 {
+    table.entries().find(hash, size, |entry| {
+        // SAFETY: the caller's contract above, and each entry holds its key after its head.
+        holds_hash(entry, hash) && unsafe { equals(entry.add(HEAD), key) } != 0
+    })
+}
+
+/// The table with one holder: a copy of one with other holders.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_own(mut table: Packed) -> Packed {
+    table.own();
+
+    table
+}
+
+/// Adds an entry for a key the table does not have, whose key and value the caller writes after its head. Nobody else
+/// holds the table.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_add(table: ManuallyDrop<Packed>, hash: u64) -> *mut u64 {
+    let mut table = table;
+    let entries = table.own();
+    if entries.places == entries.room {
+        entries.make_room();
+    }
+    let place = entries.places;
+    let entry = entries.at(place, entries.shape.size());
+    // SAFETY: the shift leaves a chain the table has, and there is room at the place.
+    unsafe {
+        let first = entries.heads.cast_mut().add(chain(hash, entries.shift));
+        entry.write(head(first.read(), hash));
+        first.write(place as u32);
+    }
+    entries.places += 1;
+    entries.length += 1;
+
+    entry
+}
+
+/// Removes the key, and says whether the table had it.
+///
+/// # Safety
+///
+/// `key` points at a key of the table's shape, whose hash is `hash`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_packed_remove(table: &mut Packed, key: *const u64, hash: u64) -> bool {
+    let shape = table.entries().shape;
+    // SAFETY: the caller's contract above.
+    if unsafe { table.entries().find_any(key, hash) }.is_null() {
+        return false;
+    }
+    let size = shape.size();
+    // A copy holds the entry elsewhere.
+    let entries = table.own();
+    // SAFETY: as above.
+    let found = unsafe { entries.find_any(key, hash) };
+    // SAFETY: the entry is one of the table's.
+    let place = unsafe { found.offset_from_unsigned(entries.start.as_ptr()) } / size;
+    // SAFETY: as above.
+    let after = unsafe { found.read() } as u32;
+    let first = chain(hash, entries.shift);
+    if entries.heads()[first] == place as u32 {
+        entries.heads()[first] = after;
+    } else {
+        let mut before = entries.heads()[first];
+        loop {
+            let entry = entries.at(before as usize, size);
+            // SAFETY: a chain leads to entries of the table alone, one of which leads to the one that goes.
+            let held = unsafe { entry.read() };
+            if held as u32 == place as u32 {
+                // SAFETY: as above.
+                unsafe { entry.write(head(after, held >> 32)) };
+                break;
+            }
+            before = held as u32;
+        }
+    }
+    // SAFETY: the entry has as many words.
+    let mut gone = unsafe { std::slice::from_raw_parts(found, size) }.to_vec();
+    // SAFETY: as above.
+    unsafe {
+        std::ptr::write_bytes(found, 0, size);
+        found.write(head(GONE, 0));
+    }
+    entries.length -= 1;
+    while entries.places > 0 && Entries::is_gone(entries.at(entries.places - 1, size)) {
+        entries.places -= 1;
+    }
+    shape.each(gone.as_mut_ptr(), let_go);
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_clear(table: &mut Packed) {
+    let leads = table.0.header().table.get().visit.is_some();
+    *table = Packed::new(Entries::new(table.entries().shape), leads);
+}
+
+/// The `List` of the keys, in the order they were added, of which `leads` says whether one can lead to an object that is
+/// in a cycle.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_keys(table: ManuallyDrop<Packed>, leads: bool) -> Reference {
+    let entries = table.entries();
+    let size = entries.shape.key as usize;
+    let mut words = Vec::with_capacity(entries.length * size);
+    for entry in entries.each() {
+        // SAFETY: each entry holds its key after its head.
+        words.extend_from_slice(unsafe { std::slice::from_raw_parts(entry.add(HEAD), size) });
+    }
+    let counted = entries.shape.counted & ((1 << size) - 1);
+    match entries.shape.kind {
+        Kind::Int if counted != 0 => listed(words),
+        Kind::Int => List::new(words.into_iter().map(u64::cast_signed).collect::<Vec<i64>>()).0,
+        Kind::Text => listed(words),
+        Kind::Fields => FieldList::holding(words, entries.shape.key, counted, leads).into_reference(),
+    }
+}
+
+/// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_values(table: ManuallyDrop<Packed>, size: usize) -> Reference {
+    let entries = table.entries();
+    let key = entries.shape.key as usize;
+    // SAFETY: each entry of a `Map` holds its value after its key.
+    let values = entries.each().map(|entry| unsafe { entry.add(HEAD + key).read() });
+    if entries.shape.counted >> key != 0 {
+        return listed(values.collect());
+    }
+    if size == 1 {
+        return List::new(values.map(|value| value & 0xff != 0).collect::<Vec<_>>()).0;
+    }
+
+    List::new(values.map(u64::cast_signed).collect::<Vec<_>>()).0
+}
+
+/// The `List` of the objects the words refer to, each held once more.
+fn listed(words: Vec<u64>) -> Reference {
+    let held = words.into_iter().filter_map(object).map(|object| {
+        // SAFETY: a counted word refers to a live object.
+        unsafe { Reference::hold(object) }
+    });
+
+    List::new(held.collect::<Vec<_>>()).0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::offset_of;
+
+    use super::Entries;
+    use super::Object;
+    use super::Plain;
+    use crate::value::KEYED;
+
+    #[test]
+    fn a_packed_table_is_counted_as_any_table() {
+        let body = offset_of!(Object<Plain>, body);
+        let parts = [offset_of!(Entries, length), offset_of!(Entries, start), offset_of!(Entries, places)];
+
+        assert_eq!(parts.map(|part| body + part), KEYED.offsets[2..]);
+    }
+}

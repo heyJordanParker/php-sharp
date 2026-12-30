@@ -201,7 +201,7 @@ pub(super) fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
             catches.iter().filter_map(|caught| caught.local).for_each(changed);
         }
         Node::Statement(
-            Statement::Clear(place)
+            Statement::Clear(place, _)
             | Statement::Append(place, _)
             | Statement::ArraySet(place, ..)
             | Statement::ArrayPush(place, _)
@@ -504,7 +504,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     | Expression::SetElement(place, ..),
                 ) => Some(place.as_ref()),
                 Node::Statement(
-                    Statement::Clear(place)
+                    Statement::Clear(place, _)
                     | Statement::Append(place, _)
                     | Statement::ArraySet(place, ..)
                     | Statement::ArrayPush(place, _)

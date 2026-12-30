@@ -12,7 +12,7 @@ use inkwell::values::BasicValue;
 use super::Failure;
 
 /// The starts of the names, after `sharp_`, of the runtime's functions that look nothing up by a name the program gives.
-const PLAIN: [&str; 114] = [
+const PLAIN: [&str; 115] = [
     "abs_",
     "acos",
     "addcslashes",
@@ -88,6 +88,7 @@ const PLAIN: [&str; 114] = [
     "ord",
     "out_of_memory",
     "pack",
+    "packed_",
     "parallel",
     "parse",
     "path_",

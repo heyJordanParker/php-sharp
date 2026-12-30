@@ -443,6 +443,8 @@ unsafe fn collect(roots: &[NonNull<Header>], closes: bool) -> Option<usize> {
         }
     }
     settle(&garbage);
+    // What is freed is not looked at again.
+    REACHED.set(REACHED.get().saturating_sub(garbage.len()));
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
     let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };

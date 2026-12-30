@@ -272,9 +272,25 @@ pub enum Type {
     MaybeBool,
     /// PHP's array, whose values and keys are of any type.
     Array,
+    /// A counted reference to a `Map` or a `Set` whose entries take the bytes their types need, which [`crate::flat`]
+    /// puts in the place of [`Type::Table`] where only the program's own code reads the table.
+    Packed(Pack),
     /// The fields of an object of a class, held as they are and by no reference, which [`crate::flat`] puts in the place
     /// of [`Type::Object`] where nothing tells the two apart.
     Struct(Flat),
+}
+
+/// What the entries of a [`Type::Packed`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pack {
+    /// An `int`, a `string` or the fields of an object.
+    pub key: &'static Type,
+    /// How a value is held, or none for a `Set`.
+    pub value: Option<Element>,
+    /// The `==` and the `hash()` of a key that is the fields of an object, which throw nothing.
+    pub keyed: Option<(usize, usize)>,
+    /// Whether an entry can lead to an object that is in a cycle.
+    pub leads: bool,
 }
 
 /// A class whose objects are held as their fields.
@@ -351,6 +367,8 @@ pub enum Element {
     Counted,
     /// A value of any type, in its two words.
     Mixed,
+    /// An `int?` or a `float?`, in two words. A `Map` alone holds one.
+    Maybe,
     /// The fields of a [`Type::Struct`].
     Flat(Flat),
 }
@@ -369,6 +387,7 @@ impl Type {
                 | Type::Text
                 | Type::List(_)
                 | Type::Table { .. }
+                | Type::Packed(_)
                 | Type::Function(_)
                 | Type::Tuple(_)
                 | Type::Async
@@ -380,7 +399,7 @@ impl Type {
     /// Whether a value of the type can lead back to an object that holds it: a `string` is counted and holds nothing.
     #[must_use]
     pub const fn may_hold_objects(self) -> bool {
-        self.is_counted() && !matches!(self, Type::Text)
+        self.is_counted() && !matches!(self, Type::Text | Type::Packed(Pack { leads: false, .. }))
     }
 
     /// The type of a `T?` of the type.
@@ -404,12 +423,14 @@ impl Type {
     #[must_use]
     pub const fn element(self) -> Element {
         match self {
-            Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
+            Type::Int | Type::Float => Element::Word,
+            Type::MaybeInt | Type::MaybeFloat => Element::Maybe,
             Type::Bool | Type::MaybeBool => Element::Byte,
             Type::Object
             | Type::Text
             | Type::List(_)
             | Type::Table { .. }
+            | Type::Packed(_)
             | Type::Function(_)
             | Type::Tuple(_)
             | Type::Async
@@ -492,7 +513,7 @@ pub enum Statement {
         shape: Vec<u8>,
     },
     /// Removes every entry of the `Set` the place holds.
-    Clear(Place),
+    Clear(Place, Option<Pack>),
     /// Adds the value at the end of the list the place holds.
     Append(Place, Expression),
     /// `$array[$key] = $value`, the key and the value of any type.
@@ -782,6 +803,7 @@ pub enum Expression {
     /// A value of any type as the type it is, which a test or the checker proved.
     Unboxed(Type, Box<Expression>),
     /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.
+    /// Here, and in each operation on one, the type of a key in a table of [`Type::Packed`] is that type of the table.
     Table {
         key: Type,
         values: Element,
@@ -801,14 +823,14 @@ pub enum Expression {
     /// How many places a `Map` or a `Set` keeps entries at, those of removed ones among them.
     Places(Box<Expression>),
     /// Whether the entry at the place was removed.
-    IsGone(Box<Expression>, Box<Expression>),
+    IsGone(Box<Expression>, Box<Expression>, Option<Pack>),
     /// The key at the place, of the type, and the value, of a table that has an entry there.
-    EntryKey(Box<Expression>, Box<Expression>, Type),
-    EntryValue(Box<Expression>, Box<Expression>, Type),
+    EntryKey(Box<Expression>, Box<Expression>, Type, Option<Pack>),
+    EntryValue(Box<Expression>, Box<Expression>, Type, Option<Pack>),
     /// The `List` of the keys, of the type, of the `Map` or the `Set`.
-    Keys(Box<Expression>, Type),
+    Keys(Box<Expression>, Type, Option<Pack>),
     /// The `List` of the values, of the type, of the `Map`.
-    Values(Box<Expression>, Type),
+    Values(Box<Expression>, Type, Option<Pack>),
     /// How many elements the list has.
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
