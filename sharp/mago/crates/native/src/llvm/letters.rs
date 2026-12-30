@@ -17,7 +17,9 @@ use inkwell::values::PointerValue;
 use super::Failure;
 use super::Writer;
 use super::borrow::Node;
+use super::borrow::each;
 use super::borrow::each_in;
+use super::borrow::each_named;
 use super::borrow::each_written;
 use super::borrow::is_quiet;
 use super::borrow::without_site;
@@ -637,6 +639,14 @@ fn is_substring(function: &Function) -> bool {
             if matches!(given.as_slice(), [text, start, ..] if local(text, 0) && local(start, 1)))
 }
 
+/// The most parts of a text that go to its end one by one.
+const MOST_APART: usize = 4;
+
+/// Whether the part is a text the source writes.
+fn is_text(part: &Expression) -> bool {
+    matches!(without_site(part), Expression::Text(_))
+}
+
 /// Whether [`Writer::append_one`] adds the part of a text.
 fn is_one(part: &Expression) -> bool {
     match part {
@@ -795,6 +805,36 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(after);
 
         Ok(())
+    }
+
+    /// Adds the parts at the end of the text of the local, which the slot holds, one after the other, and says whether it
+    /// did. Those after the first read nothing the text changes, and throw nothing once a part was added.
+    pub(super) fn append_each(
+        &mut self,
+        slot: PointerValue<'context>,
+        parts: &[&'body Expression],
+        local: Local,
+    ) -> Result<bool, Failure> {
+        let Some((first, others)) = parts.split_first() else {
+            return Ok(false);
+        };
+        let is_apart = |part: &Expression| {
+            let mut reads = false;
+            each(part, &mut |node| each_named(node, &mut |named| reads |= named == local));
+
+            !reads && is_quiet(part)
+        };
+        let few = others.len() < MOST_APART && parts.iter().all(|part| is_one(part) || is_text(part));
+        if !few || !(others.is_empty() && is_one(first) || others.iter().all(|part| is_apart(part))) {
+            return Ok(false);
+        }
+        for part in parts {
+            if !self.append_one(slot, part)? {
+                self.append_part(slot, part)?;
+            }
+        }
+
+        Ok(true)
     }
 
     /// Adds the part at the end of the text in the slot, where it is one text that is no `int`'s and no long one the

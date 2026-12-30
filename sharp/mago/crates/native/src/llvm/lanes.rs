@@ -1,4 +1,4 @@
-//! Holds a `List` of tuples as one `List` for each place of the tuple.
+//! Holds a `List` of tuples or other small objects as one `List` for each of their places.
 //!
 //! A tuple is an object, so a list of them is a list of addresses, and each read of one goes there and back. Where a
 //! function alone reads and changes such a list, as a search does with the places it has yet to visit, no tuple needs to
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use super::borrow::Node;
 use super::borrow::each_in;
 use super::borrow::without_site;
+use super::scattered::is_open;
 use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Element;
@@ -46,7 +47,7 @@ fn in_function(function: &Function, classes: &[Class]) -> Option<Function> {
     let mut total = Names(vec![0; function.locals.len()]);
     walk::statements(&mut function.body.clone(), &mut total);
     let is_candidate = |(place, kind): (usize, &Type)| {
-        let held = matches!(kind, Type::List(Element::Counted) | Type::Tuple(_));
+        let held = matches!(kind, Type::List(Element::Counted) | Type::Tuple(_) | Type::Object);
 
         (place >= function.parameters && held && total.0[place] > 0).then_some(None)
     };
@@ -126,17 +127,25 @@ impl Known<'_> {
         self.held[local.0].is_some() && matches!(self.kinds[local.0], Type::List(_))
     }
 
+    /// The class of the object the expression makes with a value for each field.
+    fn whole(&self, value: &Expression) -> Option<ClassId> {
+        let (class, parts) = literal(value)?;
+
+        (parts.len() == self.classes[class.0].fields.len()).then_some(class)
+    }
+
     fn is_tuple(&self, local: Local) -> bool {
-        self.held[local.0].is_some() && matches!(self.kinds[local.0], Type::Tuple(_))
+        self.held[local.0].is_some() && matches!(self.kinds[local.0], Type::Tuple(_) | Type::Object)
     }
 
     /// Notes that the local holds tuples of the class, and that one of the places that name it is understood.
     fn has(&mut self, local: Local, class: ClassId) {
         let fields = &self.classes[class.0].fields;
+        let open = is_open(&self.classes[class.0]);
         let plain = |kind: &Type| {
             matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object | Type::List(_))
         };
-        if fields.is_empty() || fields.len() > MOST || !fields.iter().all(plain) {
+        if !open || fields.len() > MOST || !fields.iter().all(plain) {
             return;
         }
         match self.held[local.0] {
@@ -221,7 +230,7 @@ impl Known<'_> {
             match without_site(value) {
                 Expression::Local(other) if self.is_list(*other) => self.share(local, *other),
                 Expression::List(_, items) => {
-                    let classes: Vec<_> = items.iter().filter_map(literal).map(|(class, _)| class).collect();
+                    let classes: Vec<_> = items.iter().filter_map(|item| self.whole(item)).collect();
                     match classes.first() {
                         None if items.is_empty() => self.matched[local.0] += 1,
                         Some(&class)
@@ -242,7 +251,7 @@ impl Known<'_> {
 
     /// Notes what becomes the tuple `into` holds, or the last or another one of the list it holds.
     fn adds(&mut self, into: Local, value: &Expression) {
-        if let Some((class, _)) = literal(value) {
+        if let Some(class) = self.whole(value) {
             self.has(into, class);
             return;
         }

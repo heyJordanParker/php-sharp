@@ -4147,9 +4147,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(false);
         }
         let slot = self.locals[local.0];
-        if let [part] = added
-            && self.append_one(slot, part)?
-        {
+        if self.append_each(slot, added, local)? {
             return Ok(true);
         }
         let mark = self.kept.len();
@@ -4780,6 +4778,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 case.into()
             }
             Expression::Copy(class, source) => self.copy(*class, source)?,
+            Expression::Initialize(object, class, values)
+                if matches!(object.as_ref(), Expression::Allocate(_)) && !self.classes[class.0].numbered =>
+            {
+                self.made_of(*class, values)?.into()
+            }
             Expression::Initialize(object, class, values) => {
                 let object = self.value(object)?;
                 let mark = self.kept.len();

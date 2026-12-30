@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9141,6 +9141,210 @@ true
 0.5625 red-s0-s1-s2-s3 true red-s0-s1-s2-s30.75
 OUTPUT
 echo "objects come apart into their values"
+}
+
+# The texts of a list that only one text takes go to that text one by one, and only their number is counted.
+texts_of_lists() {
+cd "$project"
+"$sharp" new console textsoflists-app
+cd textsoflists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private string held = "";
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(List<string> names, string between)
+    {
+        const all = names.map(name => `<${name}>`).join(between);
+        const some = names.filter(name => name.length() > 2).join(", ");
+        const none = names.filter(name => name.length() > 20).join("-");
+        const one = names.filter(name => name.startsWith("s")).map(name => name.uppercase()).join("+");
+        const close = names.map(name => `${name.length()}`).join("");
+
+        return `${all} [${some}] [${none}] [${one}] ${close}`;
+    }
+
+    private static int counted(List<int> numbers)
+    {
+        const small = numbers.filter(number => number < 5).count();
+        const halves = numbers.map(number => number / 2.0).filter(half => half > 1.0).count();
+        const every = numbers.map(number => number * 2.5).count();
+        const pairs = numbers.zip(numbers.map(number => number % 4)).filter(pair => pair[0] == pair[1]).count();
+
+        return small * 1000 + halves * 100 + every * 10 + pairs;
+    }
+
+    private static string grown(List<string> names)
+    {
+        let text = "";
+        for (const name of names) {
+            text += `${name} `;
+            text += `${text.length()}`;
+            text += `,${name}${name}-`;
+            text += `${text}é ${name}`;
+            if (text.length() > 60) {
+                text = `${text.length()}`;
+            }
+        }
+
+        return text;
+    }
+
+    private static string thrown(List<string> names)
+    {
+        let text = "a";
+        for (const at of [0, 2, 9]) {
+            try {
+                text += `${names[at]}: ${names[at + 1]};`;
+            } catch (ArgumentOutOfRangeException) {
+                text += "!";
+            }
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        const names = ["one", "six", "of", "seventeen", "é", "a rather long name of someone"];
+        this.console.writeLine(Commands.shown(names, " | "));
+        this.console.writeLine(Commands.shown([], " | "));
+        this.console.writeLine(Commands.shown(["alone"], ""));
+        this.console.writeLine(`${Commands.counted([1, 2, 3, 9, 12, 4])} ${Commands.counted([])}`);
+        this.console.writeLine(Commands.grown(names));
+        this.console.writeLine(Commands.thrown(names));
+        for (const name of names) {
+            this.held += `${name}/${name.length()}`;
+            this.held += `${name};`;
+        }
+        this.console.writeLine(this.held);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/textsoflists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/textsoflists" > textsoflists.out
+diff - textsoflists.out <<'OUTPUT'
+<one> | <six> | <of> | <seventeen> | <é> | <a rather long name of someone> [one, six, seventeen, a rather long name of someone] [a rather long name of someone] [SIX+SEVENTEEN] 3329129
+ [] [] [] 
+<alone> [alone] [] [] 5
+4463 0
+261
+aone: six;of: seventeen;!
+one/3one;six/3six;of/2of;seventeen/9seventeen;é/1é;a rather long name of someone/29a rather long name of someone;
+OUTPUT
+echo "lists of texts become one text"
+}
+
+# A list of small objects that one function works on is a list for each of their fields.
+lists_of_objects() {
+cd "$project"
+"$sharp" new console listsofobjects-app
+cd listsofobjects-app
+cat > app/Step.sharp <<'SHARP'
+namespace App;
+
+internal struct Step
+{
+    internal int row { get; init; }
+    internal int column { get; init; }
+    internal string way { get; init; }
+}
+SHARP
+cat > app/Task.sharp <<'SHARP'
+namespace App;
+
+internal class Task
+{
+    internal Task(
+        internal int due { get; },
+        internal float cost { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string walked(int size)
+    {
+        let waiting = [new Step { row: 0, column: 0, way: "" }];
+        let longest = "";
+        let count = 0;
+        while (waiting.count() > 0) {
+            const step = waiting.removeLast();
+            count++;
+            if (step.way.length() > longest.length()) {
+                longest = step.way;
+            }
+            if (step.row < size) {
+                waiting.add(new Step { row: step.row + 1, column: step.column, way: `${step.way}d` });
+            }
+            if (step.column < size && step.row % 2 == 0) {
+                waiting.add(new Step { row: step.row, column: step.column + 1, way: `${step.way}r` });
+            }
+        }
+
+        return `${count} ${longest}`;
+    }
+
+    private static string planned()
+    {
+        List<Task> tasks = [];
+        for (let i = 0; i < 9; i++) {
+            tasks.add(new Task(i * 7 % 10, i / 4.0));
+        }
+        for (let at = 1; at < tasks.count(); at++) {
+            let place = at;
+            while (place > 0 && tasks[place - 1].due > tasks[place].due) {
+                const held = tasks[place];
+                tasks[place] = tasks[place - 1];
+                tasks[place - 1] = held;
+                place--;
+            }
+        }
+        let text = "";
+        for (const task of tasks) {
+            text += `${task.due}:${task.cost} `;
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(Commands.walked(4));
+        this.console.writeLine(Commands.planned());
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/listsofobjects" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/listsofobjects" > listsofobjects.out
+diff - listsofobjects.out <<'OUTPUT'
+75 rrrrdddd
+0:0 1:0.75 2:1.5 4:0.5 5:1.25 6:2 7:0.25 8:1 9:1.75 
+OUTPUT
+echo "lists of objects come apart"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

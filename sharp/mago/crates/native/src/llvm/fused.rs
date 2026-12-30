@@ -19,8 +19,10 @@ use super::flattened::Unset;
 use super::flattened::is_safe_where;
 use super::flattened::is_set;
 use super::flattened::unset;
+use super::joined::is_join;
 use super::lanes::literal;
 use crate::mir::Binary;
+use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::FunctionId;
@@ -42,7 +44,16 @@ pub(super) fn with_fused(mut program: Program) -> Program {
     }
     let written = borrow::written(&program, &borrow::constructors(&program));
     let unset = unset(&program);
-    let mut fused = Fused { safe: Vec::new(), makers: Vec::new(), written, unset, joined: HashMap::default() };
+    let mut fused = Fused {
+        joins: program.functions.iter().map(is_join).collect(),
+        loops: None,
+        counts: HashMap::default(),
+        safe: Vec::new(),
+        makers: Vec::new(),
+        written,
+        unset,
+        joined: HashMap::default(),
+    };
     fused.find_safe(&program.functions);
     fused.makers = program.functions.iter().map(|function| fused.maker(function)).collect();
     if fused.makers.iter().all(Option::is_none) {
@@ -75,6 +86,12 @@ struct Maker {
 }
 
 struct Fused {
+    /// The functions that join the texts of a list, and those that do so in a loop: with their second argument between
+    /// the texts, and with nothing.
+    joins: Vec<bool>,
+    loops: Option<[usize; 2]>,
+    /// The function that counts the values of a list of each type one by one.
+    counts: HashMap<Type, usize>,
     /// Which functions change nothing and can't throw, and whether each reads a field that some code writes.
     safe: Vec<Option<bool>>,
     makers: Vec<Option<Maker>>,
@@ -261,6 +278,30 @@ impl Fused {
         }
     }
 
+    /// The functions that join the texts of a list one by one.
+    fn loops(&mut self, functions: &mut Vec<Function>) -> [usize; 2] {
+        *self.loops.get_or_insert_with(|| {
+            [false, true].map(|is_empty| {
+                functions.push(joining(is_empty));
+                self.makers.push(None);
+                self.safe.push(None);
+
+                functions.len() - 1
+            })
+        })
+    }
+
+    /// The function that counts the values of a list of the type one by one.
+    fn counts(&mut self, list: Type, functions: &mut Vec<Function>) -> usize {
+        *self.counts.entry(list).or_insert_with(|| {
+            functions.push(counting(list));
+            self.makers.push(None);
+            self.safe.push(None);
+
+            functions.len() - 1
+        })
+    }
+
     /// The function that works out the values of the list `function` takes at `place` where it reads them, and takes
     /// what `maker` does in place of the list.
     fn of(
@@ -401,6 +442,8 @@ impl Fused {
         let Statement::Set(each, _) = turn.remove(read.at) else {
             return false;
         };
+        // A value nothing reads is not worked out, as no code can tell.
+        let each = (names.get(&each) != Some(&1)).then_some(each);
         let mut before = Vec::new();
         let mut joined = None;
         for statement in own {
@@ -447,6 +490,77 @@ impl Fused {
         }
 
         true
+    }
+}
+
+fn read(local: usize) -> Expression {
+    Expression::Local(Local(local))
+}
+
+/// A loop over the list that is the first local, whose place is the local `at`.
+fn over_list(at: usize, body: Vec<Statement>) -> Statement {
+    let count = Expression::Count(Box::new(read(0)));
+    let next = Expression::Binary(Binary::Add, Type::Int, Box::new(read(at)), Box::new(Expression::Int(1)));
+
+    Statement::Loop {
+        condition: Expression::Binary(Binary::Less, Type::Int, Box::new(read(at)), Box::new(count)),
+        body,
+        step: vec![Statement::Set(Local(at), next)],
+        test_first: true,
+    }
+}
+
+/// The function that joins the texts of its first argument, with its second one between them unless that `is_empty`.
+fn joining(is_empty: bool) -> Function {
+    let (text, begun, at, each) = (2, 3, 4, 5);
+    let add = |part: usize| Statement::Set(Local(text), Expression::Join(vec![read(text), read(part)]));
+    let value = Expression::Index(Box::new(read(0)), Box::new(read(at)), Type::Text);
+    let mut turn = vec![Statement::Set(Local(each), value)];
+    if !is_empty {
+        turn.push(Statement::If { condition: read(begun), then: vec![add(1)], otherwise: Vec::new() });
+        turn.push(Statement::Set(Local(begun), Expression::Bool(true)));
+    }
+    turn.push(add(each));
+
+    Function {
+        name: b"ListMembers::join".to_vec(),
+        parameters: 2,
+        locals: vec![Type::List(Element::Counted), Type::Text, Type::Text, Type::Bool, Type::Int, Type::Text],
+        returns: Some(Type::Text),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::Set(Local(text), Expression::Text(Vec::new())),
+            Statement::Set(Local(begun), Expression::Bool(false)),
+            Statement::Set(Local(at), Expression::Int(0)),
+            over_list(at, turn),
+            Statement::Return(Some(read(text))),
+        ],
+    }
+}
+
+/// The function that counts the values of its argument, and does nothing with one.
+fn counting(list: Type) -> Function {
+    let (count, at, each) = (1, 2, 3);
+    let more = Expression::Binary(Binary::Add, Type::Int, Box::new(read(count)), Box::new(Expression::Int(1)));
+    let turn = vec![
+        Statement::Set(Local(each), Expression::Index(Box::new(read(0)), Box::new(read(at)), Type::Int)),
+        Statement::Set(Local(count), more),
+    ];
+
+    Function {
+        name: b"List::count".to_vec(),
+        parameters: 1,
+        locals: vec![list, Type::Int, Type::Int, Type::Int],
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::Set(Local(count), Expression::Int(0)),
+            Statement::Set(Local(at), Expression::Int(0)),
+            over_list(at, turn),
+            Statement::Return(Some(read(count))),
+        ],
     }
 }
 
@@ -560,7 +674,10 @@ fn read_after(statements: &[Statement], held: Local, names: &HashMap<Local, usiz
                     room = Some(after);
                 }
             }
-            Statement::Set(_, Expression::Float(_) | Expression::Bool(_) | Expression::Local(_)) => {}
+            Statement::Set(
+                _,
+                Expression::Float(_) | Expression::Bool(_) | Expression::Text(_) | Expression::Local(_),
+            ) => {}
             Statement::Set(_, Expression::Table { entries, .. }) if entries.is_empty() => {}
             Statement::Loop { condition, body, step, test_first: true } => {
                 let index = advanced(step)?;
@@ -589,10 +706,10 @@ fn read_after(statements: &[Statement], held: Local, names: &HashMap<Local, usiz
 }
 
 /// Runs the turn on the value where it went to the list.
-fn put_turn(body: &mut Vec<Statement>, list: Local, each: Local, turn: &mut Vec<Statement>) {
+fn put_turn(body: &mut Vec<Statement>, list: Local, each: Option<Local>, turn: &mut Vec<Statement>) {
     match body.pop() {
         Some(Statement::Append(Place::Local(into), value)) if into == list => {
-            body.push(Statement::Set(each, value));
+            body.extend(each.map(|each| Statement::Set(each, value)));
             body.append(turn);
         }
         Some(Statement::If { condition, mut then, otherwise }) => {
@@ -620,7 +737,16 @@ impl Calls<'_> {
             return 1;
         }
         let parts = parts.clone();
-        let Some(joined) = self.fused.of((called.0, place, maker.0), self.functions) else {
+        let maker = maker.0;
+        let reader = match given.as_slice() {
+            [_, separator] if place == 0 && self.fused.joins.get(called.0) == Some(&true) => {
+                let is_empty = matches!(without_site(separator), Expression::Text(text) if text.is_empty());
+
+                self.fused.loops(self.functions)[usize::from(is_empty)]
+            }
+            _ => called.0,
+        };
+        let Some(joined) = self.fused.of((reader, place, maker), self.functions) else {
             return 1;
         };
         *called = joined;
@@ -633,6 +759,21 @@ impl Calls<'_> {
 
 impl Change for Calls<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
+        if let Expression::Count(list) = found
+            && let Expression::Call(maker, _) = without_site(list)
+            && self.fused.is_maker(*maker)
+        {
+            let Some(kind) = self.functions[maker.0].returns else {
+                return false;
+            };
+            let mut given = vec![list.as_ref().clone()];
+            walk::expression(&mut given[0], self);
+            let mut called = FunctionId(self.fused.counts(kind, self.functions));
+            self.passes(&mut called, &mut given, 0);
+            *found = Expression::Call(called, given);
+
+            return true;
+        }
         let Expression::Call(called, given) = found else {
             return false;
         };

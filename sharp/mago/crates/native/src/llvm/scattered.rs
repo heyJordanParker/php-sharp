@@ -14,7 +14,6 @@ use super::borrow::each_named;
 use super::borrow::without_site;
 use super::lanes::literal;
 use super::lanes::sited;
-use super::made::kept_by;
 use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
@@ -36,12 +35,10 @@ pub(super) fn with_scattered(mut program: Program) -> Program {
     if !open.contains(&true) {
         return program;
     }
-    let made = program.functions.iter().map(kept_in_order).collect();
     let kinds = program.classes.iter().map(|class| Numbers::of(&class.fields)).collect();
     let mut scattered = Scattered {
         fields: program.classes.iter().map(|class| class.fields.clone()).collect(),
         open,
-        made,
         kinds,
         apart: Vec::new(),
         gives: vec![None; program.functions.len()],
@@ -74,22 +71,13 @@ pub(super) fn with_scattered(mut program: Program) -> Program {
 }
 
 /// Whether an object of the class is no more than the values of its fields to code that only reads them.
-fn is_open(class: &Class) -> bool {
+pub(super) fn is_open(class: &Class) -> bool {
     (1..=MOST).contains(&class.fields.len())
         && class.late.is_empty()
         && class.exception.is_none()
         && !class.destructs
         && !class.numbered
         && class.cases.iter().all(Vec::is_empty)
-}
-
-/// How many values the function takes after its object, where it is a constructor that keeps each in the field of its
-/// place and does nothing else.
-fn kept_in_order(function: &Function) -> Option<usize> {
-    let kept = kept_by(function)?;
-    let in_order = kept.iter().enumerate().all(|(at, kept)| kept.keeps(at));
-
-    (in_order && kept.len() + 1 == function.parameters).then_some(kept.len())
 }
 
 /// The class of each parameter that is an object the caller knows, by where the parameter stands.
@@ -100,8 +88,6 @@ struct Scattered {
     fields: Vec<Vec<Type>>,
     /// The classes [`is_open`] holds of.
     open: Vec<bool>,
-    /// What [`kept_in_order`] says of each function.
-    made: Vec<Option<usize>>,
     /// The type of the values of an object of each class, where each is a number.
     kinds: Vec<Option<Numbers>>,
     /// The parameters of each function that are objects it only reads the fields of.
@@ -164,13 +150,6 @@ impl Scattered {
                 let whole = self.open[class.0] && parts.len() == self.fields[class.0].len();
 
                 whole.then(|| Source::New(class, parts.iter().map(|(_, part)| part).collect()))
-            }
-            Expression::New(class, constructor, given) => {
-                let whole = self.open[class.0]
-                    && given.len() == self.fields[class.0].len()
-                    && self.made.get(constructor.0).copied().flatten() == Some(given.len());
-
-                whole.then(|| Source::New(*class, given.iter().collect()))
             }
             Expression::Call(function, _) => {
                 self.gives.get(function.0).copied().flatten().map(|_| Source::Call(*function))

@@ -2,6 +2,7 @@
 //! the caller holds for the call becomes the field's, and none is counted for the call alone.
 
 use inkwell::values::BasicValueEnum;
+use inkwell::values::PointerValue;
 
 use super::Failure;
 use super::Memory;
@@ -15,35 +16,47 @@ use crate::mir::Statement;
 use crate::walk;
 use crate::walk::Change;
 
-/// Has an object whose constructor does nothing be no more than its memory, so code can tell what each field holds.
+/// Has an object whose constructor only keeps each value in the field of its place be its memory with those values, so
+/// code can tell what each field holds.
 pub(super) fn with_allocated(mut program: Program) -> Program {
-    let is_empty = |function: &Function| {
-        function.parameters == 1
-            && function.body.iter().all(|statement| matches!(statement, Statement::Line(_) | Statement::Return(None)))
-    };
-    let empty = program.functions.iter().map(is_empty).collect::<Vec<_>>();
+    let kept = program.functions.iter().map(kept_in_order).collect::<Vec<_>>();
     let plain = program.classes.iter().map(|class| class.exception.is_none() && !class.numbered).collect::<Vec<_>>();
     for function in &mut program.functions {
-        walk::statements(&mut function.body, &mut Allocated { empty: &empty, plain: &plain });
+        walk::statements(&mut function.body, &mut Allocated { kept: &kept, plain: &plain });
     }
 
     program
 }
 
-/// Whether each constructor does nothing, and whether each class makes an object that needs no more than its memory.
+/// How many values the function takes after its object, where it is a constructor that keeps each in the field of its
+/// place and does nothing else.
+fn kept_in_order(function: &Function) -> Option<usize> {
+    let kept = kept_by(function)?;
+    let in_order = kept.iter().enumerate().all(|(at, kept)| kept.keeps(at));
+
+    (in_order && kept.len() + 1 == function.parameters).then_some(kept.len())
+}
+
+/// What [`kept_in_order`] says of each function, and whether each class makes an object that needs no more than its
+/// memory.
 struct Allocated<'program> {
-    empty: &'program [bool],
+    kept: &'program [Option<usize>],
     plain: &'program [bool],
 }
 
 impl Change for Allocated<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
         if let Expression::New(class, constructor, given) = found
-            && given.is_empty()
             && self.plain[class.0]
-            && self.empty[constructor.0]
+            && self.kept[constructor.0] == Some(given.len())
         {
-            *found = Expression::Allocate(*class);
+            let made = Expression::Allocate(*class);
+            let given = std::mem::take(given);
+            *found = if given.is_empty() {
+                made
+            } else {
+                Expression::Initialize(Box::new(made), *class, given.into_iter().enumerate().collect())
+            };
         }
 
         false
@@ -51,7 +64,7 @@ impl Change for Allocated<'_> {
 }
 
 /// A field a constructor writes, and what it writes there.
-pub(super) struct Kept<'body> {
+struct Kept<'body> {
     class: ClassId,
     field: usize,
     value: &'body Expression,
@@ -59,13 +72,13 @@ pub(super) struct Kept<'body> {
 
 impl Kept<'_> {
     /// Whether the field at the place keeps the value the constructor takes at the same place after its object.
-    pub(super) fn keeps(&self, at: usize) -> bool {
+    fn keeps(&self, at: usize) -> bool {
         self.field == at && *self.value == Expression::Local(Local(at + 1))
     }
 }
 
 /// The fields the constructor writes, where it does nothing else, and keeps each value it takes in one field at most.
-pub(super) fn kept_by(constructor: &Function) -> Option<Vec<Kept<'_>>> {
+fn kept_by(constructor: &Function) -> Option<Vec<Kept<'_>>> {
     let mut kept: Vec<Kept<'_>> = Vec::new();
     for statement in &constructor.body {
         let value = match statement {
@@ -93,6 +106,30 @@ pub(super) fn kept_by(constructor: &Function) -> Option<Vec<Kept<'_>>> {
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The new object that holds the values, which are worked out before it takes its memory.
+    pub(super) fn made_of(
+        &mut self,
+        class: ClassId,
+        values: &'body [(usize, Expression)],
+    ) -> Result<PointerValue<'context>, Failure> {
+        let mark = self.kept.len();
+        let mut held = Vec::with_capacity(values.len());
+        for (_, value) in values {
+            let value = self.value(value)?;
+            self.keep(value);
+            held.push(value);
+        }
+        self.kept.truncate(mark);
+        let object = self.allocate(class)?;
+        for ((field, _), value) in values.iter().zip(held) {
+            let slot = self.slot(object, class, *field)?;
+            self.tag_store(self.builder.build_store(slot, value)?, Memory::Field(self.families[class.0], *field))?;
+            self.flag_write(object, class, *field)?;
+        }
+
+        Ok(object)
+    }
+
     /// The new object, or none where its constructor does more than keep what it takes.
     pub(super) fn made_here(
         &mut self,

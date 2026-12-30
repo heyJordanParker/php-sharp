@@ -2672,16 +2672,19 @@ impl Entry {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
     }
 
+    /// Whether the entry's key is the text, whose hash is `hash`.
+    #[inline(always)]
+    fn is_text(&self, hash: u64, text: &Text) -> bool {
+        self.mark == ((hash as u32) | TEXT_KEY)
+            && (self.word == text.0.0.as_ptr() as u64 || matches!(&*self.key(), Key::Text(held) if held.same(text)))
+    }
+
     /// Whether the entry's key is `key`, whose hash is `hash`.
     #[inline]
     fn is(&self, hash: u64, key: &Key) -> bool {
         match key {
             Key::Word(word) => self.mark == 0 && self.word == word.cast_unsigned(),
-            Key::Text(text) => {
-                self.mark == ((hash as u32) | TEXT_KEY)
-                    && (self.word == text.0.0.as_ptr() as u64
-                        || matches!(&*self.key(), Key::Text(held) if held.same(text)))
-            }
+            Key::Text(text) => self.is_text(hash, text),
             Key::Object(object) => {
                 self.mark == hash as u32
                     && (self.word == object.0.as_ptr() as u64
@@ -2957,9 +2960,14 @@ impl Entries {
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
-            Key::Text(text) => u64::from(text.key_hash() as u32 | TEXT_KEY),
+            Key::Text(text) => Self::hash_of_text(text),
             Key::Object(object) => u64::from(object.key_hash() as u32 & (OBJECT_KEY - 1) | OBJECT_KEY),
         }
+    }
+
+    #[inline]
+    fn hash_of_text(text: &Text) -> u64 {
+        u64::from(text.key_hash() as u32 | TEXT_KEY)
     }
 
     /// The chain a hash is in, when the table has any.
@@ -2976,13 +2984,19 @@ impl Entries {
     /// The place of the key, and how many entries of other keys stand before it in its chain.
     #[inline]
     fn look(&self, hash: u64, key: &Key) -> (Option<usize>, usize) {
+        self.look_for(hash, |entry| entry.is(hash, key))
+    }
+
+    /// As [`Self::look`], of the entry that `is` says.
+    #[inline(always)]
+    fn look_for(&self, hash: u64, is: impl Fn(&Entry) -> bool) -> (Option<usize>, usize) {
         let mut steps = 0;
         let Some(&(mut place)) = self.heads.get(self.chain(hash)) else {
             return (None, steps);
         };
         while place != END {
             let entry = self.listed.entry(place as usize);
-            if entry.is(hash, key) {
+            if is(entry) {
                 return (Some(place as usize), steps);
             }
             place = entry.next;
@@ -4056,9 +4070,14 @@ pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) ->
 /// [`sharp_table_find`] of a key that is a `string`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
-    let key = ManuallyDrop::new(Key::Text(ManuallyDrop::into_inner(key)));
+    let entries = table.entries();
+    let hash = Entries::hash_of_text(&key);
+    let Some(place) = entries.look_for(hash, |entry| entry.is_text(hash, &key)).0 else {
+        return std::ptr::null();
+    };
+    entries.recent.store(place as u32, Ordering::Relaxed);
 
-    table.find(&key).map_or(std::ptr::null(), std::ptr::from_ref)
+    std::ptr::from_ref(entries.listed.value(place))
 }
 
 /// Adds `value` to the list a table holds under `key`, in the table itself, or to a new one.

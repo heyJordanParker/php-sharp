@@ -132,7 +132,7 @@ fn in_statements(statements: &mut Vec<Statement>) {
     while at < statements.len() {
         if let [one, two, ..] = &mut statements[at..]
             && let Some((local, made)) = set(one)
-            && matches!(without_site(made), Expression::New(..))
+            && matches!(without_site(made), Expression::New(..) | Expression::Initialize(..))
             && let Statement::Evaluate(store) = two
             && let Some(stored) = stored(store, local)
         {
