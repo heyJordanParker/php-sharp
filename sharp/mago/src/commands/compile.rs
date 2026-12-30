@@ -82,6 +82,7 @@ use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_objects::Batch;
 use mago_objects::Kind;
+use mago_objects::Live;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_objects::Operation;
@@ -195,7 +196,7 @@ const SOURCES: &str = "sources";
 const GENERATION: &str = "generation";
 
 /// The ref, in a [`sources_folder`], that names the tree of the last compile's analysis in the
-/// project's [`ANALYSIS_OBJECTS`] store beside it, as `Server::persist` stores it under [`analysis_key`]: the codebase
+/// folder's store, as `Server::persist` stores it under [`analysis_key`]: the codebase
 /// part of each file, the reference graphs and each file's state, and beside them what the analysis with the extension
 /// hosts after the compile holds apart from them, under the [`hosts_key`] of those hosts. A compile whose record holds
 /// in all but its source files restores it and rechecks the files that changed since, as watch mode does, and the
@@ -204,16 +205,48 @@ const GENERATION: &str = "generation";
 /// nothing to do never reads it.
 const ANALYSIS: &str = "analysis";
 
-/// The project's content-addressed store of its analysis, in its `.sharp` folder beside the [`SOURCES`] whose
-/// [`ANALYSIS`] refs name its trees, as Git keeps `.git/objects` beside `.git/refs`, so a copy of the project carries
-/// both. The folder's
-/// generations keep their own [`sharp::OBJECTS`] store, so a read of the analysis indexes and maps none of their
-/// objects.
-const ANALYSIS_OBJECTS: &str = "analysis-objects";
+/// The folder of the `.sharp` folder that holds what its runs keep while they run.
+const RUNS: &str = "runs";
 
-/// The analysis store in the `.sharp` folder `compiled_folder`.
+/// The one store of the `.sharp` folder `compiled_folder`, which holds its generations' objects and its analyses'.
 pub(crate) fn objects(compiled_folder: &Path) -> Objects {
-    Objects::at(compiled_folder.join(ANALYSIS_OBJECTS))
+    Objects::at(compiled_folder.join(sharp::OBJECTS))
+}
+
+/// Each tree a ref of the `.sharp` folder `compiled_folder` names that its store `objects` holds: each generation, the
+/// last generation and analysis of each [`sources_folder`], and the folder's own [`ANALYSIS`]. A ref an earlier release
+/// left may name a tree the store never held.
+fn roots_of(objects: &Objects, compiled_folder: &Path) -> Vec<ObjectId> {
+    let generations = std::fs::read_dir(compiled_folder.join(unit::GENERATIONS)).into_iter().flatten().flatten();
+    let mut roots: Vec<ObjectId> = generations.filter_map(|entry| read_ref(&entry.path())).collect();
+    roots.extend(sources_refs(compiled_folder, GENERATION));
+    roots.extend(sources_refs(compiled_folder, ANALYSIS));
+    roots.extend(read_ref(&compiled_folder.join(ANALYSIS)));
+    roots.retain(|root| objects.read_tree(*root).is_ok());
+
+    roots
+}
+
+/// Deletes each object of the store of `compiled_folder` that no ref of the folder reaches, as [`Objects::collect`] does.
+fn collect(objects: &Objects, compiled_folder: &Path) -> std::io::Result<()> {
+    let moment = objects.moment()?;
+    objects.collect(&roots_of(objects, compiled_folder), moment)?;
+
+    Ok(())
+}
+
+/// Starts a run on the store of `compiled_folder`, naming as its base what the refs of `ref_folder` name, or none when
+/// the folder can't hold its file: the store of such a folder takes no write either.
+fn start_run(compiled_folder: &Path, ref_folder: &Path) -> Option<Live> {
+    let objects = objects(compiled_folder);
+    let mut run = objects.live().ok()?;
+    let mut base: Vec<ObjectId> =
+        [ANALYSIS, GENERATION].iter().filter_map(|name| read_ref(&ref_folder.join(name))).collect();
+    base.extend(read_ref(&unit::newest_generation(compiled_folder)));
+    base.retain(|tree| objects.read_tree(*tree).is_ok());
+    run.base(&base).ok()?;
+
+    Some(run)
 }
 
 /// The folder in mago's cache that holds each project's hosts' folder, its store.
@@ -390,7 +423,7 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
 }
 
 /// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the
-/// [`ANALYSIS_OBJECTS`] store of the `.sharp` folder `compiled_folder`, makes the hosts' folder `hosts_folder` of the
+/// store of the `.sharp` folder `compiled_folder`, makes the hosts' folder `hosts_folder` of the
 /// project at `root` as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of `compiled_folder`
 /// at its tree, unless `stored`, the tree the run read the ref names, is that tree, and then deletes
 /// each object that ref doesn't reach, as `git gc` keeps what each ref reaches. Gives whether it stored one, which the
@@ -414,9 +447,7 @@ fn store_analysis(
     let sources_folder = sources_folder(configuration, compiled_folder);
     let key = analysis_key(configuration, marker);
 
-    write_analysis(server, &sources_folder, compiled_folder, &key, marker, stored, || {
-        sources_refs(compiled_folder, ANALYSIS).collect()
-    })
+    write_analysis(server, &sources_folder, compiled_folder, &key, marker, stored)
 }
 
 /// Stores the analysis `server` holds under `key` in the store of `store_folder`, as [`store_analysis`] stores it, points
@@ -428,7 +459,6 @@ fn write_analysis(
     key: &[u8],
     marker: i64,
     stored: Option<ObjectId>,
-    reached: impl FnOnce() -> Vec<ObjectId>,
 ) -> Result<bool, Error> {
     let path = ref_folder.join(ANALYSIS);
     let objects = objects(store_folder);
@@ -446,11 +476,8 @@ fn write_analysis(
         std::fs::create_dir_all(ref_folder).map_err(|error| store_error(error, IOAction::CreateFolder, ref_folder))?;
         write_ref(&path, root).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
     }
-    if let Err(error) = objects.moment().and_then(|moment| objects.collect(&reached(), moment)) {
-        tracing::warn!(
-            "The analysis store in {} keeps objects no analysis reaches: {error}",
-            objects.folder().display()
-        );
+    if let Err(error) = collect(&objects, store_folder) {
+        tracing::warn!("The store in {} keeps objects no ref reaches: {error}", objects.folder().display());
     }
 
     Ok(true)
@@ -2120,7 +2147,6 @@ fn publish_server_settings(
 /// or an object.
 fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), DatabaseError> {
     collect_old_generations(compiled_folder)?;
-    let moment = objects.moment().map_err(|error| store_error(error, IOAction::WriteFile, objects.folder()))?;
     let newest = unit::newest_generation(compiled_folder);
     let generations = compiled_folder.join(unit::GENERATIONS);
     let listed = match std::fs::read_dir(&generations) {
@@ -2128,8 +2154,6 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, &generations, error)),
     };
-    let mut roots: Vec<ObjectId> = read_ref(&newest).into_iter().collect();
-    roots.extend(sources_refs(compiled_folder, GENERATION));
     for entry in listed {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, &generations, error))?;
         let path = entry.path();
@@ -2141,13 +2165,12 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), 
         }
         let held = std::fs::File::open(&path).map_err(|error| DatabaseError::io(IOAction::ReadFile, &path, error))?;
         if held.try_lock().is_err() {
-            roots.extend(read_ref(&path));
             continue;
         }
         std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
         drop(held);
     }
-    objects.collect(&roots, moment).map_err(|error| store_error(error, IOAction::DeleteFile, objects.folder()))?;
+    collect(objects, compiled_folder).map_err(|error| store_error(error, IOAction::DeleteFile, objects.folder()))?;
 
     Ok(())
 }
@@ -2460,9 +2483,8 @@ pub(crate) fn keep_checked_analysis(server: &Server, configuration: &Configurati
     std::fs::create_dir_all(&folder).map_err(|error| store_error(error, IOAction::CreateFolder, &folder))?;
     let _writing = mago_database::lock::exclusive(&folder.join(WRITE_LOCK))?;
     let stored = stored_analysis(&folder);
-    write_analysis(server, &folder, &folder, &analysis_key(configuration, 0), 0, stored, || {
-        stored_analysis(&folder).into_iter().collect()
-    })?;
+    let _run = start_run(&folder, &folder);
+    write_analysis(server, &folder, &folder, &analysis_key(configuration, 0), 0, stored)?;
 
     Ok(())
 }
@@ -2551,6 +2573,7 @@ fn hosted(
     let mut sealed = None;
     if let Some(Kept { marker, analysis, pending, .. }) = kept {
         let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
+        let _run = start_run(&compiled_folder, &sources_folder(configuration, &compiled_folder));
         store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, analysis)?;
         sealed = pending.map(Pending::write).transpose()?.flatten();
     }
@@ -2906,6 +2929,7 @@ fn compiled_unless_overtaken(
             .map_err(|error| DatabaseError::io(IOAction::CreateFolder, &kept_folder, error))?;
         mark_used(&kept_folder, SystemTime::now());
     }
+    let _run = writing.as_ref().and_then(|_| start_run(&compiled_folder, &kept_folder));
     // A run that published while this one waited for the lock overtook it: it starts again here, before it analyzes.
     if writing.is_some() && sharp::generation_number(&unit::newest_generation(&compiled_folder)) != from {
         return Ok(None);
@@ -3360,24 +3384,20 @@ fn compiled_unless_overtaken(
             // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
             // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both,
             // unless a host failed to load, which refuses the run before that analysis, so the next edit restores this one.
-            let stored = match record.as_ref() {
-                Some(record) if outcomes_kept && (hosts_failed() || !matches!(keeping, Keeping::Hosts(_))) => {
-                    let hosts_folder = hosts_folder_of(configuration, &root)?;
-                    store_analysis(
-                        &server,
-                        configuration,
-                        &hosts_folder,
-                        &root,
-                        &compiled_folder,
-                        record.marker,
-                        stored_tree,
-                    )?
-                }
-                Some(_) => outcomes_kept && hosts_key.is_some(),
-                None => false,
-            };
-            if stored {
-                written.insert(compiled_folder.join(ANALYSIS_OBJECTS));
+            if let Some(record) = record.as_ref()
+                && outcomes_kept
+                && (hosts_failed() || !matches!(keeping, Keeping::Hosts(_)))
+            {
+                let hosts_folder = hosts_folder_of(configuration, &root)?;
+                store_analysis(
+                    &server,
+                    configuration,
+                    &hosts_folder,
+                    &root,
+                    &compiled_folder,
+                    record.marker,
+                    stored_tree,
+                )?;
             }
             written.insert(compiled_folder.join(PROOFS));
             // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
@@ -3404,6 +3424,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(SOURCES),
                     compiled_folder.join(unit::GENERATIONS),
                     compiled_folder.join(sharp::OBJECTS),
+                    compiled_folder.join(RUNS),
                     compiled_folder.join(task::RECORDS),
                     compiled_folder.join(test_store::STORE),
                 ])
