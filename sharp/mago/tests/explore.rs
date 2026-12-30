@@ -228,11 +228,7 @@ fn graph_leaves_out_what_it_is_told_to() {
 #[test]
 fn graph_follows_what_a_module_binds_and_no_other_class_of_a_reached_parent() {
     let project = shop();
-    write(
-        project.path(),
-        "app/Shop/Gateway.sharp",
-        "namespace App.Shop;\n\ninternal abstract class Gateway\n{\n}\n",
-    );
+    write(project.path(), "app/Shop/Gateway.sharp", "namespace App.Shop;\n\ninternal abstract class Gateway\n{\n}\n");
     write(
         project.path(),
         "app/Shop/StripePayments.sharp",
