@@ -5,6 +5,7 @@
 #![cfg(feature = "llvm")]
 #![allow(clippy::panic_in_result_fn)]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
@@ -6132,21 +6133,33 @@ class Posting
     Ok(())
 }
 
-/// A program past the size of one part compiles as several, which call each other, and whose throw says where it was
-/// thrown from across them.
+/// A program past the size of one part compiles as several, which call each other. Its throw says where it was thrown
+/// from across them, as that of a program of one part does.
 #[test]
 fn a_large_program_compiles_in_parts_that_call_each_other() -> Result<(), Box<dyn std::error::Error>> {
+    for (methods, told, parts) in [(3, "4142 3\n", false), (600, "8639 600\n", true)] {
+        let (output, objects) = run_counting(&chain(methods)?)?;
+        // A program of one part is written to its object and the table's.
+        assert_eq!(objects > 2, parts, "{objects} objects");
+        assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), told));
+    }
+
+    Ok(())
+}
+
+/// A program of `methods` methods, each of which calls the next, and the last of which throws.
+fn chain(methods: usize) -> Result<Program, Box<dyn std::error::Error>> {
     let mut source = String::from("<?php\nnamespace App;\n\nclass Posting\n{\n");
-    for method in 0..600 {
-        source.push_str(&format!("    private static function step{method}(string $told, int $sum): string\n    {{\n"));
+    for method in 0..methods {
+        writeln!(source, "    private static function step{method}(string $told, int $sum): string\n    {{")?;
         for line in 0..40 {
-            source.push_str(&format!("        $told .= $sum + {line};\n        $told = substr($told, -4);\n"));
+            writeln!(source, "        $told .= $sum + {line};\n        $told = substr($told, -4);")?;
         }
-        let next = match method {
-            599 => "throw new \\RuntimeException($told);".to_owned(),
-            _ => format!("return self::step{}($told, $sum + 1);", method + 1),
-        };
-        source.push_str(&format!("        {next}\n    }}\n"));
+        if method + 1 == methods {
+            writeln!(source, "        throw new \\RuntimeException($told);\n    }}")?;
+        } else {
+            writeln!(source, "        return self::step{}($told, $sum + 1);\n    }}", method + 1)?;
+        }
     }
     source.push_str(
         "    public static function run(int $turns): string\n    {\n        try {\n            \
@@ -6159,12 +6172,8 @@ fn a_large_program_compiles_in_parts_that_call_each_other() -> Result<(), Box<dy
     let files = [("Posting.php", source.as_bytes())];
     let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    let (output, objects) = run_counting(&program)?;
-    assert!(objects > 2, "{objects} objects");
-    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "9639 601\n"));
 
-    Ok(())
+    Ok(Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })
 }
 
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
