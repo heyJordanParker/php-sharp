@@ -75,7 +75,6 @@ extern global.apache_setenv uses Environment;
 extern global.array_all uses none;
 extern global.array_any uses none;
 extern global.array_change_key_case uses none;
-extern global.array_chunk uses none;
 extern global.array_column uses none;
 extern global.array_combine uses none;
 extern global.array_count_values uses none;

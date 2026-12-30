@@ -45,10 +45,9 @@ const COUNTED: u32 = 3;
 const COUNTED_IN_A_TABLE: u32 = 1;
 
 /// The runtime's functions on a `List` of references that it has for one of fields too.
-const LISTS: [(&str, &str); 12] = [
+const LISTS: [(&str, &str); 11] = [
     ("sharp_list_reversed_references", "sharp_list_reversed_fields"),
     ("sharp_list_slice_references", "sharp_list_slice_fields"),
-    ("sharp_list_chunk_references", "sharp_list_chunk_fields"),
     ("sharp_list_sorted_references_by_ints", "sharp_list_sorted_fields_by_ints"),
     ("sharp_list_sorted_references_by_floats", "sharp_list_sorted_fields_by_floats"),
     ("sharp_list_sorted_references_by_texts", "sharp_list_sorted_fields_by_texts"),
@@ -1272,16 +1271,9 @@ impl Flattens {
                 if *gives != Type::List(Element::Counted) {
                     return None;
                 }
-                if !symbol.starts_with("sharp_list_chunk") {
-                    self.write(list, gives);
+                self.write(list, gives);
 
-                    return list;
-                }
-                let runs = self.made();
-                let run = self.element(Some(runs));
-                self.moves(list, run);
-
-                Some(runs)
+                list
             }
             Expression::Mutate(symbol, place, arguments, gives) if let Some(renamed) = renamed(symbol) => {
                 let list = self.place(place);

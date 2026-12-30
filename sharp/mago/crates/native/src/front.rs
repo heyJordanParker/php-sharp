@@ -13381,7 +13381,7 @@ impl<'program, 'check> Front<'program, 'check> {
         name: &[u8],
         arguments: &ArgumentList<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
-        if !matches!(name, b"array_slice" | b"array_chunk" | b"array_reduce" | b"array_unique" | b"array_values") {
+        if !matches!(name, b"array_slice" | b"array_reduce" | b"array_unique" | b"array_values") {
             return Ok(None);
         }
         let values: Vec<&Expression<'_>> = arguments
@@ -13429,12 +13429,6 @@ impl<'program, 'check> Front<'program, 'check> {
                 let length = self.expression_as(body, length, Some(Type::Int))?;
 
                 mir::Expression::Runtime(symbols[references], whole, vec![list, start, length])
-            }
-            (b"array_chunk", Some(size), None) => {
-                let symbols = ["sharp_list_chunk_words", "sharp_list_chunk_bytes", "sharp_list_chunk_references"];
-                let size = self.expression_as(body, size, Some(Type::Int))?;
-
-                mir::Expression::Runtime(symbols[references], Type::List(whole.element()), vec![list, size])
             }
             (b"array_reduce", Some(operation), Some(initial)) => {
                 let kind = self.type_of(body, operation)?;

@@ -33,6 +33,9 @@ use crate::walk::children;
 use crate::walk::each_in;
 use crate::walk::parts;
 
+/// How deep calls of functions that go over lists are looked through.
+const DEEP: usize = 4;
+
 /// The list a walk reads.
 const LIST: Local = Local(0);
 
@@ -56,6 +59,7 @@ pub(crate) fn fuse(program: &mut Program) {
         classes: std::mem::take(&mut program.classes),
         functions: std::mem::take(&mut program.functions),
         loops: HashMap::default(),
+        within: 0,
         texts: [None; 2],
         pieces: HashMap::default(),
     };
@@ -87,6 +91,7 @@ pub(crate) fn plain_keys(program: &mut Program) -> Vec<bool> {
         classes: std::mem::take(&mut program.classes),
         functions: std::mem::take(&mut program.functions),
         loops: HashMap::default(),
+        within: 0,
         texts: [None; 2],
         pieces: HashMap::default(),
     };
@@ -106,6 +111,8 @@ struct Chains {
     classes: Vec<Class>,
     functions: Vec<Function>,
     effects: HashMap<usize, Effect>,
+    /// How many functions that go over a list are being looked through, each called by the one before it.
+    within: usize,
     /// The one loop of each function that runs it, and the chain as it is written where that throws.
     loops: HashMap<usize, usize>,
     /// The walks that join the texts of a list, with nothing between them and with a text.
@@ -456,11 +463,23 @@ impl Chains {
         effect
     }
 
+    /// What a function of the chain does where it calls one that goes over a list with the arguments, which ends.
+    fn effect_of_walk(&mut self, function: FunctionId, arguments: &[Expression]) -> Option<Effect> {
+        if self.within >= DEEP || walks(&self.functions[function.0]).is_none() {
+            return None;
+        }
+        self.within += 1;
+        let effect = self.effect_with(function.0, arguments);
+        self.within -= 1;
+
+        Some(effect)
+    }
+
     /// `reads` says that the first local is the list of a walk, whose loop stays inside it, or the object a constructor
     /// writes.
     fn effect_of(&mut self, body: &[Statement], lambdas: &[Option<FunctionId>], own: bool) -> Effect {
         let mut found = Effect::None;
-        let mut called: Vec<(FunctionId, bool)> = Vec::new();
+        let mut called: Vec<(FunctionId, bool, &[Expression])> = Vec::new();
         each_in(body, &mut |node| {
             let effect = match node {
                 Node::Entered | Node::Left => Effect::None,
@@ -542,17 +561,17 @@ impl Chains {
                     | Expression::Throw(..)
                     | Expression::Unary(..)
                     | Expression::FloatToInt(_) => Effect::Throws,
-                    Expression::Call(function, _) => {
-                        called.push((*function, false));
+                    Expression::Call(function, arguments) => {
+                        called.push((*function, false, arguments));
                         Effect::None
                     }
                     Expression::New(_, constructor, _) => {
-                        called.push((*constructor, true));
+                        called.push((*constructor, true, &[]));
                         Effect::None
                     }
                     Expression::Invoke(0, _, values) => match values.first() {
                         Some(Expression::Local(Local(taken))) if let Some(Some(function)) = lambdas.get(*taken) => {
-                            called.push((*function, false));
+                            called.push((*function, false, &[]));
                             Effect::None
                         }
                         _ => Effect::Other,
@@ -562,9 +581,10 @@ impl Chains {
             };
             found = found.max(effect);
         });
-        for (function, constructs) in called {
+        for (function, constructs, arguments) in called {
             if found < Effect::Other {
-                found = found.max(self.effect(function, constructs));
+                let walked = self.effect_of_walk(function, arguments);
+                found = found.max(walked.unwrap_or_else(|| self.effect(function, constructs)));
             }
         }
 
@@ -572,7 +592,7 @@ impl Chains {
     }
 }
 
-/// Whether the runtime's function works its result out from texts and numbers alone, and throws nothing.
+/// Whether the runtime's function works its result out from what it is given alone, and throws nothing.
 fn only_reads(symbol: &str) -> bool {
     const READS: [&str; 14] = [
         "sharp_abs_float",
@@ -591,7 +611,10 @@ fn only_reads(symbol: &str) -> bool {
         "sharp_trim_text",
     ];
 
-    ["sharp_text_", "sharp_mb_", "sharp_str_"].iter().any(|start| symbol.starts_with(start)) || READS.contains(&symbol)
+    ["sharp_text_", "sharp_mb_", "sharp_str_", "sharp_list_slice_", "sharp_list_sorted_"]
+        .iter()
+        .any(|start| symbol.starts_with(start))
+        || READS.contains(&symbol)
 }
 
 /// The fields that code changes once their object is made.

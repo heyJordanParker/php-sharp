@@ -323,14 +323,6 @@ pub extern "C" fn sharp_list_slice_fields(list: ManuallyDrop<FieldList>, start: 
     list.part(start, length)
 }
 
-/// The compiled code checks the size.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_chunk_fields(list: ManuallyDrop<FieldList>, size: usize) -> List<Reference> {
-    let count = list.count();
-
-    List::new((0..count).step_by(size).map(|start| list.part(start, size.min(count - start)).0).collect())
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_clear_fields(list: &mut FieldList) {
     let fields = list.own();
