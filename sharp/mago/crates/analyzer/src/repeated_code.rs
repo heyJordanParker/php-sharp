@@ -181,7 +181,9 @@ fn same_block(
     let (other_class, other_method) = declared(codebase, other)?;
     let name = method.name_span?;
     let run = &written.code.body[first..first + length];
-    let (start, end) = (run.first()?, run.last()?);
+    // One form orders some operands otherwise than the file writes them.
+    let start = run.iter().min_by_key(|token| token.offset)?;
+    let end = run.iter().max_by_key(|token| token.offset)?;
     let span = Span::new(written.file, name.start.forward(start.offset), name.start.forward(end.offset + 1));
     let message = format!(
         "these {} lines of `{}` also stand in `{}`.",
