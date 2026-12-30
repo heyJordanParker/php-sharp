@@ -575,8 +575,10 @@ fn plain_root<'declared>(declared: &'declared [Declared], key: &[u8]) -> Option<
 /// What the classes of the program declare again of the classes of plain PHP they extend.
 #[must_use]
 pub fn plain_outside(declared: &[Declared]) -> crate::php::Outside {
-    let mut outside = crate::php::Outside::default();
-    outside.classes = declared.iter().map(|class| stub_name(&class.key)).collect();
+    let mut outside = crate::php::Outside {
+        classes: declared.iter().map(|class| stub_name(&class.key)).collect(),
+        ..Default::default()
+    };
     for class in declared {
         let Some(parent) = plain_root(declared, &class.key) else {
             continue;
