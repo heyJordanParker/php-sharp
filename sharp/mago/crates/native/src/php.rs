@@ -180,6 +180,8 @@ pub struct Outside {
     /// The lowercase names of the interfaces of the program that a call goes through, each with the lowercase names of its
     /// methods, which the plain classes that implement it write for the program's calls.
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// The lowercase full name of the class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
+    pub records: Option<Vec<u8>>,
 }
 
 /// The classes and functions the package gave a program of PHP#.
@@ -3355,6 +3357,32 @@ impl<'program> Front<'program> {
         Ok(Some(mir::Statement::Set(local, text)))
     }
 
+    /// The record of an example's claim, when `expression` is a call of the recording class's `value`.
+    fn record(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Option<mir::Statement>, Unsupported> {
+        let Expression::Call(Call::StaticMethod(call)) = expression else {
+            return Ok(None);
+        };
+        let (Some(records), Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) =
+            (self.outside.records.clone(), call.class, &call.method)
+        else {
+            return Ok(None);
+        };
+        let named = self.name_written(class).map(|name| name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase());
+        if method.value != b"value" || named.as_deref() != Some(records.as_slice()) {
+            return Ok(None);
+        }
+        let mut arguments = call.argument_list.arguments.iter();
+        let (Some(Argument::Positional(line)), Some(Argument::Positional(value)), None) =
+            (arguments.next(), arguments.next(), arguments.next())
+        else {
+            return self.refuse(expression, "A record of other than a line and a value").map(Some);
+        };
+        let line = self.value_of(body, line.value, Type::Int)?;
+        let value = self.value_of(body, value.value, Type::Mixed)?;
+
+        Ok(Some(mir::Statement::Record { line, value, shape: b"a".to_vec() }))
+    }
+
     fn statement(
         &mut self,
         body: &mut Body,
@@ -3424,6 +3452,7 @@ impl<'program> Front<'program> {
                 expression if let Some(property) = self.written_in_loose_part(body, expression) => {
                     self.write_loose_part(body, property, expression, written)?;
                 }
+                expression if let Some(record) = self.record(body, expression)? => written.push(record),
                 expression => written.push(self.written_effect(body, expression)?),
             },
             Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),

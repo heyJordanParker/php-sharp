@@ -191,6 +191,8 @@ impl NativeCommand {
             let calls: Vec<(&[u8], &[u8])> =
                 plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
             let mut outside = front::plain_outside(&declared);
+            outside.records =
+                self.records.as_ref().map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
             outside.stubs = children
                 .iter()
                 .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
