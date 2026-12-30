@@ -31,8 +31,8 @@ fn main() -> std::io::Result<()> {
 
     println!(
         "{} files, {lines} lines, {} rows, {} declarations, {} names",
-        tables.files,
-        tables.rows.len(),
+        tables.files.len(),
+        tables.files.iter().map(|rows| rows.len()).sum::<usize>(),
         tables.declarations.len(),
         tables.names.len()
     );

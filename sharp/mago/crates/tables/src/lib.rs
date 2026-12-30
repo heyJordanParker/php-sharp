@@ -44,7 +44,7 @@ impl Names {
     }
 }
 
-/// One node of a file, in pre-order: its children are the rows from the next one up to `end`.
+/// One node of a file, in pre-order: its children are the rows of its file from the next one up to `end`.
 #[derive(Clone, Copy)]
 pub struct Row {
     pub kind: NodeKind,
@@ -52,7 +52,7 @@ pub struct Row {
     pub name: Name,
     /// The offset of the node in its file.
     pub at: u32,
-    /// The number of the first row after this node's subtree.
+    /// The number, in its file, of the first row after this node's subtree.
     pub end: u32,
 }
 
@@ -69,9 +69,11 @@ pub struct Declaration {
 #[derive(Default)]
 pub struct Tables {
     pub names: Names,
-    pub rows: Vec<Row>,
+    /// The rows of each file, held at exactly their size.
+    pub files: Vec<Box<[Row]>>,
     pub declarations: Vec<Declaration>,
-    pub files: u32,
+    /// The rows of the file being read, kept for the next file to fill again.
+    reading: Vec<Row>,
 }
 
 impl Tables {
@@ -81,7 +83,8 @@ impl Tables {
         let resolved = NameResolver::new(arena).resolve(program);
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
-        self.files += 1;
+        self.files.push(self.reading.as_slice().into());
+        self.reading.clear();
     }
 }
 
@@ -125,13 +128,13 @@ impl<'arena> Reader<'_, 'arena> {
             _ => 0,
         };
 
-        let row = self.tables.rows.len();
-        self.tables.rows.push(Row { kind, name, at: span.start.offset, end: 0 });
+        let row = self.tables.reading.len();
+        self.tables.reading.push(Row { kind, name, at: span.start.offset, end: 0 });
         // A name's row holds its whole text, so the parts it is written in add nothing.
         if kind != NodeKind::Identifier {
             node.visit_children(&mut |child| self.node(child));
         }
-        self.tables.rows[row].end = self.tables.rows.len() as u32;
+        self.tables.reading[row].end = self.tables.reading.len() as u32;
 
         if matches!(
             kind,
@@ -146,7 +149,12 @@ impl<'arena> Reader<'_, 'arena> {
         ) {
             // A declaration's own name is the first name among its direct rows.
             let name = self.first_name(row);
-            self.tables.declarations.push(Declaration { kind, name, file: self.tables.files, row: row as u32 });
+            self.tables.declarations.push(Declaration {
+                kind,
+                name,
+                file: self.tables.files.len() as u32,
+                row: row as u32,
+            });
         }
     }
 
@@ -162,9 +170,9 @@ impl<'arena> Reader<'_, 'arena> {
     }
 
     fn first_name(&self, row: usize) -> Name {
-        let end = self.tables.rows[row].end as usize;
+        let end = self.tables.reading[row].end as usize;
 
-        self.tables.rows[row + 1..end]
+        self.tables.reading[row + 1..end]
             .iter()
             .find(|child| {
                 matches!(child.kind, NodeKind::Identifier | NodeKind::LocalIdentifier | NodeKind::DirectVariable)
