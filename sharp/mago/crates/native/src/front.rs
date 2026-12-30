@@ -10516,6 +10516,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 };
                 let value = match operator {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
+                    // `total += price` runs the `+` that a class declares, as `total = total + price` does.
+                    Some(_)
+                        if let Some((function, parameters, _)) =
+                            self.declared_call(body, expression, &[assignment.lhs, assignment.rhs]) =>
+                    {
+                        if self.may_be_null(body, assignment.lhs) || self.may_be_null(body, assignment.rhs) {
+                            return self.refuse(expression, "An operator on a value that may be null");
+                        }
+                        let rhs = self.expression_as(body, assignment.rhs, parameters.get(1).copied())?;
+
+                        mir::Expression::Call(function, vec![read, rhs])
+                    }
                     Some(operator) => {
                         let rhs = self.expression(body, assignment.rhs)?;
                         let sides = (self.type_of(body, assignment.lhs)?, self.type_of(body, assignment.rhs)?);
