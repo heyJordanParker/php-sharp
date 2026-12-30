@@ -381,7 +381,8 @@ impl Checker<'_> {
                 // An array shape that names its places in order is a tuple, and one that names keys is a map of them.
                 None => match &keyed.known_items {
                     Some(items)
-                        if items.keys().enumerate().all(|(place, key)| *key == ArrayKey::Integer(place as i64)) =>
+                        if !items.is_empty()
+                            && items.keys().enumerate().all(|(place, key)| *key == ArrayKey::Integer(place as i64)) =>
                     {
                         let all: Vec<TypeId> = items.values().map(|(_, one)| self.union(one, scope)).collect();
 
@@ -420,6 +421,8 @@ impl Checker<'_> {
             }
             TAtomic::GenericParameter(parameter) => self.template(parameter.parameter_name, scope),
             TAtomic::Variable(named) => self.variable(*named, scope),
+            // Which of the two a test against one number gives, no type says.
+            TAtomic::Conditional(conditional) if conditional.target.get_single_literal_int_value().is_some() => ANY,
             TAtomic::Conditional(conditional) => {
                 let subject = self.union(&conditional.subject, scope);
                 let target = self.union(&conditional.target, scope);
