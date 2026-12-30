@@ -5017,11 +5017,7 @@ fn an_edit_in_a_folder_of_a_thousand_files_writes_one_pack_and_one_ref() {
     let replaced: Vec<&&PathBuf> = deleted.iter().filter(|file| !file.starts_with("runs")).collect();
     assert_eq!(replaced, [&Path::new("generations/1")], "the compile deletes the previous generation's ref and run");
     let added_beside_the_run: Vec<&&PathBuf> = added.iter().filter(|file| !file.starts_with("runs")).collect();
-    assert_eq!(
-        added_beside_the_run.len(),
-        5,
-        "the generation's pack and the analysis's, each with its index, and the ref: {added:?}"
-    );
+    assert_eq!(added_beside_the_run.len(), 3, "the run's one pack with its index, and the ref: {added:?}");
     assert!(added.iter().any(|file| file.as_path() == newest), "{added:?}");
     for extension in ["pack", "idx"] {
         assert!(
@@ -7729,29 +7725,14 @@ fn a_compile_after_a_file_is_added_or_deleted_gives_what_a_full_compile_gives() 
     );
 }
 
-/// An analysis the compile can't read, here one damaged after the compile that wrote it, leaves the next compile to
-/// analyze from scratch, which gives what a full compile gives.
+/// An analysis the compile can't read, here a ref that names a tree of another kind, leaves the next compile to analyze
+/// from scratch, which gives what a full compile gives.
 #[test]
 fn a_compile_after_a_damaged_analysis_analyzes_from_scratch() {
     assert_a_compile_after_an_edit_matches_a_full_compile(
         |root| {
-            let sources = root.join(".sharp/runs");
-            let analysis = files_under(&sources).into_iter().find(|file| file.ends_with("analysis")).unwrap();
-            let tree = mago_objects::read_ref(&sources.join(analysis)).unwrap().to_string();
-            let tree: Vec<u8> = (0..32).map(|at| u8::from_str_radix(&tree[at * 2..at * 2 + 2], 16).unwrap()).collect();
-            let store = root.join(".sharp/objects/pack");
-            let index = files_under(&store)
-                .into_iter()
-                .map(|file| store.join(file))
-                .find(|path| {
-                    path.extension().is_some_and(|extension| extension == "idx")
-                        && std::fs::read(path).unwrap().windows(32).any(|window| window == tree)
-                })
-                .unwrap();
-            for path in [index.with_extension("pack"), index] {
-                let bytes = std::fs::read(&path).unwrap();
-                std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-            }
+            let generation = mago_objects::read_ref(&newest_generation(root)).unwrap();
+            mago_objects::write_ref(&kept_folder(root).join("analysis"), generation).unwrap();
         },
         |root| write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2")),
     );

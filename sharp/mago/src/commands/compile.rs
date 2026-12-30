@@ -117,6 +117,7 @@ use mago_reporting::color::ColorChoice as ReportingColorChoice;
 use mago_reporting::reporter::Reporter;
 use mago_reporting::reporter::ReporterConfig;
 use mago_server::Server;
+use mago_server::ServerError;
 use mago_server::server::reported_file;
 use mago_sharp_bridge::unit;
 use mago_sharp_lean::Lean;
@@ -542,18 +543,36 @@ fn write_analysis(
     key: &[u8],
     marker: i64,
 ) -> Result<bool, Error> {
-    let path = ref_folder.join(ANALYSIS);
     let objects = objects(store_folder);
-    let root = match server.persist(key, marker, &objects) {
-        Ok(root) => root,
-        Err(error) => {
+    let Some(root) = stored_or_warned(server.persist(key, marker, &objects), &objects) else {
+        return Ok(false);
+    };
+    keep_analysis(ref_folder, store_folder, root)?;
+
+    Ok(true)
+}
+
+/// The tree of an analysis `stored` in `objects`, or none, with a warning that says why, when it isn't kept.
+fn stored_or_warned(stored: Result<ObjectId, ServerError>, objects: &Objects) -> Option<ObjectId> {
+    stored
+        .inspect_err(|error| {
             tracing::warn!(
                 "The analysis isn't kept, since mago's cache can't store it in {}: {error}",
                 objects.folder().display()
             );
-            return Ok(false);
-        }
-    };
+        })
+        .ok()
+}
+
+/// Points the [`ANALYSIS`] ref of `ref_folder` at `root`, a tree of the store of `store_folder`, and then deletes each
+/// object of that store no ref reaches.
+///
+/// # Errors
+///
+/// Returns the error of making the folder or of writing the ref.
+fn keep_analysis(ref_folder: &Path, store_folder: &Path, root: ObjectId) -> Result<(), Error> {
+    let path = ref_folder.join(ANALYSIS);
+    let objects = objects(store_folder);
     if read_ref(&path) != Some(root) {
         std::fs::create_dir_all(ref_folder).map_err(|error| store_error(error, IOAction::CreateFolder, ref_folder))?;
         write_ref(&path, root).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
@@ -562,7 +581,7 @@ fn write_analysis(
         tracing::warn!("The store in {} keeps objects no ref reaches: {error}", objects.folder().display());
     }
 
-    Ok(true)
+    Ok(())
 }
 
 /// The hash of the [`INPUTS`] each hosts' folder this process compiled into held when it last did, or none when the
@@ -3387,8 +3406,21 @@ fn compiled_unless_overtaken(
                 published.push((table, unit::source_hash(&bytes)));
             }
         }
+        // Whether the run stores the analysis it ran: a run that passes its analysis on stores none, and neither does one
+        // the hosts' analysis follows, which keeps both, unless a host failed to load, which refuses the run before that
+        // analysis, so the next edit restores this one.
+        let stores_analysis =
+            record.is_some() && outcomes_kept && (!matches!(keeping, Keeping::Hosts(_)) || hosts_failed());
+        // The analysis goes into the generation's pack, so the run writes one. None while the run has no generation, and
+        // none inside when the analysis can't be kept.
+        let mut stored_in_the_pack = None;
         let mut ref_of_this_run = None;
         if let Some(generation) = generation {
+            if let Some(record) = record.as_ref().filter(|_| stores_analysis) {
+                let key = analysis_key(configuration, record.marker);
+                let stored = server.persist_into(&key, record.marker, &objects, &generation.batch);
+                stored_in_the_pack = Some(stored_or_warned(stored, &objects));
+            }
             let settings = current.join(SERVER_SETTINGS);
             generation.write(&settings, &server_json(configuration)?)?;
             let scan_path = current.join(extension_list::SCAN);
@@ -3438,15 +3470,28 @@ fn compiled_unless_overtaken(
             }
             written.insert(compiled_files_path);
             // The analysis this compile ran, under the key of this compile's record, for the next compile to restore when
-            // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
-            // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both,
-            // unless a host failed to load, which refuses the run before that analysis, so the next edit restores this one.
-            if let Some(record) = record.as_ref()
-                && outcomes_kept
-                && (hosts_failed() || !matches!(keeping, Keeping::Hosts(_)))
-            {
+            // only source files changed since, written while the compile keeps that record, as it keeps it below.
+            if let Some(record) = record.as_ref().filter(|_| stores_analysis) {
                 let hosts_folder = hosts_folder_of(configuration, &root)?;
-                store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, &run, record.marker)?;
+                match stored_in_the_pack {
+                    Some(tree) => {
+                        make_hosts_folder(&hosts_folder, &root);
+                        if let Some(tree) = tree {
+                            keep_analysis(&run, &compiled_folder, tree)?;
+                        }
+                    }
+                    None => {
+                        store_analysis(
+                            &server,
+                            configuration,
+                            &hosts_folder,
+                            &root,
+                            &compiled_folder,
+                            &run,
+                            record.marker,
+                        )?;
+                    }
+                }
             }
             written.insert(compiled_folder.join(PROOFS));
             // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
