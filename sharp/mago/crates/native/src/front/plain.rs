@@ -654,10 +654,6 @@ impl Tables {
                 Concrete::Object(wanted) => Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told }),
                 _ => None,
             };
-            let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
-            if !plain && convert.is_none() && object.is_none() {
-                return None;
-            }
             taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object, convert });
         }
 
