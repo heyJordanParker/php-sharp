@@ -49,9 +49,10 @@ impl SearchCommand {
     /// Returns the error of compiling the patterns or of reading a file.
     pub fn execute(self, configuration: Configuration) -> Result<ExitCode, Error> {
         let root = configuration.source.workspace;
-        let patterns = self.patterns.iter().map(|pattern| {
-            if regex::Regex::new(pattern).is_ok() { pattern.clone() } else { regex::escape(pattern) }
-        });
+        let patterns = self
+            .patterns
+            .iter()
+            .map(|pattern| if regex::Regex::new(pattern).is_ok() { pattern.clone() } else { regex::escape(pattern) });
         let patterns = RegexSet::new(patterns).map_err(|error| Error::Workspace(error.to_string()))?;
         let found: Vec<(PathBuf, String)> = files(&root, self.include_tests)
             .par_iter()

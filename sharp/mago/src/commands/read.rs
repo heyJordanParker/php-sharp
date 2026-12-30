@@ -45,7 +45,8 @@ impl ReadCommand {
         let root = configuration.source.workspace.clone();
         let paths: Vec<Option<PathBuf>> = self.targets.iter().map(|target| path_of(&root, target)).collect();
         // A read of paths alone compiles nothing.
-        let server = if paths.iter().any(Option::is_none) { Some(analyzed(configuration, color_choice)?) } else { None };
+        let server =
+            if paths.iter().any(Option::is_none) { Some(analyzed(configuration, color_choice)?) } else { None };
 
         let mut exit = ExitCode::SUCCESS;
         let mut files = Vec::new();
@@ -110,7 +111,8 @@ pub(crate) fn whole(root: &Path, files: Vec<PathBuf>) -> Result<String, Error> {
     let read: Vec<Result<String, Error>> = files
         .par_iter()
         .map(|path| {
-            let contents = std::fs::read(path).map_err(|error| Error::Workspace(format!("{}: {error}", path.display())))?;
+            let contents =
+                std::fs::read(path).map_err(|error| Error::Workspace(format!("{}: {error}", path.display())))?;
             let contents = String::from_utf8_lossy(&contents);
             let name = path.strip_prefix(&canonical).unwrap_or(path).display();
             let count = contents.lines().count();

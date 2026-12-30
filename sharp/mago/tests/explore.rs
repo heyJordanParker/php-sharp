@@ -27,7 +27,10 @@ fn shop() -> tempfile::TempDir {
     write(root, "sharp.toml", "[workspace]\nname = \"app/shop\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n");
     write(root, ".gitignore", "/.sharp/\n/notes/\n");
     write(root, "notes/todo.txt", "charge twice\n");
-    write(root, "app/Commands.sharp", "namespace App;
+    write(
+        root,
+        "app/Commands.sharp",
+        "namespace App;
 
 import App.Shop.Checkout;
 
@@ -40,8 +43,12 @@ public class Commands
         await this.checkout.pay();
     }
 }
-");
-    write(root, "app/Module.sharp", "namespace App;
+",
+    );
+    write(
+        root,
+        "app/Module.sharp",
+        "namespace App;
 
 import App.Shop.Payments;
 import App.Shop.StripePayments;
@@ -50,34 +57,54 @@ module
 {
     singleton Payments = StripePayments;
 }
-");
+",
+    );
     write(root, "app/Shop/Checkout.sharp", CHECKOUT);
-    write(root, "app/Shop/Payments.sharp", "namespace App.Shop;
+    write(
+        root,
+        "app/Shop/Payments.sharp",
+        "namespace App.Shop;
 
 public interface Payments
 {
     void charge(int amount);
 }
-");
-    write(root, "app/Shop/StripePayments.sharp", "namespace App.Shop;
+",
+    );
+    write(
+        root,
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;
 
 public class StripePayments : Payments
 {
     public void charge(int amount) {}
 }
-");
-    write(root, "app/Shop/OrderPaid.sharp", "namespace App.Shop;
+",
+    );
+    write(
+        root,
+        "app/Shop/OrderPaid.sharp",
+        "namespace App.Shop;
 
 internal event OrderPaid(int orderId);
-");
-    write(root, "app/Shop/Receipts.sharp", "namespace App.Shop;
+",
+    );
+    write(
+        root,
+        "app/Shop/Receipts.sharp",
+        "namespace App.Shop;
 
 internal class Receipts
 {
     private void send(OrderPaid paid) on OrderPaid {}
 }
-");
-    write(root, "tests/Shop/CheckoutTests.sharp", "namespace App.Tests.Shop;
+",
+    );
+    write(
+        root,
+        "tests/Shop/CheckoutTests.sharp",
+        "namespace App.Tests.Shop;
 
 import App.Shop.Checkout;
 import Sharp.Testing.Test;
@@ -90,7 +117,8 @@ public class CheckoutTests
         await checkout.pay();
     }
 }
-");
+",
+    );
 
     directory
 }
@@ -160,7 +188,10 @@ fn search_reads_each_file_it_found_whole_and_the_tests_when_asked() {
 
     assert!(output.status.success(), "{}", printed(&output));
     let shown = stdout(&output);
-    assert!(shown.starts_with("app/Commands.sharp\ntests/Shop/CheckoutTests.sharp\n\n=== app/Commands.sharp"), "{shown}");
+    assert!(
+        shown.starts_with("app/Commands.sharp\ntests/Shop/CheckoutTests.sharp\n\n=== app/Commands.sharp"),
+        "{shown}"
+    );
     assert!(shown.contains("=== tests/Shop/CheckoutTests.sharp (13 lines) ===\n"), "{shown}");
 }
 

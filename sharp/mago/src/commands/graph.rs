@@ -84,7 +84,11 @@ impl GraphCommand {
             let mut tests = BTreeSet::new();
             for used in uses(&server, &declaration).uses {
                 if used.file != entry {
-                    if is_test(&used.path) { tests.insert(used.path) } else { callers.insert(used.path) };
+                    if is_test(&used.path) {
+                        tests.insert(used.path)
+                    } else {
+                        callers.insert(used.path)
+                    };
                 }
             }
 
@@ -148,12 +152,8 @@ impl Graph {
         let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_owned();
 
         let mut graph = Self { reached: Vec::new(), listened: Vec::new() };
-        let mut seen: HashSet<Word> = codebase
-            .class_likes
-            .values()
-            .filter(|class| class.span.file_id == entry)
-            .map(|class| class.name)
-            .collect();
+        let mut seen: HashSet<Word> =
+            codebase.class_likes.values().filter(|class| class.span.file_id == entry).map(|class| class.name).collect();
         let mut files = VecDeque::from([(entry, 0)]);
         while let Some((file, steps)) = files.pop_front() {
             if steps == depth {
@@ -191,9 +191,10 @@ impl Graph {
                 let heard: Vec<String> = listeners
                     .iter()
                     .filter(|listener| {
-                        listener.events.iter().any(|event| {
-                            event.split('<').next().unwrap_or_default().replace('\\', ".") == written
-                        })
+                        listener
+                            .events
+                            .iter()
+                            .any(|event| event.split('<').next().unwrap_or_default().replace('\\', ".") == written)
                     })
                     .map(|listener| {
                         next.push_back(listener.class);
