@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let bytes = 0;
+        let last = "";
+        for (let i = 0; i < 100000; i++) {
+            const amount = (float) (i * 7919 % 1000000) / 100.0;
+            const name = `item ${i % 977}`;
+            last = `${name.padEnd(12)}${amount.format(2).padStart(12)} ${(i * 31).format()} ${name.uppercase()}`;
+            bytes += last.length();
+        }
+        this.console.writeLine(`${bytes} ${last}`);
+
+        return ExitCode.success;
+    }
+}

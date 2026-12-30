@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Time.Date;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const first = new Date(2000, 1, 31);
+        let sum = 0;
+        let last = "";
+        for (let i = 0; i < 100000; i++) {
+            const day = first.plusDays(i % 20000);
+            const later = day.plusMonths(i % 25);
+            sum += day.daysUntil(later) + later.lengthOfMonth;
+            last = later.toString();
+            const read = Date.parse(last).unwrap();
+            if (read > day) {
+                sum++;
+            }
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

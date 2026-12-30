@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 400;
+        List<List<float>> now = [];
+        for (let row = 0; row < size; row++) {
+            List<float> line = [];
+            for (let column = 0; column < size; column++) {
+                line.add(row == 0 || column == size - 1 ? 100.0 : 0.0);
+            }
+            now.add(line);
+        }
+        for (let step = 0; step < 100; step++) {
+            List<List<float>> next = [];
+            next.add(now[0]);
+            for (let row = 1; row < size - 1; row++) {
+                List<float> line = [now[row][0]];
+                for (let column = 1; column < size - 1; column++) {
+                    line.add(
+                        (now[row - 1][column] + now[row + 1][column] + now[row][column - 1] + now[row][column + 1])
+                            * 0.25,
+                    );
+                }
+                line.add(now[row][size - 1]);
+                next.add(line);
+            }
+            next.add(now[size - 1]);
+            now = next;
+        }
+        let sum = 0.0;
+        for (const line of now) {
+            sum += line.sumOf((value) => value);
+        }
+        this.console.writeLine(sum.format(6, ".", ""));
+
+        return ExitCode.success;
+    }
+}

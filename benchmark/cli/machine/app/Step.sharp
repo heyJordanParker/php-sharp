@@ -1,0 +1,13 @@
+namespace App;
+
+internal enum Step
+{
+    case Push(int value);
+    case Load(int slot);
+    case Store(int slot);
+    case Add;
+    case Multiply;
+    case Remainder(int by);
+    case JumpIfLess(int bound, int target);
+    case Halt;
+}

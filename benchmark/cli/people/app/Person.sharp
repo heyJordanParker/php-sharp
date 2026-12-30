@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Person
+{
+    internal Person(
+        internal string name { get; },
+        internal string city { get; },
+        internal int age { get; },
+        internal float income { get; },
+    ) {}
+}

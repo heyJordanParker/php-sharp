@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Iterable<int> squares(int count)
+    {
+        for (let i = 0; i < count; i++) {
+            yield i * i;
+        }
+    }
+
+    private static Iterable<int> odd(Iterable<int> values)
+    {
+        for (const value of values) {
+            if (value % 2 == 1) {
+                yield value;
+            }
+        }
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let round = 0; round < 20; round++) {
+            for (const value of Commands.odd(Commands.squares(100000 + round))) {
+                sum = (sum + value) % 1000000007;
+            }
+            sum += Commands.squares(50000)
+                .filter((value) => value % 3 == 0)
+                .map((value) => value % 1009)
+                .toList()
+                .sumOf((value) => value);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

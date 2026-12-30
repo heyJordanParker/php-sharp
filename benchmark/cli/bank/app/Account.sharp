@@ -1,0 +1,20 @@
+namespace App;
+
+internal class Account
+{
+    private int balance = 0;
+
+    private List<int> entries = [];
+
+    internal Account(internal string owner { get; }) {}
+
+    internal void book(int amount)
+    {
+        this.balance += amount;
+        this.entries.add(amount);
+    }
+
+    internal int total => this.balance;
+
+    internal int count() => this.entries.count();
+}

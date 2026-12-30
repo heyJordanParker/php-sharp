@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, Account> accounts = [:];
+        let x = 3;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            const owner = `owner-${x % 5000}`;
+            const found = accounts.get(owner);
+            if (found == null) {
+                const account = new Account(owner);
+                account.book(x % 100);
+                accounts[owner] = account;
+            } else {
+                found.book(x % 100);
+            }
+        }
+        let best = "";
+        let most = 0;
+        let entries = 0;
+        for (const [owner, account] of accounts) {
+            entries += account.count();
+            if (account.total > most) {
+                most = account.total;
+                best = owner;
+            }
+        }
+        this.console.writeLine(`${best} ${most} ${entries}`);
+
+        return ExitCode.success;
+    }
+}

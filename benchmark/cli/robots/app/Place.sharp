@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct Place
+{
+    internal Place(
+        internal int x { get; },
+        internal int y { get; },
+    ) {}
+
+    internal Place moved(int x, int y) => new Place(this.x + x, this.y + y);
+}

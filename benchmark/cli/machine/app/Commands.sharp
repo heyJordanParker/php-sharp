@@ -1,0 +1,67 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int run(List<Step> steps)
+    {
+        List<int> stack = [];
+        List<int> slots = [0, 0];
+        let next = 0;
+        while (true) {
+            const step = steps[next];
+            next++;
+            match (step) {
+                Step.Push(int value) => stack.add(value),
+                Step.Load(int slot) => stack.add(slots[slot]),
+                Step.Store(int slot) => {
+                    slots[slot] = stack.removeLast();
+                },
+                Step.Add => stack.add(stack.removeLast() + stack.removeLast()),
+                Step.Multiply => stack.add(stack.removeLast() * stack.removeLast()),
+                Step.Remainder(int by) => stack.add(stack.removeLast() % by),
+                Step.JumpIfLess(int bound, int target) => {
+                    if (stack.removeLast() < bound) {
+                        next = target;
+                    }
+                },
+                Step.Halt => {
+                    return slots[1];
+                },
+            }
+        }
+    }
+
+    public ExitCode main()
+    {
+        const steps = [
+            Step.Push(0),
+            Step.Store(0),
+            Step.Push(1),
+            Step.Store(1),
+            Step.Load(1),
+            Step.Push(31),
+            Step.Multiply,
+            Step.Load(0),
+            Step.Add,
+            Step.Remainder(1000003),
+            Step.Store(1),
+            Step.Load(0),
+            Step.Push(1),
+            Step.Add,
+            Step.Store(0),
+            Step.Load(0),
+            Step.JumpIfLess(1000000, 4),
+            Step.Halt,
+        ];
+        this.console.writeLine(`${Commands.run(steps)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let state = 88172645463325252;
+        let ones = 0;
+        let folded = 0;
+        for (let i = 0; i < 5000000; i++) {
+            state = state ^ (state << 13);
+            state = state ^ ((state >> 7) & 144115188075855871);
+            state = state ^ (state << 17);
+            let word = state & 65535;
+            while (word != 0) {
+                word = word & (word - 1);
+                ones++;
+            }
+            folded = folded ^ (state >> 11);
+        }
+        this.console.writeLine(`${ones} ${folded}`);
+
+        return ExitCode.success;
+    }
+}

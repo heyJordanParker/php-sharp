@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<Place, int> visits = [:];
+        let place = new Place(0, 0);
+        let x = 5;
+        for (let i = 0; i < 500000; i++) {
+            x = x * 48271 % 2147483647;
+            place = match (x % 4) {
+                0 => place.moved(1, 0),
+                1 => place.moved(-1, 0),
+                2 => place.moved(0, 1),
+                default => place.moved(0, -1),
+            };
+            visits[place] = (visits[place] ?? 0) + 1;
+        }
+        let most = 0;
+        for (const [_, count] of visits) {
+            if (count > most) {
+                most = count;
+            }
+        }
+        this.console.writeLine(`${visits.count()} ${most} ${place.x} ${place.y}`);
+
+        return ExitCode.success;
+    }
+}

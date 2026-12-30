@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private Map<int, int> known = [1: 1];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int lengthOf(int number)
+    {
+        if (this.known.get(number) is int length) {
+            return length;
+        }
+        const next = number % 2 == 0 ? number / 2 : number * 3 + 1;
+        const found = this.lengthOf(next) + 1;
+        this.known[number] = found;
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        let longest = 0;
+        let start = 0;
+        for (let i = 1; i < 200000; i++) {
+            const length = this.lengthOf(i);
+            if (length > longest) {
+                longest = length;
+                start = i;
+            }
+        }
+        this.console.writeLine(`${start} ${longest} ${this.known.count()}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const cities = ["Bern", "Oslo", "Rome", "Lima", "Cairo", "Quito", "Seoul", "Hanoi"];
+        List<Person> people = [];
+        let x = 11;
+        for (let i = 0; i < 100000; i++) {
+            x = x * 48271 % 2147483647;
+            people.add(new Person(`person-${x % 50000}`, cities[x % 8], x % 90, (float) (x % 10000)));
+        }
+        for (let round = 0; round < 5; round++) {
+            const grown = people.filter((person) => person.age >= 18 + round);
+            const byCity = grown.groupBy((person) => person.city);
+            for (const [city, members] of byCity) {
+                const total = members.sumOf((person) => person.income);
+                const eldest = members.maxBy((person) => person.age);
+                this.console.writeLine(`${city} ${members.count()} ${(int) total} ${eldest.age}`);
+            }
+            const names = grown.sortedBy((person) => person.age).map((person) => person.name).slice(0, 5);
+            const rich = grown.any((person) => person.income > 9998.5) ? "rich" : "poor";
+            this.console.writeLine(`${names.join(" ")} ${rich}`);
+        }
+
+        return ExitCode.success;
+    }
+}
