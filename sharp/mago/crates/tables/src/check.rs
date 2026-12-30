@@ -7,6 +7,7 @@ mod declared;
 mod effects;
 mod entity;
 mod externs;
+mod generics;
 pub mod load;
 mod locals;
 mod mcp;
@@ -154,6 +155,8 @@ struct Checker<'tables> {
     this: TypeId,
     returns: TypeId,
     lambda: Option<TypeId>,
+    /// Whether the value being typed is one a pattern tests another against.
+    testing: bool,
     /// The target an assignment writes, and the read `??` guards.
     writing: Option<At>,
     quiet: Option<At>,
@@ -219,6 +222,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         values: values::Values::default(),
         noted: None,
         wrote_static: false,
+        testing: false,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
@@ -231,6 +235,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.route_paths();
     checker.mcp_tools();
     checker.project_shape();
+    checker.written_type_arguments();
     checker.family_keys();
     checker.declared_values();
     checker.imports();
@@ -1289,7 +1294,10 @@ impl Checker<'_> {
         match self.kind(pattern) {
             NodeKind::TypePattern => {}
             NodeKind::PropertyAccess => {
+                // A case in a pattern is one of the tested value's cases, whose type arguments it has.
+                self.testing = true;
                 self.value(pattern, ANY);
+                self.testing = false;
             }
             _ => {
                 for part in self.parts(pattern) {
@@ -1807,7 +1815,7 @@ impl Checker<'_> {
                 ANY
             }
             NodeKind::Parenthesized => parts.first().map_or(ANY, |&one| self.value(one, wanted)),
-            NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess => self.property(at, &parts),
+            NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess => self.property(at, &parts, wanted),
             NodeKind::MethodCall | NodeKind::NullSafeMethodCall => self.call(at, &parts, wanted),
             NodeKind::FunctionCall => self.function(at, &parts),
             NodeKind::Instantiation => self.instantiation(at, &parts, wanted),
@@ -2486,7 +2494,7 @@ impl Checker<'_> {
         Some(self.hint(hint, class, member))
     }
 
-    fn property(&mut self, at: At, parts: &[At]) -> TypeId {
+    fn property(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
         let &[before, after] = parts else {
             return ANY;
         };
@@ -2523,6 +2531,14 @@ impl Checker<'_> {
         }
         self.needs_line(member, at);
         let mut value = self.value_of(member);
+        if let Some(class) = self.bare_generic(before).filter(|_| named) {
+            match sort {
+                Sort::Method => {}
+                Sort::Case if self.testing => {}
+                Sort::Case => self.unfixed_of_class(class, &given, wanted, at),
+                _ => self.found_once("missing-template-parameter", at),
+            }
+        }
         if self.declarations.members[member as usize].sort == Sort::Method {
             let count = self.declarations.members[member as usize].parameters.len();
             let mut all = vec![value];
@@ -2531,6 +2547,7 @@ impl Checker<'_> {
             }
             let source = self.method_source(member);
             value = self.types.make(Shape::Function, source, &all);
+            self.unfixed_of_member(member, &given, value, wanted, at);
             // A method taken as a value may run wherever it goes, so its effects count here.
             self.effects.made.push(member | effects::TAKES_OTHER);
         }
@@ -2785,6 +2802,17 @@ impl Checker<'_> {
             self.parallel_end(item);
         }
         self.data_call(member, &given, at);
+        let declared = self.value_of(member);
+        self.unfixed_of_member(member, &given, declared, wanted, at);
+        if let Some(class) = self.bare_generic(before).filter(|_| named) {
+            self.unfixed_of_class(class, &given, ANY, at);
+        }
+        let written = self.declarations.members[member as usize].type_parameters().len();
+        if let Some(list) = self.child(at, NodeKind::TypeArgumentList)
+            && self.parts(list).len() > written
+        {
+            self.found("excess-template-parameter", at);
+        }
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
         let method = self.text(called).to_vec();
         self.needs_line(member, at);
@@ -2986,6 +3014,7 @@ impl Checker<'_> {
                 (self.types.shape(wanted) == Shape::Class).then(|| self.types.all[wanted as usize].key)
             }
         };
+        let written_class = written;
         let Some(class) = class else {
             self.loose(arguments);
 
@@ -3036,6 +3065,9 @@ impl Checker<'_> {
         }
         self.initializer(at, instance, &given);
         self.required_properties(class, at);
+        if written_class.is_some() {
+            self.unfixed_of_class(class, &given, wanted, at);
+        }
 
         self.apply(instance, &given)
     }

@@ -1,0 +1,65 @@
+namespace App;
+
+public final class Crate<T>
+{
+    public static int count { get; set; } = 0;
+    public static int size() => 1;
+    public Crate() {}
+}
+
+public final class Couple<A, B>
+{
+    public Couple(A first, B second) {}
+}
+
+public enum Choice<T>
+{
+    case Failed;
+    case Done(T value);
+}
+
+public class Root<T>
+{
+}
+
+public class Heir : Root // expect: missing-template-parameter
+{
+}
+
+public class Packer
+{
+    public Crate kept { get; set; } // expect: missing-template-parameter
+    public void takes(Crate one) {} // expect: missing-template-parameter
+    public Crate? gives() => null; // expect: missing-template-parameter
+    public void few(Couple<int> one) {} // expect: missing-template-parameter
+    public void many(Crate<int, string> one) {} // expect: excess-template-parameter
+    public void inside(List<Crate> one) {} // expect: missing-template-parameter
+    public void list(List one) {} // expect: missing-template-parameter
+    public int stat() => Crate.count + Crate.size(); // expect: missing-template-parameter, missing-template-parameter
+    public void set()
+    {
+        Crate.count = 2; // expect: missing-template-parameter
+    }
+    public T make<T>() => this.make<T>();
+    public int typed() => this.make();
+    public void call()
+    {
+        const unfixed = this.make(); // expect: missing-template-parameter
+        const Crate<int> fine = new Crate();
+        const other = new Crate(); // expect: missing-template-parameter
+        const paired = new Couple(1, "a");
+        const failed = Choice.Failed; // expect: missing-template-parameter
+        const Choice<int> chosen = Choice.Failed;
+        const value = this.make; // expect: missing-template-parameter
+        const int told = this.make();
+        const Function<int()> named = this.make;
+        const written = this.make<int>();
+    }
+    private bool pattern(Any one) => one is Crate; // expect: missing-template-parameter
+    public void named(Choice<int> choice)
+    {
+        const of = typeof(Crate);
+        Crate local = new Crate<int>(); // expect: missing-template-parameter
+        const same = choice is Choice.Failed;
+    }
+}

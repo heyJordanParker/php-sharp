@@ -1,0 +1,116 @@
+//! The type arguments a generic class or method needs, spec section 11: a type and a static member write them, and
+//! `new`, a call, a method value and a case of a generic enum take what they leave out from what goes in or comes out.
+
+use mago_syntax::cst::NodeKind;
+
+use crate::declarations::At;
+use crate::types::NULL;
+use crate::types::Shape;
+use crate::types::TypeId;
+
+use super::Checker;
+use super::Given;
+
+/// The bit of a type parameter's key that says a class declares it.
+const OF_CLASS: u32 = 0x8000_0000;
+
+impl Checker<'_> {
+    /// Refuses each type the sources write with too few or too many type arguments. `typeof` names a class alone.
+    pub(super) fn written_type_arguments(&mut self) {
+        for file in 0..self.tables.files.len() as u32 {
+            let mut alone = None;
+            for row in 0..self.tables.files[file as usize].len() as u32 {
+                let at = At { file, row };
+                match self.kind(at) {
+                    NodeKind::TypeOf => alone = self.child(at, NodeKind::Hint).map(|hint| hint.row),
+                    NodeKind::Hint if alone != Some(row) => self.hint_arguments(at),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn hint_arguments(&mut self, at: At) {
+        let Some(&inner) = self.parts(at).first() else {
+            return;
+        };
+        let (named, given) = match self.kind(inner) {
+            NodeKind::Identifier | NodeKind::LocalIdentifier => (inner, 0),
+            NodeKind::GenericHint => {
+                let parts = self.parts(inner);
+                let Some(&named) = parts.first() else {
+                    return;
+                };
+
+                (named, parts.get(1).map_or(0, |&list| self.parts(list).len()))
+            }
+            _ => return,
+        };
+        let called = self.name(named);
+        let short = self.short_name(called);
+        let count = match self.text(short) {
+            b"List" | b"Set" => 1,
+            b"Map" => 2,
+            _ => match self.class_named(called, named) {
+                Some(class) => self.declarations.classes[class as usize].parameters.len(),
+                None => return,
+            },
+        };
+        if given < count {
+            self.found("missing-template-parameter", at);
+        } else if given > count && count > 0 {
+            self.found("excess-template-parameter", at);
+        }
+    }
+
+    /// Whether a type parameter of the class or the member `owner` writes, which has `count` of them, takes a type from
+    /// neither `given` nor the type `wanted` of where `made`, a type that names them, goes.
+    pub(super) fn unfixed(&mut self, owner: u32, count: usize, given: &Given, made: TypeId, wanted: TypeId) -> bool {
+        if count == 0 {
+            return false;
+        }
+        let mut fixed = given.clone();
+        let wanted = self.types.without(wanted, NULL);
+        if !self.types.all[wanted as usize].arguments.is_empty() {
+            if self.types.shape(wanted) != self.types.shape(made) {
+                return false;
+            }
+            self.learn(made, wanted, &mut fixed);
+        }
+
+        (0..count as u32).any(|number| {
+            let parameter = self.types.make(Shape::Parameter, owner | number, &[]);
+
+            !fixed.iter().any(|one| one.0 == parameter)
+        })
+    }
+
+    /// Refuses `at`, a `new`, a call or a value of `class` that leaves a type parameter of the class unfixed.
+    pub(super) fn unfixed_of_class(&mut self, class: u32, given: &Given, wanted: TypeId, at: At) {
+        let count = self.declarations.classes[class as usize].parameters.len();
+        let instance = self.instance(class);
+        if self.unfixed(OF_CLASS | (class << 8), count, given, instance, wanted) {
+            self.found_once("missing-template-parameter", at);
+        }
+    }
+
+    /// Refuses `at`, a call or a method value of `member` that leaves a type parameter of the method unfixed, where
+    /// `made` names them and goes where `wanted` is.
+    pub(super) fn unfixed_of_member(&mut self, member: u32, given: &Given, made: TypeId, wanted: TypeId, at: At) {
+        let count = self.declarations.members[member as usize].type_parameters().len();
+        if self.unfixed(member << 8, count, given, made, wanted) {
+            self.found_once("missing-template-parameter", at);
+        }
+    }
+
+    /// The class that `before`, a bare class name before a member, names, when it has type parameters.
+    pub(super) fn bare_generic(&mut self, before: At) -> Option<u32> {
+        if self.kind(before) != NodeKind::ConstantAccess {
+            return None;
+        }
+        let of = self.static_target(before)?;
+        let class = (self.types.shape(of) == Shape::Class).then(|| self.types.all[of as usize].key)?;
+
+        (!self.declarations.classes[class as usize].parameters.is_empty()).then_some(class)
+    }
+}
