@@ -9143,14 +9143,20 @@ impl<'program, 'check> Front<'program, 'check> {
         body.tables.written("flatMap", 2, locals, gathered, written)
     }
 
-    /// Whether `expression` is a `List` of `List`s of `int`s, `float`s, `bool`s or `string`s.
+    /// Whether `expression` is a `List` of `List`s of values that are held as they are or by one reference.
     fn holds_lists_of_values(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
 
         matches!(found, Some(Concrete::List(held)) if matches!(
             held.as_ref(),
             Concrete::List(value)
-                if matches!(value.as_ref(), Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+                if matches!(
+                    value.as_ref(),
+                    Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text)
+                        | Concrete::Object(_)
+                        | Concrete::Tuple(_)
+                        | Concrete::List(_)
+                )
         ))
     }
 
@@ -9174,7 +9180,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 let (object, class, index, _) = self.field(body, access)?;
                 mir::Place::Field(object, class, index)
             }
-            // A `List` of `int`s, `float`s, `bool`s or `string`s changes where it lies in the `List` that holds it.
+            // Such a `List` changes where it lies in the `List` that holds it.
             Expression::ArrayAccess(access)
                 // Its index is read once more by a write that reads the value first, so it runs nothing.
                 if self.is_list(body, access.array)
