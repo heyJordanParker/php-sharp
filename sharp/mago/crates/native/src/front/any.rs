@@ -564,10 +564,20 @@ impl<'program> Front<'program, '_> {
         }
         // An enum's case is an object of the enum's class, as an object of a class or a struct is.
         let kind = templates.get(class).map(|template| &template.kind);
-        if !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
+        let interface = body.tables.interfaces.contains_key(class);
+        if !interface && !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
-        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
+        let implements = |key: &[u8]| {
+            interface
+                && inheritance::lineage(templates, key).iter().any(|found| {
+                    super::closure(&body.tables.interfaces, &found.implements, &[])
+                        .iter()
+                        .any(|held| held.class == class)
+                })
+        };
+        let mut keys: Vec<&Vec<u8>> =
+            templates.keys().filter(|key| inheritance::is_a(templates, key, class) || implements(key)).collect();
         keys.sort_unstable();
         let mut classes = Vec::new();
         for key in keys {

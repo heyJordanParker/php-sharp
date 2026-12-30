@@ -3844,7 +3844,7 @@ fn carry(
 }
 
 /// The interfaces that a declaration with these type parameters' types names in `direct`, and those they extend.
-fn closure(
+pub(super) fn closure(
     interfaces: &HashMap<Vec<u8>, Declared>,
     direct: &[(Vec<u8>, Vec<Written>)],
     arguments: &[(Vec<u8>, Concrete)],
