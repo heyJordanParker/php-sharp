@@ -71,6 +71,8 @@ pub struct Declarations {
     pub functions: HashMap<Name, u32>,
     /// The first member each row declares.
     pub by_row: HashMap<(u32, u32), u32>,
+    /// The namespace each file declares.
+    pub namespaces: HashMap<u32, Name>,
     /// What each file's short names are imported as.
     pub imports: HashMap<(u32, Name), Name>,
     /// The methods of extensions, by their name.
@@ -134,7 +136,10 @@ impl Declarations {
         let found: Vec<At> = children(tables, at).collect();
         for one in found {
             match kind(tables, one) {
-                NodeKind::Identifier => namespace = name(tables, one),
+                NodeKind::Identifier => {
+                    namespace = name(tables, one);
+                    self.namespaces.insert(one.file, namespace);
+                }
                 NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum => {
                     self.class(tables, one, namespace)
                 }

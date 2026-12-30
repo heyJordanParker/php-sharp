@@ -209,11 +209,17 @@ impl Checker<'_> {
         let imported = self.declarations.imports.get(&(at.file, short)).copied();
         let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
         let prelude = self.tables.names.intern(&prelude);
+        // A file reaches a class of its own namespace by its short name.
+        let near = self.declarations.namespaces.get(&at.file).copied().map(|namespace| {
+            let full = [self.tables.names.text(namespace), b"\\", self.tables.names.text(short)].concat();
+
+            self.tables.names.intern(&full)
+        });
         // A resolved name says which class it is, and what a file imports under a short name comes before the rest.
         let order = match imported {
-            Some(full) if !resolved => [Some(full), None, None],
-            Some(full) => [Some(called), Some(full), None],
-            None => [Some(called), Some(prelude), Some(short)],
+            Some(full) if !resolved => [Some(full), None, None, None],
+            Some(full) => [Some(called), Some(full), None, None],
+            None => [Some(called), near.filter(|_| !resolved), Some(prelude), Some(short)],
         };
         for one in order.into_iter().flatten() {
             if let Some(&class) = self.declarations.by_name.get(&one) {
