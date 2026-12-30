@@ -5985,11 +5985,20 @@ class Posting
         return is_float($result) ? 'past' : (string) $result;
     }
 
+    private static function negate(int $value): string
+    {
+        $result = -$value;
+
+        return is_int($result) ? (string) $result : 'past';
+    }
+
     public static function run(int $turns): string
     {
         $told = self::add(9223372036854775807, $turns) ?? 'past';
 
-        return $told . ' ' . self::add(1, 2) . ' ' . self::multiply(9223372036854775807, 2) . ' ' . self::multiply(2, 3);
+        $told .= ' ' . self::add(1, 2) . ' ' . self::multiply(9223372036854775807, 2) . ' ' . self::multiply(2, 3);
+
+        return $told . ' ' . self::negate(-9223372036854775807 - 1) . ' ' . self::negate(4);
     }
 }
 ";
@@ -5999,7 +6008,10 @@ class Posting
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
-    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "past 3 past 6\n"));
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
+        (Some(0), "past 3 past 6 past -4\n")
+    );
 
     Ok(())
 }

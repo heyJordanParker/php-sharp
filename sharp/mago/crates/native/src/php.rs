@@ -761,8 +761,8 @@ struct Front<'program> {
     /// The field of a class's statics that keeps each `static` variable, by the class, the file it is written in and
     /// where the variable stands.
     static_locals: HashMap<(usize, usize, u32), (mir::ClassId, usize)>,
-    /// The variables the method being written asks `is_int` or `is_float` of, whose sum, difference or product may be
-    /// the `float` PHP makes of an `int` past its range.
+    /// The variables the method being written asks `is_int` or `is_float` of, whose sum, difference, product or
+    /// negation may be the `float` PHP makes of an `int` past its range.
     weighed: HashSet<Vec<u8>>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
@@ -1271,14 +1271,26 @@ fn weighed_variables(node: Node<'_, '_>, weighed: &mut HashSet<Vec<u8>>) {
     visit_code(node, &mut |child| weighed_variables(child, weighed));
 }
 
-/// The runtime's `+`, `-` or `*`, each of which may pass the range of an `int`.
-fn past_range(operator: &BinaryOperator<'_>) -> Option<MixedOperator> {
-    match operator {
-        BinaryOperator::Addition(_) => Some(MixedOperator::Add),
-        BinaryOperator::Subtraction(_) => Some(MixedOperator::Subtract),
-        BinaryOperator::Multiplication(_) => Some(MixedOperator::Multiply),
-        _ => None,
-    }
+/// The sides and the runtime's operator of a `+`, `-`, `*` or negation, each of which may pass the range of an `int`.
+/// A negation has one side, which the operator multiplies by -1.
+fn past_range<'tree>(
+    expression: &'tree Expression<'tree>,
+) -> Option<(&'tree Expression<'tree>, Option<&'tree Expression<'tree>>, MixedOperator)> {
+    let binary = match expression {
+        Expression::UnaryPrefix(prefix) if matches!(prefix.operator, UnaryPrefixOperator::Negation(_)) => {
+            return Some((prefix.operand, None, MixedOperator::Multiply));
+        }
+        Expression::Binary(binary) => binary,
+        _ => return None,
+    };
+    let operator = match binary.operator {
+        BinaryOperator::Addition(_) => MixedOperator::Add,
+        BinaryOperator::Subtraction(_) => MixedOperator::Subtract,
+        BinaryOperator::Multiplication(_) => MixedOperator::Multiply,
+        _ => return None,
+    };
+
+    Some((binary.lhs, Some(binary.rhs), operator))
 }
 
 /// Whether the value is a literal `int` other than 0.
@@ -4755,12 +4767,14 @@ impl<'program> Front<'program> {
                     && assignment.operator.is_assign()
                     && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
                     && self.weighed.contains(one.name)
-                    && let Expression::Binary(binary) = assignment.rhs
-                    && let Some(operator) = past_range(&binary.operator) =>
+                    && let Some((one, two, operator)) = past_range(assignment.rhs) =>
             {
-                let lhs = self.value(body, binary.lhs)?;
-                let rhs = self.value(body, binary.rhs)?;
-                let (value, _) = self.mixed(binary, operator, lhs, rhs)?;
+                let lhs = self.value(body, one)?;
+                let rhs = match two {
+                    Some(two) => self.value(body, two)?,
+                    None => (mir::Expression::Int(-1), Type::Int),
+                };
+                let (value, _) = self.mixed(assignment.rhs, operator, lhs, rhs)?;
                 let mut ran = Vec::new();
                 self.written_to(body, assignment.lhs, value, &mut ran)?;
 
