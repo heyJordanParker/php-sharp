@@ -897,6 +897,16 @@ public class Note
     public late string? text { get; set; }
 
     public string shown() => this.text ?? "none";
+
+    public string unwritten()
+    {
+        Note other = new Note();
+        try {
+            return other.shown();
+        } catch (Error error) {
+            return error.getMessage();
+        }
+    }
 }
 ```
 
@@ -907,7 +917,7 @@ public class Note
 $note = new App\Note();
 $note->text = 'ready';
 $note->shown();                      // "ready"
-(new App\Note())->shown();           // throws: "App.Note.text is read before its first write."
+$note->unwritten();                  // "App.Note.text is read before its first write."
 ```
 
 <!-- example late-test-fields -->
