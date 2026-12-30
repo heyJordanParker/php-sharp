@@ -262,6 +262,9 @@ impl<'program> Front<'program> {
         field: &Field<'program>,
         at: &impl HasSpan,
     ) -> Result<mir::Expression, Unsupported> {
+        if self.reads_hook(&object, field) {
+            return Ok(self.hook_read(object, field));
+        }
         let read = |object| mir::Expression::Field(Box::new(object), class, index);
         if self.celled(field) {
             let given = vec![read(object)];
