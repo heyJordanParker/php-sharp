@@ -130,40 +130,37 @@ impl Checker<'_> {
 
     /// Refuses each `extern` line that declares nothing, or what another line declares already.
     pub(super) fn extern_lines(&mut self) {
-        let mut lines = Vec::new();
-        for file in 0..self.tables.files.len() as u32 {
-            let library = self.library(file);
-            for row in 0..self.tables.files[file as usize].len() as u32 {
-                let at = At { file, row };
-                if self.kind(at) == NodeKind::Extern {
-                    lines.push((!library, at));
-                }
-            }
-        }
-        // The standard library's line is the first of its target.
-        lines.sort_by_key(|&(project, at)| (project, at.file, at.row));
         let mut declared = HashSet::default();
         let mut namespaces: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        for (_, at) in lines {
-            // `extern namespace` alone names two things: the namespace and what it is given for.
-            let named: Vec<At> =
-                self.parts(at).into_iter().filter(|&part| self.kind(part) == NodeKind::Identifier).collect();
-            if let [target, name] = named[..] {
-                self.extern_namespace(at, target, name, &mut namespaces);
-                continue;
+        // The standard library's line is the first of its target.
+        let files = 0..self.tables.files.len() as u32;
+        let (library, project): (Vec<u32>, Vec<u32>) = files.partition(|&file| self.library(file));
+        for file in library.into_iter().chain(project) {
+            for row in 0..self.tables.files[file as usize].len() as u32 {
+                let at = At { file, row };
+                if self.kind(at) != NodeKind::Extern {
+                    continue;
+                }
+                // `extern namespace` alone names two things: the namespace and what it is given for.
+                let named: Vec<At> =
+                    self.parts(at).into_iter().filter(|&part| self.kind(part) == NodeKind::Identifier).collect();
+                if let [target, name] = named[..] {
+                    self.extern_namespace(at, target, name, &mut namespaces);
+                    continue;
+                }
+                let Some(line) = self.line(at) else {
+                    continue;
+                };
+                if line.written.split(|&byte| byte == b'.').count() > 2 {
+                    self.found("non-existent-class-like", line.at);
+                    continue;
+                }
+                if !declared.insert((line.full.to_ascii_lowercase(), line.member.to_ascii_lowercase())) {
+                    self.found("duplicate-extern", line.at);
+                    continue;
+                }
+                self.extern_target(&line);
             }
-            let Some(line) = self.line(at) else {
-                continue;
-            };
-            if line.written.split(|&byte| byte == b'.').count() > 2 {
-                self.found("non-existent-class-like", line.at);
-                continue;
-            }
-            if !declared.insert((line.full.to_ascii_lowercase(), line.member.to_ascii_lowercase())) {
-                self.found("duplicate-extern", line.at);
-                continue;
-            }
-            self.extern_target(&line);
         }
     }
 

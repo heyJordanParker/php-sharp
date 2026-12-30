@@ -60,7 +60,7 @@ pub struct Found {
     pub row: u32,
     pub code: &'static str,
     /// The two types that did not fit, or the member that was called.
-    pub note: String,
+    pub note: Box<str>,
 }
 
 pub struct Report {
@@ -291,7 +291,7 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        self.report.found.push(Found { file: at.file, row: at.row, code, note: String::new() });
+        self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
     }
 
     fn parts(&self, at: At) -> Vec<At> {
@@ -811,7 +811,7 @@ impl Checker<'_> {
         }
         let note = format!("{} into {}", self.describe(value), self.describe(wanted));
         if let Some(found) = self.report.found.last_mut() {
-            found.note = note;
+            found.note = note.into();
         }
     }
 
