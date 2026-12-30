@@ -1,5 +1,7 @@
 //! Planted mistakes, each on a line that ends in the codes today's checker reports there.
 
+#![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+
 use std::fs;
 use std::path::Path;
 
@@ -37,7 +39,7 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
         .map(|found| {
             let (name, source) = &sources[found.file as usize];
             let at = tables.files[found.file as usize][found.row as usize].at as usize;
-            let line = source.as_bytes()[..at].iter().filter(|&&byte| byte == b'\n').count() + 1;
+            let line = source.as_bytes()[..at].split(|&byte| byte == b'\n').count();
             format!("{name}:{line} {}", found.code)
         })
         .collect();

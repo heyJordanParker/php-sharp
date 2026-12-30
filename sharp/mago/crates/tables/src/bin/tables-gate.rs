@@ -1,5 +1,7 @@
 //! Reads every `.sharp` file under the folders it is given into one set of rows, and prints how many it holds.
 
+#![allow(clippy::print_stdout, clippy::use_debug, reason = "a measuring tool prints what it measured")]
+
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -46,7 +48,7 @@ fn main() -> std::io::Result<()> {
     let mut lines = 0;
     for path in &paths {
         let contents = std::fs::read(path)?;
-        lines += contents.iter().filter(|&&byte| byte == b'\n').count();
+        lines += contents.split(|&byte| byte == b'\n').count() - 1;
         let name = path.as_os_str().as_encoded_bytes().to_vec();
         tables.read(&arena, &File::ephemeral(name.into(), contents.into()));
         arena.reset();
@@ -96,7 +98,7 @@ fn main() -> std::io::Result<()> {
             let path = &paths[found.file as usize];
             let at = tables.files[found.file as usize][found.row as usize].at as usize;
             let contents = std::fs::read(path)?;
-            let line = contents[..at.min(contents.len())].iter().filter(|&&byte| byte == b'\n').count() + 1;
+            let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
             println!("@{}:{line} {}", path.display(), found.code);
         }
     }
@@ -114,7 +116,7 @@ fn main() -> std::io::Result<()> {
             println!(
                 "{}:{} [{}] {}",
                 path.display(),
-                before.iter().filter(|&&byte| byte == b'\n').count() + 1,
+                before.split(|&byte| byte == b'\n').count(),
                 found.note,
                 String::from_utf8_lossy(&contents[start..end]).trim()
             );
