@@ -33,6 +33,16 @@ public class Kept
         return held;
     }
 
+    public int either(Kept? first, Kept? second)
+    {
+        const held = first?.counted ?? second?.counted ?? throw new Exception("Neither.");
+        if (first != null) {
+            return first.counted;
+        }
+
+        return second.counted + held;
+    }
+
     public void run(int size, List<int> given)
     {
         this.stored = 2;

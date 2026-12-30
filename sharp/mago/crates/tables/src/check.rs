@@ -109,6 +109,8 @@ struct Checker<'tables> {
     alone: Option<At>,
     /// Whether the assignment being checked reads what it writes, as `+=` does.
     compound: bool,
+    /// Groups of locals of which at least one isn't `null`, as `a?.x ?? b?.x ?? throw` says.
+    either: Vec<Vec<usize>>,
     /// What every condition above the current row is known to say.
     known: Vec<Atom>,
     breaks: Vec<Option<Locals>>,
@@ -151,6 +153,7 @@ pub fn check(tables: &mut Tables) -> Report {
         lambdas: 0,
         alone: None,
         compound: false,
+        either: Vec::new(),
         known: Vec::new(),
         breaks: Vec::new(),
         class: 0,
@@ -706,6 +709,7 @@ impl Checker<'_> {
         self.class = class;
         self.member = member;
         self.locals.clear();
+        self.either.clear();
         self.now.types.clear();
         self.now.ranges.clear();
         self.now.dead = false;
@@ -863,6 +867,7 @@ impl Checker<'_> {
     fn leave(&mut self, count: usize) {
         self.lost(count);
         self.locals.truncate(count);
+        self.either.retain(|group| group.iter().all(|&local| local < count));
         self.now.types.truncate(count);
         self.now.ranges.truncate(count);
     }
@@ -1081,6 +1086,7 @@ impl Checker<'_> {
             }
         }
         self.known.extend(atoms);
+        self.last_one();
         self.narrow(condition, yes);
     }
 
@@ -1725,6 +1731,9 @@ impl Checker<'_> {
                 self.quiet = None;
                 let left = self.types.without(left, NULL);
                 let right = self.value(second, if wanted == ANY { left } else { wanted });
+                if self.kind(second) == NodeKind::Throw {
+                    self.one_of(first);
+                }
 
                 self.types.unite(left, right)
             }
@@ -1850,6 +1859,16 @@ impl Checker<'_> {
 
     /// The class the row before a `.` names, when it names one rather than a value.
     fn static_target(&mut self, at: At) -> Option<TypeId> {
+        if self.kind(at) == NodeKind::GenericClass {
+            let named = *self.parts(at).first()?;
+            let full = match self.kind(named) {
+                NodeKind::ConstantAccess => self.name(*self.parts(named).first()?),
+                _ => self.name(named),
+            };
+            let class = self.class_named(full, named)?;
+
+            return Some(self.instance(class));
+        }
         if self.kind(at) != NodeKind::ConstantAccess {
             return None;
         }

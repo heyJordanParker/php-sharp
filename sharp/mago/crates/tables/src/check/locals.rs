@@ -1,6 +1,9 @@
 //! A `let` local that changes and is read nowhere.
 
+use mago_syntax::cst::NodeKind;
+
 use crate::declarations::At;
+use crate::types::NULL;
 
 use super::Checker;
 
@@ -47,11 +50,44 @@ impl Checker<'_> {
         }
     }
 
+    /// Keeps that one of the locals the operands of `coalesce` read through `?.` isn't `null`.
+    pub(super) fn one_of(&mut self, coalesce: At) {
+        let mut operands = vec![coalesce];
+        let mut group = Vec::new();
+        while let Some(one) = operands.pop() {
+            let parts = self.parts(one);
+            match self.kind(one) {
+                NodeKind::Binary if parts.len() == 3 && self.text(self.name(parts[1])) == b"??" => {
+                    operands.extend([parts[0], parts[2]]);
+                }
+                NodeKind::NullSafePropertyAccess => {
+                    let Some(local) = parts.first().and_then(|&base| self.read(base)) else {
+                        return;
+                    };
+                    group.push(local);
+                }
+                _ => return,
+            }
+        }
+        if group.len() > 1 {
+            self.either.push(group);
+        }
+    }
+
+    /// Where every local of a group but one is `null`, the one left isn't.
+    pub(super) fn last_one(&mut self) {
+        for number in 0..self.either.len() {
+            let mut left = self.either[number].iter().copied().filter(|&local| self.now.types[local] != NULL);
+            if let (Some(local), None) = (left.next(), left.next()) {
+                self.now.types[local] = self.types.without(self.now.types[local], NULL);
+            }
+        }
+    }
+
     /// The local at the root of an index write's target.
     pub(super) fn index_root(&mut self, mut at: At) -> Option<usize> {
         let mut through = false;
-        while matches!(self.kind(at), mago_syntax::cst::NodeKind::ArrayAccess | mago_syntax::cst::NodeKind::ArrayAppend)
-        {
+        while matches!(self.kind(at), NodeKind::ArrayAccess | NodeKind::ArrayAppend) {
             at = *self.parts(at).first()?;
             through = true;
         }
