@@ -26,8 +26,9 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
-use std::sync::LazyLock;
 use std::sync::Once;
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use self::writers::Writer;
@@ -80,6 +81,7 @@ use crate::stream::Stream;
 use crate::string;
 use crate::url;
 use crate::value::Key;
+use crate::value::Slot;
 use crate::value::Text;
 use crate::var;
 use crate::version;
@@ -1529,9 +1531,41 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
     reading.chain(writing).chain(linked).chain(linked_writing)
 }
 
+/// How many rows there are where the program links ICU.
+const MOST: usize = FUNCTIONS.len()
+    + multibyte::MULTIBYTE.len()
+    + program::PROGRAM.len()
+    + filtering::FILTERING.len()
+    + hashing::HASHING.len()
+    + curl::CURL.len()
+    + standard::STANDARD.len()
+    + system::SYSTEM.len()
+    + signals::SIGNALS.len()
+    + contexts::CONTEXTS.len()
+    + traces::TRACES.len()
+    + dates::DATES.len()
+    + writers::WRITERS.len()
+    + intl::INTL.len()
+    + intl::WRITERS.len();
+
+/// The row at the place, which the first call of its function reads: a program calls few of them.
+fn row_at(place: usize) -> &'static Row {
+    static READ: [AtomicPtr<Row>; MOST] = [const { AtomicPtr::new(std::ptr::null_mut()) }; MOST];
+    // SAFETY: a place holds null, or a row that is never freed.
+    if let Some(row) = unsafe { READ[place].load(Ordering::Acquire).as_ref() } {
+        return row;
+    }
+    let (signature, function) = signatures().nth(place).unwrap_or_else(|| panic!("no function has the row {place}"));
+    let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+    READ[place].store(std::ptr::from_ref(row).cast_mut(), Ordering::Release);
+
+    row
+}
+
 /// Every function's row: those that only read their arguments, then those that write one.
-static ROWS: LazyLock<Vec<Row>> =
-    LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
+fn rows() -> impl Iterator<Item = &'static Row> {
+    (0..signatures().count()).map(row_at)
+}
 
 /// Each function's name in the order of its row.
 ///
@@ -1539,7 +1573,7 @@ static ROWS: LazyLock<Vec<Row>> =
 /// The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
-    let line = |row: &Row| {
+    let line = |row: &'static Row| {
         let (written, read) = writes(row.name.as_bytes());
 
         let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
@@ -1549,14 +1583,14 @@ pub fn row_table() -> String {
 
     // ICU's rows come last, and only a program that links it has them.
     let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
-    let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+    let linked_always = |row: &&'static Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
 
-    ROWS.iter().filter(linked_always).map(line).collect()
+    rows().filter(linked_always).map(line).collect()
 }
 
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let row = ROWS.iter().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
+    let row = rows().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
     let variadic = row.most == usize::MAX;
     let count = row.parameters.len();
 
@@ -1571,7 +1605,7 @@ const WRITING: &str = "&";
 pub(crate) fn declare_all() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        for row in ROWS.iter() {
+        for row in rows() {
             let context = std::ptr::from_ref(row).cast();
             names::declare_function(row.name.as_bytes(), run, context);
             if matches!(row.function, Run::Writes(_)) {
@@ -1589,7 +1623,7 @@ pub fn row(name: &[u8]) -> Option<u32> {
         Some(name) => (name, true),
         None => (name, false),
     };
-    let place = ROWS.iter().position(|row| {
+    let place = rows().position(|row| {
         row.name.as_bytes().eq_ignore_ascii_case(name) && (!writing || matches!(row.function, Run::Writes(_)))
     })?;
 
@@ -1603,7 +1637,7 @@ pub fn row(name: &[u8]) -> Option<u32> {
 /// `arguments` points at `count` values, one holder of each, which this takes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
-    let row = &ROWS[(number / 2) as usize];
+    let row = row_at((number / 2) as usize);
 
     // SAFETY: the caller's contract.
     unsafe { ran(row, arguments, count, number % 2 == 1) }
@@ -1624,6 +1658,29 @@ pub unsafe extern "C" fn sharp_library_row_from(
 ) -> Words {
     // SAFETY: the caller's contract above.
     names::calling_from(&class, &called, || unsafe { sharp_library_row(number, arguments, count) })
+}
+
+/// PHP's `fgets` of a stream, or null where it gives `false`.
+///
+/// # Panics
+///
+/// Panics where PHP throws and no program is there to take it.
+///
+/// # Safety
+///
+/// `stream` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_fgets(stream: *const Slot) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    let stream = [Mixed::of_slot(unsafe { &*stream })];
+    match streamed(&stream, "fgets", |open| open.next_line(Text::of)) {
+        Ok(line) => line,
+        Err((class, why)) => {
+            assert!(names::raise(class, &why), "{why}");
+
+            None
+        }
+    }
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.

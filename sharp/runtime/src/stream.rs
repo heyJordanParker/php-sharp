@@ -444,16 +444,25 @@ impl Stream {
 
     /// PHP's `fgets`: the next line with its `\n`, or `None` where it returns false.
     pub fn fgets(&mut self) -> Option<Vec<u8>> {
+        self.next_line(<[u8]>::to_vec)
+    }
+
+    /// What `used` makes of the next line with its `\n`, or `None` at the end of the stream.
+    pub(crate) fn next_line<R>(&mut self, used: impl FnOnce(&[u8]) -> R) -> Option<R> {
         let mut searched = 0;
-        loop {
+        let length = loop {
             if let Some(found) = memchr::memchr(b'\n', &self.buffer[self.at + searched..]) {
-                return Some(self.take(searched + found + 1));
+                break searched + found + 1;
             }
             searched = self.buffer.len() - self.at;
             if self.fill() == 0 {
-                return (searched > 0).then(|| self.take(searched));
+                break searched;
             }
-        }
+        };
+        let start = self.at;
+        self.at += length;
+
+        (length > 0).then(|| used(&self.buffer[start..self.at]))
     }
 
     /// PHP's `fgets` of a length: the next line, `most` bytes of it at most.

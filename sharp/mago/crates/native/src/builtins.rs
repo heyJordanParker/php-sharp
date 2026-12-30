@@ -143,6 +143,9 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
         b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
         b"strcspn" if arguments == 3 => ("sharp_strcspn", &[TEXT, TEXT, INT], INT, false),
+        b"strspn" if arguments == 2 => ("sharp_strspn_first", &[TEXT, TEXT], INT, false),
+        b"strspn" if arguments == 3 => ("sharp_strspn", &[TEXT, TEXT, INT], INT, false),
+        b"fgets" if arguments == 1 => ("sharp_fgets", &[Type::Mixed], TEXT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         // The third argument takes the groups, which the call writes after it.

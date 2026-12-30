@@ -834,6 +834,17 @@ mod text {
         string::strcspn(&text, &characters, offset, None)
     }
 
+    /// PHP's `strspn` from `offset` to the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strspn(text: Taken, characters: Taken, offset: i64) -> i64 {
+        string::strspn(&text, &characters, offset, None)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strspn_first(text: Taken, characters: Taken) -> i64 {
+        string::strspn(&text, &characters, 0, None)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
         Text::new(string::str_repeat(&text, times).unwrap_or_default())

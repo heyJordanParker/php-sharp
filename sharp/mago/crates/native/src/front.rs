@@ -791,6 +791,9 @@ struct Item<'program> {
 
 const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
 
+/// The pattern the library splits a text into its lines with.
+const LINES: &[u8] = br"/\r\n|\n|\r/";
+
 /// The key of PHP's interface of a class that writes its own JSON, and of its method.
 const JSON_SERIALIZABLE: &[u8] = b"jsonserializable";
 const JSON_SERIALIZE: &[u8] = b"jsonSerialize";
@@ -3608,10 +3611,10 @@ impl Tables {
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let each = mir::Expression::Index(read(list), read(index), element);
+        let count = Box::new(mir::Expression::Count(read(list)));
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let made = mir::Expression::Invoke(0, Some(result), vec![*read(operation), *read(held), *read(value)]);
         let locals = vec![Type::List(element.element()), kind, result, Type::Int, element];
-        let count = Box::new(mir::Expression::Count(read(list)));
         let body = vec![
             mir::Statement::Set(index, *int(0)),
             mir::Statement::Loop {
@@ -10034,6 +10037,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 let union = self.class_of(body, test.value).is_some_and(|instance| {
                     body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Union)
                 });
+                if self.is_given_as(test.value, test.pattern)? {
+                    return self.present(body, expression, test.value, test.pattern);
+                }
                 let (value, kind) = match self.raw(body, test.value)? {
                     Some(value) => (value, Type::Mixed),
                     None if union && !self.may_be_null(body, test.value) => {
@@ -10784,6 +10790,19 @@ impl<'program, 'check> Front<'program, 'check> {
         };
 
         self.checked.names().resolve(name).is_some()
+    }
+
+    /// Whether `value is List<string>` asks for what a native function gives, or else null.
+    fn is_given_as(&self, value: &Expression<'_>, pattern: &Pattern<'_>) -> Result<bool, Unsupported> {
+        let texts = Type::List(mir::Element::Counted);
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, .. }) = pattern else {
+            return Ok(false);
+        };
+        if builtin_of(value).is_none_or(|builtin| builtin.returns != texts) {
+            return Ok(false);
+        }
+
+        Ok(self.written(hint, &[])?.with(&[]) == Some(Concrete::List(Box::new(Concrete::Value(Type::Text)))))
     }
 
     /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
@@ -12224,6 +12243,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     return self.refuse(expression, "`unpack` of a format other than `C*`");
                 }
                 values.remove(0);
+            }
+
+            // The pattern of `lines()` asks for no more than where each line ends.
+            if builtin.symbol == "sharp_preg_split" && values.first() == Some(&mir::Expression::Text(LINES.to_vec())) {
+                return Ok(mir::Expression::Runtime("sharp_text_lines", builtin.returns, values.split_off(1)));
             }
 
             if builtin.symbol == "sharp_preg_replace_counted" {

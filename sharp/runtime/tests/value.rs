@@ -9,6 +9,7 @@ use sharp_runtime::value::sharp_text_append;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
+use sharp_runtime::value::sharp_text_lines;
 use std::mem::ManuallyDrop;
 
 #[test]
@@ -57,6 +58,34 @@ fn a_text_grows_in_place_until_somebody_else_holds_it() {
     // SAFETY: as above, and the text holds the bytes.
     let twice = unsafe { sharp_text_append(text, own.as_ptr(), own.len()) };
     assert_eq!(&*twice, [&*expected, &*expected].concat());
+}
+
+#[test]
+fn a_text_is_cut_at_each_place_of_a_byte() {
+    for length in 0..130 {
+        for step in [1, 2, 3, 7, 8, 9, 63, 64, 200] {
+            let bytes: Vec<u8> =
+                (0..length).map(|at| if at % step == step - 1 { b',' } else { [0xAC, b'-', b'a'][at % 3] }).collect();
+            let parts = Text::new(bytes.clone()).cut(b',');
+            let expected: Vec<&[u8]> = bytes.split(|&byte| byte == b',').collect();
+            assert_eq!(parts.iter().map(|part| &**part).collect::<Vec<_>>(), expected, "{length} {step}");
+        }
+    }
+}
+
+#[test]
+fn a_text_has_a_line_after_each_line_end() {
+    let lines = |text: &[u8]| {
+        let text = ManuallyDrop::new(Text::of(text));
+        let lines = sharp_text_lines(text.clone());
+        drop(ManuallyDrop::into_inner(text));
+
+        lines.iter().map(|line| String::from_utf8_lossy(line).into_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(b""), [""]);
+    assert_eq!(lines(b"one"), ["one"]);
+    assert_eq!(lines(b"one\ntwo\r\nthree\rfour\n"), ["one", "two", "three", "four", ""]);
+    assert_eq!(lines(b"\n\r\r\n\n"), ["", "", "", "", ""]);
 }
 
 #[test]

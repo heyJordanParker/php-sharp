@@ -4135,6 +4135,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_load_class"
                         | "sharp_clone_object"
                         | "sharp_extract"
+                        | "sharp_fgets"
                         | "sharp_generator"
                         | "sharp_suspend"
                         | "sharp_suspend_pair"

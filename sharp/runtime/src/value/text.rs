@@ -23,6 +23,7 @@ use memchr::memmem;
 use super::Body;
 use super::HOLDER;
 use super::Header;
+use super::List;
 use super::Object;
 use super::Reference;
 use super::Table;
@@ -437,8 +438,23 @@ impl Text {
     }
 
     /// The parts of the text between each `byte`.
-    pub(crate) fn cut(&self, byte: u8) -> Vec<Self> {
+    #[must_use]
+    pub fn cut(&self, byte: u8) -> Vec<Self> {
         let bytes: &[u8] = self;
+        if bytes.len() <= u64::BITS as usize {
+            let mut places = places_of(bytes, byte);
+            let mut parts = Vec::with_capacity(places.count_ones() as usize + 1);
+            let mut start = 0;
+            while places != 0 {
+                let end = places.trailing_zeros() as usize;
+                parts.push(Self::of(&bytes[start..end]));
+                start = end + 1;
+                places &= places - 1;
+            }
+            parts.push(Self::of(&bytes[start..]));
+
+            return parts;
+        }
         // They are counted first, because most texts have few parts, which then take no more room than they need.
         #[expect(clippy::naive_bytecount, reason = "a text is short, and the compiler counts many bytes at a time")]
         let count = bytes.iter().filter(|&&held| held == byte).count();
@@ -964,23 +980,71 @@ pub unsafe extern "C" fn sharp_text_is(text: ManuallyDrop<Option<Text>>, start: 
     **text == *unsafe { std::slice::from_raw_parts(start, length) }
 }
 
+/// A bit for each of the `bytes`, at most 64 of them, that is the byte.
+fn places_of(bytes: &[u8], byte: u8) -> u64 {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const REST: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    /// Moves the low bit of each byte into the highest byte, one beside the other.
+    const GATHERED: u64 = 0x0102_0408_1020_4080;
+    let in_word = |word: u64| {
+        let differs = word ^ (LOW * u64::from(byte));
+        let same = !(((differs & REST) + REST) | differs | REST);
+
+        (same >> 7).wrapping_mul(GATHERED) >> 56
+    };
+    let (words, last) = bytes.as_chunks::<8>();
+    let mut places = 0;
+    for (at, word) in words.iter().enumerate() {
+        places |= in_word(u64::from_le_bytes(*word)) << (at * 8);
+    }
+    if !last.is_empty() {
+        let within = (1 << last.len()) - 1;
+        places |= (in_word(padded(last)) & within) << (words.len() * 8);
+    }
+
+    places
+}
+
+fn line_end(text: &[u8], start: usize) -> usize {
+    let end = find_byte(text, start, b'\n');
+
+    // Few texts end a line with a `\r`, which is looked for in the line alone.
+    find_byte(&text[..end], start, b'\r')
+}
+
+/// Where the line after the one that ends at `end` starts, which `\r\n`, `\n` or `\r` ends.
+fn line_after(text: &[u8], end: usize) -> Option<usize> {
+    match &text[end..] {
+        [] => None,
+        [b'\r', b'\n', ..] => Some(end + 2),
+        _ => Some(end + 1),
+    }
+}
+
 /// Where the line of `text` that starts at `start` ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_line_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
-    let end = find_byte(&text, start as usize, b'\n');
-
-    // Few texts end a line with a `\r`, which is looked for in the line alone.
-    find_byte(&text[..end], start as usize, b'\r') as i64
+    line_end(&text, start as usize) as i64
 }
 
 /// As [`sharp_text_after`] for a line, which ends in `\r\n`, `\n` or `\r`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_line_after(text: ManuallyDrop<Text>, end: i64) -> i64 {
-    match text.get(end as usize..) {
-        None | Some([]) => -1,
-        Some([b'\r', b'\n', ..]) => end + 2,
-        Some(_) => end + 1,
+    line_after(&text, end as usize).map_or(-1, |start| start as i64)
+}
+
+/// The lines of the text, each without what ends it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_lines(text: ManuallyDrop<Text>) -> List<Text> {
+    let mut lines = Vec::with_capacity(memchr::memchr_iter(b'\n', &text).count() + 1);
+    let mut next = Some(0);
+    while let Some(start) = next {
+        let end = line_end(&text, start);
+        lines.push(Text::new_of(&text[start..end]));
+        next = line_after(&text, end);
     }
+
+    List::new(lines)
 }
 
 /// [`sharp_text_part`], in the memory of `last` where nobody else holds that one and it is as large.
