@@ -9,6 +9,7 @@ use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
+use mago_syntax::cst::Program;
 use mago_syntax::parser::parse_file;
 
 /// The number of a name in [`Names`]. 0 is no name.
@@ -78,7 +79,7 @@ impl Tables {
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
         let resolved = NameResolver::new(arena).resolve(program);
-        let mut reader = Reader { tables: self, names: &resolved, text: file.contents() };
+        let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files += 1;
     }
@@ -87,7 +88,7 @@ impl Tables {
 struct Reader<'tables, 'arena> {
     tables: &'tables mut Tables,
     names: &'tables ResolvedNames<'arena>,
-    text: &'tables [u8],
+    program: &'tables Program<'arena>,
 }
 
 impl<'arena> Reader<'_, 'arena> {
@@ -103,7 +104,6 @@ impl<'arena> Reader<'_, 'arena> {
 
         let span = node.span();
         let name = match node {
-            Node::Identifier(identifier) if identifier.span().start.offset as usize >= self.text.len() => 0,
             Node::Identifier(identifier) => match self.names.resolve(identifier) {
                 Some(resolved) => self.tables.names.intern(resolved),
                 None => self.source(identifier),
@@ -135,15 +135,15 @@ impl<'arena> Reader<'_, 'arena> {
         }
     }
 
+    /// The number of what `node` says: the text the parser owes it, when the source says it nowhere, or its source.
     fn source(&mut self, node: &impl HasSpan) -> Name {
         let span = node.span();
-        let text = self.text.get(span.start.offset as usize..span.end.offset as usize);
-        if text.is_none() {
-            let start = span.start.offset;
-            panic!("a name at {start}..{} of a file of {} bytes", span.end.offset, self.text.len());
-        }
+        let text = match self.program.owed_text(span) {
+            Some(owed) => owed,
+            None => &self.program.source_text[span.start.offset as usize..span.end.offset as usize],
+        };
 
-        self.tables.names.intern(text.unwrap_or_default())
+        self.tables.names.intern(text)
     }
 
     fn first_name(&self, row: usize) -> Name {
