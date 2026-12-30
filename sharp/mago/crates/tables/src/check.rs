@@ -8,6 +8,7 @@ mod effects;
 mod entity;
 mod locals;
 mod mcp;
+mod owned;
 mod parallel;
 mod php;
 mod query;
@@ -87,6 +88,8 @@ struct Local {
     declared: TypeId,
     /// Set for a `let` local.
     kept: Option<locals::Kept>,
+    /// Whether the value it holds is one the code made, so writing into it changes nothing from before.
+    made: bool,
 }
 
 /// The namespace of the engine's own functions.
@@ -989,7 +992,8 @@ impl Checker<'_> {
             Some((member, mut given)) => {
                 let start = self.effects.made.len();
                 self.given(member, arguments, &mut given, at);
-                self.ran(at, false, member, start);
+                // The constructor this one calls writes the object being built.
+                self.ran(at, false, member | effects::OWN, start);
             }
             None => self.loose(arguments),
         }
@@ -1020,7 +1024,7 @@ impl Checker<'_> {
     // ---- locals
 
     fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
-        self.locals.push(Local { name: called, declared, kept: None });
+        self.locals.push(Local { name: called, declared, kept: None, made: false });
         self.now.types.push(now);
         self.now.ranges.push(ranges::ALL);
     }
@@ -1428,6 +1432,7 @@ impl Checker<'_> {
         if let (Some(wanted), Some((value, got))) = (wanted, got) {
             self.take(got, wanted, value, "assignment-type", "assignment-type");
         }
+        let made = value.is_some_and(|value| self.made(value));
         let got = got.map_or(NEVER, |one| one.1);
         let declared = wanted.unwrap_or(got);
         let Some(target) = target else {
@@ -1445,6 +1450,9 @@ impl Checker<'_> {
         } else {
             let called = self.name(named);
             self.declare(called, declared, if value.is_some() { got } else { declared });
+            if let Some(local) = self.locals.last_mut() {
+                local.made = made;
+            }
             if !fixed && let Some(local) = self.locals.last_mut() {
                 local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
             }
@@ -1499,6 +1507,13 @@ impl Checker<'_> {
                 if let Some(local) = self.parts(one).first().and_then(|&target| self.read(target)) {
                     self.now.types[local] = self.locals[local].declared;
                     self.assigned(local);
+                    // A later turn sees what this assignment leaves.
+                    if self.kind(one) == NodeKind::Assignment
+                        && let Some(&value) = self.parts(one).get(2)
+                        && !self.made(value)
+                    {
+                        self.locals[local].made = false;
+                    }
                 }
             }
         }
@@ -1790,7 +1805,12 @@ impl Checker<'_> {
                 }
                 match parts.first().and_then(|&one| self.read(one)) {
                     Some(local) => self.assigned(local),
-                    None => self.change(at),
+                    None => {
+                        if let Some(&holder) = parts.first().and_then(|&one| self.parts(one).first().copied()).as_ref()
+                        {
+                            self.change(holder);
+                        }
+                    }
                 }
                 if !matches!(value, INT | FLOAT | ANY) {
                     self.found("invalid-operand", at);
@@ -1925,10 +1945,17 @@ impl Checker<'_> {
                 self.changed(local, target);
             }
         }
-        if local.is_none() && indexed.is_none() {
-            self.change(target);
+        if local.is_none()
+            && let Some(&holder) = self.parts(target).first()
+        {
+            self.change(holder);
         }
         self.parallel_write(target);
+        if let Some(local) = local
+            && !self.made(value)
+        {
+            self.locals[local].made = false;
+        }
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
@@ -2528,10 +2555,8 @@ impl Checker<'_> {
             return self.unknown("a method of another type");
         };
         if alone && self.declarations.members[member as usize].mutates {
-            if receiver.is_none() {
-                self.change(at);
-            }
-            self.parallel_write(before);
+            self.change(before);
+            self.parallel_mutate(before);
         }
         if let Some((local, read)) = receiver
             && alone
@@ -2563,6 +2588,7 @@ impl Checker<'_> {
         if wanted != ANY && named {
             self.learn(returned, wanted, &mut given);
         }
+        let receiver_kind = self.receiver_kind((!named).then_some(before));
         self.parallel_call((!named).then_some(before), member);
         let parallel = self.parallel_start(member, of, arguments);
         self.given(member, arguments, &mut given, at);
@@ -2580,7 +2606,8 @@ impl Checker<'_> {
         if self.reads_attributes(member, &given) {
             self.effects.made.truncate(start);
         } else {
-            self.ran(at, maps, reached, start);
+            let entry = if reached == effects::EFFECT { reached } else { reached | receiver_kind };
+            self.ran(at, maps, entry, start);
         }
         let mut value = self.apply(returned, &given);
         if value == NEVER {
@@ -2776,7 +2803,8 @@ impl Checker<'_> {
         match self.find(instance, named) {
             Some((constructor, _)) => {
                 self.given(constructor, arguments, &mut given, at);
-                self.ran(at, false, if externed { effects::EFFECT } else { constructor }, start);
+                let entry = if externed { effects::EFFECT } else { constructor | effects::OWN };
+                self.ran(at, false, entry, start);
             }
             None => {
                 self.loose(arguments);

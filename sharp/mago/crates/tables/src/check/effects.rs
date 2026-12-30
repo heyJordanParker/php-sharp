@@ -21,6 +21,19 @@ pub(super) const EFFECT: u32 = u32::MAX;
 /// The callee a write of what existed before a body stands for.
 pub(super) const CHANGE: u32 = u32::MAX - 1;
 
+/// The callee a write of `this` stands for, which changes only what the caller's receiver is.
+const CHANGE_THIS: u32 = u32::MAX - 2;
+
+/// On a callee: it is called on `this`, or on an object the caller made, so what it writes of `this` is the caller's
+/// `this`, or nothing from before.
+const THIS: u32 = 1 << 30;
+pub(super) const OWN: u32 = 1 << 31;
+
+/// The member an entry calls, and on what it calls it.
+pub(super) fn called(entry: u32) -> (u32, u32) {
+    if entry >= CHANGE_THIS { (entry, 0) } else { (entry & !(THIS | OWN), entry & (THIS | OWN)) }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     /// What the method being checked has called, in the order it runs.
@@ -188,11 +201,31 @@ impl Checker<'_> {
         }
     }
 
-    /// Records a write at `at` of what existed before the body.
+    /// Records a write at `at` into the value there.
     pub(super) fn change(&mut self, at: At) {
-        if !self.effects.building {
+        if self.owned(at, 0) {
+            return;
+        }
+        let this = self.of_this(at);
+        // A constructor's writes of `this` are how it builds it.
+        if !(this && self.effects.building) {
             let start = self.effects.made.len();
-            self.ran(at, false, CHANGE, start);
+            self.ran(at, false, if this { CHANGE_THIS } else { CHANGE }, start);
+        }
+    }
+
+    /// What a call is made on, for what its writes of `this` change.
+    pub(super) fn receiver_kind(&mut self, receiver: Option<At>) -> u32 {
+        match receiver {
+            Some(receiver) if self.of_this(receiver) => {
+                if self.effects.building {
+                    OWN
+                } else {
+                    THIS
+                }
+            }
+            Some(receiver) if self.owned(receiver, 0) => OWN,
+            _ => 0,
         }
     }
 
@@ -205,20 +238,42 @@ impl Checker<'_> {
         }
     }
 
-    /// Which members reach `sought` through their calls: an effect, which a member declared with one has, or a change.
-    fn reaching(&self, sought: u32) -> Vec<bool> {
-        let members = self.declarations.members.iter();
-        let mut has: Vec<bool> = members.map(|member| sought == EFFECT && member.effect).collect();
+    /// Which members have an effect: one declared with it, or one that calls what has one.
+    fn reaching_effect(&self) -> Vec<bool> {
+        let mut has: Vec<bool> = self.declarations.members.iter().map(|member| member.effect).collect();
         loop {
             let mut more = false;
-            for &(caller, callee) in &self.effects.calls {
-                if !has[caller as usize] && (callee == sought || has.get(callee as usize) == Some(&true)) {
+            for &(caller, entry) in &self.effects.calls {
+                if !has[caller as usize] && (entry == EFFECT || has.get(called(entry).0 as usize) == Some(&true)) {
                     has[caller as usize] = true;
                     more = true;
                 }
             }
             if !more {
                 return has;
+            }
+        }
+    }
+
+    /// Which members write what existed before their call other than their `this`, and which write their `this`.
+    fn reaching_change(&self) -> (Vec<bool>, Vec<bool>) {
+        let count = self.declarations.members.len();
+        let (mut other, mut this) = (vec![false; count], vec![false; count]);
+        loop {
+            let mut more = false;
+            for &(caller, entry) in &self.effects.calls {
+                let caller = caller as usize;
+                let (callee, on) = called(entry);
+                let writes = other.get(callee as usize) == Some(&true);
+                let writes_this = this.get(callee as usize) == Some(&true);
+                let gives_other = entry == CHANGE || writes || (on == 0 && writes_this);
+                let gives_this = entry == CHANGE_THIS || (on == THIS && writes_this);
+                more |= (gives_other && !other[caller]) || (gives_this && !this[caller]);
+                other[caller] |= gives_other;
+                this[caller] |= gives_this;
+            }
+            if !more {
+                return (other, this);
             }
         }
     }
@@ -232,14 +287,22 @@ impl Checker<'_> {
         if after.is_empty() && held.is_empty() && self.sites.is_empty() {
             return;
         }
-        let has = self.reaching(EFFECT);
-        let reaches = |has: &[bool], callee: u32| callee == EFFECT || has.get(callee as usize) == Some(&true);
-        let changes = self.reaching(CHANGE);
-        self.refuse_sites(&has, &changes);
+        let has = self.reaching_effect();
+        let (writes, own_writes) = self.reaching_change();
+        self.refuse_sites(&has, &writes, &own_writes);
+        let effect = |entry: u32| entry == EFFECT || has.get(called(entry).0 as usize) == Some(&true);
         let mut first: HashMap<u32, (bool, At)> = HashMap::default();
         for (body, law, at, ran) in held {
-            let writes = |callee: u32| callee == CHANGE || changes.get(callee as usize) == Some(&true);
-            if ran.iter().any(|&callee| reaches(&has, callee) || (law && writes(callee))) {
+            let changes = |entry: u32| {
+                let (callee, on) = called(entry);
+                let callee = callee as usize;
+
+                entry == CHANGE
+                    || entry == CHANGE_THIS
+                    || writes.get(callee) == Some(&true)
+                    || (on != OWN && own_writes.get(callee) == Some(&true))
+            };
+            if ran.iter().any(|&entry| effect(entry) || (law && changes(entry))) {
                 let kept = first.entry(body).or_insert((law, at));
                 if at.row < kept.1.row {
                     kept.1 = at;
@@ -253,7 +316,7 @@ impl Checker<'_> {
         }
         let mut refused = HashSet::default();
         for (method, at, ran) in after {
-            if ran.iter().any(|&callee| reaches(&has, callee)) && refused.insert(method) {
+            if ran.iter().any(|&entry| effect(entry)) && refused.insert(method) {
                 self.found("invalid-effect", at);
             }
         }
