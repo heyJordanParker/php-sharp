@@ -1,0 +1,10 @@
+namespace App;
+
+public struct Order
+{
+    public int id { get; init; }
+    public string customer { get; init; }
+    public float total { get; init; }
+    public bool paid { get; init; }
+    public List<Line> lines { get; init; }
+}

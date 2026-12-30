@@ -1,0 +1,33 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> numbers = [];
+        List<string> names = [];
+        let x = 1;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 16807 % 2147483647;
+            numbers.add(x);
+            if (i % 4 == 0) {
+                names.add(`name${x}`);
+            }
+        }
+        const sorted = numbers.sorted();
+        const byLast = numbers.sortedBy(number => number % 1000);
+        const alphabetic = names.sorted();
+        this.console.writeLine(`${sorted[0]} ${sorted[500000]} ${sorted[999999]}`);
+        this.console.writeLine(`${byLast[0]} ${byLast[500000]} ${byLast[999999]}`);
+        this.console.writeLine(`${alphabetic[0]} ${alphabetic[125000]} ${alphabetic[249999]}`);
+
+        return ExitCode.success;
+    }
+}

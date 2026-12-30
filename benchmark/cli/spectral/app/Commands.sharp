@@ -1,0 +1,65 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static float a(int i, int j) => 1.0 / (float) ((i + j) * (i + j + 1) / 2 + i + 1);
+
+    private static List<float> times(List<float> v)
+    {
+        const n = v.count();
+        List<float> result = [];
+        for (let i = 0; i < n; i++) {
+            let sum = 0.0;
+            for (let j = 0; j < n; j++) {
+                sum += Commands.a(i, j) * v[j];
+            }
+            result.add(sum);
+        }
+        return result;
+    }
+
+    private static List<float> timesTransposed(List<float> v)
+    {
+        const n = v.count();
+        List<float> result = [];
+        for (let i = 0; i < n; i++) {
+            let sum = 0.0;
+            for (let j = 0; j < n; j++) {
+                sum += Commands.a(j, i) * v[j];
+            }
+            result.add(sum);
+        }
+        return result;
+    }
+
+    public ExitCode main()
+    {
+        const n = 2000;
+        List<float> u = [];
+        for (let i = 0; i < n; i++) {
+            u.add(1.0);
+        }
+        List<float> v = [];
+        for (let i = 0; i < 10; i++) {
+            v = Commands.timesTransposed(Commands.times(u));
+            u = Commands.timesTransposed(Commands.times(v));
+        }
+        let vBv = 0.0;
+        let vv = 0.0;
+        for (let i = 0; i < n; i++) {
+            vBv += u[i] * v[i];
+            vv += v[i] * v[i];
+        }
+        this.console.writeLine(`${(int) (Math.sqrt(vBv / vv) * 1000000000.0)}`);
+
+        return ExitCode.success;
+    }
+}

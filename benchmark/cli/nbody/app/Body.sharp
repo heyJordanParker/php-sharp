@@ -1,0 +1,14 @@
+namespace App;
+
+public class Body
+{
+    public Body(
+        public float x,
+        public float y,
+        public float z,
+        public float vx,
+        public float vy,
+        public float vz,
+        public float mass,
+    ) {}
+}

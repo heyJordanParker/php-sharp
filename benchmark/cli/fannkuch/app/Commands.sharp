@@ -1,0 +1,71 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const n = 10;
+        List<int> permutation = [];
+        List<int> count = [];
+        for (let i = 0; i < n; i++) {
+            permutation.add(i);
+            count.add(0);
+        }
+        let flipsMost = 0;
+        let checksum = 0;
+        let turn = 0;
+        let r = n;
+        run: while (true) {
+            while (r != 1) {
+                count[r - 1] = r;
+                r--;
+            }
+            let working = permutation;
+            let flips = 0;
+            let first = working[0];
+            while (first != 0) {
+                let low = 0;
+                let high = first;
+                while (low < high) {
+                    const held = working[low];
+                    working[low] = working[high];
+                    working[high] = held;
+                    low++;
+                    high--;
+                }
+                flips++;
+                first = working[0];
+            }
+            if (flips > flipsMost) {
+                flipsMost = flips;
+            }
+            checksum += turn % 2 == 0 ? flips : -flips;
+            while (true) {
+                if (r == n) {
+                    break run;
+                }
+                const lead = permutation[0];
+                for (let i = 0; i < r; i++) {
+                    permutation[i] = permutation[i + 1];
+                }
+                permutation[r] = lead;
+                count[r] = count[r] - 1;
+                if (count[r] > 0) {
+                    break;
+                }
+                r++;
+            }
+            turn++;
+        }
+        this.console.writeLine(`${checksum} ${flipsMost}`);
+
+        return ExitCode.success;
+    }
+}

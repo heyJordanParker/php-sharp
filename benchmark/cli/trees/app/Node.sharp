@@ -1,0 +1,9 @@
+namespace App;
+
+public class Node
+{
+    public Node(
+        public readonly Node? left,
+        public readonly Node? right,
+    ) {}
+}

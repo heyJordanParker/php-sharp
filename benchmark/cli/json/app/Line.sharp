@@ -1,0 +1,7 @@
+namespace App;
+
+public struct Line
+{
+    public string sku { get; init; }
+    public int quantity { get; init; }
+}

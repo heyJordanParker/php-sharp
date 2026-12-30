@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> parts = [];
+        for (let i = 0; i < 1000000; i++) {
+            parts.add(`item-${i}`);
+        }
+        const text = parts.join(",");
+        const upper = text.uppercase().replace("ITEM", "Product");
+        let length = 0;
+        let sevens = 0;
+        for (const part of upper.split(",")) {
+            length += part.length();
+            if (part.endsWith("7")) {
+                sevens++;
+            }
+        }
+        let built = "";
+        for (let i = 0; i < 300000; i++) {
+            built += `${i};`;
+        }
+        this.console.writeLine(`${text.length()} ${length} ${sevens} ${built.length()} ${built.contains("299999;")}`);
+
+        return ExitCode.success;
+    }
+}

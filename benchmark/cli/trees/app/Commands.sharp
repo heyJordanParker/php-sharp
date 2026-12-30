@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Node build(int depth) =>
+        depth == 0 ? new Node(null, null) : new Node(Commands.build(depth - 1), Commands.build(depth - 1));
+
+    private static int check(Node node)
+    {
+        const left = node.left;
+        const right = node.right;
+        if (left == null || right == null) {
+            return 1;
+        }
+        return 1 + Commands.check(left) + Commands.check(right);
+    }
+
+    public ExitCode main()
+    {
+        const deepest = 18;
+        this.console.writeLine(`stretch ${Commands.check(Commands.build(deepest + 1))}`);
+        const kept = Commands.build(deepest);
+        for (let depth = 4; depth <= deepest; depth += 4) {
+            const turns = 1 << (deepest - depth + 4);
+            let total = 0;
+            for (let i = 0; i < turns; i++) {
+                total += Commands.check(Commands.build(depth));
+            }
+            this.console.writeLine(`${turns} trees of depth ${depth} ${total}`);
+        }
+        this.console.writeLine(`kept ${Commands.check(kept)}`);
+
+        return ExitCode.success;
+    }
+}

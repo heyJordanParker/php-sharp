@@ -1,0 +1,56 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<float>> matrix(int size, float seed)
+    {
+        List<List<float>> rows = [];
+        for (let i = 0; i < size; i++) {
+            List<float> row = [];
+            for (let j = 0; j < size; j++) {
+                row.add(seed * (float) (i - j) * (float) (i + j));
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private static List<List<float>> multiply(List<List<float>> a, List<List<float>> b)
+    {
+        const size = a.count();
+        List<List<float>> product = [];
+        for (let i = 0; i < size; i++) {
+            const left = a[i];
+            List<float> row = [];
+            for (let j = 0; j < size; j++) {
+                row.add(0.0);
+            }
+            for (let k = 0; k < size; k++) {
+                const by = left[k];
+                const right = b[k];
+                for (let j = 0; j < size; j++) {
+                    row[j] += by * right[j];
+                }
+            }
+            product.add(row);
+        }
+        return product;
+    }
+
+    public ExitCode main()
+    {
+        const size = 500;
+        const seed = 1.0 / (float) size / (float) size;
+        const product = Commands.multiply(Commands.matrix(size, seed), Commands.matrix(size, seed));
+        this.console.writeLine(`${(int) (product[size / 2][size / 2] * 1000000.0)}`);
+
+        return ExitCode.success;
+    }
+}
