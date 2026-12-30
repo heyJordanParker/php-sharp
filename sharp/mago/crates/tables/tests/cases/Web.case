@@ -102,5 +102,8 @@ public class Counted
 
 public class Shelf
 {
-    public string this[int place] => "";
+    public string this[int place]
+    {
+        get => "";
+    }
 }
