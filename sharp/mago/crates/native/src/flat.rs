@@ -1164,7 +1164,7 @@ impl Flattens {
 }
 
 /// Each function that code outside the program's own calls runs on an object of the class.
-fn methods_of(class: &Class) -> Vec<usize> {
+pub(crate) fn methods_of(class: &Class) -> Vec<usize> {
     let mut found: Vec<usize> = class.methods.iter().flatten().map(|method| method.0).collect();
     found.extend(class.inherited.iter().map(|(_, method)| method.0));
     found.extend(class.writes.iter().map(|method| method.0));

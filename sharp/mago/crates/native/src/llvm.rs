@@ -406,6 +406,7 @@ fn emit<'context>(
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
+    let handed = ends::taken(program);
     let reads = !program.classes.iter().any(|class| class.destructs);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
@@ -444,6 +445,7 @@ fn emit<'context>(
         facts,
         coroutine: None,
         lender: None,
+        taken: &handed,
         ends: ends::Ends::default(),
         framed: false,
         name: &[],
@@ -453,7 +455,7 @@ fn emit<'context>(
     };
     let matters = closes || ends::end_matters(program);
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]);
+        let lender = borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id]);
         let ends = ends::ends(function, &lender, matters);
         let written = Writer { id, lender: Some(lender), ends, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
@@ -744,9 +746,12 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender = Some(borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id]));
+            let lender =
+                borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id], &handed[id]);
+            let ends = ends::ends(function, &lender, matters);
+            let lender = Some(lender);
             let writer =
-                Writer { shared: true, lender, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+                Writer { shared: true, lender, ends, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -1303,7 +1308,10 @@ impl<'context, 'module> Counting<'context, 'module> {
         // A value whose type can lead back to nothing is never kept for the collector.
         let release_plain = module.add_function("release.plain", signature, Some(Linkage::Internal));
         let header = layouts::header(context);
-        for (function, step, quiet) in [(retain, 1i64, true), (release, -1, acyclic), (release_plain, -1, true)] {
+        let holder = lists::HOLDER.cast_signed();
+        for (function, step, quiet) in
+            [(retain, holder, true), (release, -holder, acyclic), (release_plain, -holder, true)]
+        {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
             let counts = context.append_basic_block(function, "counts");
@@ -1343,9 +1351,8 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
                 let entries = layouts::table(context);
-                // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!(1 << 60), false), "")?;
-                let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
+                let one = integer.const_int(lists::HOLDER, false);
+                let last = builder.build_int_compare(IntPredicate::ULT, count, one, "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
@@ -1362,7 +1369,12 @@ impl<'context, 'module> Counting<'context, 'module> {
                     builder.build_return(None)?;
                     continue;
                 }
-                let roots = context.append_basic_block(function, "roots");
+                let (looks, roots) =
+                    (context.append_basic_block(function, "looks"), context.append_basic_block(function, "roots"));
+                // The lowest bit says the collector holds the object already.
+                let bit = builder.build_int_truncate(count, context.bool_type(), "")?;
+                builder.build_conditional_branch(bit, done, looks)?;
+                builder.position_at_end(looks);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
                 let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
                 let entry = builder.build_struct_gep(entries, table, 1, "")?;
@@ -1428,14 +1440,34 @@ impl<'context, 'module> Counting<'context, 'module> {
         Ok(())
     }
 
-    /// Releases the object the value of any type in the field holds, if it holds one.
-    fn release_any(
+    /// Has the collector forget the object at `held`, where it holds it.
+    fn forgets(
+        &self,
+        builder: &Builder<'context>,
+        drop: FunctionValue<'context>,
+        held: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let word = builder.build_load(self.context.i64_type(), held, "")?.into_int_value();
+        let kept = builder.build_int_truncate(word, self.context.bool_type(), "")?;
+        let (forgets, dies) =
+            (self.context.append_basic_block(drop, "forgets"), self.context.append_basic_block(drop, "dies"));
+        builder.build_conditional_branch(kept, forgets, dies)?;
+        builder.position_at_end(forgets);
+        builder.build_call(self.forget, &[held.into()], "")?;
+        builder.build_unconditional_branch(dies)?;
+        builder.position_at_end(dies);
+
+        Ok(())
+    }
+
+    /// The object the value of any type in the field holds, or null.
+    fn held_by_any(
         &self,
         builder: &Builder<'context>,
         object: StructType<'context>,
         held: PointerValue<'context>,
         index: u32,
-    ) -> Result<(), Failure> {
+    ) -> Result<PointerValue<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let slot = builder.build_struct_gep(object, held, index, "")?;
         let value = builder.build_load(value_type(self.context, Type::Mixed), slot, "")?.into_struct_value();
@@ -1444,10 +1476,8 @@ impl<'context, 'module> Counting<'context, 'module> {
         let first = self.context.i64_type().const_int(COUNTED_TAG, false);
         let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
         let word = builder.build_int_to_ptr(word, pointer, "")?;
-        let field = builder.build_select(counted, word, pointer.const_null(), "")?;
-        builder.build_call(self.release, &[field.into()], "")?;
 
-        Ok(())
+        Ok(builder.build_select(counted, word, pointer.const_null(), "")?.into_pointer_value())
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
@@ -1488,30 +1518,38 @@ impl<'context, 'module> Counting<'context, 'module> {
         let exception = before == EXCEPTION_HEADER;
         // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
         let visit = if exception {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forgets(&builder, drop, held)?;
             let visited: Vec<Type> = std::iter::once(Type::Object).chain(fields.iter().copied()).collect();
             self.visit(name, object, ExceptionLayout::PREVIOUS, &visited)?
         } else if cyclic {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forgets(&builder, drop, held)?;
             self.visit(name, object, before, fields)?
         } else {
             pointer.const_null()
         };
         let own = [(ExceptionLayout::MESSAGE, Type::Text), (ExceptionLayout::PREVIOUS, Type::Object)];
         let own = own.into_iter().filter(|_| exception);
+        let mut held_fields = Vec::new();
         for (index, kind) in own.chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
-                self.release_any(&builder, object, held, index)?;
+                held_fields.push((self.release, self.held_by_any(&builder, object, held, index)?));
             } else if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
-                let field = builder.build_load(pointer, slot, "")?;
-                builder.build_call(self.releases(kind), &[field.into()], "")?;
+                let field = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                held_fields.push((self.releases(kind), field));
             }
+        }
+        // An object is gone before what it held is let go, and that last, so a long chain takes no stack.
+        if before == HEADER {
+            self.free(&builder, object, held)?;
+        }
+        for (release, field) in held_fields {
+            builder.build_call(release, &[field.into()], "")?;
         }
         if before > HEADER {
             self.give_number(&builder, object, held)?;
+            self.free(&builder, object, held)?;
         }
-        self.free(&builder, object, held)?;
         builder.build_return(None)?;
 
         Ok(Layout {
@@ -1723,6 +1761,8 @@ struct Writer<'context, 'program, 'body> {
     coroutine: Option<coroutine::Frame<'context>>,
     /// What the function lends, in a function of the program's.
     lender: Option<borrow::Lender<'body>>,
+    /// The arguments each function takes over.
+    taken: &'program ends::Taken,
     /// Where each local is read for the last time.
     ends: ends::Ends,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
@@ -1769,8 +1809,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         for (index, (local, parameter)) in given.into_iter().enumerate() {
             self.builder.build_store(local, parameter)?;
-            // The caller holds what it passes, so the function holds it once more only where it keeps it itself.
-            if self.lender.as_ref().is_some_and(|lender| !lender.local(Local(index))) {
+            // The caller holds what it passes, so the function holds it once more only where it keeps it itself and was
+            // not given that holder.
+            let taken = self.taken.get(self.id).and_then(|taken| taken.get(index)).copied().unwrap_or_default();
+            if !taken && self.lender.as_ref().is_some_and(|lender| !lender.local(Local(index))) {
                 self.retain(parameter)?;
             }
         }
@@ -1895,7 +1937,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
             goes_on = self.statement(statement)?;
             self.mark = outer;
-            if goes_on && let Some(ended) = self.ends.get(&std::ptr::from_ref(statement)) {
+            if goes_on && let Some(ended) = self.ends.after.get(&std::ptr::from_ref(statement)) {
                 for local in ended {
                     let slot = self.locals[local.0];
                     let nothing = self.kinds[local.0].const_zero();
@@ -3077,7 +3119,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let object = builder.build_call(self.runtime.allocate, &[size.into()], "")?.try_as_basic_value();
         let object = object.unwrap_basic().into_pointer_value();
         builder.build_store(object, layout.const_zero())?;
-        builder.build_store(object, integer.const_int(1, false))?;
+        builder.build_store(object, integer.const_int(lists::HOLDER, false))?;
         let write = |field: u32, part: Option<u32>, value: BasicValueEnum<'context>| {
             let slot = builder.build_struct_gep(layout, object, field, "")?;
             let slot = match part {
@@ -3295,7 +3337,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Local(local) => {
                 let value = self.load(local.0)?;
-                self.retain(value)?;
+                if self.ends.moves.contains(&std::ptr::from_ref(expression)) {
+                    self.builder.build_store(self.locals[local.0], self.kinds[local.0].const_zero())?;
+                } else {
+                    self.retain(value)?;
+                }
                 value
             }
             Expression::Assign(local, value) => {
@@ -3550,7 +3596,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Call(id, arguments) => {
                 let mark = self.kept.len();
-                let arguments = self.passed(arguments)?;
+                let arguments = self.passed(arguments, &self.taken[id.0])?;
                 let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
                 let call = self.builder.build_call(self.program_function(id.0), &arguments, "")?;
                 self.returned(mark)?;
@@ -3843,17 +3889,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The values a call passes, which the function borrows. The caller holds each until the call returns.
-    fn passed(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
-        expressions
-            .iter()
-            .map(|expression| {
-                let (value, lent) = self.lend(expression)?;
-                if !lent {
-                    self.keep(value);
+    ///
+    /// The function takes over the holder of each argument that `taken` says it does.
+    fn passed(
+        &mut self,
+        expressions: &'body [Expression],
+        taken: &[bool],
+    ) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
+        let mut values = Vec::with_capacity(expressions.len());
+        let mut given = Vec::new();
+        for (index, expression) in expressions.iter().enumerate() {
+            let is_taken = taken.get(index).copied().unwrap_or_default();
+            let (value, lent) = if is_taken { (self.value(expression)?, false) } else { self.lend(expression)? };
+            if !lent {
+                let mark = self.kept.len();
+                self.keep(value);
+                if is_taken && self.kept.len() > mark {
+                    given.push(mark);
                 }
-                Ok(value)
-            })
-            .collect()
+            }
+            values.push(value);
+        }
+        for place in given.into_iter().rev() {
+            self.kept.remove(place);
+        }
+
+        Ok(values)
     }
 
     /// Releases what the caller held for the call whose values are kept since `mark`.
@@ -4602,7 +4663,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let layout = &self.classes[class.0];
         let (table, header) = (layout.table, layout.object);
         let object = self.memory(header)?;
-        self.builder.build_store(object, integer.const_int(1, false))?;
+        self.builder.build_store(object, integer.const_int(lists::HOLDER, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
         if self.classes[class.0].numbered {
@@ -4694,7 +4755,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let mark = self.kept.len();
         self.keep(object.into());
-        let arguments = self.passed(arguments)?;
+        let arguments = self.passed(arguments, &self.taken[constructor][1..])?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
         values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
         let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
@@ -4715,13 +4776,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let class = ClassId(flat.class);
         let mark = self.kept.len();
-        let arguments = self.passed(arguments)?;
+        let arguments = self.passed(arguments, &self.taken[constructor][1..])?;
         let layout = &self.classes[flat.class];
         let (table, header) = (layout.table, layout.object);
         let object = self.room(header.into())?;
         self.builder.build_store(object, header.const_zero())?;
         // One holder more than ever lets it go, so nothing frees it.
-        self.builder.build_store(object, self.context.i64_type().const_int(lists::LASTING + 1, false))?;
+        self.builder.build_store(object, self.context.i64_type().const_int(lists::LASTING + lists::HOLDER, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
@@ -4781,7 +4842,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mark = self.kept.len();
-        let values = self.passed(arguments)?;
+        let values = self.passed(arguments, &[])?;
         if let Some(only) = self.direct.called(self.declared, self.id, slot, arguments.first()) {
             let values: Vec<BasicMetadataValueEnum<'context>> = values.into_iter().map(Into::into).collect();
             let call = self.builder.build_call(self.program_function(only.0), &values, "")?;

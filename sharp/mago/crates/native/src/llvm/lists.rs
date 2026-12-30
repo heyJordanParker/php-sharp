@@ -48,10 +48,10 @@ fn flat_name(words: usize) -> &'static str {
     ["flat1", "flat2", "flat3", "flat4", "flat5", "flat6", "flat7", "flat8"][words - 1]
 }
 
-/// The bit of a count that says the collector holds the object as a root.
-pub(super) const BUFFERED: u64 = 1 << 60;
+/// One holder in an object's first word, as sharp/runtime counts them, above what its cycle collector keeps.
+pub(super) const HOLDER: u64 = 1 << 29;
 
-/// The bit of a count that says nothing ever frees the object.
+/// The bit of the word that says nothing ever frees the object.
 pub(super) const LASTING: u64 = 1 << 61;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -288,6 +288,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Whether the first word of an object says that it has one holder.
+    pub(super) fn is_alone(&self, word: IntValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let holder = word.get_type().const_int(HOLDER, false);
+        let others = self.builder.build_int_sub(word, holder, "")?;
+
+        Ok(self.builder.build_int_compare(IntPredicate::ULT, others, holder, "")?)
+    }
+
     /// Whether the loop around the statement took care that the list has one holder.
     fn is_owned(&self, place: &Place) -> bool {
         matches!(place, Place::Local(local) if self.owned.contains(local))
@@ -314,12 +322,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         .map_err(|_| Failure::new("a load takes no ordering"))?;
                 }
             }
-            let holders = if element.is_counted {
-                self.builder.build_and(holders, integer.const_int(!BUFFERED, false), "")?
-            } else {
-                holders
-            };
-            fits.push(self.builder.build_int_compare(IntPredicate::EQ, holders, integer.const_int(1, false), "")?);
+            fits.push(self.is_alone(holders)?);
         }
         if room {
             let length = self.part(list, LENGTH, Memory::Length)?;
@@ -350,25 +353,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 }
 
-/// How the runtime names the lists of an element, and what a change of one asks.
+/// How the runtime names the lists of an element, and whether each is its fields.
 #[derive(Clone, Copy)]
 struct Held {
     name: &'static str,
-    is_counted: bool,
     is_flat: bool,
 }
 
 fn held_by(element: Element) -> Held {
-    let (is_counted, is_flat) =
-        (matches!(element, Element::Counted | Element::Mixed), matches!(element, Element::Flat(_)));
-
-    Held { name: name_of(element), is_counted, is_flat }
+    Held { name: name_of(element), is_flat: matches!(element, Element::Flat(_)) }
 }
 
 /// How a list holds the value.
 fn held_as(value: BasicValueEnum<'_>) -> Held {
     if let Some(fields) = fields_of(value.get_type()) {
-        return Held { name: flat_name(words(fields)), is_counted: false, is_flat: true };
+        return Held { name: flat_name(words(fields)), is_flat: true };
     }
 
     held_by(match value {

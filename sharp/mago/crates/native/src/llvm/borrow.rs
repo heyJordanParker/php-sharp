@@ -60,10 +60,17 @@ struct Use {
 
 impl<'program> Lender<'program> {
     /// `reads` says whether what a lent value holds is lent, too.
-    pub(super) fn new(function: &Function, constructs: bool, reads: bool, written: &'program Written) -> Self {
+    pub(super) fn new(
+        function: &Function,
+        constructs: bool,
+        reads: bool,
+        written: &'program Written,
+        taken: &[bool],
+    ) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
-        let locals = (0..function.locals.len()).map(|local| lends && (reads || local < function.parameters)).collect();
+        let lent = |local: usize| if local < function.parameters { !taken[local] } else { reads };
+        let locals = (0..function.locals.len()).map(|local| lends && lent(local)).collect();
         let uses = if lends && reads { uses(function) } else { vec![Use::default(); function.locals.len()] };
         let mut lender = Self { locals, uses, written, reads: lends && reads, constructs };
         if !lends {
@@ -93,7 +100,7 @@ impl<'program> Lender<'program> {
         self.keeps(expression, &|local| {
             let from = &self.uses[local.0];
             // A lent local holds what the loops around it can't take away, as each value it was given was checked so.
-            let steady = self.local(local) || self.reads && from.sets == 1 && !from.changes && !from.nested;
+            let steady = self.local(local) || self.reads && from.sets <= 1 && !from.changes && !from.nested;
 
             steady && (!self.reads || self.within(local, to))
         })

@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use memchr::memmem;
 
 use super::Body;
+use super::HOLDER;
 use super::Header;
 use super::Object;
 use super::Reference;
@@ -285,7 +286,7 @@ impl Text {
                 start.add(length & !7).cast::<u64>().write(0);
             }
             write(start);
-            let header = Header { holders: Cell::new(1), table: Cell::new(&WHOLE) };
+            let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&WHOLE) };
             let body = Bytes { start: NonNull::new_unchecked(start), length, hash: AtomicU64::new(0) };
             object.write(Object { header, body });
 

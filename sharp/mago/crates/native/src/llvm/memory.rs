@@ -58,6 +58,11 @@ impl<'context> Memory<'context> {
         let start = integer.const_zero();
         let of = context.metadata_node(&[context.metadata_string(&name).into(), root.into(), start.into()]);
         set("tbaa", &[of.into(), of.into(), start.into()])?;
+        // An object that is read has a holder.
+        if matches!(self, Self::Holders) && access.get_type().is_int_type() {
+            let most = integer.const_int(i64::MAX.cast_unsigned(), false);
+            set("range", &[integer.const_int(super::lists::HOLDER, false).into(), most.into()])?;
+        }
         if matches!(self, Self::Length) && access.get_type().is_int_type() {
             set("range", &[start.into(), integer.const_int(LONGEST, false).into()])?;
         }

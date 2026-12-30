@@ -176,7 +176,7 @@ impl<'context> Writer<'context, '_, '_> {
 
         let layout = layout(self.context, gives, taken);
         let object = self.memory(layout)?;
-        self.builder.build_store(object, integer.const_int(1, false))?;
+        self.builder.build_store(object, integer.const_int(super::lists::HOLDER, false))?;
         let table = self.builder.build_struct_gep(layout, object, 1, "")?;
         let entries = match (generator, gives) {
             (true, Some(gives)) => self.table_of_generators(gives, taken)?,
@@ -398,7 +398,8 @@ impl<'context> Writer<'context, '_, '_> {
         closing.build_return(None)?;
         builder.build_call(close, &[held.into()], "")?;
         if gives == Type::Mixed {
-            self.counting.release_any(&builder, layout, held, VALUE)?;
+            let value = self.counting.held_by_any(&builder, layout, held, VALUE)?;
+            builder.build_call(self.counting.release, &[value.into()], "")?;
         }
         let value = (gives.is_counted() && gives != Type::Mixed).then_some(VALUE);
         for slot in value.into_iter().chain([THROWN, SOURCE]) {
@@ -548,7 +549,8 @@ impl<'context> Writer<'context, '_, '_> {
         let value = gives.filter(|kind| kind.is_counted() && *kind != Type::Mixed).map(|_| VALUE);
         let first = VALUE + u32::from(gives.is_some());
         if gives == Some(Type::Mixed) {
-            self.counting.release_any(&builder, layout, held, VALUE)?;
+            let value = self.counting.held_by_any(&builder, layout, held, VALUE)?;
+            builder.build_call(self.counting.release, &[value.into()], "")?;
         }
         for slot in value.into_iter().chain([THROWN]).chain((first..).take(taken.len())) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;

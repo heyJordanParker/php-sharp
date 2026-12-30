@@ -45,12 +45,24 @@ pub use text::sharp_text_join;
 
 mod text;
 
-/// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
-const LASTING: i64 = 1 << 61;
+/// One holder in an object's first word, which counts its holders above what the collector keeps of it. Compiled code
+/// counts by the same.
+pub(crate) const HOLDER: i64 = 1 << 29;
 
-/// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
-/// holder. Compiled code leaves it out as it asks whether an object lost its last one.
-const BUFFERED: i64 = 1 << 60;
+/// The holders from which on an object is never freed: compiled code starts each such object at `1 << 62`.
+const LASTING: i64 = (1 << 61) / HOLDER;
+
+/// The bit of the word that says the collector holds the object as a root, so it is not kept twice.
+const BUFFERED: i64 = 1;
+
+/// The bits that say what a collection found of the object. No object has one while no collection runs.
+const COLORS: i64 = 0b110;
+
+/// Where the word says at which place the collector holds the root.
+const PLACE: u32 = 3;
+
+/// How many places the word can say.
+pub(crate) const PLACES: usize = (HOLDER >> PLACE) as usize;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -68,43 +80,52 @@ impl Header {
     }
 
     pub(crate) fn holders(&self) -> i64 {
-        self.counted().load(Ordering::Relaxed) & !BUFFERED
+        self.counted().load(Ordering::Relaxed) / HOLDER
     }
 
-    /// Whether the collector holds the object as a root.
-    pub(crate) fn buffered(&self) -> bool {
-        self.counted().load(Ordering::Relaxed) & BUFFERED != 0
+    /// Where the collector holds the object as a root, if it does.
+    pub(crate) fn buffered(&self) -> Option<usize> {
+        let word = self.counted().load(Ordering::Relaxed);
+
+        (word & BUFFERED != 0).then_some(((word & (HOLDER - 1)) >> PLACE) as usize)
     }
 
-    /// Says whether the collector holds the object as a root.
-    pub(crate) fn buffer(&self, buffered: bool) {
+    /// Says at which place the collector holds the object as a root, or that it does not.
+    pub(crate) fn buffer(&self, place: Option<usize>) {
+        let held = place.map_or(0, |place| ((place as i64) << PLACE) | BUFFERED);
+        let with = |word: i64| word & !(HOLDER - 1) | word & COLORS | held;
         if parallel::running() {
-            // Other threads count its holders now, so the bit alone changes.
-            if buffered {
-                self.counted().fetch_or(BUFFERED, Ordering::Relaxed);
-            } else {
-                self.counted().fetch_and(!BUFFERED, Ordering::Relaxed);
-            }
+            // Other threads count its holders now, so the rest of the word alone changes.
+            let _ = self.counted().fetch_update(Ordering::Relaxed, Ordering::Relaxed, |word| Some(with(word)));
             return;
         }
-        let held = self.holders.get() & !BUFFERED;
-        self.holders.set(if buffered { held | BUFFERED } else { held });
+        self.holders.set(with(self.holders.get()));
+    }
+
+    /// What the running collection found of the object, 0 for nothing.
+    pub(crate) fn color(&self) -> i64 {
+        self.holders.get() & COLORS
+    }
+
+    /// Writes what the running collection found, one of the bits of [`COLORS`] or 0.
+    pub(crate) fn set_color(&self, color: i64) {
+        self.holders.set(self.holders.get() & !COLORS | color);
     }
 
     /// Counts `holders` more, or fewer, and gives how many there are then.
-    fn count(&self, holders: i64) -> i64 {
+    pub(crate) fn count(&self, holders: i64) -> i64 {
         if parallel::running() {
             // A text the source writes and a case are never freed, so no thread writes their counts.
             let held = self.holders();
             if held >= LASTING {
                 return held;
             }
-            return (self.counted().fetch_add(holders, Ordering::AcqRel) + holders) & !BUFFERED;
+            return (self.counted().fetch_add(holders * HOLDER, Ordering::AcqRel) + holders * HOLDER) / HOLDER;
         }
-        let counted = self.holders.get() + holders;
+        let counted = self.holders.get() + holders * HOLDER;
         self.holders.set(counted);
 
-        counted & !BUFFERED
+        counted / HOLDER
     }
 }
 
@@ -237,6 +258,17 @@ pub(crate) unsafe fn counted_as_freed(object: NonNull<Header>) -> bool {
     !(std::ptr::eq(table, &raw const ARRAYS.colored) && unsafe { crate::mixed::stands_over_a_table(object) })
 }
 
+/// Whether an object with the table is one PHP counts in the runs of its own collector: an object it numbers, or one of
+/// its arrays.
+pub(crate) fn is_plain_php(table: &Table) -> bool {
+    let tables = [&ENTRIES, &ARRAYS, &SHARED];
+
+    table.numbered != 0
+        || tables.iter().any(|tables| {
+            std::ptr::eq(table, &raw const tables.green) || std::ptr::eq(table, &raw const tables.colored)
+        })
+}
+
 /// The table it stands on again once the collector looks at it.
 pub(crate) fn unrecorded(table: &Table) -> Option<&'static Table> {
     ENTRIES.take_back(table).or_else(|| ARRAYS.take_back(table)).or_else(|| SHARED.take_back(table))
@@ -360,7 +392,7 @@ impl Reference {
 
     /// A new object that the table, which frees a `T`, is of.
     fn tabled<T>(table: &'static Table, body: T) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
     }
@@ -370,7 +402,7 @@ impl Reference {
     where
         T: 'static,
     {
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(table) };
         let object = Object { header, body: Numbered { number: Number::take(), held } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
@@ -431,9 +463,7 @@ impl Reference {
 
     /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
     pub(crate) fn let_go(self) -> i64 {
-        let left = self.holders() - 1;
-        let held = &self.header().holders;
-        held.set(held.get() - 1);
+        let left = self.header().count(-1);
         if left > 0 && self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
@@ -1814,7 +1844,7 @@ impl Reference {
     /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&OWN) };
         let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
         let object = Object { header, body };
 
@@ -1848,7 +1878,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
+        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
         let number = if class == u32::MAX { Number::none() } else { Number::take() };
@@ -1859,7 +1889,7 @@ impl Reference {
 
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
+        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
         let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 

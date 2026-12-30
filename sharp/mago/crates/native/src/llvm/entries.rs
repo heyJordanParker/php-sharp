@@ -165,8 +165,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
         // What reads the key can hand the table out only by its value, so it is the same table still.
         let holders = self.builder.build_load(integer, held.into_pointer_value(), "")?.into_int_value();
-        let holders = self.builder.build_and(holders, integer.const_int(!super::lists::BUFFERED, false), "")?;
-        let alone = self.builder.build_int_compare(IntPredicate::EQ, holders, integer.const_int(1, false), "")?;
+        let alone = self.is_alone(holders)?;
         let there = self.builder.build_is_not_null(slot, "")?;
         let stays = self.builder.build_and(alone, there, "")?;
         let (writes, adds, after) = (self.block("writes"), self.block("adds"), self.block("after"));

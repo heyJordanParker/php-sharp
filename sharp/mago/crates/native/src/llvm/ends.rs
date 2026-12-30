@@ -2,11 +2,15 @@
 //! Swift's lifetimes do, and not only as the function ends. So a loop that reads one large value after another holds one
 //! of them at a time.
 //!
+//! The last read of a local takes its holder over, as a move does, so nothing is counted. A function that keeps an
+//! argument, as a constructor does that writes it to a field, takes the holder of that one from its caller.
+//!
 //! It is the liveness of compilers, worked out backwards over the statements. A local that lends its value to others is
 //! read for as long as they are. A value whose end does something, such as an open file, stays until its function ends,
 //! where the source shows that it does.
 
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use super::borrow::Lender;
 use super::borrow::changed_by;
@@ -32,8 +36,78 @@ const PLAIN: [&str; 7] = [
     "sharp_database_column",
 ];
 
-/// The locals each statement is the last to read.
-pub(super) type Ends = HashMap<*const Statement, Vec<Local>>;
+/// Where a function's locals end.
+#[derive(Default)]
+pub(super) struct Ends {
+    /// The locals each statement is the last to read.
+    pub(super) after: HashMap<*const Statement, Vec<Local>>,
+    /// The reads of a local that take its holder.
+    pub(super) moves: HashSet<*const Expression>,
+}
+
+/// Which arguments each function takes the holder of, by its parameters.
+pub(super) type Taken = Vec<Vec<bool>>;
+
+/// The parameters whose holder each function takes over: those it keeps in a field, a list or its result, where only
+/// calls the compiler writes run it.
+pub(super) fn taken(program: &Program) -> Taken {
+    let mut known = vec![true; program.functions.len()];
+    let worker = program.worker.map(|worker| [worker.start.0, worker.stop.0]);
+    let outside = program.classes.iter().flat_map(crate::flat::methods_of);
+    for function in outside.chain(worker.into_iter().flatten()).chain([program.main.0]) {
+        known[function] = false;
+    }
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| {
+            if let Node::Expression(Expression::Sorted(called, ..) | Expression::Parallel(called, ..)) = node {
+                known[called.0] = false;
+            }
+        });
+    }
+    let of = |(function, known): (&Function, bool)| {
+        let mut taken = vec![false; function.parameters];
+        if !known || function.asynchronous || function.yields.is_some() {
+            return taken;
+        }
+        let mut keep = |value: &Expression| {
+            let mut value = value;
+            while let Expression::At(_, inner) = value {
+                value = inner;
+            }
+            if let Expression::Local(local) = value
+                && let Some(taken) = taken.get_mut(local.0)
+            {
+                *taken = function.locals[local.0].is_counted();
+            }
+        };
+        let mut changed = Vec::new();
+        each_in(&function.body, &mut |node| {
+            match node {
+                Node::Expression(Expression::SetField(.., value)) => keep(value),
+                Node::Expression(Expression::Initialize(_, _, values)) => {
+                    for (_, value) in values {
+                        keep(value);
+                    }
+                }
+                Node::Expression(Expression::List(_, values)) => values.iter().for_each(&mut keep),
+                Node::Expression(Expression::Put(_, _, Some(value), _)) => keep(value),
+                Node::Statement(Statement::Append(_, value) | Statement::Return(Some(value))) => keep(value),
+                _ => {}
+            }
+            changed_by(node, &mut |local| changed.push(local.0));
+        });
+        // The caller's holder keeps what a parameter that is written again held first.
+        for local in changed {
+            if let Some(taken) = taken.get_mut(local) {
+                *taken = false;
+            }
+        }
+
+        taken
+    };
+
+    program.functions.iter().zip(known).map(of).collect()
+}
 
 /// Whether the end of an object can do something in the program, as that of an open file does.
 pub(super) fn end_matters(program: &Program) -> bool {
@@ -126,6 +200,12 @@ impl Set {
         true
     }
 
+    fn all(&self) -> impl Iterator<Item = usize> {
+        self.0.iter().enumerate().flat_map(|(place, &word)| {
+            (0..64).filter(move |bit| word & (1 << bit) != 0).map(move |bit| place * 64 + bit)
+        })
+    }
+
     fn remove(&mut self, local: usize) {
         if let Some(word) = self.0.get_mut(local / 64) {
             *word &= !(1 << (local % 64));
@@ -139,6 +219,25 @@ impl Set {
         for (word, more) in self.0.iter_mut().zip(&other.0) {
             *word |= more;
         }
+    }
+}
+
+/// The local the statement writes as the last thing it does, and what it is given.
+fn set_by(statement: &Statement) -> Option<(Local, &Expression)> {
+    match statement {
+        Statement::Set(local, value) => Some((*local, value)),
+        Statement::Evaluate(expression) => {
+            let mut expression = expression;
+            while let Expression::At(_, inner) = expression {
+                expression = inner;
+            }
+            let Expression::Assign(local, value) = expression else {
+                return None;
+            };
+
+            Some((*local, value))
+        }
+        _ => None,
     }
 }
 
@@ -203,25 +302,51 @@ impl Lives {
     fn statement(&mut self, statement: &Statement, mut live: Set) -> Set {
         let mut leaves = false;
         let mut named = Set::default();
+        let mut inner = 0;
+        let mut reads: Vec<(usize, &Expression)> = Vec::new();
+        let mut times: Vec<usize> = Vec::new();
+        let set = set_by(statement);
         each_in(std::slice::from_ref(statement), &mut |node| {
             self.node(node, &mut named);
             leaves |= matches!(node, Node::Expression(Expression::Leave(..)));
+            inner += usize::from(matches!(node, Node::Statement(_)));
+            if let Node::Expression(read @ Expression::Local(local)) = node {
+                reads.push((local.0, read));
+            }
+            let mut each = Set::default();
+            self.node(node, &mut each);
+            times.extend(each.all());
         });
         live.join(&self.held);
         if leaves {
             self.leaving(&mut live);
         }
-        let ended = (0..self.owned.len()).filter(|&local| self.owned[local] && named.has(local) && !live.has(local));
+        let last = matches!(statement, Statement::Return(_) | Statement::Throw(_));
+        let after = if last { self.held.clone() } else { live.clone() };
+        let ended = named.all().filter(|&local| self.owned[local] && !after.has(local));
         // A loop is walked again with more that is read later, so the last walk says what holds.
-        self.found.insert(std::ptr::from_ref(statement), ended.map(Local).collect());
+        self.found.after.insert(std::ptr::from_ref(statement), ended.map(Local).collect());
+        for (local, read) in reads {
+            let written = set.is_some_and(|(set, _)| set.0 == local);
+            // What the statement writes it reads no more, but where it throws and a `catch` reads it.
+            let ends = if written { !self.held.has(local) } else { !after.has(local) };
+            let alone = times.iter().filter(|&&named| named == local).count() == 1 + usize::from(written);
+            if inner == 1 && self.owned[local] && ends && alone {
+                self.found.moves.insert(std::ptr::from_ref(read));
+            } else {
+                self.found.moves.remove(&std::ptr::from_ref(read));
+            }
+        }
+        if let Some((local, value)) = set {
+            if !self.held.has(local.0) {
+                live.remove(local.0);
+            }
+            self.expression(value, &mut live);
+
+            return live;
+        }
 
         match statement {
-            Statement::Set(local, value) => {
-                if !self.held.has(local.0) {
-                    live.remove(local.0);
-                }
-                self.expression(value, &mut live);
-            }
             Statement::If { condition, then, otherwise } => {
                 let otherwise = self.block(otherwise, live.clone());
                 live = self.block(then, live);
