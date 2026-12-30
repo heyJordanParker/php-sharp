@@ -317,6 +317,9 @@ fn padded(bytes: &[u8]) -> u64 {
     }
 }
 
+/// How many bytes [`copy`] copies with no call.
+const MANY: usize = 16;
+
 /// Copies the bytes to `to`, with no call for as few as most pieces of a text have.
 ///
 /// # Safety
@@ -343,7 +346,7 @@ unsafe fn copy(from: *const u8, to: *mut u8, length: usize) {
             1 => to.write(from.read()),
             2..=3 => ends::<u16>(from, to, length),
             4..=7 => ends::<u32>(from, to, length),
-            8..=16 => ends::<u64>(from, to, length),
+            8..=MANY => ends::<u64>(from, to, length),
             _ => std::ptr::copy_nonoverlapping(from, to, length),
         }
     }
@@ -418,9 +421,12 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn of_byte(byte: u8) -> Self {
-        let one = Self(Reference(NonNull::from(&ONES.0[usize::from(byte)].object).cast()));
+        ManuallyDrop::new(Self::lent_byte(byte)).deref().clone()
+    }
 
-        ManuallyDrop::new(one).deref().clone()
+    #[inline]
+    fn lent_byte(byte: u8) -> Self {
+        Self(Reference(NonNull::from(&ONES.0[usize::from(byte)].object).cast()))
     }
 
     #[must_use]
@@ -1280,9 +1286,10 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
     // SAFETY: nobody else holds the text that changes. One that ends in its bytes has zeros up to the end of the last
     // word, and only a text with a buffer has the table.
     unsafe {
-        if text.holders() != 1 {
+        if text.holders() != 1 || length > MANY {
             return append_with_room(text, start, word);
         }
+        // This calls nothing, so it saves no register.
         if known & APART == 0 && total <= before.next_multiple_of(8) {
             let object = text.0.0.cast::<Object<Bytes>>();
             copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
@@ -1291,10 +1298,8 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
             return text;
         }
         if let Some((held, total)) = text.buffer_with_room(length) {
-            let to = held.apart.start;
-            copy(start, to.as_ptr().add(before), length);
-            held.apart.place(to, total);
-            held.apart.bytes.keep(kept);
+            copy(start, held.apart.start.as_ptr().add(before), length);
+            held.apart.bytes = Bytes { word: AtomicU64::new(total as u64 | APART | kept) };
 
             return text;
         }
@@ -1308,8 +1313,18 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
 ///
 /// As there.
 #[inline(never)]
-unsafe fn append_with_room(text: Text, start: *const u8, word: u64) -> Text {
+unsafe extern "C" fn append_with_room(text: Text, start: *const u8, word: u64) -> Text {
     let length = (word & LENGTH) as usize;
+    // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
+    if let Some((held, total)) = unsafe { text.buffer_with_room(length) } {
+        let known = held.apart.bytes.known() & word;
+        // SAFETY: there is room for the bytes behind the text's own.
+        unsafe { copy(start, held.apart.start.as_ptr().add(total - length), length) };
+        held.apart.place(held.apart.start, total);
+        held.apart.bytes.keep(known & UTF8_ASCII);
+
+        return text;
+    }
     // A text added to itself is read as it grows, so another holder keeps it as it is.
     let _kept = text.as_ptr_range().contains(&start).then(|| text.clone());
 
@@ -1560,6 +1575,12 @@ pub extern "C" fn sharp_text_next_part(
     }
 
     sharp_text_part(text, start, end)
+}
+
+/// The text of the byte, without a holder, which nothing frees.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_letter_of(byte: u8) -> ManuallyDrop<Text> {
+    ManuallyDrop::new(Text::lent_byte(byte))
 }
 
 /// The bytes of `text` from `start` to `end`.

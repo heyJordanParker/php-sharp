@@ -241,11 +241,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if !matches!(text, Expression::Local(_)) || !self.is_at_hand(text) {
                     return Ok(None);
                 }
+                let measured = self.measured(text)?;
                 let (text, _) = self.glance(text)?;
                 let [start, end] = [self.value(start)?.into_int_value(), self.value(end)?.into_int_value()];
-                let [bytes, _] = self.text_words(text.into_pointer_value())?;
+                let bytes = match measured {
+                    Some([bytes, _]) => bytes,
+                    None => self.text_words(text.into_pointer_value())?[0].into_int_value(),
+                };
                 let pointer = self.context.ptr_type(AddressSpace::default());
-                let bytes = self.builder.build_int_to_ptr(bytes.into_int_value(), pointer, "")?;
+                let bytes = self.builder.build_int_to_ptr(bytes, pointer, "")?;
                 // SAFETY: the part is inside the text.
                 let first = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), bytes, &[start], "")? };
 
@@ -351,7 +355,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok([start, self.builder.build_and(word, part, "")?.into()])
     }
 
-    fn runtime_function(&self, name: &str, signature: FunctionType<'context>) -> FunctionValue<'context> {
+    pub(super) fn runtime_function(&self, name: &str, signature: FunctionType<'context>) -> FunctionValue<'context> {
         self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None))
     }
 

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6307,6 +6307,138 @@ plain 2, quiet 2
 21
 OUTPUT
 echo "a function value calls the lambda it holds"
+}
+
+cut_texts() {
+# Loops over the letters of texts, and what hashes, files and the clock give, in a native build.
+cd "$project"
+"$sharp" new console cut-texts-app
+cd cut-texts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+import Sharp.Security.Hash;
+import Sharp.Security.Hmac;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Files files,
+        private Clock clock,
+    ) {}
+
+    private string spaced(string text)
+    {
+        let spaced = "";
+        for (const letter of text.characters()) {
+            const sign = Sign.tryFrom(letter);
+            spaced += sign == Sign.Small ? "E" : letter;
+            spaced += sign == Sign.Accented || sign == Sign.Break ? "!" : "";
+            spaced += letter.length() > 1 ? "?" : ".";
+        }
+
+        return spaced;
+    }
+
+    private string doubled(string text, int times)
+    {
+        let grown = text;
+        for (let turn = 0; turn < times; turn++) {
+            let next = "";
+            for (const letter of grown.characters()) {
+                next += letter + letter;
+                grown += letter;
+            }
+            grown = next;
+        }
+
+        return grown;
+    }
+
+    private Map<string, int> counted(string text)
+    {
+        Map<string, int> counts = [:];
+        for (const word of text.split("--")) {
+            for (const letter of word.characters()) {
+                counts[letter] = (counts[letter] ?? 0) + 1;
+            }
+        }
+
+        return counts;
+    }
+
+    public async void main()
+    {
+        for (const text of ["", "e", "hé e\n", "naïve 日本 🙂", "plain"]) {
+            this.console.writeLine(this.spaced(text));
+        }
+        this.console.writeLine(this.doubled("aé", 2));
+        for (const [letter, count] of this.counted("a--bab--éa--")) {
+            this.console.writeLine(`${letter}${count}`);
+        }
+        const text = "abc".toBytes();
+        this.console.writeLine(Hash.sha256(text));
+        this.console.writeLine(Hash.sha512(text).substring(0, 16));
+        this.console.writeLine(Hmac.sha256(text, "key".toBytes()));
+        this.console.writeLine(`${Hash.equals("a", "a")} ${Hash.equals("a", "b")} ${1234567.891.format(2)} ${255.toHex()}`);
+        const path = await this.files.temporaryFile();
+        await this.files.write(path, "one\ntwo\r\nthrée");
+        if (await this.files.readLinesLazily(path) is Iterable<string> lines) {
+            for (const line of lines) {
+                this.console.writeLine(`${line} ${line.length()}`);
+            }
+        }
+        await this.files.delete(path);
+        this.console.writeLine(`${await this.files.readLinesLazily(path) == null}`);
+        const before = this.clock.timestamp();
+        this.console.writeLine(`${this.clock.timestamp() >= before}`);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Sign.sharp <<'SHARP'
+namespace App;
+
+internal enum Sign : string
+{
+    case Small = "e";
+    case Accented = "é";
+    case Break = "\n";
+}
+SHARP
+"$sharp" debug native "$project/cut-texts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/cut-texts" > cut-texts.out
+diff - cut-texts.out <<'OUTPUT'
+
+E.
+h.é!. .E.
+!.
+n.a.ï.v.E. .日.本. .🙂.
+p.l.a.i.n.
+aaaaéééé
+a3
+b2
+é1
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+ddaf35a193617aba
+9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab
+true false 1,234,567.89 ff
+one 3
+two 3
+thrée 5
+true
+true
+OUTPUT
+echo "A native build cuts texts into letters, hashes, and reads files and the clock."
 }
 
 text_parse() {

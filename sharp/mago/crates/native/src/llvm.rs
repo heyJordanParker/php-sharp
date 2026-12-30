@@ -113,6 +113,7 @@ mod keys;
 mod layouts;
 mod lists;
 mod matters;
+mod measured;
 mod memory;
 mod packed;
 mod parse;
@@ -665,6 +666,7 @@ fn emit<'context>(
         lender: None,
         taken: &handed,
         ends: ends::Ends::default(),
+        measured: measured::Measured::default(),
         framed: false,
         name: &[],
         served: settings.is_some(),
@@ -1541,19 +1543,18 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.build_conditional_branch(missing, done, counts)?;
             builder.position_at_end(counts);
             let by = integer.const_int(step.cast_unsigned(), true);
-            // A text the source writes and a case are never freed, so no thread writes their counts.
-            if threads {
-                let held = builder.build_load(integer, object, "")?.into_int_value();
-                if let Some(load) = held.as_instruction() {
-                    load.set_atomic_ordering(AtomicOrdering::Monotonic)
-                        .map_err(|_| Failure::new("a load takes no ordering"))?;
-                }
-                let lasting = integer.const_int(1 << 61, false);
-                let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
-                let changes = context.append_basic_block(function, "changes");
-                builder.build_conditional_branch(lasts, done, changes)?;
-                builder.position_at_end(changes);
+            // A text the source writes and a case are never freed, so nothing writes their counts: threads share them, and
+            // no code needs a holder of one.
+            let held = Memory::Holders.read(context, builder.build_load(integer, object, "")?.into_int_value())?;
+            if threads && let Some(load) = held.as_instruction() {
+                load.set_atomic_ordering(AtomicOrdering::Monotonic)
+                    .map_err(|_| Failure::new("a load takes no ordering"))?;
             }
+            let lasting = integer.const_int(lists::LASTING, false);
+            let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
+            let changes = context.append_basic_block(function, "changes");
+            builder.build_conditional_branch(lasts, done, changes)?;
+            builder.position_at_end(changes);
             // A count of the copy that `parallel()` runs is atomic, since its threads share objects.
             let count = if shared {
                 let before =
@@ -2004,6 +2005,8 @@ struct Writer<'context, 'program, 'body> {
     taken: &'program ends::Taken,
     /// Where each local is read for the last time.
     ends: ends::Ends,
+    /// Where the start and the length of a text stand that a loop cuts.
+    measured: measured::Measured<'context>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
     /// What can run a `finally` as it lets go of a paused body, whose throw the statement after it takes on.
@@ -2077,6 +2080,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(frame) = generator {
             self.coroutine = Some(frame);
             self.wait_to_be_read(frame)?;
+        }
+        if generator.is_none() {
+            self.measure(function)?;
         }
         self.end_if_timed_out()?;
         // A paused body's calls are on no stack, so it keeps nothing.
@@ -2860,7 +2866,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.store_local(local, value)?;
         }
 
-        Ok(())
+        self.measured_as(local)
     }
 
     /// Bytes that no code changes, and how many there are.
@@ -2886,11 +2892,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
         let layout = layouts::string(self.context);
         let word = self.builder.build_struct_gep(layout, object, 2, "")?;
-        let word = self.builder.build_load(integer, word, "")?.into_int_value();
+        let word = Memory::Word.read(self.context, self.builder.build_load(integer, word, "")?.into_int_value())?;
         let length = self.builder.build_and(word, integer.const_int(layouts::TEXT_LENGTH, false), "")?;
         let after = self.builder.build_struct_gep(layout, object, 3, "")?;
         // Every object is as long as this, so the read that gives nothing does no harm.
         let elsewhere = self.builder.build_load(pointer, after, "")?.into_pointer_value();
+        let elsewhere = Memory::Bytes.read(self.context, elsewhere)?;
         let apart = self.builder.build_and(word, integer.const_int(layouts::TEXT_APART, false), "")?;
         let follows = self.builder.build_int_compare(IntPredicate::EQ, apart, integer.const_zero(), "")?;
         let start = self.builder.build_select(follows, after, elsewhere, "")?.into_pointer_value();
@@ -3784,6 +3791,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(array)?;
                 length
             }
+            Expression::TextLength(text) if let Some([_, length]) = self.measured(text)? => length.into(),
             Expression::TextLength(text) => {
                 let (text, lent) = self.glance(text)?;
                 let [_, length] = self.held_text(text.into_pointer_value())?;
@@ -4226,6 +4234,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let operand = self.value(operand)?.into_float_value();
                 self.square_root(operand)?.into()
             }
+            Expression::Runtime(symbol, _, taken) if let Some(value) = self.cut_measured(symbol, taken)? => value,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
