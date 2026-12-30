@@ -6,7 +6,6 @@ use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
-use crate::value::Key;
 use crate::value::Slot;
 
 fn has(value: &Mixed, method: &[u8]) -> bool {
@@ -34,7 +33,7 @@ pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
 }
 
 /// The entry an `Iterator` of the program gives after `from` turns, where the object is one.
-pub(crate) fn walked(value: &Mixed, from: usize, keyed: bool) -> Option<Option<(usize, Option<Key>, Mixed)>> {
+pub(crate) fn walked(value: &Mixed, from: usize, keyed: bool) -> Option<Option<(usize, Option<Mixed>, Mixed)>> {
     if !has(value, b"valid") {
         return None;
     }
@@ -43,7 +42,8 @@ pub(crate) fn walked(value: &Mixed, from: usize, keyed: bool) -> Option<Option<(
         return Some(None);
     }
     let current = call(value, b"current");
-    let key = keyed.then(|| crate::compiled::key(&call(value, b"key")));
+    // A loop takes the key as the iterator gives it, which may be no key of an array.
+    let key = keyed.then(|| call(value, b"key"));
 
     Some(Some((from + 1, key, current)))
 }
