@@ -203,6 +203,26 @@ pub fn is_numeric(text: &[u8]) -> bool {
     numeric_prefix(text).is_some_and(|(number, _)| skip_whitespace(&skip_whitespace(text)[number.len()..]).is_empty())
 }
 
+/// The `int` a text of digits alone writes, after a sign or none. A letter is a digit of a `radix` above 10, in either
+/// case. None for any other text, and for a number past the ends of an `int`.
+pub(crate) fn whole(text: &[u8], radix: u32) -> Option<i64> {
+    let (negative, digits) = match text {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] | rest => (false, rest),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    // Below zero there is one number more, so the digits are taken off.
+    let mut negated = 0i64;
+    for &byte in digits {
+        let digit = char::from(byte).to_digit(radix)?;
+        negated = negated.checked_mul(i64::from(radix))?.checked_sub(i64::from(digit))?;
+    }
+
+    if negative { Some(negated) } else { negated.checked_neg() }
+}
+
 /// PHP's `intval` of a string.
 ///
 /// In base 10 it reads the leading number of the text, a float such as `1e3` among them. Another base reads digits of that base, as C's `strtoll` does, and base 0 takes the base from a `0x`, `0b` or `0`
@@ -210,7 +230,8 @@ pub fn is_numeric(text: &[u8]) -> bool {
 #[must_use]
 pub fn intval(text: &[u8], base: i64) -> i64 {
     if base == 10 {
-        return leading_number(text);
+        // Most texts are a few digits alone.
+        return whole(text, 10).unwrap_or_else(|| leading_number(text));
     }
     if base == 0 || base == 2 {
         let trimmed = skip_whitespace(text);

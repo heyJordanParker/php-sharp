@@ -176,6 +176,39 @@ pub extern "C" fn sharp_int_format(value: i64, separator: ManuallyDrop<Text>) ->
         .unwrap_or_else(|| Text::new(math::number_format_int(value, 0, b"", &separator)))
 }
 
+/// An `int?` as compiled code holds it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaybeInt {
+    pub value: i64,
+    pub there: bool,
+}
+
+/// The `int` that the digits of `radix`, from 2 to 36, write, after a `+` or a `-` or none. Null for any other text and
+/// for a number past the ends of an `int`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeInt {
+    let found = number::whole(&text, radix as u32);
+
+    MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
+}
+
+/// The `int` with zeros before it, one for each digit it has fewer than `width`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
+    let mut held = itoa::Buffer::new();
+    let written = held.format(value);
+    let digits = if value < 0 { 1 } else { written.len() };
+    let zeros = usize::try_from(width).unwrap_or(0).saturating_sub(digits);
+    let mut text = [b'0'; 64];
+    let Some(end) = text.get_mut(zeros..zeros + written.len()) else {
+        return Text::new([&*vec![b'0'; zeros], written.as_bytes()].concat());
+    };
+    end.copy_from_slice(written.as_bytes());
+
+    Text::copied(&text[..zeros + written.len()])
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_dechex(value: i64) -> Text {
     Text::new(math::dechex(value))

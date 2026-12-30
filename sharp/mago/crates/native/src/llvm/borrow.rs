@@ -172,6 +172,32 @@ impl<'program> Lender<'program> {
     }
 }
 
+/// How many of the statements run before one that may give the list in the local another holder, where any of those
+/// writes it. A new list has one holder until then. The statements follow the one that made it.
+pub(super) fn alone_for(statements: &[Statement], local: Local) -> Option<usize> {
+    let mut writes = false;
+    let ends = statements.iter().position(|statement| {
+        let (mut named, mut read, mut other) = (0usize, 0usize, false);
+        each_statement(statement, &mut |node| match node {
+            Node::Expression(Expression::Local(held)) => named += usize::from(*held == local),
+            Node::Expression(Expression::Index(list, ..) | Expression::Count(list)) => {
+                read += usize::from(without_site(list) == &Expression::Local(local));
+            }
+            Node::Expression(Expression::SetElement(place, ..) | Expression::Mutate(_, place, ..))
+                if **place == Place::Local(local) =>
+            {
+                writes = true;
+            }
+            Node::Statement(Statement::Append(Place::Local(held), _)) if *held == local => writes = true,
+            _ => each_written(node, &mut |held| other |= held == local),
+        });
+
+        other || named != read
+    });
+
+    writes.then_some(ends.unwrap_or(statements.len())).filter(|&count| count > 0)
+}
+
 /// The lists a loop writes in every turn that have one holder in all of it once they have one before it: the loop only
 /// reads and writes their elements and counts them, so nothing else in it comes to hold one.
 pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[Statement]) -> Vec<Local> {

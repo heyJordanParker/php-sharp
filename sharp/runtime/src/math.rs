@@ -624,6 +624,7 @@ pub(crate) fn written_number<R>(
 
 /// The digits of a `float` rounded to `places` after the point, with whether it is below zero. None where a `float`
 /// may not hold each of them.
+#[expect(clippy::float_arithmetic, reason = "the digits before the point are the number's own times ten")]
 pub(crate) fn digits_of(value: f64, places: i64) -> Option<(bool, u64)> {
     const EXACT: f64 = 9_007_199_254_740_992.0;
     let ten = 10f64.powi(i32::try_from(places).ok().filter(|places| (0..=15).contains(places))?);

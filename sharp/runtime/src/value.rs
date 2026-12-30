@@ -2606,7 +2606,8 @@ impl Entries {
         (None, steps)
     }
 
-    /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
+    /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value, and
+    /// keeps neither where the key's own `==` or `hash()` threw.
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
         let recent = self.recent.load(Ordering::Relaxed) as usize;
@@ -2616,6 +2617,13 @@ impl Entries {
             !entry.is_gone() && entry.is(hash, &key)
         };
         let (found, steps) = if is_recent { (Some(recent), 0) } else { self.look(hash, &key) };
+        if matches!(key, Key::Object(_)) && crate::throw::pending() {
+            if counts(self.counted, self.mixed, value) {
+                release(value);
+            }
+
+            return false;
+        }
         if let Some(place) = found {
             if !self.listed.has_slots() || crate::mixed::written_through(*self.listed.value(place), value) {
                 return false;
@@ -3460,13 +3468,6 @@ impl Keyed {
         self.0.colour_as(&ENTRIES);
     }
 
-    /// Gives up a key and a value the table was to hold, and holds neither.
-    fn discard(&self, key: Key, value: Slot) {
-        let entries = self.entries();
-        let mut gone = if entries.mixed { Self::of_mixed() } else { Self::new(entries.counted) };
-        gone.put(key, value);
-    }
-
     /// Adds an element of a `Set`, and gives whether it is new.
     pub fn put_element(&mut self, element: Key) -> bool {
         self.own().listed.drop_slots();
@@ -3724,14 +3725,6 @@ pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, 
     let value = unsafe { slot(value, 0) };
 
     let key = owned(kind, key);
-    if matches!(key, Key::Object(_)) {
-        let _ = table.find(&key);
-        if crate::throw::pending() {
-            table.discard(key, value);
-
-            return false;
-        }
-    }
     if is_element { table.put_element(key) } else { table.put(key, value) }
 }
 

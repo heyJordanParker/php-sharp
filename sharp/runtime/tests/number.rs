@@ -1,7 +1,12 @@
+use std::mem::ManuallyDrop;
+
 use sharp_runtime::Scalar;
+use sharp_runtime::builtin::sharp_int_padded;
+use sharp_runtime::builtin::sharp_int_read;
 use sharp_runtime::number::intval;
 use sharp_runtime::number::is_numeric;
 use sharp_runtime::number::strval;
+use sharp_runtime::value::Text;
 
 #[test]
 fn intval_reads_the_leading_number_in_base_10() {
@@ -95,4 +100,40 @@ fn is_numeric_takes_a_decimal_number_with_whitespace_around_it() {
     for text in ["", " ", ".", "0x1A", "1a", "1e", "INF", "1 1"] {
         assert!(!is_numeric(text.as_bytes()), "{text}");
     }
+}
+
+#[test]
+fn an_int_is_read_from_its_digits_alone_and_padded_with_zeros() {
+    let read = |text: &str, radix| {
+        let found = sharp_int_read(ManuallyDrop::new(Text::copied(text.as_bytes())), radix);
+        found.there.then_some(found.value)
+    };
+    for (text, radix, expected) in [
+        ("0", 10, Some(0)),
+        ("-0", 10, Some(0)),
+        ("007", 10, Some(7)),
+        ("+5", 10, Some(5)),
+        ("9223372036854775807", 10, Some(i64::MAX)),
+        ("-9223372036854775808", 10, Some(i64::MIN)),
+        ("9223372036854775808", 10, None),
+        ("-9223372036854775809", 10, None),
+        ("fF", 16, Some(255)),
+        ("-zz", 36, Some(-1295)),
+        ("12", 2, None),
+        ("", 10, None),
+        ("-", 10, None),
+        ("+-1", 10, None),
+        (" 1", 10, None),
+        ("1\n", 10, None),
+        ("1.0", 10, None),
+        ("٣", 10, None),
+    ] {
+        assert_eq!(read(text, radix), expected, "{text:?} in base {radix}");
+    }
+    for (value, width, expected) in
+        [(5, 2, "05"), (12, 2, "12"), (123, 2, "123"), (-5, 3, "00-5"), (0, 4, "0000"), (7, 0, "7"), (1, -1, "1")]
+    {
+        assert_eq!(*sharp_int_padded(value, width), *expected.as_bytes());
+    }
+    assert_eq!(sharp_int_padded(1, 100).len(), 100);
 }

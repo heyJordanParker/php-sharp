@@ -393,6 +393,7 @@ fn emit<'context>(
 ) -> Result<trace::Traces<'context>, Failure> {
     let program = &known::with_copies(&ready::with_ready(&letters::with_letters(program.clone())));
     let runs = known::run_by_slot(program);
+    let keys_throw = keys::may_throw(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -591,6 +592,7 @@ fn emit<'context>(
         declared: &program.classes,
         program: &program.functions,
         runs: &runs,
+        keys_throw,
         objects: Vec::new(),
         locals: Vec::new(),
         kinds: Vec::new(),
@@ -1910,6 +1912,8 @@ struct Writer<'context, 'program, 'body> {
     program: &'program [Function],
     /// The functions that each slot runs on an object the program makes.
     runs: &'program [BTreeSet<usize>],
+    /// Whether an object's own `==` or `hash()` can throw as the runtime looks for it as a key.
+    keys_throw: bool,
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
@@ -2137,7 +2141,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         let mut goes_on = true;
-        for statement in statements {
+        // The new lists that have no other holder until the statement at the place.
+        let mut alone: Vec<(usize, Local)> = Vec::new();
+        for (at, statement) in statements.iter().enumerate() {
+            alone.retain(|(end, local)| {
+                let stays = *end > at;
+                if !stays {
+                    self.alone.retain(|held| *held != loops::Held::Local(*local));
+                }
+
+                stays
+            });
             // Past a statement that leaves, only a `goto` to a label reaches what follows.
             if !goes_on && !matches!(statement, Statement::Label(_)) {
                 continue;
@@ -2145,10 +2159,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
             goes_on = self.statement(statement)?;
             self.mark = outer;
+            if let Statement::Set(local, value) = statement
+                && matches!(borrow::without_site(value), Expression::List(..))
+                && self.coroutine.is_none()
+                && self.lender.as_ref().is_some_and(|lender| !lender.jumps())
+                && !self.alone.contains(&loops::Held::Local(*local))
+                && let Some(count) = borrow::alone_for(&statements[at + 1..], *local)
+            {
+                alone.push((at + 1 + count, *local));
+                self.alone.push(loops::Held::Local(*local));
+            }
             if goes_on && self.closes && !self.closing {
                 let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
                 self.rethrow(thrown)?;
             }
+        }
+        for (_, local) in alone {
+            self.alone.retain(|held| *held != loops::Held::Local(local));
         }
 
         Ok(goes_on)
@@ -3152,7 +3179,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Throws here what an object's `==` or `hash()` threw while the runtime looked for it as a key. `held` is what
     /// this code holds then.
     fn key_threw(&mut self, key: Type, held: &[BasicValueEnum<'context>]) -> Result<(), Failure> {
-        if key != Type::Object {
+        if key != Type::Object || !self.keys_throw {
             return Ok(());
         }
         let mark = self.kept.len();
@@ -3684,6 +3711,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &self,
         symbol: &str,
         slot: PointerValue<'context>,
+        alone: bool,
         index: IntValue<'context>,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
@@ -3698,7 +3726,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (calls, after) = (self.block("calls"), self.block("after"));
         self.builder.build_conditional_branch(is_last, ends, calls)?;
         self.builder.position_at_end(ends);
-        self.expect(self.held_alone(list)?, shortens, calls)?;
+        if alone {
+            self.builder.build_unconditional_branch(shortens)?;
+        } else {
+            self.expect(self.held_alone(list)?, shortens, calls)?;
+        }
         self.builder.position_at_end(shortens);
         // SAFETY: the list has the element.
         let place = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
@@ -4839,7 +4871,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     && symbol.starts_with("sharp_list_remove_at_")
                     && returns.element() != Element::Mixed
                 {
-                    let removed = self.remove_at(symbol, slot, index.into_int_value(), *returns)?;
+                    let removed = {
+                        let alone = matches!(place.as_ref(), Place::Local(local)
+                            if self.alone.contains(&loops::Held::Local(*local)));
+
+                        self.remove_at(symbol, slot, alone, index.into_int_value(), *returns)?
+                    };
                     if let Some(object) = object {
                         self.release(object)?;
                     }

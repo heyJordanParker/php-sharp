@@ -7806,9 +7806,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let zone = zone.filter(|_| owner == b"TimeZone");
         // What `Query` asks PHP's `parse_str`.
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        // What `Int.format` asks PHP's functions of a `string`, whose answers it puts together.
-        let grouped = (owner == b"Int" && method.name == b"format").then_some(("sharp_int_format", Type::Text));
-        let native = zone.or(grouped).or(query.map(|returns| ("sharp_parse_query", returns)));
+        // What the runtime writes and reads at once, where the method puts it together of many texts.
+        let digits = match (owner, method.name) {
+            (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
+            (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
+            (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
+            _ => None,
+        };
+        let native = zone.or(digits).or(query.map(|returns| ("sharp_parse_query", returns)));
         let native = native.filter(|_| self.checked.file().is_standard_library);
         let of_numbers = self.number_operator(body.tables, instance, method.name);
         let statements = match method.body {
@@ -12255,6 +12260,40 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// A call of a method, on an object, on `this` or on a class's name.
+    /// The value of a call of `Math.min` or `Math.max` whose numbers are written in it, which are compared where it is.
+    fn end_of_ints(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        values: &[mir::Expression],
+    ) -> Option<mir::Expression> {
+        let operator = match name {
+            b"min" => mir::Binary::LessOrEqual,
+            b"max" => mir::Binary::GreaterOrEqual,
+            _ => return None,
+        };
+        let [first, mir::Expression::List(mir::Element::Word, rest)] = values else {
+            return None;
+        };
+        let target = self.checked.types().call_target(expression)?;
+        if !target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Math") {
+            return None;
+        }
+
+        Some(rest.iter().fold(first.clone(), |one, other| {
+            let (kept, next) = (body.temporary(Type::Int), body.temporary(Type::Int));
+            let one = Box::new(mir::Expression::Assign(kept, Box::new(one)));
+            let other = Box::new(mir::Expression::Assign(next, Box::new(other.clone())));
+
+            mir::Expression::Conditional(
+                Box::new(mir::Expression::Binary(operator, Type::Int, one, other)),
+                Box::new(mir::Expression::Local(kept)),
+                Box::new(mir::Expression::Local(next)),
+            )
+        }))
+    }
+
     /// `receiver` is the object of a `?.` call, which is kept and not null where the call runs.
     fn call(
         &self,
@@ -13484,6 +13523,9 @@ impl<'program, 'check> Front<'program, 'check> {
         )?);
         if let Some(number) = self.number_of_text(name.value, &values) {
             return Ok(number);
+        }
+        if let Some(end) = self.end_of_ints(body, expression, name.value, &values) {
+            return Ok(end);
         }
         let function = match (written_back, signature.by_ref) {
             (Some((class, index)), Some(held)) => Self::through_cell(tables, &signature, held, class, index),
