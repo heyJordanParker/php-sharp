@@ -198,6 +198,11 @@ impl<'program> Moves<'program> {
                     self.value(value, Target::Nowhere);
                 }
             }
+            Expression::Runtime("sharp_list_addresses", _, values) => {
+                for value in values {
+                    self.value(value, Target::Nowhere);
+                }
+            }
             Expression::Runtime(_, _, values) | Expression::Given(_, _, values) => {
                 for value in values {
                     self.value(value, Target::Anywhere);
@@ -211,7 +216,7 @@ impl<'program> Moves<'program> {
                     self.value(value, to);
                 }
             }
-            Expression::Index(list, index, _) | Expression::Find(list, index, _) => {
+            Expression::Index(list, index, _) | Expression::Held(list, index, _) | Expression::Find(list, index, _) => {
                 self.value(list, to);
                 self.value(index, Target::Nowhere);
             }

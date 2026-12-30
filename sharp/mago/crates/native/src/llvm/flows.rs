@@ -236,7 +236,7 @@ impl Flow<'_> {
 
     fn statement(&mut self, statement: &Statement, state: State) -> State {
         match statement {
-            Statement::Line(_) | Statement::Instance | Statement::Shown(_) => state,
+            Statement::Line(_) | Statement::Instance | Statement::Shown(_) | Statement::End(_) => state,
             Statement::Set(local, value) => self.sets(*local, value, state),
             Statement::Evaluate(value) => match without_site(value) {
                 Expression::Assign(local, value) => self.sets(*local, value, state),

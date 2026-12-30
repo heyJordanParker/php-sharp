@@ -649,6 +649,11 @@ impl Reference {
         held.into_iter().any(|one| std::ptr::eq(table, one))
     }
 
+    /// Where the object lies.
+    pub(crate) fn address(&self) -> i64 {
+        self.0.as_ptr() as i64
+    }
+
     /// Whether both are holders of one object.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0 == other.0
@@ -682,6 +687,9 @@ static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldha
 
 /// The seed of the hash of a short `string`.
 static TEXT_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (TEXT_HASHER.hash_one(1u8), TEXT_HASHER.hash_one(2u8)));
+
+/// The bit of each byte of a word that no ASCII byte has.
+const HIGH: u64 = u64::MAX / 255 * 0x80;
 
 /// The longest text that keeps no hash.
 const UNKEPT: usize = 2 * WORD;
@@ -916,15 +924,44 @@ unsafe extern "C" fn free_view(object: NonNull<Header>) {
     drop(unsafe { Box::from_raw(object.cast::<Object<View>>().as_ptr()) });
 }
 
+/// The text of each byte, once code reads it.
+type Bytewise = [OnceCell<Text>; 256];
+
 thread_local! {
-    /// The text of each byte, once code reads it. A thread that reads none takes no memory for them.
-    static BYTES: OnceCell<Box<[OnceCell<Text>; 256]>> = const { OnceCell::new() };
+    /// Those of the thread. One that reads none takes no memory for them. The pointer alone is quicker to read than what
+    /// frees them as the thread ends.
+    static BYTES: Cell<Option<NonNull<Bytewise>>> = const { Cell::new(None) };
+    static OF_THREAD: Cell<Option<Freed>> = const { Cell::new(None) };
+}
+
+/// Frees the thread's texts of each byte.
+struct Freed(NonNull<Bytewise>);
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        BYTES.set(None);
+        // SAFETY: `make_bytes` made the box, and no code of the thread finds it from here on.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+#[cold]
+fn make_bytes() -> NonNull<Bytewise> {
+    let made = NonNull::from(Box::leak(Box::new([const { OnceCell::new() }; 256])));
+    BYTES.set(Some(made));
+    // A thread that is ending already keeps them.
+    let _ = OF_THREAD.try_with(|held| held.set(Some(Freed(made))));
+
+    made
 }
 
 /// What `read` makes of the thread's texts of each byte.
 #[inline]
-fn with_bytes<T>(read: impl FnOnce(&[OnceCell<Text>; 256]) -> T) -> T {
-    BYTES.with(|made| read(made.get_or_init(|| Box::new([const { OnceCell::new() }; 256]))))
+fn with_bytes<T>(read: impl FnOnce(&Bytewise) -> T) -> T {
+    let made = BYTES.get().unwrap_or_else(make_bytes);
+
+    // SAFETY: the box lasts until the thread ends, and `read` runs before that.
+    read(unsafe { made.as_ref() })
 }
 
 /// A text at most this long is copied where it could have kept the bytes it is made of.
@@ -1095,6 +1132,13 @@ impl Text {
         part.len() <= WORD && self.add_word(|| word_of(part, 0), part.len())
     }
 
+    /// What a text keeps once ASCII bytes are added to it, which had `kept`: the mark that says each byte is, so that no
+    /// text is searched again each time a little is added to it.
+    #[inline]
+    fn of_longer(kept: &AtomicU64) -> u64 {
+        if kept.load(Ordering::Relaxed) & UTF8_CHECKED == ASCII { ASCII } else { 0 }
+    }
+
     /// Adds the first `length` bytes of the word, as [`Self::add_short`] does.
     #[inline]
     fn add_word(&mut self, word: impl FnOnce() -> u64, length: usize) -> bool {
@@ -1109,10 +1153,12 @@ impl Text {
         }
         // SAFETY: the buffer has room for a word past the last byte.
         let end = unsafe { bytes.start.add(bytes.length) };
+        let word = word();
         // SAFETY: as above.
-        unsafe { end.cast::<[u8; WORD]>().write(word_bytes(word())) };
+        unsafe { end.cast::<[u8; WORD]>().write(word_bytes(word)) };
         bytes.length += length;
-        grown.held.hash = AtomicU64::new(0);
+        let is_ascii = word & HIGH.checked_shr(8 * (WORD - length) as u32).unwrap_or(0) == 0;
+        grown.held.hash = AtomicU64::new(if is_ascii { Self::of_longer(&grown.held.hash) } else { 0 });
 
         true
     }
@@ -1144,6 +1190,7 @@ impl Text {
     /// `write` writes each of the bytes from the pointer it gets.
     unsafe fn append(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
         let length = self.len() + more;
+        let known = self.kept().map_or(0, Self::of_longer);
         if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
             if self.has_room_to(length) {
                 // SAFETY: the text has its own bytes, and room for the rest.
@@ -1182,11 +1229,14 @@ impl Text {
         let mut buffer = ManuallyDrop::new(unsafe { Vec::from_raw_parts(start, bytes.length, grown.capacity) });
         buffer.reserve(more);
         // SAFETY: the room for `more` bytes begins past the last one.
-        write(unsafe { buffer.as_mut_ptr().add(buffer.len()) });
+        let added = unsafe { buffer.as_mut_ptr().add(buffer.len()) };
+        write(added);
+        // SAFETY: `write` wrote each of the bytes.
+        let is_ascii = known == ASCII && unsafe { std::slice::from_raw_parts(added, more) }.is_ascii();
         // SAFETY: a `Vec`'s pointer is never null.
         bytes.start = unsafe { NonNull::new_unchecked(buffer.as_mut_ptr()) };
         bytes.length = length;
-        grown.held.hash = AtomicU64::new(0);
+        grown.held.hash = AtomicU64::new(if is_ascii { ASCII } else { 0 });
         grown.capacity = buffer.capacity();
     }
 
@@ -1280,7 +1330,7 @@ impl Text {
         let Some(kept) = self.kept() else {
             let (first, last) = self.words();
 
-            return (first | last) & (u64::MAX / 255 * 0x80) == 0;
+            return (first | last) & HIGH == 0;
         };
 
         self.checked(kept) == ASCII
@@ -1342,6 +1392,17 @@ impl Text {
             // SAFETY: as above.
             _ => (first(), unsafe { next().read() }),
         }
+    }
+
+    /// The first word of the text with 0 for each byte past its end, whose number says how it is ordered.
+    #[inline]
+    fn start_word(&self) -> u64 {
+        let bytes: &[u8] = self;
+        if bytes.len() <= WORD && std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
+            return self.words().0.swap_bytes();
+        }
+
+        word_of(bytes, 0).swap_bytes()
     }
 
     /// Whether the two are the same bytes, which mostly short keys are asked.
@@ -1550,9 +1611,15 @@ pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: Man
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
-    let (left, right): (&[u8], &[u8]) = (&left, &right);
+    let (one, two) = (left.start_word(), right.start_word());
+    if one != two {
+        return one.cmp(&two) as i64;
+    }
+    if left.len().max(right.len()) <= WORD {
+        return left.len().cmp(&right.len()) as i64;
+    }
 
-    left.cmp(right) as i64
+    left[WORD.min(left.len())..].cmp(&right[WORD.min(right.len())..]) as i64
 }
 
 /// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
@@ -1906,6 +1973,28 @@ impl<T: Element> List<T> {
         unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
 
         Self(Reference(object.cast()), PhantomData)
+    }
+
+    /// The list of the elements: `last`, with them in place of its own, where only the caller holds it and it has as
+    /// many, and else a new one. Code that cuts a list into parts of one size then makes one list for all of them.
+    pub(crate) fn again(last: Option<&Self>, elements: &[T]) -> Self
+    where
+        T: Clone,
+    {
+        // The collector keeps account of what a list of objects leads to, so such a list is a new one each time.
+        let Some(last) = last.filter(|last| !T::COUNTS && last.holders() == 1 && last.len() == elements.len()) else {
+            return Self::beside(elements.len(), elements.iter().cloned());
+        };
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        let start = unsafe { last.0.body::<Elements<T>>() }.start;
+        for (at, element) in elements.iter().enumerate() {
+            // SAFETY: the list has an element at each place.
+            let place = unsafe { start.add(at) };
+            // SAFETY: as above, and nothing else holds the list, so no other code reads it.
+            drop(unsafe { place.replace(element.clone()) });
+        }
+
+        Self(last.0.clone(), PhantomData)
     }
 
     /// Has the list hold none of its elements any more, and drops none.

@@ -2079,24 +2079,34 @@ list_runs! {
 }
 
 /// The functions that cut one run of a `List`'s values at a place, and move the place to the next run, or below 0 after
-/// the last one. The compiled code asks for a run only where there is one.
+/// the last one. The compiled code asks for a run only where there is one, and passes the run before it, or null.
 macro_rules! list_next_runs {
     ($($element:ty: $chunk:ident $window:ident,)*) => { $(
         #[unsafe(no_mangle)]
-        pub extern "C" fn $chunk(place: &mut i64, values: ManuallyDrop<List<$element>>, size: usize) -> List<$element> {
+        pub extern "C" fn $chunk(
+            place: &mut i64,
+            values: ManuallyDrop<List<$element>>,
+            size: usize,
+            last: Option<ManuallyDrop<List<$element>>>,
+        ) -> List<$element> {
             let rest = &values[*place as usize..];
             let run = &rest[..size.min(rest.len())];
             *place = if run.len() == rest.len() { -1 } else { *place + run.len() as i64 };
 
-            List::beside(run.len(), run.iter().cloned())
+            List::again(last.as_deref(), run)
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $window(place: &mut i64, values: ManuallyDrop<List<$element>>, size: usize) -> List<$element> {
+        pub extern "C" fn $window(
+            place: &mut i64,
+            values: ManuallyDrop<List<$element>>,
+            size: usize,
+            last: Option<ManuallyDrop<List<$element>>>,
+        ) -> List<$element> {
             let rest = &values[*place as usize..];
             *place = if size == rest.len() { -1 } else { *place + 1 };
 
-            List::beside(size, rest[..size].iter().cloned())
+            List::again(last.as_deref(), &rest[..size])
         }
     )* };
 }
@@ -2105,6 +2115,12 @@ list_next_runs! {
     i64: sharp_list_next_chunk_words sharp_list_next_window_words,
     bool: sharp_list_next_chunk_bytes sharp_list_next_window_bytes,
     Reference: sharp_list_next_chunk_references sharp_list_next_window_references,
+}
+
+/// The address of each value of the list, which stays the holder of them.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_addresses(values: ManuallyDrop<List<Reference>>) -> List<i64> {
+    List::new(values.iter().map(Reference::address).collect())
 }
 
 /// The numbers of the list, each once, in the order they first stand in it.

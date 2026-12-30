@@ -3373,8 +3373,9 @@ impl Tables {
     }
 
     /// A merge sort of a list, which keeps in their order two values `compare` gives 0 for. The function takes the list,
-    /// then a value of the type `kind`, which `compare` can read. It sorts the places of counted values and not the
-    /// values, so none of them gets a holder or loses one on the way. A list that is in order already is the answer.
+    /// then a value of the type `kind`, which `compare` can read. It sorts the addresses of counted values, and the places
+    /// of those of any type, so none of them gets a holder or loses one on the way. A list that is in order already is
+    /// the answer.
     fn merged(
         &self,
         element: Type,
@@ -3383,14 +3384,21 @@ impl Tables {
     ) -> mir::FunctionId {
         let [list, sorted, count, width, low, middle, high, left, right, source, result] =
             [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(mir::Local);
-        let by_place = element.is_counted();
-        let held = if by_place { Type::Int } else { element };
+        let by_place = element == Type::Mixed;
+        let by_address = element.is_counted() && !by_place;
+        let held = if element.is_counted() { Type::Int } else { element };
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let math = |operator, lhs, rhs| mir::Expression::Binary(operator, Type::Int, lhs, rhs);
         let at = |index| mir::Expression::Index(read(source), read(index), held);
         let value = |index| {
-            if by_place { mir::Expression::Index(read(list), Box::new(at(index)), element) } else { at(index) }
+            if by_place {
+                mir::Expression::Index(read(list), Box::new(at(index)), element)
+            } else if by_address {
+                mir::Expression::Held(read(list), Box::new(at(index)), element)
+            } else {
+                at(index)
+            }
         };
         let capped = |from| {
             let end = || Box::new(math(mir::Binary::Add, read(from), read(width)));
@@ -3489,15 +3497,18 @@ impl Tables {
         if by_place {
             body.push(mir::Statement::Set(source, empty(Type::Int)));
             body.extend(each(mir::Statement::Append(mir::Place::Local(source), *read(left))));
+        } else if by_address {
+            let addresses = mir::Expression::Runtime("sharp_list_addresses", places, vec![*read(list)]);
+            body.push(mir::Statement::Set(source, addresses));
         } else {
             body.push(mir::Statement::Set(source, *read(list)));
         }
         body.extend([mir::Statement::Set(width, *int(1)), passes]);
-        if by_place {
+        if element.is_counted() {
             body.push(mir::Statement::Set(result, empty(element)));
             body.extend(each(mir::Statement::Append(mir::Place::Local(result), value(left))));
         }
-        body.push(mir::Statement::Return(Some(*read(if by_place { result } else { source }))));
+        body.push(mir::Statement::Return(Some(*read(if element.is_counted() { result } else { source }))));
 
         self.written("sortedWith", 2, locals, whole, body)
     }
@@ -4143,15 +4154,16 @@ fn is_left(place: mir::Local) -> mir::Expression {
     mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, place, Box::new(mir::Expression::Int(0)))
 }
 
-/// Holds the `List` and the size that `called` cuts runs with, and gives the place of the next run, what cuts it and
-/// what that takes. None for a `List` no such function cuts. The call itself throws for a size it does not take.
+/// Holds the `List` and the size that `called` cuts runs with, and gives the local of the next run's place, the local of
+/// the run, and the statement that cuts the next one into it. A run no other code holds gives its memory to the next.
+/// None for a `List` no such function cuts. The call itself throws for a size it does not take.
 fn cut_list(
     body: &mut Body<'_>,
     mut called: mir::Expression,
     kind: Cutting,
     run: Type,
     written: &mut Vec<mir::Statement>,
-) -> Option<(mir::Local, &'static str, Vec<mir::Expression>)> {
+) -> Option<(mir::Local, mir::Local, mir::Statement)> {
     let Type::List(element) = run else {
         return None;
     };
@@ -4194,8 +4206,11 @@ fn cut_list(
     let [out, first] = [-1, 0].map(|place| Box::new(mir::Expression::Int(place)));
     let place = body.temporary(Type::Int);
     written.push(mir::Statement::Set(place, mir::Expression::Conditional(Box::new(none), out, first)));
+    let part = body.temporary(run);
+    let values = vec![list, size, mir::Expression::Local(part)];
+    let cut = mir::Expression::Mutate(next, Box::new(mir::Place::Local(place)), values, Some(run));
 
-    Some((place, next, vec![list, size]))
+    Some((place, part, mir::Statement::Set(part, cut)))
 }
 
 /// Whether the function is one such as `name => name`.
@@ -9212,10 +9227,11 @@ impl<'program, 'check> Front<'program, 'check> {
         if let Some(kind) = self.runs_of(each.expression) {
             let called = self.expression(body, each.expression)?;
             let element = self.element_of(body, each.expression)?;
-            let Some((place, next, values)) = cut_list(body, called, kind, element, written) else {
+            let Some((place, part, cut)) = cut_list(body, called, kind, element, written) else {
                 return Ok(false);
             };
-            self.each_cut(body, each, (place, next, element), values, written)?;
+            self.each_turn(body, each, place, (element, mir::Expression::Local(part)), (vec![cut], written))?;
+            written.push(mir::Statement::End(part));
 
             return Ok(true);
         }
@@ -9356,21 +9372,22 @@ impl<'program, 'check> Front<'program, 'check> {
             _ => return Ok(None),
         };
         let mut written = Vec::new();
-        let Some((place, next, values)) = cut_list(body, source, kind, element, &mut written) else {
+        let Some((place, part, cut)) = cut_list(body, source, kind, element, &mut written) else {
             return Ok(None);
         };
         let change = body.temporary(function);
         written.push(mir::Statement::Set(change, self.expression_as(body, argument, Some(function))?));
         let result = body.temporary(Type::List(given.element()));
         written.push(mir::Statement::Set(result, mir::Expression::List(given.element(), Vec::new())));
-        let run = mir::Expression::Mutate(next, Box::new(mir::Place::Local(place)), values, Some(element));
-        let changed = mir::Expression::Invoke(0, Some(given), vec![mir::Expression::Local(change), run]);
+        let taken = [change, part].map(mir::Expression::Local).to_vec();
+        let changed = mir::Expression::Invoke(0, Some(given), taken);
         written.push(mir::Statement::Loop {
             condition: is_left(place),
-            body: vec![mir::Statement::Append(mir::Place::Local(result), changed)],
+            body: vec![cut, mir::Statement::Append(mir::Place::Local(result), changed)],
             step: Vec::new(),
             test_first: true,
         });
+        written.push(mir::Statement::End(part));
 
         Ok(Some(mir::Expression::Around(written, Box::new(mir::Expression::Local(result)), Vec::new())))
     }
@@ -9398,10 +9415,23 @@ impl<'program, 'check> Front<'program, 'check> {
         values: Vec<mir::Expression>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        body.scopes.push(HashMap::default());
         let part = mir::Expression::Mutate(cut, Box::new(mir::Place::Local(place)), values, Some(given));
-        let mut turn = Vec::new();
-        self.bind(body, each, vec![(given, part)], &mut turn)?;
+
+        self.each_turn(body, each, place, (given, part), (Vec::new(), written))
+    }
+
+    /// A loop that runs while the place is not below 0. Each turn runs the statements of `turn` first, and then reads
+    /// the value.
+    fn each_turn(
+        &self,
+        body: &mut Body<'_>,
+        each: &ForOf<'_>,
+        place: mir::Local,
+        value: (Type, mir::Expression),
+        (mut turn, written): (Vec<mir::Statement>, &mut Vec<mir::Statement>),
+    ) -> Result<(), Unsupported> {
+        body.scopes.push(HashMap::default());
+        self.bind(body, each, vec![value], &mut turn)?;
         turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
         body.scopes.pop();
         written.push(mir::Statement::Loop {

@@ -20,18 +20,27 @@ unsafe extern "C" {
     fn mi_usable_size(memory: *const c_void) -> usize;
 }
 
-/// The size of the block that a small allocation of `size` bytes gets.
+/// The size a small allocation of `size` bytes is asked for with, where what frees it does not know that size: the one
+/// of the block it gets where a web program counts what it holds, and else any, as mimalloc knows its blocks.
+#[inline]
 pub(crate) fn whole(size: usize) -> usize {
+    if !cfg!(feature = "budget") {
+        return size;
+    }
     // SAFETY: the call reads a table of mimalloc's.
     unsafe { mi_good_size(size) }
 }
 
-/// The size of a small block, which is the [`whole`] one it was asked for.
+/// The size to free a small block with that was asked for with the [`whole`] one.
 ///
 /// # Safety
 ///
 /// The allocator gave the block, and nothing freed it.
+#[inline]
 pub(crate) unsafe fn size_of_block(memory: *const u8) -> usize {
+    if !cfg!(feature = "budget") {
+        return ALIGNED;
+    }
     // SAFETY: the caller's contract above.
     unsafe { mi_usable_size(memory.cast()) }
 }

@@ -80,6 +80,7 @@ mod decimal;
 mod declared;
 mod ending;
 mod facts;
+mod flattened;
 mod flows;
 mod goto;
 mod grouped;
@@ -90,6 +91,7 @@ mod lanes;
 mod last;
 mod lasting;
 mod layouts;
+mod lengths;
 mod letters;
 mod loops;
 mod made;
@@ -101,6 +103,7 @@ mod rooms;
 mod sources;
 mod spelled;
 mod trace;
+mod turns;
 mod unused;
 mod web;
 
@@ -457,10 +460,13 @@ fn emit<'context>(
         parted::with_parted,
         rooms::with_rooms,
         flows::with_stored,
+        lengths::with_lengths,
         letters::with_letters,
         |program| ready::with_ready(&program),
         |program| known::with_copies(&program),
+        flattened::with_flattened,
         lasting::with_lasting,
+        turns::with_turns,
     ] {
         program = change(program);
     }
@@ -2344,6 +2350,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(false);
             }
             Statement::Set(local, value) => self.set(*local, value)?,
+            Statement::End(local) => self.end(*local)?,
             Statement::Evaluate(expression) => self.evaluate(expression)?,
             Statement::WriteLine(parts) | Statement::Respond(parts) => {
                 let line = matches!(statement, Statement::WriteLine(_));
@@ -4435,6 +4442,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.store(self.locals[local.0], value)
     }
 
+    /// Lets go of what the local holds, where the function counts it.
+    fn end(&self, local: Local) -> Result<(), Failure> {
+        let slot = self.locals[local.0];
+        if !self.objects.iter().any(|(held, _)| *held == slot) {
+            return Ok(());
+        }
+        let held = self.builder.build_load(self.kinds[local.0], slot, "")?;
+        self.builder.build_store(slot, self.kinds[local.0].const_zero())?;
+
+        self.release(held)
+    }
+
     /// Works the expression out for what it does, with no holder of the value it gives.
     fn evaluate(&mut self, expression: &'body Expression) -> Result<(), Failure> {
         match expression {
@@ -4551,6 +4570,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Fixed(element, values) => self.fixed(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
+            Expression::Held(..) => {
+                let value = self.borrowed(expression)?;
+                self.retain(value)?;
+                value
+            }
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
@@ -5246,6 +5270,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let list = self.borrowed(list)?;
                     self.element_at(list, true, index, *kind)?
                 }
+            }
+            Expression::Held(_, address, _) => {
+                let address = self.value(address)?.into_int_value();
+
+                self.builder.build_int_to_ptr(address, self.context.ptr_type(AddressSpace::default()), "")?.into()
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);

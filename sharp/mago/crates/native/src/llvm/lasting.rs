@@ -29,6 +29,9 @@ pub(super) fn is_written(element: Element, values: &[Expression]) -> bool {
         Expression::Int(_) | Expression::Float(_) => element == Element::Word,
         Expression::Bool(_) => element == Element::Byte,
         Expression::Text(_) => element == Element::Counted,
+        Expression::List(inner, values) | Expression::Fixed(inner, values) => {
+            element == Element::Counted && is_written(*inner, values)
+        }
         _ => false,
     })
 }
@@ -44,6 +47,7 @@ fn fix(value: &mut Expression) {
     match value {
         Expression::At(_, value) => fix(value),
         Expression::List(element, values) if is_written(*element, values) => {
+            values.iter_mut().for_each(fix);
             *value = Expression::Fixed(*element, std::mem::take(values));
         }
         _ => {}

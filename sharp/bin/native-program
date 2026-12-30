@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8421,6 +8421,378 @@ one-two two-three three-four four-five one=two three=four five one/four
 `chunked` takes a size of 1 or more, and it is smaller. `chunked` takes a size of 1 or more, and it is smaller. 2 `windowed` takes a size of 1 or more, and it is smaller. 0
 OUTPUT
 echo "The native program's runs came as expected."
+}
+
+# What a turn of a loop makes goes as the turn ends, and stays as long as any code reads it.
+ended_turns() {
+cd "$project"
+"$sharp" new console endedturns-app
+cd endedturns-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> named(int from, int count)
+    {
+        List<string> names = [];
+        for (let i = from; i < from + count; i++) {
+            names.add(`name number ${i} of a list that a turn makes`);
+        }
+
+        return names;
+    }
+
+    private static string shown(List<int> values) => values.map(value => `${value}`).join(" ");
+
+    private static List<string>? some(int turn) => turn % 3 == 0 ? null : Commands.named(turn, 3);
+
+    public ExitCode main()
+    {
+        // What a turn makes is read through others after its own name is not.
+        let longest = "";
+        List<List<string>> kept = [];
+        for (let turn = 0; turn < 6; turn++) {
+            const names = Commands.named(turn * 10, turn + 2);
+            const first = names[0];
+            const last = names[names.count() - 1];
+            const others = Commands.named(100, 4);
+            if (last.length() > longest.length()) {
+                longest = last;
+            }
+            if (turn % 2 == 0) {
+                kept.add(names);
+                continue;
+            }
+            const more = Commands.named(200, 5);
+            this.console.writeLine(`${first} and ${last}, ${others.count() + more.count()}`);
+        }
+        this.console.writeLine(`${longest} ${kept.count()} ${kept[2][5]}`);
+
+        // One that may be missing, and one that a loop inside reads.
+        let letters = 0;
+        for (let turn = 0; turn < 7; turn++) {
+            const names = Commands.some(turn) ?? [];
+            for (const name of names) {
+                if (name.endsWith("7")) {
+                    break;
+                }
+                letters += name.length();
+            }
+            const counts = names.map(name => name.length()).filter(length => length > turn);
+            letters += counts.sumOf(value => value);
+            if (letters > 100000) {
+                return ExitCode.failure;
+            }
+        }
+        this.console.writeLine(`${letters}`);
+
+        // A throw in a turn, and what the turn after it makes.
+        let caught = "";
+        for (let turn = 0; turn < 4; turn++) {
+            try {
+                const names = Commands.named(turn, 2);
+                caught += names[turn].substring(12, 14);
+            } catch (ArgumentOutOfRangeException) {
+                caught += "none ";
+            }
+        }
+        this.console.writeLine(caught);
+
+        // Windows and chunks that code keeps, changes, or only reads.
+        const numbers = [1, 2, 3, 4, 5, 6, 7];
+        List<List<int>> windows = [];
+        for (const window of numbers.windowed(3)) {
+            windows.add(window);
+        }
+        const chunks = numbers.chunked(3).map(chunk => chunk);
+        let changed = 0;
+        for (let chunk of numbers.chunked(2)) {
+            chunk.add(10);
+            chunk[0] = chunk[0] * 2;
+            changed += chunk.sumOf(value => value);
+        }
+        List<int> before = [];
+        for (const window of numbers.windowed(2)) {
+            changed += before.sumOf(value => value);
+            before = window;
+        }
+        this.console.writeLine(`${windows.map(part => Commands.shown(part)).join("/")} ${chunks.map(part => Commands.shown(part)).join("/")} ${Commands.shown(numbers)} ${changed} ${Commands.shown(before)}`);
+        const words = Commands.named(0, 5).windowed(2).map(pair => `${pair[0].substring(12, 13)}${pair[1].substring(12, 13)}`);
+        this.console.writeLine(words.join(","));
+
+        // A list that only feeds another one.
+        const limit = numbers.count() - 3;
+        const picked = numbers.flatMap(value => value > limit ? [value, limit] : value == 1 ? [] : [value]);
+        const texts = Commands.named(0, 3).flatMap(name => name.endsWith("x") ? [name] : [name, "and"]);
+        const halves = numbers.flatMap(value => [value / 2, value % 2]);
+        this.console.writeLine(`${Commands.shown(picked)} ${texts.join(" ")} ${Commands.shown(halves)}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/endedturns" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/endedturns" > endedturns.out
+diff - endedturns.out <<'OUTPUT'
+name number 10 of a list that a turn makes and name number 12 of a list that a turn makes, 9
+name number 30 of a list that a turn makes and name number 34 of a list that a turn makes, 9
+name number 50 of a list that a turn makes and name number 56 of a list that a turn makes, 9
+name number 12 of a list that a turn makes 3 name number 45 of a list that a turn makes
+984
+0 2 none none 
+1 2 3/2 3 4/3 4 5/4 5 6/5 6 7 1 2 3/4 5 6/7 1 2 3 4 5 6 7 119 6 7
+01,12,23,34
+2 3 4 5 4 6 4 7 4 name number 0 of a list that a turn makes and name number 1 of a list that a turn makes and name number 2 of a list that a turn makes and 0 1 1 0 1 1 2 0 2 1 3 0 3 1
+OUTPUT
+echo "a turn's own values go as it ends"
+}
+
+# A copy that parallel() runs holds a text of a turn that it reads after the loop.
+parallel_texts() {
+cd "$project"
+"$sharp" new console paralleltexts-app
+cd paralleltexts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string longest(int seed)
+    {
+        List<string> words = [];
+        for (let i = 0; i < 40; i++) {
+            words.add(`word number ${(i * 7 + seed) % 40} of the seed ${seed} ${(i * seed) % 13 == 0 ? "and longer than others" : "x"}`);
+        }
+        let best = "";
+        for (const word of words.join("|").split("|")) {
+            const chunk = [word];
+            if (chunk[0].length() > best.length()) {
+                best = chunk[0];
+            }
+        }
+        List<string> others = [];
+        for (let i = 0; i < 40; i++) {
+            others.add(`other ${i} ${best.length()} ______________________________________________`);
+        }
+
+        return `${best}${others.count()}`;
+    }
+
+    public ExitCode main()
+    {
+        List<int> seeds = [];
+        for (let i = 1; i < 200; i++) {
+            seeds.add(i);
+        }
+        const found = seeds.parallel().map((seed) => Commands.longest(seed));
+        const plain = seeds.map((seed) => Commands.longest(seed));
+        let same = 0;
+        for (let i = 0; i < found.count(); i++) {
+            same += found[i] == plain[i] ? 1 : 0;
+        }
+        this.console.writeLine(`${same} ${found[3]}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/paralleltexts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/paralleltexts" > paralleltexts.out
+diff - paralleltexts.out <<'OUTPUT'
+199 word number 15 of the seed 4 and longer than others40
+OUTPUT
+echo "a parallel run keeps what it took from a turn"
+}
+
+# A loop asks a text for its length once where no turn changes it.
+asked_lengths() {
+cd "$project"
+"$sharp" new console askedlengths-app
+cd askedlengths-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private string kept = "a kept text";
+    private string grows = "grows";
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int spaces(string? text)
+    {
+        let found = 0;
+        for (let at = 0; text != null && at < text.length(); at++) {
+            found += text.substring(at, at + 1).startsWith(" ") ? 1 : 0;
+        }
+
+        return found;
+    }
+
+    private int marks()
+    {
+        let found = 0;
+        for (let at = 0; at < this.kept.length(); at++) {
+            found += this.kept.substring(at, at + 1).startsWith("e") ? at : 0;
+        }
+        while (this.grows.length() < 20) {
+            this.grows += "-+";
+        }
+
+        return found * 100 + this.grows.length();
+    }
+
+    public ExitCode main()
+    {
+        let text = "één zin met á";
+        let turns = 0;
+        for (let at = 0; at < text.length(); at++) {
+            if (text.substring(at, at + 1).startsWith(" ") && text.length() < 20) {
+                text += "!!";
+            }
+            turns++;
+        }
+        let line = "";
+        while (line.length() < 30) {
+            line += "ab ";
+        }
+        const fixed = "über the hills";
+        let letters = "";
+        for (let at = fixed.length() - 1; at >= 0 && fixed.length() > at; at--) {
+            letters += fixed.substring(at, at + 1);
+        }
+        this.console.writeLine(`${turns} ${text} ${line.length()} ${letters}`);
+        this.console.writeLine(`${Commands.spaces(null)} ${Commands.spaces("a b c")} ${this.marks()}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/askedlengths" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/askedlengths" > askedlengths.out
+diff - askedlengths.out <<'OUTPUT'
+19 één zin met á!!!!!! 30 sllih eht rebü
+0 2 1121
+OUTPUT
+echo "a loop asks for a length once"
+}
+
+# Values sort by what a comparison says of them, and a written list of lists lasts.
+compared_values() {
+cd "$project"
+"$sharp" new console comparedvalues-app
+cd comparedvalues-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int spelled(string one, string two) => one.compareTo(two);
+
+    private static bool wins(List<int> board, int player)
+    {
+        const lines = [[0, 1, 2], [3, 4, 5], [0, 4, 8], [2, 4, 6]];
+        for (const line of lines) {
+            if (board[line[0]] == player && board[line[1]] == player && board[line[2]] == player) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public ExitCode main()
+    {
+        // Texts whose first eight bytes are the same, or that end inside them.
+        const names = ["abcdefgh", "abcdefg", "abcdefghi", "", "abcdefghh", "b", "abcdefgé", "ab", "abcdefgh1234567890xyz", "abcdefgh1234567890xy", "zz"];
+        const sorted = names.sortedWith((a, b) => Commands.spelled(a, b));
+        this.console.writeLine(sorted.join(" < "));
+        this.console.writeLine(sorted.reversed().sortedWith((a, b) => Commands.spelled(b, a)).join(" > "));
+        let same = 0;
+        for (const one of names) {
+            for (const two of names) {
+                const order = one.compareTo(two);
+                same += order == 0 ? 1 : 0;
+                same += order == -two.compareTo(one) ? 10 : 0;
+            }
+        }
+        this.console.writeLine(`${same}`);
+
+        // Pairs, which keep their order where they are equal, and lists of lists.
+        List<[string, int]> pairs = [];
+        for (let i = 0; i < 40; i++) {
+            pairs.add([`pair ${i * 7 % 10}`, i]);
+        }
+        const ordered = pairs.sortedWith((a, b) => a[0].compareTo(b[0]));
+        this.console.writeLine(ordered.map(pair => `${pair[0].substring(5)}${pair[1]}`).join(" "));
+        const rows = [[3, 1], [2, 2], [1, 3], [2, 0]].sortedWith((a, b) => a[0] - b[0]);
+        this.console.writeLine(rows.map(row => `${row[0]}${row[1]}`).join(" "));
+
+        // A written list of lists that code reads, changes a copy of, and reads again.
+        for (let turn = 0; turn < 2; turn++) {
+            const kept = [["a", "b"], ["c"]];
+            let changed = kept;
+            changed.add(["d"]);
+            let first = changed[0];
+            first.add("e");
+            this.console.writeLine(`${kept.count()} ${kept[0].join("")} ${changed.count()} ${first.join("")}`);
+        }
+        this.console.writeLine(`${Commands.wins([1, 2, 1, 2, 1, 2, 1, 0, 0], 1)} ${Commands.wins([1, 2, 1, 2, 1, 2, 0, 0, 0], 1)}`);
+
+        // Texts that grow by ASCII and by other characters, asked for their length in between.
+        let line = "";
+        let lengths = 0;
+        for (let i = 0; i < 40; i++) {
+            line += i % 13 == 12 ? "é" : i % 9 == 8 ? "a longer part, ü" : "ab";
+            lengths = lengths * 3 % 1000003 + line.length();
+        }
+        this.console.writeLine(`${line.length()} ${lengths} ${line.substring(20, 60)}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/comparedvalues" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/comparedvalues" > comparedvalues.out
+diff - comparedvalues.out <<'OUTPUT'
+ < ab < abcdefg < abcdefgh < abcdefgh1234567890xy < abcdefgh1234567890xyz < abcdefghh < abcdefghi < abcdefgé < b < zz
+zz > b > abcdefgé > abcdefghi > abcdefghh > abcdefgh1234567890xyz > abcdefgh1234567890xy > abcdefgh > abcdefg > ab > 
+1221
+00 010 020 030 13 113 123 133 26 216 226 236 39 319 329 339 42 412 422 432 55 515 525 535 68 618 628 638 71 711 721 731 84 814 824 834 97 917 927 937
+13 22 20 31
+2 ab 3 abe
+2 ab 3 abe
+true false
+133 281371 nger part, üabababéababababa longer part
+OUTPUT
+echo "values sort by a comparison"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

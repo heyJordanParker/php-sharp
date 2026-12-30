@@ -456,6 +456,8 @@ pub enum Statement {
         value: Expression,
         shape: Vec<u8>,
     },
+    /// Lets go of what the local holds, which no code reads until it is given another value.
+    End(Local),
     /// Removes every entry of the `Set` the place holds.
     Clear(Place),
     /// Adds the value at the end of the list the place holds.
@@ -703,6 +705,8 @@ pub enum Expression {
     /// As [`Expression::List`], of values that are not counted, for a loop that alone reads it. It lies in the function
     /// itself, and no release ends it.
     Fixed(Element, Vec<Expression>),
+    /// The value of the type that the `List` holds and whose address the `int` is.
+    Held(Box<Expression>, Box<Expression>, Type),
     /// A value of the type as a value of any type.
     Boxed(Type, Box<Expression>),
     /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. Any

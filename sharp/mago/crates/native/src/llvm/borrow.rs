@@ -51,7 +51,6 @@ impl<'program> Lender<'program> {
         written: &'program Written,
     ) -> Self {
         let function = &program.functions[id];
-        let shared = frees.is_none();
         let count = function.locals.len();
         let mut lender = Self {
             locals: vec![false; count],
@@ -68,8 +67,7 @@ impl<'program> Lender<'program> {
         let uses = Uses::of(function);
         lender.jumps = uses.jumps;
         lender.fixed = (0..count).map(|local| uses.is_fixed(local, function.parameters)).collect();
-        // An `async` body outlives the call that gave its values, so it holds each of them. Only a copy lends what a
-        // local that is written more than once took from elsewhere.
+        // An `async` body outlives the call that gave its values, so it holds each of them.
         let walks = if function.asynchronous { vec![false; count] } else { lender.walks(function, &uses) };
         if let Some(frees) = frees
             && !uses.jumps
@@ -80,7 +78,7 @@ impl<'program> Lender<'program> {
             if local < function.parameters {
                 !function.asynchronous
             } else {
-                (shared && !function.asynchronous) || lender.fixed[local] || walks[local] || lender.flows[local]
+                lender.fixed[local] || walks[local] || lender.flows[local]
             }
         };
         lender.locals = (0..count).map(lends).collect();
@@ -197,6 +195,7 @@ impl<'program> Lender<'program> {
             Expression::Index(list, index, _) => {
                 self.keeps(list, &|local| holds(local) && (self.stays(local) || !writes(index, local)))
             }
+            Expression::Held(list, address, _) => is_quiet(address) && self.keeps(list, holds),
             Expression::EntryKey(table, ..) | Expression::EntryValue(table, ..) => self.keeps(table, holds),
             // An object that is a key runs its own code as the table looks for it.
             Expression::Lookup(table, key, kind, value) => {
@@ -457,6 +456,45 @@ pub(super) fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
     }
 }
 
+/// Calls `found` with each local the node itself reads or writes.
+pub(super) fn each_named(node: Node<'_>, found: &mut dyn FnMut(Local)) {
+    if let Node::Expression(
+        Expression::Local(local)
+        | Expression::Valid(local)
+        | Expression::Current(local, _)
+        | Expression::EntryKey(_, local, _)
+        | Expression::EntryValue(_, local, _),
+    ) = node
+    {
+        found(*local);
+    }
+    each_written(node, found);
+}
+
+/// Calls `found` with each local that may hold the value of the expression for its reader, as [`Lender::keeps`] has it.
+pub(super) fn lent_by(expression: &Expression, found: &mut dyn FnMut(Local)) {
+    match expression {
+        Expression::Local(local) => found(*local),
+        Expression::Field(holder, ..)
+        | Expression::Index(holder, ..)
+        | Expression::Held(holder, ..)
+        | Expression::EntryKey(holder, ..)
+        | Expression::EntryValue(holder, ..)
+        | Expression::Lookup(holder, ..)
+        | Expression::At(_, holder)
+        | Expression::Then(_, holder) => lent_by(holder, found),
+        Expression::Assign(local, value) => {
+            found(*local);
+            lent_by(value, found);
+        }
+        Expression::Conditional(_, then, otherwise) => {
+            lent_by(then, found);
+            lent_by(otherwise, found);
+        }
+        _ => {}
+    }
+}
+
 /// Where a body names each local, counted in the order the body is written.
 struct Uses {
     /// The first and the last place that names each.
@@ -501,20 +539,8 @@ impl Uses {
                 _ => {}
             }
             let mut name = |local: Local| uses.spans[local.0].get_or_insert((place, place)).1 = place;
-            if let Node::Expression(
-                Expression::Local(local)
-                | Expression::Valid(local)
-                | Expression::Current(local, _)
-                | Expression::EntryKey(_, local, _)
-                | Expression::EntryValue(_, local, _),
-            ) = node
-            {
-                name(*local);
-            }
-            each_written(node, &mut |local| {
-                name(local);
-                uses.writes[local.0] += 1;
-            });
+            each_named(node, &mut name);
+            each_written(node, &mut |local| uses.writes[local.0] += 1);
         });
 
         uses
@@ -998,6 +1024,7 @@ pub(super) fn each_statement<'body>(statement: &'body Statement, found: &mut dyn
         | Statement::Shown(_)
         | Statement::Start(_)
         | Statement::Resume(_)
+        | Statement::End(_)
         | Statement::Label(_)
         | Statement::Goto(_)
         | Statement::Line(_)
@@ -1172,6 +1199,7 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::InstanceOf(one, two)
         | Expression::ListJoin(_, one, two)
         | Expression::Index(one, two, _)
+        | Expression::Held(one, two, _)
         | Expression::Find(one, two, _)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)

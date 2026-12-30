@@ -79,7 +79,7 @@ fn statement(found: &mut Statement, change: &mut dyn Change) {
             expression(two, change);
         }
         Statement::Reframe(value) => expression(value, change),
-        Statement::Start(local) | Statement::Resume(local) => change.local(local),
+        Statement::Start(local) | Statement::Resume(local) | Statement::End(local) => change.local(local),
         Statement::Global(names) => {
             for (_, local) in names {
                 change.local(local);
@@ -303,6 +303,7 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         | Expression::InstanceOf(one, two)
         | Expression::ListJoin(_, one, two)
         | Expression::Index(one, two, _)
+        | Expression::Held(one, two, _)
         | Expression::Find(one, two, _)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)
