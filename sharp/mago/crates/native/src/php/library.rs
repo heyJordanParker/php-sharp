@@ -220,6 +220,7 @@ impl Front<'_> {
 type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
 
 const NAMED: &[Named] = &[
+    (b"array_slice", &[b"array", b"offset", b"length", b"preserve_keys"], 2, &[None, Some(0)]),
     (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),
