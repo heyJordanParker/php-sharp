@@ -596,6 +596,7 @@ pub(super) fn zone_name(value: &Mixed) -> Option<Vec<u8>> {
 }
 
 /// The instant of a date, in milliseconds, where the value is one.
+#[expect(clippy::float_arithmetic, reason = "ICU counts an instant in a `double` of milliseconds")]
 pub(super) fn millis(value: &Mixed) -> Option<f64> {
     let Mixed::Object(object) = value else {
         return None;
@@ -603,7 +604,7 @@ pub(super) fn millis(value: &Mixed) -> Option<f64> {
     let kept = dated(object)?;
     let time = read(held(&kept)?.time());
 
-    Some(time.timestamp as f64 * 1000.0 + time.microsecond as f64 / 1000.0)
+    Some((time.timestamp as f64).mul_add(1000.0, time.microsecond as f64 / 1000.0))
 }
 
 /// `DateTimeZone::getOffset`: the zone's offset from UTC, in seconds, at the instant of the date.
