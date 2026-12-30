@@ -3954,8 +3954,7 @@ fn a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes() {
     // A second law, false over the same code, stated last in the class.
     let positive = "    law signIsTwo(int n) => Signs.sign(n) == 2\n    {\n        match (n) {\n            int m when m > 5 => { return; },\n            default => { return; },\n        }\n    }\n}\n";
     let proven = format!("{}{positive}", proven.strip_suffix("}\n").unwrap());
-    let directory =
-        lawful_project(&[("app/Shared/Signs.sharp", proven.as_str()), ("app/Shared/Status.sharp", status)]);
+    let directory = lawful_project(&[("app/Shared/Signs.sharp", proven.as_str()), ("app/Shared/Status.sharp", status)]);
     let root = directory.path();
     let output = compile(root);
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
