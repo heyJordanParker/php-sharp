@@ -14,6 +14,7 @@ use super::Unsupported;
 use super::assign;
 use super::boxed;
 use super::operators;
+use super::reference;
 use crate::mir;
 use crate::mir::Type;
 
@@ -40,8 +41,10 @@ fn nested<'write, 'arena>(expression: &'write Expression<'arena>) -> Option<Nest
     let (target, value, lazy, combined) = match expression {
         Expression::Assignment(assignment) => {
             let lazy = matches!(assignment.operator, AssignmentOperator::Coalesce(_));
+            // A reference is bound to the entry, and no value runs.
+            let value = (!reference::binds_reference(expression)).then_some(assignment.rhs);
 
-            (assignment.lhs, Some(assignment.rhs), lazy, operators::compound(&assignment.operator))
+            (assignment.lhs, value, lazy, operators::compound(&assignment.operator))
         }
         Expression::UnaryPostfix(unary) => match unary.operator {
             UnaryPostfixOperator::PostIncrement(_) => (unary.operand, None, false, Some(Some(mir::Binary::Add))),
