@@ -82,7 +82,9 @@ impl Checker<'_> {
     pub(super) fn needs_class_line(&mut self, class: u32, at: At) {
         if self.declarations.classes[class as usize].at.file as usize >= self.tables.files.len() {
             let full = self.text(self.declarations.classes[class as usize].name).to_ascii_lowercase();
-            if !full.starts_with(b"sharp\\") && !self.lined.contains(&(full, Vec::new())) {
+            let whole = (full, Vec::new());
+            let own = (whole.0.clone(), b"__construct".to_vec());
+            if !whole.0.starts_with(b"sharp\\") && !self.lined.contains(&whole) && !self.lined.contains(&own) {
                 self.found_once("missing-extern", at);
             }
         }

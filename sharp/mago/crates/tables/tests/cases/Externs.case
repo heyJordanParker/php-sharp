@@ -15,7 +15,7 @@ public class Unlined
     {
         courier.track();
         courier.dispatch(); // expect: missing-extern
-        mailer.flush();
+        mailer.flush(); // expect: missing-extern
         new Courier(); // expect: missing-extern
         new Mailer();
         Pdf.render("");
@@ -26,6 +26,8 @@ public class Unlined
 }
 
 extern Courier.track uses none;
+extern Exception uses none;
+extern DateTime.format uses none;
 
 public class Sender
 {

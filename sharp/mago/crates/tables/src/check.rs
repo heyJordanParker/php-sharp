@@ -2681,6 +2681,9 @@ impl Checker<'_> {
 
             return if set { asked } else { value };
         }
+        if let Some((called, namespace)) = self.namespace_function(before, after) {
+            return self.native_call(called, &namespace, self.child(at, NodeKind::ArgumentList), at);
+        }
         let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let alone = self.alone == Some(at);
@@ -2853,6 +2856,24 @@ impl Checker<'_> {
         Some(self.tables.names.intern(&full))
     }
 
+    /// The full name and the namespace of the plain PHP function `name.member(…)` calls, where `name` is a namespace.
+    fn namespace_function(&mut self, before: At, after: At) -> Option<(Name, Vec<u8>)> {
+        if self.kind(before) != NodeKind::ConstantAccess {
+            return None;
+        }
+        let named = self.parts(before).first().map_or(0, |&one| self.name(one));
+        let short = self.short_name(named);
+        if self.local(short).is_some() || self.class_named(short, before).is_some() {
+            return None;
+        }
+        let namespace = self.text(named).to_vec();
+        let full = [namespace.as_slice(), b"\\", self.tables.names.text(self.name(after))].concat();
+        let full = self.tables.names.intern(&full);
+        self.outside_global(full)?;
+
+        Some((full, namespace))
+    }
+
     /// A call of one of PHP's functions, as the prelude declares it.
     fn native_call(&mut self, called: Name, namespace: &[u8], arguments: Option<At>, at: At) -> TypeId {
         let Some(member) = self.outside_global(called) else {
@@ -2983,10 +3004,18 @@ impl Checker<'_> {
         let instance = self.instance(class);
         let called = self.declarations.classes[class as usize].name;
         let short = self.short_name(called);
-        let named = self
+        let written = self
             .child(at, NodeKind::ConstructorName)
             .and_then(|one| self.child(one, NodeKind::LocalIdentifier))
-            .map_or(short, |one| self.name(one));
+            .map(|one| self.name(one));
+        // Plain PHP names its one constructor `__construct`.
+        let named = match written {
+            Some(named) => named,
+            None if self.declarations.classes[class as usize].at.file as usize >= self.tables.files.len() => {
+                self.tables.names.intern(b"__construct")
+            }
+            None => short,
+        };
         let start = self.effects.made.len();
         let externed = self.externed(called, b"__construct");
         match self.find(instance, named) {
