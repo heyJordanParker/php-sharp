@@ -5434,7 +5434,7 @@ class Posting
 /// What PHP 8.5 prints for the same code.
 #[test]
 fn a_compiled_package_reads_the_bytes_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 namespace App;
 
 class Posting
@@ -5528,7 +5528,7 @@ abstract class Draft
 #[test]
 fn a_compiled_package_returns_early_from_a_constructor_that_set_every_property()
 -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 namespace App;
 
 class Posting
