@@ -5,11 +5,16 @@
 
 use mago_allocator::LocalArena;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::decode_part;
+use mago_codex::metadata::encode_part;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_database::file::File;
+use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::parser::parse_file;
+use mago_word::Word;
+use mago_word::WordSet;
 use mago_word::word;
 
 use super::Checker;
@@ -71,17 +76,54 @@ impl Checker<'_> {
         self.take_in(read);
     }
 
-    fn take_in(&mut self, read: CodebaseMetadata) {
+    /// Fills what was read with what it inherits, and keeps it in the bytes it takes to read it again.
+    ///
+    /// The fill walks a codebase of its own, which holds what was read and the classes directly above it: a walk of
+    /// everything held would decode every built-in.
+    #[expect(clippy::expect_used, reason = "what was just encoded decodes")]
+    fn take_in(&mut self, mut read: CodebaseMetadata) {
         if read.class_likes.is_empty() && read.function_likes.is_empty() && read.constants.is_empty() {
             return;
         }
-        self.prelude.extend(read);
-        // What the prelude holds is filled already, so only what was just read is.
-        mago_codex::populator::populate_codebase(
-            &mut self.prelude,
-            &mut SymbolReferences::new(),
-            mago_word::WordSet::default(),
-            mago_hash::HashSet::default(),
-        );
+        let above: Vec<Word> = read
+            .class_likes
+            .values()
+            .flat_map(|class| {
+                let above = class.direct_parent_class.iter().chain(&class.direct_parent_interfaces);
+
+                above.chain(&class.used_traits).copied()
+            })
+            .collect();
+        let mut held_classes = Vec::new();
+        let mut held_methods = Vec::new();
+        for name in above {
+            let name = self.prelude.class_key(name);
+            if read.class_likes.contains_key(&name) {
+                continue;
+            }
+            let Some(class) = self.prelude.class_likes.get(&name) else {
+                continue;
+            };
+            for method in class.declaring_method_ids.values() {
+                let key = (self.prelude.class_key(method.get_class_name()), method.get_method_name());
+                if let Some(found) = self.prelude.function_likes.map().get(&key) {
+                    held_methods.push(key);
+                    read.function_likes.insert(key, found.clone());
+                }
+            }
+            held_classes.push(name);
+            read.class_likes.insert(name, class.clone());
+        }
+        read.symbols.extend_ref(&self.prelude.symbols);
+        populate_codebase(&mut read, &mut SymbolReferences::new(), WordSet::default(), HashSet::default());
+        for name in held_classes {
+            read.class_likes.remove(&name);
+        }
+        for key in held_methods {
+            read.function_likes.remove(&key);
+        }
+        let bytes = encode_part(&read).expect("what was read encodes");
+        drop(read);
+        self.prelude.extend(decode_part(&bytes).expect("what was just encoded decodes"));
     }
 }
