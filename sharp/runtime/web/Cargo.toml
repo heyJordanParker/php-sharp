@@ -16,7 +16,7 @@ crate-type = ["staticlib"]
 # The interpreter, which runs the PHP a program meets while it runs.
 mago-native = { path = "../../mago/crates/native", features = ["interpret"] }
 serde_json = "1"
-sharp-runtime = { path = "..", features = ["budget"] }
+sharp-runtime = { path = ".." }
 # Built with --cfg tokio_unstable, as sapi/http builds it, which sharp/mago/.cargo/config.toml sets for the workspace.
 sharp-server = { path = "../server" }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.

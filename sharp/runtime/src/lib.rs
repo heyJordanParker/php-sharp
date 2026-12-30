@@ -4,14 +4,10 @@
 //! A PHP string is bytes, so text goes in and out as `&[u8]`. A function PHP would warn from takes `warn`, which gets
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
-use std::ffi::c_int;
-
 pub mod any;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
-#[cfg(feature = "budget")]
-pub mod budget;
 pub mod builtin;
 pub mod child;
 mod class_constants;
@@ -41,6 +37,7 @@ pub mod functions;
 pub mod grapheme;
 pub mod handlers;
 pub mod hash;
+pub mod heap;
 pub mod html;
 pub mod iconv;
 pub mod icu;
@@ -100,32 +97,8 @@ pub mod var;
 pub mod version;
 pub mod waits;
 
-#[cfg(not(feature = "budget"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(feature = "budget")]
-#[global_allocator]
-static ALLOCATOR: budget::Counted = budget::Counted;
-
-/// mimalloc's `mi_option_arena_eager_commit`.
-const ARENA_EAGER_COMMIT: c_int = 4;
-
-unsafe extern "C" {
-    fn mi_option_set_enabled(option: c_int, enable: bool);
-}
-
-/// Keeps mimalloc from committing its first arena whole, which Linux then backs with a 2 MiB page at the first write,
-/// more than a small program holds. It runs before `main`, ahead of the first allocation.
-extern "C" fn start() {
-    // SAFETY: mimalloc takes an option at any time before it reads it, and this one as its first arena is reserved.
-    unsafe { mi_option_set_enabled(ARENA_EAGER_COMMIT, false) }
-}
-
-#[used]
-#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
-#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
-static START: extern "C" fn() = start;
+static HEAP: heap::Heap = heap::Heap;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
