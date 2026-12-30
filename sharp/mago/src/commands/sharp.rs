@@ -48,6 +48,9 @@ use crate::commands::rename::RenameCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
+use crate::commands::graph::GraphCommand;
+use crate::commands::read::ReadCommand;
+use crate::commands::search::SearchCommand;
 use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
 use crate::commands::update::UpdateCommand;
@@ -276,6 +279,24 @@ pub enum SharpCommand {
     /// **Usage**: `sharp show <name>`
     #[command(name = "show")]
     Show(ShowCommand),
+
+    /// Print whole files, of classes by their names or of paths.
+    ///
+    /// **Usage**: `sharp read <target>...`
+    #[command(name = "read")]
+    Read(ReadCommand),
+
+    /// Find every line of the project that holds a pattern.
+    ///
+    /// **Usage**: `sharp search <pattern>...`
+    #[command(name = "search")]
+    Search(SearchCommand),
+
+    /// Show what uses a declaration and what it reaches.
+    ///
+    /// **Usage**: `sharp graph <symbol>...`
+    #[command(name = "graph")]
+    Graph(GraphCommand),
 
     /// Rename a declaration and every use of it.
     ///
