@@ -9,7 +9,7 @@ use std::ffi::c_void;
 /// The table of curl/openssl.c, whose certificate is an `X509 *`.
 #[repr(C)]
 pub(crate) struct Openssl {
-    pub read: unsafe extern "C" fn(*const u8, c_int, c_int) -> *mut c_void,
+    pub read: unsafe extern "C" fn(*const u8, c_int) -> *mut c_void,
     pub free_certificate: unsafe extern "C" fn(*mut c_void),
     pub release: unsafe extern "C" fn(*mut c_void),
     pub one_line: unsafe extern "C" fn(*const c_void, c_int) -> *mut c_char,

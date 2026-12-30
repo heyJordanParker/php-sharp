@@ -5,17 +5,15 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
-/* An encrypted PEM has no password to ask anyone for, so the empty one is given. */
-static void *read_certificate(const void *data, int length, int der)
+/* PEM, as PHP reads a certificate from text. An encrypted one has no password to ask anyone for, so the empty one is
+ * given. */
+static void *read_certificate(const void *data, int length)
 {
 	BIO *in = BIO_new_mem_buf(data, length);
 	if (in == NULL) {
 		return NULL;
 	}
 	X509 *certificate = PEM_read_bio_X509(in, NULL, NULL, "");
-	if (certificate == NULL && der && BIO_reset(in) == 1) {
-		certificate = d2i_X509_bio(in, NULL);
-	}
 	BIO_free(in);
 	return certificate;
 }
