@@ -343,7 +343,8 @@ advisory_findings() {
     echo "cargo metadata of $2 in $1 failed, so its lockfile wasn't scanned." >&2
     return 3
   fi
-  "$advisory_deny" --offline --format json --log-level warn --metadata-path "$metadata" --config "$1/$2/deny.toml" \
+  "$advisory_deny" --offline --format json --log-level warn --manifest-path "$1/$2/Cargo.toml" --metadata-path "$metadata" \
+    --config "$1/$2/deny.toml" \
     check --warn unmaintained advisories 2> "$report" > /dev/null || true
   if ! jq -e 'select(.type == "summary")' "$report" > /dev/null 2>&1; then
     echo "cargo-deny didn't finish scanning $2 in $1, and printed:" >&2
