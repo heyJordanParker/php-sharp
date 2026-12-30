@@ -105,6 +105,9 @@ impl<'program> Front<'program, '_> {
         }
         let held = self.info(body.tables, &instance);
         let plain = self.is_plain(body, &instance.class);
+        if plain && let Some(value) = self.plain_method_value(body, expression, access, &instance)? {
+            return Ok(Some(value));
+        }
         if !plain
             && (held.is_none_or(|class| class.fields.contains_key(name.value))
                 || body.tables.plain_base(&instance.class).is_none())
@@ -125,6 +128,61 @@ impl<'program> Front<'program, '_> {
         let (kind, answer) = self.table_kind(body, expression);
 
         Ok(Some(table_answer(body, name.value, read, kind, answer)))
+    }
+
+    /// A method of a plain class's object read as a function value, which calls the method on that object.
+    fn plain_method_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        access: &PropertyAccess<'program>,
+        instance: &Instance,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let found = self.checked.types().expression_type(expression);
+        if !matches!(self.concrete(found, body.arguments), Some(Concrete::Function(..))) {
+            return Ok(None);
+        }
+        let kind = self.type_of(body, expression)?;
+        let Some((taken, returns)) = super::function_of(kind) else {
+            return Ok(None);
+        };
+        self.plain_called(&instance.class, name.value);
+        let number = body.tables.number_function();
+        let class = body.tables.add_class(b"lambda", vec![Type::Object], Some(number));
+        let receiver = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, 0);
+        let mut values =
+            vec![mir::Expression::Text(instance.class.clone()), mir::Expression::Text(name.value.to_vec()), receiver];
+        for (at, held) in taken.iter().enumerate() {
+            let local = mir::Expression::Local(mir::Local(at + 1));
+            values.push(if *held == Type::Mixed { local } else { mir::Expression::Boxed(*held, Box::new(local)) });
+        }
+        let called = mir::Expression::Runtime("plain call", Type::Mixed, values);
+        let statement = match returns {
+            None => mir::Statement::Evaluate(called),
+            Some(Type::Mixed) => mir::Statement::Return(Some(called)),
+            Some(given) => mir::Statement::Return(Some(mir::Expression::Unboxed(given, Box::new(called)))),
+        };
+        let mut locals = vec![kind];
+        locals.extend(taken);
+        body.tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: locals.len(),
+                locals,
+                returns,
+                asynchronous: false,
+                yields: None,
+                body: vec![statement],
+            },
+        );
+        let object = self.expression(body, access.object)?;
+        let values = vec![(0, object)];
+
+        Ok(Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, values)))
     }
 
     /// What an `extern` property's `get` or `set` runs: a read or a write of the key by name, which the class above
