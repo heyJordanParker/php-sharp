@@ -771,20 +771,22 @@ pub fn float_of(value: &Mixed) -> f64 {
 /// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
-    let mut held: Vec<Vec<u8>> = Vec::new();
-    let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
+    let breaks = |text: &[u8]| memchr::memchr2(b'\r', b'\n', text).is_some();
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
-    for (name, value) in values.strings() {
-        if breaks(&name) {
+    // Two names of a `Map` that are both in lower case differ in more than that.
+    let lower = |name: &[u8]| !name.iter().any(u8::is_ascii_uppercase);
+    let headers: Vec<_> = values.borrowed_strings().collect();
+    let all_lower = headers.iter().all(|(name, _)| lower(name));
+    for (at, (name, value)) in headers.iter().enumerate() {
+        if breaks(name) {
             return refusal(&[b"HttpRequest: a header name holds a line break"]);
         }
-        if breaks(&value) {
-            return refusal(&[b"HttpRequest: the value of the header \"", &name, b"\" holds a line break"]);
+        if breaks(value) {
+            return refusal(&[b"HttpRequest: the value of the header \"", name, b"\" holds a line break"]);
         }
-        if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
-            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
+        if !all_lower && let Some((first, _)) = headers[..at].iter().find(|(first, _)| first.eq_ignore_ascii_case(name)) {
+            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", name, b"` differ only in case"]);
         }
-        held.push(name.to_vec());
     }
 
     Text::new(Vec::new())
@@ -934,11 +936,18 @@ pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
 /// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
-    let mut table = Array::new();
-    for (name, value) in values.strings() {
-        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
+    if values.is_empty() {
+        return Words::of(Mixed::Array(Array::new()));
     }
-    let [word, tag] = Mixed::Array(table).into_slot();
+    // No two names are one in lower case, as `sharp_headers_refusal` saw, so none is looked for.
+    let mut table = Keyed::of_mixed();
+    table.fill(values.borrowed_strings().map(|(name, value)| {
+        let lower = !name.iter().any(u8::is_ascii_uppercase);
+        let name = if lower { Text::clone(&name) } else { Text::lowercase(&name) };
+
+        (Key::Text(name), Mixed::String(Text::clone(&value)).into_slot())
+    }));
+    let [word, tag] = Mixed::Array(Array::of_entries(table)).into_slot();
 
     Words { word, tag }
 }

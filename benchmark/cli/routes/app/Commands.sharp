@@ -1,0 +1,70 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 700;
+        List<int> cost = [];
+        let x = 7;
+        for (let i = 0; i < size * size; i++) {
+            x = x * 16807 % 2147483647;
+            cost.add(x % 9 + 1);
+        }
+        List<[int, int]> steps = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+        const far = 1000000000;
+        List<int> distance = [];
+        for (let i = 0; i < size * size; i++) {
+            distance.add(far);
+        }
+        List<List<int>> buckets = [];
+        for (let i = 0; i < 10; i++) {
+            buckets.add([]);
+        }
+        distance[0] = 0;
+        buckets[0].add(0);
+        let current = 0;
+        let empty = 0;
+        while (empty < 10) {
+            const bucket = buckets[current % 10];
+            buckets[current % 10] = [];
+            if (bucket.isEmpty()) {
+                empty++;
+                current++;
+                continue;
+            }
+            empty = 0;
+            for (const cell of bucket) {
+                if (distance[cell] != current) {
+                    continue;
+                }
+                const row = cell / size;
+                const column = cell % size;
+                for (const [down, right] of steps) {
+                    const nextRow = row + down;
+                    const nextColumn = column + right;
+                    if (nextRow < 0 || nextColumn < 0 || nextRow >= size || nextColumn >= size) {
+                        continue;
+                    }
+                    const next = nextRow * size + nextColumn;
+                    const total = current + cost[next];
+                    if (total < distance[next]) {
+                        distance[next] = total;
+                        buckets[total % 10].add(next);
+                    }
+                }
+            }
+            current++;
+        }
+        this.console.writeLine(`${distance[size * size - 1]}`);
+
+        return ExitCode.success;
+    }
+}

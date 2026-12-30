@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use sharp_runtime::console;
 use sharp_runtime::routing;
 use sharp_runtime::upload;
+use sharp_runtime::value::Keyed;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -114,32 +115,38 @@ pub extern "C" fn sharp_request_url() -> Text {
     text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri].concat())
 }
 
-/// Each header as `name:value` and a line break, with a lower-case name that comes once: the fields of one name are
-/// joined by ", ", and the Cookie fields by "; " (RFC 9113 section 8.2.3).
+/// The value of each header under its name in lower case, as compiled code holds a `Map<string, string>`. The fields of
+/// one name are joined by ", ", and the Cookie fields by "; " (RFC 9113 section 8.2.3).
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_request_headers() -> Text {
-    text(|request| {
-        let mut lines = Vec::new();
+pub extern "C" fn sharp_request_headers() -> Keyed {
+    let headers = read(|request| {
+        let mut headers = Vec::with_capacity(request.fields.len());
         for (index, field) in request.fields.iter().enumerate() {
             let name = field.name.bytes();
             let same = |other: &sharp_server::Field| other.name.bytes().eq_ignore_ascii_case(name);
             if request.fields[..index].iter().any(same) {
                 continue;
             }
-            lines.extend(name.iter().map(u8::to_ascii_lowercase));
-            lines.push(b':');
-            let between: &[u8] = if name.eq_ignore_ascii_case(b"cookie") { b"; " } else { b", " };
-            for (at, other) in request.fields[index..].iter().filter(|other| same(other)).enumerate() {
-                if at > 0 {
-                    lines.extend_from_slice(between);
+            let more = &request.fields[index + 1..];
+            let value = if more.iter().any(same) {
+                let between: &[u8] = if name.eq_ignore_ascii_case(b"cookie") { b"; " } else { b", " };
+                let mut joined = field.value.bytes().to_vec();
+                for other in more.iter().filter(|other| same(other)) {
+                    joined.extend_from_slice(between);
+                    joined.extend_from_slice(other.value.bytes());
                 }
-                lines.extend_from_slice(other.value.bytes());
-            }
-            lines.push(b'\n');
+
+                Text::new(joined)
+            } else {
+                Text::copied(field.value.bytes())
+            };
+            headers.push((Text::lowercase(name), value));
         }
 
-        lines
-    })
+        headers
+    });
+
+    Keyed::of_strings(headers.into_iter())
 }
 
 #[unsafe(no_mangle)]

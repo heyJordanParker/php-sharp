@@ -705,6 +705,11 @@ impl Array {
         Self::list(table.iter().map(|(_, slot)| Mixed::of_slot(slot)))
     }
 
+    /// The array of the entries of a table of values of any type.
+    pub(crate) fn of_entries(table: Keyed) -> Self {
+        Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
+    }
+
     /// An array emptied by taking its values out, which numbers from 0 again, and not after a negative key as a new one
     /// does.
     pub(crate) fn emptied() -> Self {

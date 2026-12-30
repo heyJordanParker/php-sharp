@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Shape shape(int i)
+    {
+        const size = (float) (i % 100) + 1.0;
+        if (i % 3 == 0) {
+            return new Circle(size);
+        }
+        if (i % 3 == 1) {
+            return new Rectangle(size, size + 2.0);
+        }
+
+        return new Square(size);
+    }
+
+    public ExitCode main()
+    {
+        List<Shape> shapes = [];
+        for (let i = 0; i < 100000; i++) {
+            shapes.add(Commands.shape(i * 7919 % 100003));
+        }
+        let area = 0.0;
+        let perimeter = 0.0;
+        for (let round = 0; round < 100; round++) {
+            for (const shape of shapes) {
+                area += shape.area();
+                perimeter += shape.perimeter();
+            }
+        }
+        this.console.writeLine(`${(int) area} ${(int) perimeter}`);
+
+        return ExitCode.success;
+    }
+}

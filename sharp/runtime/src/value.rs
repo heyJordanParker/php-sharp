@@ -283,6 +283,29 @@ impl<T: Body> Object<T> {
         shared: Self::drop_box,
     };
 
+    /// The tables of an object that holds more in its own memory after its body.
+    const BESIDE: &'static Table = &Table { free: Self::free_beside, shared: Self::free_beside, ..*Self::TABLE };
+    const BESIDE_GREEN: &'static Table = &Table { free: Self::drop_beside, shared: Self::drop_beside, ..*Self::GREEN };
+
+    unsafe extern "C" fn free_beside(object: NonNull<Header>) {
+        if T::VISIT.is_some() {
+            // SAFETY: the object is not freed yet.
+            unsafe { sharp_cycle_forget(object) };
+        }
+        // SAFETY: the caller's contract.
+        unsafe { Self::drop_beside(object) };
+    }
+
+    unsafe extern "C" fn drop_beside(object: NonNull<Header>) {
+        // SAFETY: the last holder is gone, and the memory is read no more once the object is dropped.
+        unsafe {
+            std::ptr::drop_in_place(object.cast::<Self>().as_ptr());
+            let size = crate::allocator::size_of_block(object.as_ptr().cast());
+            let layout = std::alloc::Layout::from_size_align_unchecked(size, align_of::<Header>());
+            std::alloc::dealloc(object.as_ptr().cast(), layout);
+        }
+    }
+
     unsafe extern "C" fn drop_box(object: NonNull<Header>) {
         // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
         drop(unsafe { Box::from_raw(object.cast::<Self>().as_ptr()) });
@@ -808,6 +831,19 @@ impl Text {
                 unsafe { Self::inline(length, |room| room.cast::<u64>().write_unaligned(word)) }
             }
             _ => Self::copied(&rest[..length]),
+        }
+    }
+
+    /// A text of `bytes` in lower case.
+    #[must_use]
+    pub fn lowercase(bytes: &[u8]) -> Self {
+        // SAFETY: the copy writes each of the bytes.
+        unsafe {
+            Self::inline(bytes.len(), |room| {
+                for (place, byte) in bytes.iter().enumerate() {
+                    room.add(place).write(byte.to_ascii_lowercase());
+                }
+            })
         }
     }
 
@@ -1422,7 +1458,9 @@ impl<T: Element> List<T> {
         }
         let own = size_of::<Object<Elements<T>>>();
         // SAFETY: the alignment is a power of two, and the size is small.
-        let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(own + size, align_of::<Header>()) };
+        let layout = unsafe {
+            std::alloc::Layout::from_size_align_unchecked(crate::allocator::whole(own + size), align_of::<Header>())
+        };
         // SAFETY: the layout holds the object at least.
         let Some(object) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
             std::alloc::handle_alloc_error(layout);
@@ -1436,11 +1474,13 @@ impl<T: Element> List<T> {
             unsafe { start.add(length).write(element) };
             length += 1;
         }
-        let table = if T::COUNTS && !leads { Object::<Elements<T>>::GREEN } else { Object::<Elements<T>>::TABLE };
+        let table = if T::COUNTS && !leads {
+            Object::<Elements<T>>::BESIDE_GREEN
+        } else {
+            Object::<Elements<T>>::BESIDE
+        };
         let header = Header { holders: Cell::new(1), table: Cell::new(table) };
         let object = object.cast::<Object<Elements<T>>>();
-        // The object is freed by the size of a list with its elements elsewhere, which the allocator asks nothing of: it
-        // knows each block's own.
         // SAFETY: the memory is the object's, and nothing else names it.
         unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
 
@@ -1450,7 +1490,9 @@ impl<T: Element> List<T> {
     /// Has the collector look at the list from now on, as it holds what leads to others.
     #[cold]
     fn lead(&self) {
-        self.0.header().table.set(Object::<Elements<T>>::TABLE);
+        let beside = self.0.header().table.get().free as usize == Object::<Elements<T>>::drop_beside as *const () as usize;
+        let table = if beside { Object::<Elements<T>>::BESIDE } else { Object::<Elements<T>>::TABLE };
+        self.0.header().table.set(table);
     }
 
     /// Whether the list holds nothing that leads to others, and the collector has yet to be told of one that does.
@@ -2841,17 +2883,33 @@ impl Keyed {
         Some(&entries.listed[*place].value)
     }
 
-    /// Each entry of a `Map<string, string>`, its value held once more.
-    pub(crate) fn strings(&self) -> impl Iterator<Item = (Text, Text)> {
-        self.iter().filter_map(|(key, value)| match &*key {
-            Key::Text(name) => {
-                retain(*value);
+    /// The `Map<string, string>` of the entries, whose names all differ.
+    #[must_use]
+    pub fn of_strings(entries: impl ExactSizeIterator<Item = (Text, Text)>) -> Self {
+        let mut table = Self::new(true);
+        if entries.len() > 0 {
+            table.fill(entries.map(|(name, value)| (Key::Text(name), [word_of_text(value), 0])));
+        }
 
-                ManuallyDrop::into_inner(held(*value)).map(|value| (name.clone(), Text(value)))
-            }
-            Key::Word(_) => None,
-            Key::Object(_) => None,
-        })
+        table
+    }
+
+    /// Each entry of a `Map<string, string>`, read where it lies.
+    pub(crate) fn borrowed_strings(&self) -> impl ExactSizeIterator<Item = (ManuallyDrop<Text>, ManuallyDrop<Text>)> {
+        let entries: Vec<_> = self
+            .iter()
+            .filter_map(|(key, value)| {
+                let Key::Text(name) = &*key else {
+                    return None;
+                };
+                // SAFETY: neither copy is ever dropped, so the table stays the holder of both.
+                let name = ManuallyDrop::new(unsafe { std::ptr::read(name) });
+
+                ManuallyDrop::into_inner(held(*value)).map(|value| (name, ManuallyDrop::new(Text(value))))
+            })
+            .collect();
+
+        entries.into_iter()
     }
 
     /// The entries, in the order they were added.
@@ -2939,6 +2997,11 @@ impl Keyed {
         let empty = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
         drop(std::mem::replace(self, empty));
     }
+}
+
+/// The word a slot holds a text as, which takes its holder.
+fn word_of_text(text: Text) -> u64 {
+    ManuallyDrop::new(text).0.0.as_ptr() as u64
 }
 
 /// The key a property's name is, without taking a holder of it.

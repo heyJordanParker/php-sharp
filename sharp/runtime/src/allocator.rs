@@ -16,6 +16,24 @@ unsafe extern "C" {
     fn mi_zalloc(size: usize) -> *mut c_void;
     fn mi_realloc(memory: *mut c_void, size: usize) -> *mut c_void;
     fn mi_free(memory: *mut c_void);
+    fn mi_good_size(size: usize) -> usize;
+    fn mi_usable_size(memory: *const c_void) -> usize;
+}
+
+/// The size of the block that a small allocation of `size` bytes gets.
+pub(crate) fn whole(size: usize) -> usize {
+    // SAFETY: the call reads a table of mimalloc's.
+    unsafe { mi_good_size(size) }
+}
+
+/// The size of a small block, which is the [`whole`] one it was asked for.
+///
+/// # Safety
+///
+/// The allocator gave the block, and nothing freed it.
+pub(crate) unsafe fn size_of_block(memory: *const u8) -> usize {
+    // SAFETY: the caller's contract above.
+    unsafe { mi_usable_size(memory.cast()) }
 }
 
 /// The size from which an allocation is a mapping of its own.
@@ -46,8 +64,7 @@ fn count(memory: *mut u8, old: usize, new: usize) -> *mut u8 {
     memory
 }
 
-/// Whether a block of the layout is a mapping of its own.
-pub(crate) fn is_mapped(layout: Layout) -> bool {
+fn is_mapped(layout: Layout) -> bool {
     cfg!(target_os = "linux") && layout.size() >= MAPPED && layout.align() <= 4096
 }
 

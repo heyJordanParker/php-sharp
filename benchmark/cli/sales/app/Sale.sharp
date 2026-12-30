@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Sale
+{
+    internal Sale(
+        internal int id { get; },
+        internal string region { get; },
+        internal string product { get; },
+        internal int quantity { get; },
+        internal float price { get; },
+    ) {}
+
+    internal float total() => (float) this.quantity * this.price;
+}

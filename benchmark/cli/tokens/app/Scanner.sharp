@@ -1,0 +1,60 @@
+namespace App;
+
+internal class Scanner
+{
+    private List<int> points;
+    private int at = 0;
+
+    internal Scanner(string text)
+    {
+        this.points = text.codePoints();
+    }
+
+    private int peek() => this.at < this.points.count() ? this.points[this.at] : 0;
+
+    internal int sum()
+    {
+        let value = this.product();
+        while (true) {
+            const next = this.peek();
+            if (next == 43) {
+                this.at++;
+                value += this.product();
+            } else if (next == 45) {
+                this.at++;
+                value -= this.product();
+            } else {
+                return value;
+            }
+        }
+    }
+
+    private int product()
+    {
+        let value = this.factor();
+        while (this.peek() == 42) {
+            this.at++;
+            value = value * this.factor() % 1000003;
+        }
+
+        return value;
+    }
+
+    private int factor()
+    {
+        if (this.peek() == 40) {
+            this.at++;
+            const value = this.sum();
+            this.at++;
+
+            return value;
+        }
+        let value = 0;
+        while (this.peek() >= 48 && this.peek() <= 57) {
+            value = value * 10 + this.peek() - 48;
+            this.at++;
+        }
+
+        return value;
+    }
+}

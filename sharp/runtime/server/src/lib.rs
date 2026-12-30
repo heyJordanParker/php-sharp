@@ -53,7 +53,7 @@ use std::process::ExitCode;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -1527,13 +1527,46 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
     }
 }
 
+/// The one timer of a connection, which each of its reads has its own deadline on. A read that ends in time leaves the
+/// timer as it is, so a request sets none: it goes off once in a deadline's time, and is then set to the newest one.
+#[derive(Default)]
+struct Clock {
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl Clock {
+    /// Whether `deadline` has passed. Else `context` is woken once it may have.
+    fn passed(&mut self, context: &mut Context<'_>, deadline: tokio::time::Instant) -> bool {
+        let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline)));
+        if timer.deadline() > deadline {
+            timer.as_mut().reset(deadline);
+        }
+        while timer.as_mut().poll(context).is_ready() {
+            if tokio::time::Instant::now() >= deadline {
+                return true;
+            }
+            timer.as_mut().reset(deadline);
+        }
+
+        false
+    }
+}
+
 /// Reads what the transport holds into `buffer`, as read_more does, unless `deadline` passes first: None then.
 async fn read_by(
     transport: &Transport,
     buffer: &mut Vec<u8>,
+    clock: &mut Clock,
     deadline: tokio::time::Instant,
 ) -> std::io::Result<Option<usize>> {
-    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
+    let mut reading = std::pin::pin!(read_more(transport, buffer));
+
+    std::future::poll_fn(|context| match reading.as_mut().poll(context) {
+        Poll::Ready(read) => Poll::Ready(read.map(Some)),
+        Poll::Pending if clock.passed(context, deadline) => Poll::Ready(Ok(None)),
+        Poll::Pending => Poll::Pending,
+    })
+    .await
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
@@ -2011,24 +2044,35 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
+    let mut clock = Clock::default();
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
+    // What the generation wakes as it closes. Each wait of a connection has the same, so it is told once.
+    let mut told: Option<Waker> = None;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            let mut closing = std::pin::pin!(generation.closing.notified());
-            closing.as_mut().enable();
-            if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
-                return Ok(());
-            }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, &mut clock, idle));
             let read = std::future::poll_fn(|context| {
-                while closing.as_mut().poll(context).is_ready() {
-                    if answered || STOPPING.load(Ordering::SeqCst) {
-                        return std::task::Poll::Ready(None);
-                    }
-                    closing.set(generation.closing.notified());
-                    closing.as_mut().enable();
+                let ends = || STOPPING.load(Ordering::SeqCst) || (answered && generation.closing());
+                if ends() {
+                    return Poll::Ready(None);
                 }
-                reading.as_mut().poll(context).map(Some)
+                if let Poll::Ready(read) = reading.as_mut().poll(context) {
+                    return Poll::Ready(Some(read));
+                }
+                if generation.closing() || !told.as_ref().is_some_and(|told| told.will_wake(context.waker())) {
+                    while closing.as_mut().poll(context).is_ready() {
+                        if ends() {
+                            return Poll::Ready(None);
+                        }
+                        closing.set(generation.closing.notified());
+                        closing.as_mut().enable();
+                    }
+                    told = Some(context.waker().clone());
+                }
+
+                Poll::Pending
             })
             .await;
             let Some(read) = read else { return Ok(()) };
@@ -2038,7 +2082,7 @@ async fn connection(
             }
         }
         let counted = Window::open();
-        let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
+        let mut head_deadline = None;
         loop {
             match parse(&buffer, &mut head) {
                 Parsed::Complete => break,
@@ -2056,7 +2100,9 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline).await? {
+            let deadline = *head_deadline
+                .get_or_insert_with(|| tokio::time::Instant::now() + settings().request_headers_timeout);
+            match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2080,7 +2126,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, &mut clock, deadline).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -2093,13 +2139,14 @@ async fn connection(
         if head.continues && has_body && !head.old {
             write_all(&transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
-        let body_started = tokio::time::Instant::now();
+        let mut body_started = None;
         let consumed = match head.body {
             Body::Length(length) => {
                 while buffer.len() < head.length + length {
+                    let started = *body_started.get_or_insert_with(tokio::time::Instant::now);
                     let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                        settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
+                    match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2123,9 +2170,10 @@ async fn connection(
                     if chunks.ended {
                         break;
                     }
+                    let started = *body_started.get_or_insert_with(tokio::time::Instant::now);
                     let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                        settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
+                    match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2198,7 +2246,11 @@ async fn connection(
             return Ok(());
         }
         buffer.drain(..consumed);
-        tokio::task::yield_now().await;
+        // The next request is here already, so the other connections of this worker have their turn first. A wait for it
+        // gives them theirs.
+        if !buffer.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 }
 

@@ -1,0 +1,7 @@
+namespace App;
+
+internal interface Shape
+{
+    float area();
+    float perimeter();
+}

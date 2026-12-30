@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> parts = [];
+        for (let i = 0; i < 100000; i++) {
+            parts.add(`(${i}+${i % 7}*${i % 13})*${i % 5 + 1}-${i % 11}`);
+        }
+        const text = parts.join("+");
+        let total = 0;
+        for (let round = 0; round < 5; round++) {
+            total += new Scanner(text).sum();
+        }
+        this.console.writeLine(`${text.length()} ${total}`);
+
+        return ExitCode.success;
+    }
+}

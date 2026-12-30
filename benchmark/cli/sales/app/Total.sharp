@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Total
+{
+    internal Total(
+        internal string product { get; },
+        internal float total { get; },
+    ) {}
+}

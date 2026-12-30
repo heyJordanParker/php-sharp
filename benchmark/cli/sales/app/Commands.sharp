@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const regions = ["north", "east", "south", "west"];
+        List<Sale> sales = [];
+        for (let i = 0; i < 300000; i++) {
+            sales.add(new Sale(i, regions[i * 7 % 4], `product-${i * 13 % 500}`, i % 9 + 1, (float) (i % 1000) * 0.5));
+        }
+        const large = sales.filter(sale => sale.quantity > 4).map(sale => sale.total());
+        const sum = large.sumOf(total => total);
+        this.console.writeLine(`${large.count()} ${(int) sum}`);
+        const byRegion = sales.groupBy(sale => sale.region);
+        for (const [region, held] of byRegion) {
+            const quantity = held.sumOf(sale => sale.quantity);
+            const best = held.maxBy(sale => sale.total());
+            this.console.writeLine(`${region} ${held.count()} ${quantity} ${best.id}`);
+        }
+        const top =
+            sales
+                .groupBy(sale => sale.product)
+                .toList()
+                .map(pair => new Total(pair[0], pair[1].sumOf(sale => sale.total())))
+                .sortedByDescending(held => held.total)
+                .slice(0, 5);
+        for (const held of top) {
+            this.console.writeLine(`${held.product} ${(int) held.total}`);
+        }
+
+        return ExitCode.success;
+    }
+}

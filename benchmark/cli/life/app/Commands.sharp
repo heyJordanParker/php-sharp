@@ -1,0 +1,55 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const width = 256;
+        const height = 256;
+        List<List<int>> grid = [];
+        let x = 42;
+        for (let row = 0; row < height; row++) {
+            List<int> cells = [];
+            for (let column = 0; column < width; column++) {
+                x = (x * 1103515245 + 12345) % 2147483648;
+                cells.add(x / 65536 % 3 == 0 ? 1 : 0);
+            }
+            grid.add(cells);
+        }
+        for (let turn = 0; turn < 100; turn++) {
+            List<List<int>> next = [];
+            for (let row = 0; row < height; row++) {
+                const above = grid[(row + height - 1) % height];
+                const own = grid[row];
+                const below = grid[(row + 1) % height];
+                List<int> cells = [];
+                for (let column = 0; column < width; column++) {
+                    const left = (column + width - 1) % width;
+                    const right = (column + 1) % width;
+                    const near =
+                        above[left] + above[column] + above[right] + own[left] + own[right] + below[left]
+                        + below[column] + below[right];
+                    cells.add(near == 3 || near == 2 && own[column] == 1 ? 1 : 0);
+                }
+                next.add(cells);
+            }
+            grid = next;
+        }
+        let alive = 0;
+        for (const cells of grid) {
+            for (const cell of cells) {
+                alive += cell;
+            }
+        }
+        this.console.writeLine(`${alive}`);
+
+        return ExitCode.success;
+    }
+}

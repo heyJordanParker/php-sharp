@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Rectangle : Shape
+{
+    internal Rectangle(
+        private float width,
+        private float height,
+    ) {}
+
+    public float area() => this.width * this.height;
+
+    public float perimeter() => 2.0 * (this.width + this.height);
+}
