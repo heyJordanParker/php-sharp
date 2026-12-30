@@ -13,9 +13,9 @@ public class Counter // expect: too-wide-member
     private void own() => this.own();
 }
 
-public class Stocked
+public class Stocked // expect: too-wide-member, unused-class
 {
-    public int held = 0; // expect: semantics
+    public int held = 0; // expect: semantics, too-wide-member
     protected int kept = 0;
 }
 

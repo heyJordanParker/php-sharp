@@ -82,7 +82,7 @@ public class Kept
 
 public class Heir : Kept
 {
-    public int held = "no"; // expect: invalid-property-default-value
+    public int held = "no"; // expect: invalid-property-default-value, semantics
 
     public Heir(int size = "no") : super(1) {} // expect: invalid-parameter-default-value, too-many-arguments
 
