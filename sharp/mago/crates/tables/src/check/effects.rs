@@ -64,9 +64,10 @@ impl Writes {
             || (flags & (TAKES_THIS | TAKES_GIVEN | TAKES_OTHER) != 0 && is(&self.given))
     }
 
-    /// Whether calling `member` on what was there before writes it, or anything else.
-    pub(super) fn on_shared(&self, member: u32) -> bool {
-        let is = |all: &[bool]| all.get(member as usize) == Some(&true);
+    /// Whether calling `entry` on what was there before writes it, or anything else.
+    pub(super) fn on_shared(&self, entry: u32) -> bool {
+        let callee = called(entry).0 as usize;
+        let is = |all: &[bool]| all.get(callee) == Some(&true);
 
         is(&self.other) || is(&self.this)
     }
