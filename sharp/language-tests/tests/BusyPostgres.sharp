@@ -13,6 +13,8 @@ public static class BusyPostgres
     }
 
     // The statements that keep `processes` other processes of the server busy for 30 seconds, also after their client is gone.
+    // The test modes run at the same time on one server, so each takes at most an eighth of its connections, which leaves
+    // room for the others' and for a step's second connection.
     internal static List<string> busy(string server, int processes)
     {
         const named = server.split("|");
@@ -29,7 +31,7 @@ public static class BusyPostgres
         return [
             "DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS dblink; EXCEPTION WHEN unique_violation THEN NULL; END $$",
             `SELECT count(dblink_connect('busy' || one, '${login}') || dblink_send_query('busy' || one, $q$${loop}$q$)::text) `
-                + `FROM generate_series(1, ${processes}) one`,
+                + `FROM generate_series(1, least(${processes}, current_setting('max_connections')::int / 8)) one`,
         ];
     }
 
