@@ -25,6 +25,11 @@ fn main() -> std::io::Result<()> {
         }
     }
 
+    if std::env::var_os("TABLES_PRELUDE").is_some() {
+        let prelude = mago_prelude::Prelude::decode(mago_prelude::ENCODED).expect("the embedded prelude decodes");
+        println!("{} symbols", prelude.metadata.function_likes.len());
+    }
+
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
     let mut lines = 0;

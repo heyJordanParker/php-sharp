@@ -19,6 +19,9 @@ workspace = true
 mago-allocator = { workspace = true }
 mago-database = { workspace = true }
 mago-names = { workspace = true }
+mago-prelude = { workspace = true, features = ["serde"] }
+mago-codex = { workspace = true, features = ["serde"] }
+mago-word = { workspace = true }
 mago-span = { workspace = true }
 mago-syntax = { workspace = true }
 mimalloc = { workspace = true }
