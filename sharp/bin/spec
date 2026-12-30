@@ -1684,9 +1684,7 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         }
         $reads = array_map('read_block', $example['blocks']);
         $claims = false;
-        $php = false;
         foreach ($example['blocks'] as $b => $block) {
-            $php = $php || $block['language'] === 'php';
             foreach ($reads[$b] as $i => $line) {
                 $claims = $claims || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$b], $i));
             }
@@ -1695,10 +1693,6 @@ function native(string $root, string $runtime, string $system, string $sharp): i
             continue;
         }
         $total++;
-        // Plain PHP compiles to no native code yet.
-        if ($php) {
-            continue;
-        }
         // A run leaves out every error and parse line.
         $variant = variants($example, $reads)[0];
         foreach ($example['blocks'] as $b => $block) {
