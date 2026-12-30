@@ -47,6 +47,10 @@ const ALIGNED: usize = 8;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
 
+/// The size from which a block that grew out of its place gives its pages back at once. mimalloc keeps them for a while,
+/// so a buffer that doubled up to a megabyte would hold another one of nothing.
+const LEFT: usize = 1 << 17;
+
 pub(crate) struct Allocator;
 
 /// The bytes the mappings hold, and the most they held.
@@ -109,6 +113,47 @@ unsafe fn remap(_: *mut u8, _: usize, _: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
+/// Has the system take back the whole pages of the block, whose bytes nothing reads any more.
+#[cfg(target_os = "linux")]
+unsafe fn give_back(memory: *mut u8, size: usize) {
+    let before = memory.align_offset(PAGE);
+    let whole = size.saturating_sub(before) / PAGE * PAGE;
+    // SAFETY: the caller gives a block of the size, and the pages are inside it.
+    unsafe { libc::madvise(memory.wrapping_add(before).cast(), whole, libc::MADV_DONTNEED) };
+}
+
+#[cfg(target_os = "linux")]
+const PAGE: usize = 4096;
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn give_back(_: *mut u8, _: usize) {}
+
+impl Allocator {
+    /// Moves a block of mimalloc's to one of the `new` layout, which is larger, unless it has the room.
+    ///
+    /// # Safety
+    ///
+    /// As [`GlobalAlloc::realloc`].
+    unsafe fn leave(&self, memory: *mut u8, layout: Layout, new: Layout) -> *mut u8 {
+        // SAFETY: mimalloc gave the block.
+        if !is_mapped(new) && unsafe { mi_usable_size(memory.cast()) } >= new.size() {
+            return memory;
+        }
+        // SAFETY: the caller's contract.
+        let moved = unsafe { self.alloc(new) };
+        if !moved.is_null() {
+            // SAFETY: the new block is the larger one.
+            unsafe { moved.copy_from_nonoverlapping(memory, layout.size()) };
+            // SAFETY: the block is copied, and has its size at least.
+            unsafe { give_back(memory, layout.size()) };
+            // SAFETY: the caller's contract.
+            unsafe { self.dealloc(memory, layout) };
+        }
+
+        moved
+    }
+}
+
 // SAFETY: each block comes from mimalloc or from a mapping, which its layout tells apart when it goes back.
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
@@ -153,6 +198,8 @@ unsafe impl GlobalAlloc for Allocator {
         match (is_mapped(layout), is_mapped(new)) {
             // SAFETY: the caller's contract, and the block is a mapping.
             (true, true) => unsafe { count(remap(memory, layout.size(), size), layout.size(), size) },
+            // SAFETY: the caller's contract.
+            (false, _) if size > layout.size() && layout.size() >= LEFT => unsafe { self.leave(memory, layout, new) },
             // SAFETY: the caller's contract, and mimalloc gave the block.
             (false, false) if is_plain(layout) && is_plain(new) => unsafe { mi_realloc(memory.cast(), size) }.cast(),
             // SAFETY: as above.

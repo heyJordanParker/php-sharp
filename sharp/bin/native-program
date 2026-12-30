@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6432,6 +6432,51 @@ a=1,3,2 b=2 c=3
 o=3,1,2 t=3,1,2,5,1,2,9 f=4,1,2,4,1,2 s=3,1,2 oneone=4,6 twotwo=5
 OUTPUT
 echo "The native program's groups ran as expected."
+}
+
+# `Hash` reads the bytes a `Bytes` holds.
+hashed_bytes() {
+cd "$project"
+"$sharp" new console hashedbytes-app
+cd hashedbytes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Base64;
+import Sharp.IO.Console;
+import Sharp.Security.Hash;
+import Sharp.Security.Hmac;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const empty = "".toBytes();
+        this.console.writeLine(Hash.sha256("abc".toBytes()));
+        this.console.writeLine(Hash.sha256(empty));
+        this.console.writeLine(Hash.sha512("abc".toBytes()).substring(0, 32));
+        this.console.writeLine(Hmac.sha256("abc".toBytes(), "key".toBytes()));
+        this.console.writeLine(`${Hash.equals("a", "a")} ${Hash.equals("a", "b")} ${Base64.encode("abc".toBytes())}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/hashedbytes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/hashedbytes" > hashedbytes.out
+diff - hashedbytes.out <<'OUTPUT'
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+ddaf35a193617abacc417349ae204131
+9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab
+true false YWJj
+OUTPUT
+echo "The native program's digests came as expected."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.

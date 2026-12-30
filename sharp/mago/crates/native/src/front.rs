@@ -21,6 +21,7 @@ use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
+use mago_codex::ttype::is_bytes;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -8398,6 +8399,27 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// The `string` a `Bytes` holds, which a function of the runtime's table takes in its place.
+    fn data_of_bytes(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        if !matches!(self.checked.types().expression_type(expression).types.as_ref(), [one] if is_bytes(one)) {
+            return Ok(None);
+        }
+        let Some((class, field)) = self.class_of(body, expression).and_then(|instance| {
+            let info = self.info(body.tables, &instance)?;
+
+            Some((info.id, info.fields.get(b"data".as_slice())?.0))
+        }) else {
+            return Ok(None);
+        };
+        let bytes = self.expression_as(body, expression, Some(Type::Object))?;
+
+        Ok(Some(mir::Expression::Field(Box::new(bytes), class, field)))
+    }
+
     /// The call of the table's row that `global.name(…)` is, or none when the table has no row that answers it.
     fn table_call(
         &self,
@@ -8420,7 +8442,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.refuse(expression, "A spread argument to a function of the runtime's table");
             }
             if !writes(place) {
-                passed.push(self.expression_as(body, argument.value, Some(Type::Mixed))?);
+                passed.push(match self.data_of_bytes(body, argument.value)? {
+                    Some(data) => mir::Expression::Boxed(Type::Text, Box::new(data)),
+                    None => self.expression_as(body, argument.value, Some(Type::Mixed))?,
+                });
                 continue;
             }
             // What the row writes is all it has of the argument, so the local's value is never read.
