@@ -16,7 +16,7 @@ use crate::openssl::Openssl;
 use crate::value::Key;
 use crate::value::Text;
 
-/// A certificate read from what PHP's functions take: its PEM or DER bytes, or `file://` and the path of its PEM.
+/// A certificate read from what PHP's functions take: its PEM, or `file://` and the path of its PEM.
 struct Certificate {
     openssl: &'static Openssl,
     held: *mut c_void,
@@ -24,14 +24,13 @@ struct Certificate {
 
 impl Certificate {
     fn read(openssl: &'static Openssl, given: &[u8]) -> Option<Self> {
-        let file = given.strip_prefix(b"file://").filter(|path| !path.is_empty());
-        let data = match file {
+        let data = match given.strip_prefix(b"file://").filter(|path| !path.is_empty()) {
             Some(path) => std::fs::read(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path)).ok()?,
             None => given.to_vec(),
         };
         let length = c_int::try_from(data.len()).ok()?;
         // SAFETY: the bytes live as long as the call, which copies the certificate out of them.
-        let held = unsafe { (openssl.read)(data.as_ptr(), length, c_int::from(file.is_none())) };
+        let held = unsafe { (openssl.read)(data.as_ptr(), length) };
 
         (!held.is_null()).then_some(Self { openssl, held })
     }
