@@ -9,6 +9,10 @@ class AssertionFailedError extends \Exception
 {
 }
 
+class SkippedTest extends \Exception
+{
+}
+
 /** How many calls a mocked method expects. */
 final class Times
 {
@@ -36,7 +40,7 @@ final class Expectation
     public array $returnsInTurn = [];
     public int $calls = 0;
 
-    public function __construct(public readonly int $expected)
+    public function __construct(public readonly ?int $expected)
     {
     }
 
@@ -89,10 +93,20 @@ trait Mocked
         return $expectation;
     }
 
+    /** A method with no count of calls expected, as a stub answers it. */
+    public function method(string $method): Expectation
+    {
+        $expectation = new Expectation(null);
+        $expectation->method = $method;
+        $this->expectations[] = $expectation;
+
+        return $expectation;
+    }
+
     public function verify(): void
     {
         foreach ($this->expectations as $expectation) {
-            if ($expectation->calls !== $expectation->expected) {
+            if ($expectation->expected !== null && $expectation->calls !== $expectation->expected) {
                 throw new AssertionFailedError(
                     $expectation->method . '() was called ' . $expectation->calls . ' times, not ' . $expectation->expected,
                 );
@@ -100,7 +114,8 @@ trait Mocked
         }
     }
 
-    private function called(string $method, array $arguments): mixed
+    /** What a call of the method gives. A call no expectation names gives the default, where the mock has one. */
+    private function called(string $method, array $arguments, mixed ...$default): mixed
     {
         foreach ($this->expectations as $expectation) {
             if ($expectation->method !== $method) {
@@ -114,6 +129,9 @@ trait Mocked
             }
 
             return $expectation->returnsInTurn === [] ? $expectation->returns : $expectation->returnsInTurn[$turn];
+        }
+        if ($default !== []) {
+            return $default[0];
         }
         throw new AssertionFailedError($method . '() was not expected');
     }
@@ -225,6 +243,48 @@ abstract class Assert
         }
     }
 
+    public static function assertNotNull($value, string $message = ''): void
+    {
+        if ($value === null) {
+            self::fail('null: ' . $message);
+        }
+    }
+
+    public static function assertNotSame($expected, $actual, string $message = ''): void
+    {
+        if ($expected === $actual) {
+            self::fail('the same: ' . $message);
+        }
+    }
+
+    public static function assertNotEquals($expected, $actual, string $message = ''): void
+    {
+        if ($expected == $actual) {
+            self::fail('equal: ' . $message);
+        }
+    }
+
+    public static function assertGreaterThan($bound, $actual, string $message = ''): void
+    {
+        if (!($actual > $bound)) {
+            self::fail('not greater: ' . $message);
+        }
+    }
+
+    public static function assertNan($value, string $message = ''): void
+    {
+        if (!is_nan($value)) {
+            self::fail('a number: ' . $message);
+        }
+    }
+
+    public static function assertArrayHasKey($key, $array, string $message = ''): void
+    {
+        if (!array_key_exists($key, $array)) {
+            self::fail('no key: ' . $message);
+        }
+    }
+
     public static function assertStringContainsString(string $needle, string $haystack, string $message = ''): void
     {
         if (!str_contains($haystack, $needle)) {
@@ -329,6 +389,16 @@ abstract class TestCase extends Assert
         $this->mocks[] = $mock;
 
         return $mock;
+    }
+
+    public function createStub(string $class): object
+    {
+        return $this->createMock($class);
+    }
+
+    public static function markTestSkipped(string $message = ''): void
+    {
+        throw new SkippedTest($message);
     }
 
     public function getMockBuilder(string $class): MockBuilder
