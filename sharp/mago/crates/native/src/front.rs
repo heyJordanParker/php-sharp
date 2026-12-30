@@ -2654,6 +2654,17 @@ impl Tables {
 
     /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
     fn add_class(&self, name: &[u8], fields: Vec<Type>, function: Option<mir::FunctionId>) -> mir::ClassId {
+        self.add_valued_class(name, fields, function, None)
+    }
+
+    /// Adds the class of a function's values, which holds `fields` and the text of the function's type.
+    fn add_valued_class(
+        &self,
+        name: &[u8],
+        fields: Vec<Type>,
+        function: Option<mir::FunctionId>,
+        value: Option<Vec<u8>>,
+    ) -> mir::ClassId {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
         let found = added.classes.iter().position(|class| {
             function.is_none() && class.name == name && class.fields == fields && class.methods.is_empty()
@@ -2682,7 +2693,7 @@ impl Tables {
                 json: None,
                 writes: None,
                 keyed: None,
-                value: None,
+                value,
             };
             added.classes.push(class);
             added.classes.len() - 1
@@ -13641,7 +13652,11 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut fields: Vec<Type> = captured.iter().map(|(_, _, kind, _)| *kind).collect();
         fields.extend(this.as_ref().map(|_| Type::Object));
         let number = body.tables.number_function();
-        let class = body.tables.add_class(b"lambda", fields, Some(number));
+        let value = self
+            .concrete(self.checked.types().expression_type(expression), body.arguments)
+            .filter(|found| matches!(found, Concrete::Function(..)))
+            .and_then(|found| type_text(&body.tables.templates, &body.tables.interfaces, &found));
+        let class = body.tables.add_valued_class(b"lambda", fields, Some(number), value);
 
         let mut inner = Body {
             awaits,

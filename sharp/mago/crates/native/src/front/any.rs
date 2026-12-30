@@ -238,6 +238,8 @@ impl<'program> Front<'program, '_> {
 
                 Ok(mir::Expression::Collected(shape, Box::new(written)))
             }
+            // A function goes in as its closure, which holds its type.
+            Type::Function(_) => Ok(mir::Expression::Boxed(Type::Object, Box::new(written))),
             _ => self.refuse(expression, "A value of this type as an `Any`"),
         }
     }
@@ -345,6 +347,16 @@ impl<'program> Front<'program, '_> {
                 return Ok((test, mir::Expression::Local(read), kind));
             }
             Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
+            // A function's type is the text its closure's class holds.
+            Some(found @ Concrete::Function(..)) => {
+                let Some(text) = type_text(&body.tables.templates, &body.tables.interfaces, &found) else {
+                    return self.refuse(hint, "A type test of an `Any` for this type");
+                };
+                let wanted = mir::Expression::Text(text);
+                let test = mir::Expression::Runtime("sharp_function_is", Type::Bool, vec![(*value).clone(), wanted]);
+
+                return Ok((test, mir::Expression::Unboxed(Type::Object, value), found.kind()));
+            }
             // A type argument that takes null takes it beside what its type takes.
             Some(Concrete::Nullable(taken))
                 if matches!(*taken, Concrete::Value(Type::Bool | Type::Int | Type::Float | Type::Text)) =>

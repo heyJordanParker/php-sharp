@@ -4,7 +4,9 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::mixed::Mixed;
 use crate::value::List;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// The flag of a record whose class declares a type parameter.
@@ -551,5 +553,128 @@ mod tests {
         assert_eq!(without_null(b"(int|string)?"), b"int|string");
         assert_eq!(parameter(b"TItem : Any?"), Some(&b"TItem"[..]));
         assert_eq!(parameter(b"List<TItem : Any?>"), None);
+    }
+}
+
+/// The parts of a function type's text: its result, each parameter, and the effects it lists.
+struct FunctionType<'text> {
+    returns: &'text [u8],
+    parameters: Vec<&'text [u8]>,
+    effects: Vec<&'text [u8]>,
+}
+
+/// The text split at each `, ` that stands outside every bracket.
+fn split_top(text: &[u8]) -> Vec<&[u8]> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0usize, 0usize);
+    for (at, byte) in text.iter().enumerate() {
+        match byte {
+            b'<' | b'[' | b'(' => depth += 1,
+            b'>' | b']' | b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 && text.get(at + 1) == Some(&b' ') => {
+                parts.push(text.get(start..at).unwrap_or_default());
+                start = at + 2;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text.get(start..).unwrap_or_default());
+
+    parts
+}
+
+/// The parts of the text `Function<R(P, Q) uses E>`, or none for another text.
+fn function_type(text: &[u8]) -> Option<FunctionType<'_>> {
+    let inner = text.strip_prefix(b"Function<")?.strip_suffix(b">")?;
+    let mut depth = 0usize;
+    let mut open = None;
+    for (at, byte) in inner.iter().enumerate() {
+        match byte {
+            b'<' | b'[' => depth += 1,
+            b'>' | b']' => depth = depth.checked_sub(1)?,
+            b'(' if depth == 0 => {
+                open = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let open = open?;
+    let mut depth = 0usize;
+    let mut close = None;
+    for (at, byte) in inner.iter().enumerate().skip(open) {
+        match byte {
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b'>' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    close = Some(at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let rest = inner.get(close + 1..)?;
+    let effects = rest.strip_prefix(b" uses ").map_or_else(Vec::new, split_top);
+
+    Some(FunctionType {
+        returns: inner.get(..open)?,
+        parameters: split_top(inner.get(open + 1..close)?),
+        effects,
+    })
+}
+
+/// Whether a value of the type `held` is also one of the type `wanted`, by their texts.
+fn type_within(held: &[u8], wanted: &[u8]) -> bool {
+    if held == wanted || wanted == b"Any?" {
+        return true;
+    }
+    if wanted == b"Any" {
+        return !held.ends_with(b"?");
+    }
+    if let Some(taken) = wanted.strip_suffix(b"?")
+        && type_within(held, taken)
+    {
+        return true;
+    }
+
+    match (function_type(held), function_type(wanted)) {
+        (Some(held), Some(wanted)) => function_within(&held, &wanted),
+        _ => false,
+    }
+}
+
+/// Whether a function of the type `held` is also one of the type `wanted`: each parameter the wanted type takes is
+/// one the function takes, its result is within the wanted result, and it has no effect the wanted type lacks.
+fn function_within(held: &FunctionType<'_>, wanted: &FunctionType<'_>) -> bool {
+    held.parameters.len() == wanted.parameters.len()
+        && wanted.parameters.iter().zip(&held.parameters).all(|(wanted, held)| type_within(wanted, held))
+        && type_within(held.returns, wanted.returns)
+        && held.effects.iter().all(|effect| wanted.effects.contains(effect))
+}
+
+/// Whether the value of any type is a function whose type, the text its class value holds, is within the one `wanted`
+/// names.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_function_is(value: *const Slot, wanted: ManuallyDrop<Text>) -> bool {
+    // SAFETY: the caller's contract above.
+    let Mixed::Object(object) = Mixed::of_slot(&unsafe { value.read() }) else {
+        return false;
+    };
+    let Some(held) = object.class_value() else {
+        return false;
+    };
+
+    match (function_type(&held), function_type(&wanted)) {
+        (Some(held), Some(wanted)) => function_within(&held, &wanted),
+        _ => false,
     }
 }
