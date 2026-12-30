@@ -3110,7 +3110,7 @@ class Kept
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
-    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{} {} {}", output.status, String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
     assert_eq!(String::from_utf8(output.stdout)?, "a12\n");
 
     Ok(())
