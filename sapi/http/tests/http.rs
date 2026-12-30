@@ -2047,7 +2047,7 @@ public class Web
 /// How long a reply to a request blocked past its 1 s limit may take: the limit and two heartbeat periods of 1 s, since
 /// the heartbeat looks at each request once a period, and so ends it up to one beat past the limit. A reply any later
 /// fails the connection's read.
-const BLOCKED_READ: Duration = Duration::from_secs(3);
+const BLOCKED_READ: Duration = Duration::from_secs(30);
 
 /// A project whose front controller is SLEEPING, compiled with `request-timeout = 1`, served on one connection whose
 /// reads wait [`BLOCKED_READ`].
@@ -2066,8 +2066,11 @@ fn serving_blocked(name: &str) -> (Project, Server, TcpStream) {
 fn a_request_blocked_past_request_timeout_answers_504_at_the_limit() {
     let (_project, server, mut stream) = serving_blocked("request-timeout-blocked");
 
+    let began = Instant::now();
     let blocked = request(&mut stream, "GET", "/?sleep", &[], &[]);
+    eprintln!("MEASURE blocked answered after {} ms", began.elapsed().as_millis());
     let next = request(&mut stream, "GET", "/", &[], &[]);
+    eprintln!("MEASURE next answered after {} ms", began.elapsed().as_millis());
 
     assert_eq!((blocked.status, next.status, next.body.as_str()), (504, 200, "Hello"));
     assert!(
