@@ -66,7 +66,7 @@ impl Certificate {
             let mut key = std::ptr::null();
             let mut value = std::ptr::null_mut();
             // SAFETY: the entry is one the name has, and both places take what it gives.
-            let length = unsafe { (self.openssl.entry)(self.held, issuer, place, short, &mut key, &mut value) };
+            let length = unsafe { (self.openssl.entry)(self.held, issuer, place, short, &raw mut key, &raw mut value) };
             let Ok(length) = usize::try_from(length) else {
                 continue;
             };
@@ -91,10 +91,13 @@ impl Certificate {
         let mut data = std::ptr::null();
         let mut length = 0;
         // SAFETY: the certificate lives, and both places take what it gives.
-        let long_year = unsafe { (self.openssl.validity)(self.held, to, &mut data, &mut length) };
+        let long_year = unsafe { (self.openssl.validity)(self.held, to, &raw mut data, &raw mut length) };
         let length = usize::try_from(length).unwrap_or(0);
-        // SAFETY: the certificate holds the `length` bytes.
-        let text = if length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, length) } };
+        let text = match length {
+            0 => &[][..],
+            // SAFETY: the certificate holds the `length` bytes.
+            _ => unsafe { std::slice::from_raw_parts(data, length) },
+        };
         if long_year < 0 {
             names::warn("openssl_x509_parse(): Illegal ASN1 data type for timestamp");
 
@@ -137,7 +140,7 @@ impl Certificate {
         put("validTo_time_t", Mixed::Int(to_seconds));
         let mut length = 0;
         // SAFETY: as above.
-        let alias = unsafe { (openssl.alias)(self.held, &mut length) };
+        let alias = unsafe { (openssl.alias)(self.held, &raw mut length) };
         if !alias.is_null() {
             // SAFETY: the certificate holds the `length` bytes.
             let alias = unsafe { std::slice::from_raw_parts(alias, usize::try_from(length).unwrap_or(0)) };
@@ -145,7 +148,7 @@ impl Certificate {
         }
         let (mut short_name, mut long_name) = (std::ptr::null(), std::ptr::null());
         // SAFETY: as above.
-        let signature = unsafe { (openssl.signature)(self.held, &mut short_name, &mut long_name) };
+        let signature = unsafe { (openssl.signature)(self.held, &raw mut short_name, &raw mut long_name) };
         put("signatureTypeSN", Mixed::text(constant(short_name)));
         put("signatureTypeLN", Mixed::text(constant(long_name)));
         put("signatureTypeNID", Mixed::Int(signature.into()));
@@ -163,7 +166,7 @@ impl Certificate {
             let mut name = std::ptr::null();
             let mut serves = [0; 2];
             // SAFETY: the purpose is one of those counted, and `serves` has both places.
-            let id = unsafe { (self.openssl.purpose)(self.held, place, short, &mut name, serves.as_mut_ptr()) };
+            let id = unsafe { (self.openssl.purpose)(self.held, place, short, &raw mut name, serves.as_mut_ptr()) };
             let held = [Mixed::Bool(serves[0] != 0), Mixed::Bool(serves[1] != 0), Mixed::text(constant(name))];
             purposes.insert(Key::Word(id.into()), Mixed::Array(Array::list(held)));
         }
@@ -186,9 +189,9 @@ impl Certificate {
                     place,
                     numbered.as_mut_ptr(),
                     room,
-                    &mut name,
-                    &mut text,
-                    &mut length,
+                    &raw mut name,
+                    &raw mut text,
+                    &raw mut length,
                 )
             };
             if found == 0 {
@@ -224,16 +227,17 @@ fn seconds(text: &[u8], long_year: bool) -> Option<i64> {
     let end = text.len().checked_sub(1).filter(|&end| end >= digits)?;
     let number = |from: usize, to: usize| std::str::from_utf8(text.get(from..to)?).ok()?.parse::<i64>().ok();
     let start = end - digits;
-    let year = match long_year {
-        true => number(start, start + 4)?,
-        false => 1900 + number(start, start + 2).map(|year| if year < 68 { year + 100 } else { year })?,
+    let year = if long_year {
+        number(start, start + 4)?
+    } else {
+        number(start, start + 2).map(|year| if year < 68 { year + 2000 } else { year + 1900 })?
     };
     let month = number(end - 10, end - 8)?;
     let day = number(end - 8, end - 6)?;
     // The days of the civil calendar, counted in years that start in March.
     let year = if month <= 2 { year - 1 } else { year };
     let of_era = year.rem_euclid(400);
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let of_year = (153 * (month + 9).rem_euclid(12) + 2) / 5 + day - 1;
     let days = year.div_euclid(400) * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
 
     Some(days * 86_400 + number(end - 6, end - 4)? * 3600 + number(end - 4, end - 2)? * 60 + number(end - 2, end)?)
