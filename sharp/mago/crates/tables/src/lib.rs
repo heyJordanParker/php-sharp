@@ -95,11 +95,23 @@ impl<'arena> Reader<'_, 'arena> {
     fn node(&mut self, node: Node<'_, 'arena>) {
         let kind = node.kind();
 
-        // These only say which kind of node their one child is, which the child's row says too.
-        if matches!(kind, NodeKind::Expression | NodeKind::Statement) {
-            node.visit_children(&mut |child| self.node(child));
+        match kind {
+            // A keyword and a statement's end say nothing that the kind of their parent doesn't.
+            NodeKind::Keyword | NodeKind::Terminator => return,
+            // These only say which kind of node their one child is, which the child's row says too.
+            NodeKind::Expression
+            | NodeKind::Statement
+            | NodeKind::Access
+            | NodeKind::Argument
+            | NodeKind::Call
+            | NodeKind::ClassLikeMember
+            | NodeKind::ClassLikeMemberSelector
+            | NodeKind::Literal => {
+                node.visit_children(&mut |child| self.node(child));
 
-            return;
+                return;
+            }
+            _ => {}
         }
 
         let span = node.span();
@@ -115,7 +127,10 @@ impl<'arena> Reader<'_, 'arena> {
 
         let row = self.tables.rows.len();
         self.tables.rows.push(Row { kind, name, at: span.start.offset, end: 0 });
-        node.visit_children(&mut |child| self.node(child));
+        // A name's row holds its whole text, so the parts it is written in add nothing.
+        if kind != NodeKind::Identifier {
+            node.visit_children(&mut |child| self.node(child));
+        }
         self.tables.rows[row].end = self.tables.rows.len() as u32;
 
         if matches!(
@@ -151,7 +166,9 @@ impl<'arena> Reader<'_, 'arena> {
 
         self.tables.rows[row + 1..end]
             .iter()
-            .find(|child| matches!(child.kind, NodeKind::LocalIdentifier | NodeKind::DirectVariable))
+            .find(|child| {
+                matches!(child.kind, NodeKind::Identifier | NodeKind::LocalIdentifier | NodeKind::DirectVariable)
+            })
             .map_or(0, |child| child.name)
     }
 }
