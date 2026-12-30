@@ -31,10 +31,6 @@ name = "theirs"
 path = "benches/theirs.rs"
 harness = false
 
-[features]
-# A web program counts what it holds against its heap-hard-limit.
-budget = []
-
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
