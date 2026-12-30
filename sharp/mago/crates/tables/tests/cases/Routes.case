@@ -10,4 +10,6 @@ public final class RoutePath<T>
 public final class Routes
 {
     public Routes get<T>(RoutePath<T> path, Function<string(T)> handler, Map<string, Any> defaults = [:]) => this;
+
+    public Routes mcp<TRoute, TTools>(RoutePath<TRoute> path, TTools tools) => this;
 }

@@ -1,0 +1,38 @@
+namespace Sharp.Planted;
+
+import Sharp.Net.McpTool;
+import Sharp.Net.Routes;
+
+public struct Ask
+{
+    public Ask(public int id { get; }) {}
+}
+
+public class Tools
+{
+    [McpTool("Reads.", name: "swipe.get")]
+    public int get(Ask ask) => ask.id;
+
+    [McpTool("Reads too.", name: "swipe.get")]
+    public int read(Ask ask) => ask.id; // expect: invalid-attribute-target
+
+    [McpTool("Reads.", name: "swipe get")]
+    public int spaced(Ask ask) => ask.id; // expect: invalid-attribute-target
+
+    [McpTool("Adds two numbers.")]
+    public int add(int a, int b) => a + b; // expect: invalid-attribute-target
+}
+
+public class Silent
+{
+    public int add(int a) => a;
+}
+
+public class Server
+{
+    public void main(Routes routes, Tools tools, Silent silent)
+    {
+        routes.mcp(Paths.about, tools);
+        routes.mcp(Paths.about, silent); // expect: invalid-argument
+    }
+}

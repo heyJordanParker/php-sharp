@@ -321,6 +321,7 @@ impl Declarations {
             match kind(tables, part) {
                 NodeKind::Modifier => modifier(tables, part, &mut member),
                 NodeKind::LocalIdentifier | NodeKind::BinaryOperator => member.name = name(tables, part),
+                NodeKind::AttributeList => member.attributes.extend(children(tables, part)),
                 // Statements PHP# does not have end what a member is read from.
                 NodeKind::Block => break,
                 NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part),
