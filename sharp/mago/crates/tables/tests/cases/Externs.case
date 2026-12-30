@@ -1,0 +1,25 @@
+namespace Planted;
+
+import Vendor.Mail;
+import Vendor.Mail.Mailer;
+import Vendor.Mail.Plugin;
+import Vendor.Mail.Sends;
+import Vendor.Pdf;
+
+public class Addressed {}
+
+extern Mailer uses none;
+extern Mailer.send uses none;
+extern Mailer.send uses any; // expect: duplicate-extern
+extern Mailer.fly uses none; // expect: non-existent-method
+extern Mailer.flush uses none; // expect: non-existent-method
+extern Mail.Missing uses none; // expect: non-existent-function
+extern Pdf.render uses none;
+extern Pdf.missing uses none; // expect: non-existent-function
+extern Vendor.Mail.Transport uses none; // expect: non-existent-class-like
+extern Addressed uses none; // expect: extern-on-sharp
+extern event Sends uses none; // expect: invalid-event
+extern event Plugin uses none; // expect: invalid-event
+extern namespace WordPress for wp_mail;
+extern namespace Forum for wp_mail; // expect: duplicate-extern
+extern namespace Forum.Post for wp_missing; // expect: non-existent-class-like

@@ -7,9 +7,13 @@ use std::path::PathBuf;
 
 use mago_allocator::LocalArena;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_composer::autoload::Autoload;
+use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::file::File;
+use mago_database::file::FileType;
 use mago_tables::Tables;
+use mago_tables::check::load::Plain;
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -27,6 +31,9 @@ fn main() -> std::io::Result<()> {
         }
     }
     paths.sort();
+    // The first folder is the project, whose `vendor` holds its packages.
+    let project = std::env::args_os().nth(1).map(PathBuf::from).unwrap_or_default();
+    let autoload = vendor_folder(&project).and_then(|vendor| Autoload::read(&vendor)).map_err(std::io::Error::other)?;
 
     // What each part of the prelude costs, decoded alone.
     if let Ok(part) = std::env::var("TABLES_PRELUDE") {
@@ -84,7 +91,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables);
+    let report = mago_tables::check::check(&mut tables, &Packages(autoload));
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
         report.bodies,
@@ -133,6 +140,30 @@ fn main() -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+/// The plain PHP Composer's autoload maps lead to.
+struct Packages(Option<Autoload>);
+
+impl Plain for Packages {
+    fn class(&self, full: &[u8]) -> Option<File> {
+        read(&self.0.as_ref()?.locate(full)?)
+    }
+
+    fn functions(&self) -> Vec<File> {
+        self.0.iter().flat_map(Autoload::files).filter_map(|path| read(path)).collect()
+    }
+
+    fn holders(&self, namespace: &[u8]) -> Vec<Vec<u8>> {
+        self.0.iter().flat_map(|autoload| autoload.folders_of(namespace)).collect()
+    }
+}
+
+fn read(path: &Path) -> Option<File> {
+    let contents = std::fs::read(path).ok()?;
+    let name = path.as_os_str().as_encoded_bytes().to_vec();
+
+    Some(File::new(name.into(), FileType::Vendored, Some(path.to_path_buf()), contents.into()))
 }
 
 fn find(folder: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {

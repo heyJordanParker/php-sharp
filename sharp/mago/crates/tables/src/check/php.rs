@@ -54,9 +54,11 @@ const OUTSIDE: At = At { file: u32::MAX, row: 0 };
 impl Checker<'_> {
     /// The number of the prelude's class `full`, taking it in the first time.
     pub(super) fn outside_class(&mut self, full: Name) -> Option<u32> {
-        let prelude = self.prelude;
         let written = word(self.tables.names.text(full));
-        let found = prelude.get_class_like(written)?;
+        if self.prelude.get_class_like(written).is_none() {
+            self.load(written.as_bytes());
+        }
+        let found = self.prelude.get_class_like(written)?;
         let called = self.tables.names.intern(found.original_name.as_bytes());
         if let Some(&class) = self.declarations.by_name.get(&called) {
             return Some(class);
@@ -92,7 +94,7 @@ impl Checker<'_> {
         let Some(&wanted) = self.outside.get(&of) else {
             return false;
         };
-        let prelude = self.prelude;
+        let prelude = &self.prelude;
         let Some(found) = self.outside.get(&class).and_then(|&one| prelude.get_class_like(one)) else {
             return false;
         };
@@ -126,23 +128,24 @@ impl Checker<'_> {
 
     /// The member `called` of the prelude's class `class`, inherited ones too.
     pub(super) fn outside_member(&mut self, class: u32, called: Name) -> Option<u32> {
-        let prelude = self.prelude;
         let owner = *self.outside.get(&class)?;
         let text = self.tables.names.text(called).to_vec();
         let written = word(&text);
-        let member = if let Some(method) = prelude.get_declaring_method(owner, written) {
-            self.outside_function(method, class)
+        let method = self.prelude.get_declaring_method(owner, written).cloned();
+        let member = if let Some(method) = method {
+            self.outside_function(&method, class)
         } else {
+            let prelude = &self.prelude;
             let found = prelude.get_class_like(owner)?;
             let variable = word([b"$".as_slice(), &text].concat());
             let declaring = found.declaring_property_ids.get(&variable).and_then(|&one| prelude.get_class_like(one));
             let (sort, value, is_static, private) =
                 if let Some(property) = declaring.and_then(|one| one.properties.get(&variable)) {
-                    let value = property.type_metadata.as_ref().map(|one| &one.type_union);
+                    let value = property.type_metadata.as_ref().map(|one| one.type_union.clone());
 
                     (Sort::Property, value, property.flags.is_static(), property.read_visibility == Visibility::Private)
                 } else if let Some(constant) = found.constants.get(&written) {
-                    let value = constant.type_metadata.as_ref().map(|one| &one.type_union);
+                    let value = constant.type_metadata.as_ref().map(|one| one.type_union.clone());
 
                     (Sort::Constant, value, true, constant.visibility == Visibility::Private)
                 } else if found.enum_cases.contains_key(&written) {
@@ -151,7 +154,7 @@ impl Checker<'_> {
                     return None;
                 };
             let value = match (value, sort) {
-                (Some(value), _) => self.union(value, Scope { class, member: u32::MAX }),
+                (Some(value), _) => self.union(&value, Scope { class, member: u32::MAX }),
                 (None, Sort::Case) => self.instance(class),
                 (None, _) => ANY,
             };
@@ -190,9 +193,12 @@ impl Checker<'_> {
         if let Some(&member) = self.declarations.functions.get(&called) {
             return Some(member);
         }
-        let prelude = self.prelude;
-        let found = prelude.get_function(word(self.tables.names.text(called)))?;
-        let member = self.outside_function(found, 0);
+        let written = word(self.tables.names.text(called));
+        if self.prelude.get_function(written).is_none() {
+            self.load_functions();
+        }
+        let found = self.prelude.get_function(written)?.clone();
+        let member = self.outside_function(&found, 0);
         self.declarations.functions.insert(called, member);
 
         Some(member)

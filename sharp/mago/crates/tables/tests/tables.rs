@@ -4,15 +4,62 @@
 
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
+use mago_database::file::FileType;
 use mago_tables::Tables;
+use mago_tables::check::load::Plain;
+
+/// The planted plain PHP: a class's file writes its full name with `.`, and `functions.*.php` files load always.
+struct Planted(PathBuf);
+
+impl Planted {
+    fn read(&self, name: &str) -> Option<File> {
+        let contents = fs::read(self.0.join(name)).ok()?;
+        let name = format!("vendor/{}", name.replacen('.', "/", name.matches('.').count() - 1));
+
+        Some(File::new(name.into_bytes().into(), FileType::Vendored, None, contents.into()))
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<_> =
+            fs::read_dir(&self.0).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+
+        names
+    }
+}
+
+impl Plain for Planted {
+    fn class(&self, full: &[u8]) -> Option<File> {
+        self.read(&format!("{}.php", String::from_utf8_lossy(full).replace('\\', ".")))
+    }
+
+    fn functions(&self) -> Vec<File> {
+        self.names().iter().filter(|name| name.starts_with("functions.")).filter_map(|name| self.read(name)).collect()
+    }
+
+    fn holders(&self, namespace: &[u8]) -> Vec<Vec<u8>> {
+        let prefix = format!("{}.", String::from_utf8_lossy(namespace).replace('\\', "."));
+        let held = self.names().into_iter().find(|name| name.starts_with(&prefix));
+
+        held.map(|_| format!("vendor/{}", prefix.trim_end_matches('.').replace('.', "/")).into_bytes())
+            .into_iter()
+            .collect()
+    }
+}
 
 #[test]
 fn every_planted_mistake_is_reported_and_nothing_else() {
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
-    let mut paths: Vec<_> = fs::read_dir(cases).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let plain = Planted(cases.join("plain"));
+    let mut paths: Vec<_> = fs::read_dir(cases)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "case"))
+        .collect();
     paths.sort();
 
     let mut tables = Tables::default();
@@ -33,7 +80,7 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
         sources.push((name, source));
     }
 
-    let report = mago_tables::check::check(&mut tables);
+    let report = mago_tables::check::check(&mut tables, &plain);
     let mut reported: Vec<_> = report
         .found
         .iter()

@@ -193,6 +193,12 @@ impl<'arena> Reader<'_, 'arena> {
             }
             Node::Literal(literal) => self.source(literal),
             // What an `extern` line names, as written: the name's own row holds only its class.
+            // `extern event` marks the class an event, which its keyword alone says.
+            Node::Extern(declaration) if declaration.event.is_some() => {
+                let target = [b"event ".as_slice(), declaration.target.value()].concat();
+
+                self.tables.names.intern(&target)
+            }
             Node::Extern(declaration) => self.source(&declaration.target),
             // Whether a constructor calls `super` or `this`, which its keyword alone says.
             Node::ConstructorInitializer(initializer) => self.source(&initializer.keyword),

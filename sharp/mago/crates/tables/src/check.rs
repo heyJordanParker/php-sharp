@@ -6,6 +6,8 @@ mod access;
 mod declared;
 mod effects;
 mod entity;
+mod externs;
+pub mod load;
 mod locals;
 mod mcp;
 mod owned;
@@ -104,7 +106,12 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
-    prelude: &'tables CodebaseMetadata,
+    /// The built-ins, and each plain PHP class and function taken in so far.
+    prelude: CodebaseMetadata,
+    plain: &'tables dyn load::Plain,
+    /// The plain PHP classes looked for.
+    tried: HashSet<Vec<u8>>,
+    functions_loaded: bool,
     /// The classes taken from the prelude, by their name there.
     outside: HashMap<u32, Word>,
     /// The names of each named tuple type's elements.
@@ -161,13 +168,16 @@ struct Checker<'tables> {
 ///
 /// Panics when the prelude this binary embeds does not decode.
 #[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
-pub fn check(tables: &mut Tables) -> Report {
+pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     let declarations = Declarations::collect(tables);
     // The class-likes and the functions alone: nothing here reads the rest of the prelude.
     let prelude: CodebaseMetadata =
         mago_codex::metadata::decode_part(mago_prelude::ENCODED_ENTRIES).expect("the embedded entries decode");
     let mut checker = Checker {
-        prelude: &prelude,
+        prelude,
+        plain,
+        tried: HashSet::default(),
+        functions_loaded: false,
         outside: HashMap::default(),
         tuples: Vec::new(),
         sites_open: Vec::new(),
@@ -203,6 +213,7 @@ pub fn check(tables: &mut Tables) -> Report {
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
+    checker.extern_lines();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }

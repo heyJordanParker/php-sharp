@@ -145,6 +145,20 @@ impl Autoload {
     }
 
     /// The files Composer loads on every request, `autoload_files.php`'s, in its order.
+    /// The folders that hold classes of the namespace `namespace`, as the maps say.
+    #[must_use]
+    pub fn folders_of(&self, namespace: &[u8]) -> Vec<Vec<u8>> {
+        let prefix = [namespace, b"\\"].concat();
+        let named = self.psr4.get(&prefix).into_iter().flatten().cloned();
+        let mapped = self.class_map.iter().filter_map(|(class, file)| {
+            let own = class.strip_prefix(prefix.as_slice()).is_some_and(|rest| !rest.contains(&b'\\'));
+
+            own.then(|| file.parent().map(Path::to_path_buf)).flatten()
+        });
+
+        named.chain(mapped).map(|folder| folder.into_os_string().into_encoded_bytes()).collect()
+    }
+
     #[must_use]
     pub fn files(&self) -> &[PathBuf] {
         &self.files

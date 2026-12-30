@@ -178,6 +178,7 @@ impl Checker<'_> {
                 let full = self.text(self.name(target)).to_vec();
                 // The line names its target as written, and its method follows the last dot or the type parameters.
                 let written = self.text(self.name(at));
+                let written = written.strip_prefix(b"event ").unwrap_or(written);
                 let method = self.child(at, NodeKind::LocalIdentifier).map(|one| self.text(self.name(one)));
                 let dotted = written.iter().rposition(|&byte| byte == b'.').map(|dot| &written[dot + 1..]);
                 let method = method.or(dotted).unwrap_or_default().to_vec();
