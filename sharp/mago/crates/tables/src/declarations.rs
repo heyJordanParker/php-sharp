@@ -424,14 +424,17 @@ fn variable(tables: &mut Tables, of: At) -> Name {
 }
 
 fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
-    children(tables, list)
-        .map(|one| Parameter {
+    let mut all = Vec::new();
+    for one in children(tables, list).collect::<Vec<_>>() {
+        all.push(Parameter {
             name: variable(tables, one),
             hint: child(tables, one, NodeKind::Hint),
             default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
             variadic: name(tables, one) != 0,
-        })
-        .collect()
+        });
+    }
+
+    all
 }
 
 fn modifier(tables: &Tables, at: At, member: &mut Member) {

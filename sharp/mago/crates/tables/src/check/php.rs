@@ -11,6 +11,7 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
+use mago_hash::HashMap;
 use mago_syntax::cst::NodeKind;
 use mago_word::Word;
 use mago_word::word;
