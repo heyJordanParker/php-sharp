@@ -5,3 +5,5 @@ Verified+1: sharp/bin/check pre-land rust_is_formatted
 Verified+1: sharp/bin/check pre-land sharp_files_are_formatted
 
 Verified+1: sharp/bin/check pre-land generated_files
+
+Verified+1: sharp/bin/check pre-land linux_runtime_clippy
