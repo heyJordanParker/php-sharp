@@ -5,9 +5,9 @@ set -euo pipefail
 # commit with its parent: the merge base of a land branch with master, and for master's own run, where that is the commit
 # itself, its first parent. It needs GH_TOKEN, and GITHUB_REPOSITORY and GITHUB_SHA.
 
-network="$(dirname "$0")/network"
-base="$("$network" gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq .merge_base_commit.sha)"
+cd "$(dirname "$0")/../.."
+base="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq .merge_base_commit.sha)"
 if [[ $base == "$GITHUB_SHA" ]]; then
-  base="$("$network" gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')"
+  base="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')"
 fi
 echo "$base"
