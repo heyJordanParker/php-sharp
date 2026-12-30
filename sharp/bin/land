@@ -83,7 +83,7 @@ if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
   fi
   rm -rf "$guard"
 fi
-# BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' format and workspace-hack checks, fail a land
+# BUILD_LINUX's step that verifies the generated files, and SHARP_CHECKS' format and workspace-hack checks, fail a land
 # run minutes after its jobs started. sharp/bin/check pre-land runs those checks on the test host, and writes its note on
 # the commit each of them passed on, which the builder fetches into the thread's own ref.
 steps=$(sharp/bin/check --pre-land-steps)
