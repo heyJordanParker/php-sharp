@@ -168,7 +168,7 @@ pub fn preg_match_all_from<'subject>(
         return noted(Err(PregError::Internal));
     }
 
-    noted(MATCHER.with(|matcher| regex.all(matcher, subject, offset)))
+    noted(MATCHER.with(|matcher| regex.all(matcher, subject, offset, |found| found)))
 }
 
 /// The name of each group of a pattern that compiles, the whole match among them, by its number.
@@ -200,19 +200,21 @@ pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<
     }))
 }
 
-/// PHP's `preg_match_all` with `PREG_SET_ORDER`: each match of `pattern` in `subject`, with its groups.
+/// PHP's `preg_match_all` with `PREG_SET_ORDER`: what `made` makes of each match of `pattern` in `subject`, with its
+/// groups.
 ///
 /// # Errors
 ///
 /// Returns the error where PHP returns false, as [`preg_match`] does.
-pub fn preg_match_all<'subject>(
+pub fn preg_match_all<'subject, Made>(
     pattern: &[u8],
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
-) -> Result<Vec<Matches<'subject>>, PregError> {
+    made: impl FnMut(Matches<'subject>) -> Made,
+) -> Result<Vec<Made>, PregError> {
     let regex = noted(cached("preg_match_all", pattern, warn))?;
 
-    noted(MATCHER.with(|matcher| regex.all(matcher, subject, 0)))
+    noted(MATCHER.with(|matcher| regex.all(matcher, subject, 0, made)))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
@@ -587,17 +589,18 @@ impl Regex {
         unsafe { self.found(search.data, count, subject, warn) }
     }
 
-    fn all<'subject>(
+    fn all<'subject, Made>(
         &self,
         matcher: &Matcher,
         subject: &'subject [u8],
         start: usize,
-    ) -> Result<Vec<Matches<'subject>>, PregError> {
+        mut made: impl FnMut(Matches<'subject>) -> Made,
+    ) -> Result<Vec<Made>, PregError> {
         let mut sets = Vec::new();
         self.each_match(self.search(matcher, subject), (start, -1), |offsets, data| {
             // SAFETY: the data holds the match `offsets` came from.
             let mark = unsafe { mark_of(data) };
-            sets.push(Matches { groups: self.groups_of(offsets, subject), mark });
+            sets.push(made(Matches { groups: self.groups_of(offsets, subject), mark }));
             true
         })?;
 

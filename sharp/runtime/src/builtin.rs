@@ -1270,11 +1270,11 @@ mod text {
     /// gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match_sets(pattern: Taken, subject: Taken) -> i64 {
-        let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn));
-        let sets = found.as_ref().map(|found| found.iter().map(matched).collect::<Vec<_>>()).unwrap_or_default();
-        SETS.set(Some(List::new(sets)));
+        let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn, |found| matched(&found)));
+        let count = found.as_ref().map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX));
+        SETS.set(Some(List::new(found.unwrap_or_default())));
 
-        found.map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX))
+        count
     }
 
     #[unsafe(no_mangle)]
