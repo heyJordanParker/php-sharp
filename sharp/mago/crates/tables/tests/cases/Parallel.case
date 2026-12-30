@@ -1,0 +1,18 @@
+namespace Sharp;
+
+public final class ParallelList<T>
+{
+    internal ParallelList(private List<T> items) {}
+
+    public List<TResult> map<TResult>(Function<TResult(T) uses none> transform) => [];
+
+    public List<T> filter(Function<bool(T) uses none> predicate) => this.items;
+}
+
+public static class ListMembers
+{
+    extension<T>(List<T> items)
+    {
+        public ParallelList<T> parallel() => new ParallelList<T>(items);
+    }
+}

@@ -203,15 +203,14 @@ impl Checker<'_> {
             return true;
         }
         let members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
-        let held = members.into_iter().all(|member| {
+        let mut held = true;
+        for member in members {
             let found = &self.declarations.members[member as usize];
-            if found.sort != Sort::Property || found.is_static {
-                return true;
+            if found.sort == Sort::Property && !found.is_static {
+                let value = self.value_of(member);
+                held &= self.copies(value, walked);
             }
-            let value = self.value_of(member);
-
-            self.copies(value, walked)
-        });
+        }
         let instance = self.instance(class);
 
         held && self.above(instance).into_iter().all(|above| self.copies(above, walked))

@@ -225,7 +225,7 @@ public class Weighed // expect: impure-law, impure-law, impure-law, impure-law
 
 public class Spread
 {
-    private int total = 0;
+    public int total { get; private set; } = 0;
 
     public void run(Printer printer, List<int> all, Function<int(int)> other, DateTimeImmutable at)
     {
