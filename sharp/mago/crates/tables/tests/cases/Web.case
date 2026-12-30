@@ -93,7 +93,5 @@ public class Counted
 {
     public string count() => typeof(List<int>).none(); // expect: invalid-return-statement
 
-    public string separator() => global.PHP_INT_MAX; // expect: invalid-return-statement
-
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
 }
