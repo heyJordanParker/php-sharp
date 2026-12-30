@@ -219,8 +219,9 @@ impl Declarations {
     /// The properties a constructor's parameters declare.
     fn promoted(&mut self, tables: &mut Tables, at: At, class: u32) -> Vec<u32> {
         let mut found = Vec::new();
+        let mut declared = Vec::new();
         let Some(list) = child(tables, at, NodeKind::FunctionLikeParameterList) else {
-            return found;
+            return declared;
         };
         for one in children(tables, list) {
             if child(tables, one, NodeKind::Modifier).is_none() {
@@ -237,7 +238,11 @@ impl Declarations {
             found.push(member);
         }
 
-        found.into_iter().map(|member| self.add(member)).collect()
+        for member in found {
+            declared.push(self.add(member));
+        }
+
+        declared
     }
 
     /// The members a property, a constant, a case or an indexer declares.
