@@ -4285,15 +4285,14 @@ impl Record {
 
     /// Keeps each file of `published`, which the compile published in the generation whose ref is `newest`, with the
     /// hash of its bytes, as an output at its path in that generation, with the status of the ref, taken once: a
-    /// generation's files never change while its ref is there.
+    /// generation's files never change while its ref is there. A ref that another build removed, as one that published a
+    /// later generation beside this run does, leaves each output a status no file has, so the next compile checks it by
+    /// its bytes.
     fn generation(&mut self, newest: &Path, published: &[(PathBuf, [u8; 16])]) {
         if published.is_empty() {
             return;
         }
-        let Some(status) = status_of(newest) else {
-            self.lost = true;
-            return;
-        };
+        let status = status_of(newest).unwrap_or(Status(0, 0, 0, 0));
         for (path, hash) in published {
             let name = output_name(&self.root, &in_generation(&self.root, newest, path));
             self.files.remove(&name);
@@ -6430,6 +6429,27 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let written = Record::read(&folder.join(INPUTS)).expect("the compile keeps its record");
         assert_eq!(written.source_hash(name, &sources[name]), None, "the next compile reads the file again");
         assert!(written.files.contains_key("app/Paced.sharp"), "the record keeps every file it read");
+    }
+
+    /// A build that publishes beside this one removes the generation this one published, which leaves the run's record
+    /// all the same, so the next compile starts from the analysis it names.
+    #[test]
+    fn a_run_keeps_its_record_when_another_build_removed_its_generation() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let folder = root.join(unit::COMPILED_FOLDER);
+        let configuration = Configuration::from_workspace(root.clone());
+        let stamps = unit::Stamps::new(&root);
+        let mut record =
+            Record::start(&configuration, &root, &BTreeMap::new(), ListedFolders::new(), &folder, None, &stamps)
+                .unwrap();
+        let generation = folder.join(unit::GENERATIONS).join("1");
+        record.generation(&generation, &[(generation.join("app/Order.php"), [1; 16])]);
+        let database = Database::new(DatabaseConfiguration::new(&root, vec![], vec![], vec![], vec![]));
+
+        record.write(&folder.join(INPUTS), Outcome::default(), &database, []).unwrap();
+
+        assert_eq!(Record::read(&folder.join(INPUTS)).map(|written| written.outputs.len()), Some(1));
     }
 
     /// Each setting that changes what a compile writes enters the record's header, the ones serde skips included, so a
