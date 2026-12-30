@@ -5741,6 +5741,73 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_loops_over_an_iterator_whose_keys_are_objects() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Name
+{
+    public function __construct(public string $held)
+    {
+    }
+}
+
+class Named implements \\Iterator
+{
+    private int $at = 0;
+
+    public function rewind(): void
+    {
+        $this->at = 0;
+    }
+
+    public function valid(): bool
+    {
+        return $this->at < 2;
+    }
+
+    public function current(): mixed
+    {
+        return $this->at;
+    }
+
+    public function key(): mixed
+    {
+        return new Name('n');
+    }
+
+    public function next(): void
+    {
+        $this->at++;
+    }
+}
+
+class Posting
+{
+    public static function run(int $turns): string
+    {
+        $told = '';
+        foreach (new Named() as $name => $value) {
+            $told .= $name->held . $value;
+        }
+
+        return $told;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "n0n1\n"));
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {

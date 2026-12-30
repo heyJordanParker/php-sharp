@@ -2336,7 +2336,7 @@ fn turns(
                     match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
                             if let Some(found) = found {
-                                value!(key) = compiled::key_value(&found);
+                                value!(key) = found;
                             }
                             value!(value) = held;
                             word!(position) = next as i64;
@@ -2372,7 +2372,7 @@ fn turns(
                     match std_class::walk(&subject, from, key != NONE, &code.class, (b"", 0)) {
                         Some((next, found, held)) => {
                             if let Some(found) = found {
-                                value!(key) = compiled::key_value(&found);
+                                value!(key) = found;
                             }
                             value!(value) = held;
                             word!(position) = next as i64;
@@ -2408,7 +2408,7 @@ fn turns(
                         let subject = value!(array).clone();
                         std_class::walk(&subject, from, key != NONE, b"", (file, line)).map(|(next, found, held)| {
                             if let Some(found) = found {
-                                value!(key) = compiled::key_value(&found);
+                                value!(key) = found;
                             }
                             (next, held)
                         })
