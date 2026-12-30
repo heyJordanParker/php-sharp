@@ -4725,8 +4725,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     // What the method takes is worked out before the slot, which a change of the outer `List` moves.
                     Place::Element(outer, index) => {
                         let index = self.value(index)?;
+                        let mark = self.kept.len();
                         let arguments = self.values(arguments)?;
                         let (object, slot) = self.element_slot(outer, index, &[])?;
+                        self.kept.truncate(mark);
                         (object, slot, arguments)
                     }
                     _ => {

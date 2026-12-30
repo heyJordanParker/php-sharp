@@ -1,0 +1,174 @@
+namespace Sharp.Collections;
+
+// The values of a sorted collection, in order, in lists of a few hundred each. An insert or a removal moves the values of
+// one list alone, so it takes the same time in a large collection as in a small one. No list is empty.
+internal final class SortedBlocks<T>
+{
+    // A list of more is cut in two.
+    private const int MOST = 512;
+
+    // A list of fewer takes the values of the next one, when they fit.
+    private const int FEWEST = 64;
+
+    private List<List<T>> blocks = [];
+
+    internal int count { get; private set; } = 0;
+
+    internal static SortedBlocks<T> of(Iterable<T> sorted)
+    {
+        const made = new SortedBlocks<T>();
+        for (const value of sorted) {
+            made.add(value);
+        }
+
+        return made;
+    }
+
+    // The list that holds the value, or would.
+    internal int block(T value, Function<int(T, T)> order)
+    {
+        let low = 0;
+        let high = this.blocks.count() - 1;
+        while (low < high) {
+            const middle = (low + high + 1) / 2;
+            if (order(this.blocks[middle][0], value) <= 0) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+
+        return low;
+    }
+
+    // The place in that list of the first value that is not before this one.
+    internal int place(int block, T value, Function<int(T, T)> order)
+    {
+        if (this.count == 0) {
+            return 0;
+        }
+        const values = this.blocks[block];
+        let low = 0;
+        let high = values.count();
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (order(values[middle], value) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    internal bool has(int block, int place) => block < this.blocks.count() && place < this.blocks[block].count();
+
+    internal T at(int block, int place) => this.blocks[block][place];
+
+    // The value before the place, or null at the first one.
+    internal T? before(int block, int place)
+    {
+        if (place > 0) {
+            return this.blocks[block][place - 1];
+        }
+
+        return block > 0 ? this.blocks[block - 1].last() : null;
+    }
+
+    // The value at the place, which may be the one past its list, or null past the last one.
+    internal T? from(int block, int place)
+    {
+        if (this.has(block, place)) {
+            return this.blocks[block][place];
+        }
+
+        return this.has(block + 1, 0) ? this.blocks[block + 1][0] : null;
+    }
+
+    internal T first() => this.blocks[0][0];
+
+    internal T last() => this.blocks[this.blocks.count() - 1].last();
+
+    // The values from one place to another, that one left out.
+    internal SortedBlocks<T> between(int block, int place, int endBlock, int end)
+    {
+        const inside = new SortedBlocks<T>();
+        for (let at = block; at <= endBlock && at < this.blocks.count(); at++) {
+            const values = this.blocks[at];
+            const until = at == endBlock ? end : values.count();
+            for (let next = at == block ? place : 0; next < until; next++) {
+                inside.add(values[next]);
+            }
+        }
+
+        return inside;
+    }
+
+    internal List<T> toList() =>
+        this.blocks.count() == 1 ? this.blocks[0] : this.blocks.flatMap((List<T> values) => values);
+
+    internal void set(int block, int place, T value)
+    {
+        this.blocks[block][place] = value;
+    }
+
+    // Adds a value after every other.
+    internal void add(T value)
+    {
+        const last = this.blocks.count() - 1;
+        this.insert(Math.max(last, 0), last < 0 ? 0 : this.blocks[last].count(), value);
+    }
+
+    internal void insert(int block, int place, T value)
+    {
+        this.count++;
+        if (this.blocks.isEmpty()) {
+            this.blocks.add([value]);
+            return;
+        }
+        const held = this.blocks[block].count();
+        if (held < SortedBlocks.MOST) {
+            this.blocks[block].insert(place, value);
+            return;
+        }
+        // Values that come in order fill each list.
+        if (place == held && block == this.blocks.count() - 1) {
+            this.blocks.add([value]);
+            return;
+        }
+        const half = held / 2;
+        this.blocks.insert(block + 1, this.blocks[block].slice(half));
+        this.blocks[block] = this.blocks[block].slice(0, half);
+        if (place <= half) {
+            this.blocks[block].insert(place, value);
+        } else {
+            this.blocks[block + 1].insert(place - half, value);
+        }
+    }
+
+    internal void remove(int block, int place)
+    {
+        this.count--;
+        this.blocks[block].removeAt(place);
+        const held = this.blocks[block].count();
+        if (held == 0) {
+            this.blocks.removeAt(block);
+            return;
+        }
+        if (
+            held < SortedBlocks.FEWEST
+            && block + 1 < this.blocks.count()
+            && held + this.blocks[block + 1].count() <= SortedBlocks.MOST
+        ) {
+            this.blocks[block] = [...this.blocks[block], ...this.blocks[block + 1]];
+            this.blocks.removeAt(block + 1);
+        }
+    }
+
+    internal void clear()
+    {
+        this.blocks = [];
+        this.count = 0;
+    }
+}

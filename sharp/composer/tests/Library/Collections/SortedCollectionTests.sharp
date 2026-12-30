@@ -100,4 +100,37 @@ public final class SortedCollectionTests
         Expect.that(map.range(30, 10).keys().isEmpty());
         Expect.that(set.range(30, 10).toList().isEmpty());
     }
+
+    // Enough keys that the collections hold them in many lists, which the removals then empty and join.
+    [Test]
+    public void aSortedMapAndASortedSetOfManyKeysHoldWhatAPlainMapHolds()
+    {
+        const map = new SortedMap<int, int>();
+        const set = new SortedSet<int>();
+        Map<int, int> plain = [:];
+        let key = 1;
+        for (let step = 0; step < 12000; step++) {
+            key = key * 48271 % 2147483647;
+            const held = key % 3000;
+            if (step < 6000 || step % 5 == 0) {
+                map.set(held, step);
+                set.add(held);
+                plain[held] = step;
+            } else {
+                Expect.that(map.remove(held) == plain.remove(held));
+                set.remove(held);
+            }
+        }
+
+        const keys = plain.keys().sortedBy((int held) => held);
+        Expect.that(map.keys() == keys);
+        Expect.that(set.toList() == keys);
+        Expect.that(map.count() == keys.count());
+        Expect.that(map.values() == keys.map((int held) => plain.get(held) ?? -1));
+        const inside = keys.filter((int held) => held >= 700 && held < 2100);
+        Expect.that(map.range(700, 2100).keys() == inside);
+        Expect.that(set.range(700, 2100).toList() == inside);
+        Expect.that(map.floor(2099) == inside.last());
+        Expect.that(set.ceiling(700) == inside[0]);
+    }
 }

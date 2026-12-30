@@ -6,81 +6,90 @@ public class SortedSet<T> : Iterable<T>
 {
     private Function<int(T, T)> order;
 
-    private List<T> sorted = [];
+    private SortedBlocks<T> sorted = new SortedBlocks<T>();
 
     public SortedSet(Function<int(T, T) uses none>? comparison = null)
     {
         this.order = comparison ?? ((T a, T b) => Internal.compare(a, b));
     }
 
-    public Iterable<T> elements() => this.sorted;
+    public Iterable<T> elements() => this.toList();
 
-    public int count() => this.sorted.count();
+    public int count() => this.sorted.count;
 
-    public bool isEmpty() => this.sorted.isEmpty();
+    public bool isEmpty() => this.sorted.count == 0;
 
-    public bool isNotEmpty() => this.sorted.isNotEmpty();
+    public bool isNotEmpty() => this.sorted.count > 0;
 
     public bool contains(T value)
     {
-        const at = this.position(value);
+        const block = this.sorted.block(value, this.order);
 
-        return at < this.sorted.count() && this.order(this.sorted[at], value) == 0;
+        return this.holds(block, this.sorted.place(block, value, this.order), value);
     }
 
-    public List<T> toList() => this.sorted;
+    public List<T> toList() => this.sorted.toList();
 
-    public SortedSet<T> filter(Function<bool(T)> predicate) => this.ordered(this.sorted.filter(predicate));
+    public SortedSet<T> filter(Function<bool(T)> predicate) => this.ordered(this.toList().filter(predicate));
 
-    public List<TResult> map<TResult>(Function<TResult(T)> transform) => this.sorted.map(transform);
+    public List<TResult> map<TResult>(Function<TResult(T)> transform) => this.toList().map(transform);
 
-    public TResult sumOf<TResult : int|float>(Function<TResult(T)> selector) => this.sorted.sumOf(selector);
+    public TResult sumOf<TResult : int|float>(Function<TResult(T)> selector) => this.toList().sumOf(selector);
 
     public T first(Function<bool(T)>? predicate = null)
     {
         if (predicate is Function<bool(T)> matches) {
-            return this.sorted.first(matches);
+            return this.toList().first(matches);
         }
 
-        return this.sorted.isEmpty() ? throw new InvalidOperationException("The set is empty.") : this.sorted[0];
+        return this.isEmpty() ? throw new InvalidOperationException("The set is empty.") : this.sorted.first();
     }
 
-    public T? firstOrNull(Function<bool(T)> predicate) => this.sorted.firstOrNull(predicate);
+    public T? firstOrNull(Function<bool(T)> predicate) => this.toList().firstOrNull(predicate);
 
     public T last() =>
-        this.sorted.isEmpty()
-            ? throw new InvalidOperationException("The set is empty.")
-            : this.sorted[this.sorted.count() - 1];
+        this.isEmpty() ? throw new InvalidOperationException("The set is empty.") : this.sorted.last();
 
-    public bool any(Function<bool(T)> predicate) => this.sorted.any(predicate);
+    public bool any(Function<bool(T)> predicate) => this.toList().any(predicate);
 
     public List<T> sortedBy<TKey>(Function<TKey(T)> selector) =>
-        this.sorted.sortedWith((T a, T b) => Internal.compare(selector(a), selector(b)));
+        this.toList().sortedWith((T a, T b) => Internal.compare(selector(a), selector(b)));
 
     public T? floor(T value)
     {
-        const at = this.position(value);
-        if (at < this.sorted.count() && this.order(this.sorted[at], value) == 0) {
-            return this.sorted[at];
-        }
+        const block = this.sorted.block(value, this.order);
+        const place = this.sorted.place(block, value, this.order);
 
-        return at > 0 ? this.sorted[at - 1] : null;
+        return this.holds(block, place, value) ? this.sorted.at(block, place) : this.sorted.before(block, place);
     }
 
     public T? ceiling(T value)
     {
-        const at = this.position(value);
+        const block = this.sorted.block(value, this.order);
 
-        return at < this.sorted.count() ? this.sorted[at] : null;
+        return this.sorted.from(block, this.sorted.place(block, value, this.order));
     }
 
-    public SortedSet<T> range(T from, T to) =>
-        this.ordered(this.sorted.slice(this.position(from), Math.max(this.position(from), this.position(to))));
+    public SortedSet<T> range(T from, T to)
+    {
+        const inside = new SortedSet<T>(this.order);
+        const block = this.sorted.block(from, this.order);
+        const endBlock = this.sorted.block(to, this.order);
+        inside.sorted =
+            this.sorted.between(
+                block,
+                this.sorted.place(block, from, this.order),
+                endBlock,
+                this.sorted.place(endBlock, to, this.order),
+            );
+
+        return inside;
+    }
 
     public SortedSet<T> union(SortedSet<T> other)
     {
-        const united = this.ordered(this.sorted);
-        for (const element of other.sorted) {
+        const united = this.ordered(this.toList());
+        for (const element of other.toList()) {
             united.add(element);
         }
 
@@ -88,29 +97,33 @@ public class SortedSet<T> : Iterable<T>
     }
 
     public SortedSet<T> intersect(SortedSet<T> other) =>
-        this.ordered(this.sorted.filter((T element) => other.contains(element)));
+        this.ordered(this.toList().filter((T element) => other.contains(element)));
 
     public SortedSet<T> subtract(SortedSet<T> other) =>
-        this.ordered(this.sorted.filter((T element) => !other.contains(element)));
+        this.ordered(this.toList().filter((T element) => !other.contains(element)));
 
-    public bool isSubsetOf(SortedSet<T> other) => this.sorted.all((T element) => other.contains(element));
+    public bool isSubsetOf(SortedSet<T> other) => this.toList().all((T element) => other.contains(element));
 
     public bool add(T value)
     {
-        if (this.contains(value)) {
+        const block = this.sorted.block(value, this.order);
+        const place = this.sorted.place(block, value, this.order);
+        if (this.holds(block, place, value)) {
             return false;
         }
-        this.sorted.insert(this.position(value), value);
+        this.sorted.insert(block, place, value);
 
         return true;
     }
 
     public bool remove(T value)
     {
-        if (!this.contains(value)) {
+        const block = this.sorted.block(value, this.order);
+        const place = this.sorted.place(block, value, this.order);
+        if (!this.holds(block, place, value)) {
             return false;
         }
-        this.sorted.removeAt(this.position(value));
+        this.sorted.remove(block, place);
 
         return true;
     }
@@ -123,10 +136,11 @@ public class SortedSet<T> : Iterable<T>
     private SortedSet<T> ordered(List<T> elements)
     {
         const set = new SortedSet<T>(this.order);
-        set.sorted = elements;
+        set.sorted = SortedBlocks<T>.of(elements);
 
         return set;
     }
 
-    private int position(T value) => this.sorted.partitionPoint((T held) => this.order(held, value) < 0);
+    private bool holds(int block, int place, T value) =>
+        this.sorted.has(block, place) && this.order(this.sorted.at(block, place), value) == 0;
 }

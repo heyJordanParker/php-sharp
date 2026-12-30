@@ -8,9 +8,10 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 {
     private Function<int(TKey, TKey)> order;
 
-    private List<TKey> sortedKeys = [];
+    private SortedBlocks<TKey> sortedKeys = new SortedBlocks<TKey>();
 
-    private List<TValue> sortedValues = [];
+    // The value of each key, at the key's own place.
+    private SortedBlocks<TValue> sortedValues = new SortedBlocks<TValue>();
 
     public SortedMap(Function<int(TKey, TKey) uses none>? comparison = null)
     {
@@ -31,26 +32,32 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 
     public Iterable<[TKey, TValue]> elements() => this.toList();
 
-    public int count() => this.sortedKeys.count();
+    public int count() => this.sortedKeys.count;
 
-    public bool isEmpty() => this.sortedKeys.isEmpty();
+    public bool isEmpty() => this.sortedKeys.count == 0;
 
-    public bool isNotEmpty() => this.sortedKeys.isNotEmpty();
+    public bool isNotEmpty() => this.sortedKeys.count > 0;
 
     public TValue? get(TKey key)
     {
-        const at = this.position(key);
+        const block = this.sortedKeys.block(key, this.order);
+        const place = this.sortedKeys.place(block, key, this.order);
 
-        return this.holds(at, key) ? this.sortedValues[at] : null;
+        return this.holds(block, place, key) ? this.sortedValues.at(block, place) : null;
     }
 
-    public bool has(TKey key) => this.holds(this.position(key), key);
+    public bool has(TKey key)
+    {
+        const block = this.sortedKeys.block(key, this.order);
 
-    public List<TKey> keys() => this.sortedKeys;
+        return this.holds(block, this.sortedKeys.place(block, key, this.order), key);
+    }
 
-    public List<TValue> values() => this.sortedValues;
+    public List<TKey> keys() => this.sortedKeys.toList();
 
-    public List<[TKey, TValue]> toList() => this.sortedKeys.zip(this.sortedValues);
+    public List<TValue> values() => this.sortedValues.toList();
+
+    public List<[TKey, TValue]> toList() => this.keys().zip(this.values());
 
     public SortedMap<TKey, TValue> filter(Function<bool(TValue)> predicate)
     {
@@ -65,96 +72,96 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
         return kept;
     }
 
-    public List<TResult> map<TResult>(Function<TResult(TValue)> transform) => this.sortedValues.map(transform);
+    public List<TResult> map<TResult>(Function<TResult(TValue)> transform) => this.values().map(transform);
 
-    public TResult sumOf<TResult : int|float>(Function<TResult(TValue)> selector) => this.sortedValues.sumOf(selector);
+    public TResult sumOf<TResult : int|float>(Function<TResult(TValue)> selector) => this.values().sumOf(selector);
 
     public TValue first(Function<bool(TValue)>? predicate = null)
     {
         if (predicate is Function<bool(TValue)> matches) {
-            return this.sortedValues.first(matches);
+            return this.values().first(matches);
         }
 
-        return this.sortedValues.isEmpty()
-            ? throw new InvalidOperationException("The map is empty.")
-            : this.sortedValues[0];
+        return this.isEmpty() ? throw new InvalidOperationException("The map is empty.") : this.sortedValues.first();
     }
 
-    public TValue? firstOrNull(Function<bool(TValue)> predicate) => this.sortedValues.firstOrNull(predicate);
+    public TValue? firstOrNull(Function<bool(TValue)> predicate) => this.values().firstOrNull(predicate);
 
     public TValue last() =>
-        this.sortedValues.isEmpty()
-            ? throw new InvalidOperationException("The map is empty.")
-            : this.sortedValues[this.sortedValues.count() - 1];
+        this.isEmpty() ? throw new InvalidOperationException("The map is empty.") : this.sortedValues.last();
 
-    public bool any(Function<bool(TValue)> predicate) => this.sortedValues.any(predicate);
+    public bool any(Function<bool(TValue)> predicate) => this.values().any(predicate);
 
     public Map<TGroup, List<TValue>> groupBy<TGroup : Equatable>(Function<TGroup(TValue)> key) =>
-        this.sortedValues.groupBy(key);
+        this.values().groupBy(key);
 
     public Map<TGroup, TValue> associateBy<TGroup : Equatable>(Function<TGroup(TValue)> key) =>
-        this.sortedValues.associateBy(key);
+        this.values().associateBy(key);
 
     public List<TValue> sortedBy<TOrder>(Function<TOrder(TValue)> selector) =>
-        this.sortedValues.sortedWith((TValue a, TValue b) => Internal.compare(selector(a), selector(b)));
+        this.values().sortedWith((TValue a, TValue b) => Internal.compare(selector(a), selector(b)));
 
     public TKey? floor(TKey key)
     {
-        const at = this.position(key);
-        if (this.holds(at, key)) {
-            return this.sortedKeys[at];
-        }
+        const block = this.sortedKeys.block(key, this.order);
+        const place = this.sortedKeys.place(block, key, this.order);
 
-        return at > 0 ? this.sortedKeys[at - 1] : null;
+        return this.holds(block, place, key)
+            ? this.sortedKeys.at(block, place)
+            : this.sortedKeys.before(block, place);
     }
 
     public TKey? ceiling(TKey key)
     {
-        const at = this.position(key);
+        const block = this.sortedKeys.block(key, this.order);
 
-        return at < this.sortedKeys.count() ? this.sortedKeys[at] : null;
+        return this.sortedKeys.from(block, this.sortedKeys.place(block, key, this.order));
     }
 
     public SortedMap<TKey, TValue> range(TKey from, TKey to)
     {
         const inside = new SortedMap<TKey, TValue>(this.order);
-        const end = this.position(to);
-        for (let at = this.position(from); at < end; at++) {
-            inside.sortedKeys.add(this.sortedKeys[at]);
-            inside.sortedValues.add(this.sortedValues[at]);
-        }
+        const block = this.sortedKeys.block(from, this.order);
+        const place = this.sortedKeys.place(block, from, this.order);
+        const endBlock = this.sortedKeys.block(to, this.order);
+        const end = this.sortedKeys.place(endBlock, to, this.order);
+        inside.sortedKeys = this.sortedKeys.between(block, place, endBlock, end);
+        inside.sortedValues = this.sortedValues.between(block, place, endBlock, end);
 
         return inside;
     }
 
     public bool remove(TKey key)
     {
-        const at = this.position(key);
-        if (!this.holds(at, key)) {
+        const block = this.sortedKeys.block(key, this.order);
+        const place = this.sortedKeys.place(block, key, this.order);
+        if (!this.holds(block, place, key)) {
             return false;
         }
-        this.sortedKeys.removeAt(at);
-        this.sortedValues.removeAt(at);
+        this.sortedKeys.remove(block, place);
+        this.sortedValues.remove(block, place);
 
         return true;
     }
 
     public void set(TKey key, TValue value)
     {
-        const at = this.position(key);
-        if (this.holds(at, key)) {
-            this.sortedValues[at] = value;
+        const block = this.sortedKeys.block(key, this.order);
+        const place = this.sortedKeys.place(block, key, this.order);
+        if (this.holds(block, place, key)) {
+            this.sortedValues.set(block, place, value);
         } else {
-            this.sortedKeys.insert(at, key);
-            this.sortedValues.insert(at, value);
+            this.sortedKeys.insert(block, place, key);
+            this.sortedValues.insert(block, place, value);
         }
     }
 
     public TValue getOrPut(TKey key, Function<TValue()> defaultValue)
     {
-        const at = this.position(key);
-        if (this.holds(at, key)) {
-            return this.sortedValues[at];
+        const block = this.sortedKeys.block(key, this.order);
+        const place = this.sortedKeys.place(block, key, this.order);
+        if (this.holds(block, place, key)) {
+            return this.sortedValues.at(block, place);
         }
         const value = defaultValue();
         this.set(key, value);
@@ -162,8 +169,6 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
         return value;
     }
 
-    private bool holds(int at, TKey key) =>
-        at < this.sortedKeys.count() && this.order(this.sortedKeys[at], key) == 0;
-
-    private int position(TKey key) => this.sortedKeys.partitionPoint((TKey held) => this.order(held, key) < 0);
+    private bool holds(int block, int place, TKey key) =>
+        this.sortedKeys.has(block, place) && this.order(this.sortedKeys.at(block, place), key) == 0;
 }
