@@ -1741,8 +1741,15 @@ fn renamed(symbol: &str) -> Option<&'static str> {
 
 /// Each function that code outside the program's own calls runs on an object of the class.
 pub(crate) fn methods_of(class: &Class) -> Vec<usize> {
-    let mut found: Vec<usize> = class.methods.iter().flatten().map(|method| method.0).collect();
+    let mut found = called_through(class);
     found.extend(class.inherited.iter().map(|(_, method)| method.0));
+
+    found
+}
+
+/// The functions that a call finds through the table of the class, but for those it finds by their names.
+pub(crate) fn called_through(class: &Class) -> Vec<usize> {
+    let mut found: Vec<usize> = class.methods.iter().flatten().map(|method| method.0).collect();
     found.extend(class.writes.iter().map(|method| method.0));
     found.extend(class.keyed.iter().flat_map(|(equal, hash)| [equal.0, hash.0]));
     found.extend(class.properties.iter().flat_map(|property| [property.word, property.set]).flatten().map(|it| it.0));

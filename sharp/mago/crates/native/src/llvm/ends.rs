@@ -44,7 +44,8 @@ pub(super) type Taken = Vec<Vec<bool>>;
 pub(super) fn taken(program: &Program) -> Taken {
     let mut known = vec![true; program.functions.len()];
     let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
-    let outside = program.classes.iter().flat_map(crate::flat::methods_of);
+    let methods = if super::finds_by_name(program) { crate::flat::methods_of } else { crate::flat::called_through };
+    let outside = program.classes.iter().flat_map(methods);
     for function in outside.chain(worker.into_iter().flatten()).chain([program.main.0]) {
         known[function] = false;
     }
@@ -71,7 +72,7 @@ pub(super) fn taken(program: &Program) -> Taken {
                 *taken = function.locals[local.0].is_counted();
             }
         };
-        let mut changed = Vec::new();
+        let (mut changed, mut copied, mut written) = (Vec::new(), Vec::new(), Vec::new());
         each_in(&function.body, &mut |node| {
             match node {
                 Node::Expression(Expression::SetField(.., value) | Expression::Sorted(_, _, value, _)) => keep(value),
@@ -83,12 +84,24 @@ pub(super) fn taken(program: &Program) -> Taken {
                 Node::Expression(Expression::List(_, values) | Expression::Given(_, _, values)) => {
                     values.iter().for_each(&mut keep);
                 }
-                Node::Expression(Expression::Put(_, _, Some(value), _)) => keep(value),
+                Node::Expression(Expression::Put(_, _, Some(value), _) | Expression::ListJoin(_, value, _)) => {
+                    keep(value)
+                }
+                Node::Statement(Statement::Set(local, value)) => copied.push((*local, value)),
                 Node::Statement(Statement::Append(_, value) | Statement::Return(Some(value))) => keep(value),
                 _ => {}
             }
+            if !matches!(node, Node::Statement(Statement::Set(..))) {
+                changed_by(node, &mut |local| written.push(local));
+            }
             changed_by(node, &mut |local| changed.push(local.0));
         });
+        // `let own = given; own.add(item);` changes the caller's own value where the caller is done with it.
+        for (local, value) in copied {
+            if written.contains(&local) {
+                keep(value);
+            }
+        }
         // The caller's holder keeps what a parameter that is written again held first.
         for local in changed {
             if let Some(taken) = taken.get_mut(local) {

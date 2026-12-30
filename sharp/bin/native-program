@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7264,6 +7264,383 @@ diff - wide-characters.out <<'OUTPUT'
 0-23-56-89-122-165-208-241-284-327-36 -01-34-67-90-133-176-219-252-295-338 -22-55-88-111-154-197-230-273-316-359
 OUTPUT
 echo "A native build finds the characters of a text that take several bytes."
+}
+
+handed_values() {
+# Lists, maps and texts that a program gives to a method, and gets back changed, in a native build.
+cd "$project"
+"$sharp" new console handed-values-app
+cd handed-values-app
+cat > app/Basket.sharp <<'SHARP'
+namespace App;
+
+internal struct Basket
+{
+    internal Basket(
+        internal string owner { get; },
+        internal List<int> items { get; },
+    ) {}
+
+    internal Basket with(int item) => new Basket(this.owner, [...this.items, item]);
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private Holder holder = new Holder();
+
+    private List<List<int>> grid = [];
+
+    private Map<string, List<int>> groups = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void measured(string name, int count, Function<int(int)> work)
+    {
+        const first = work(count);
+        const second = work(count * 4);
+        this.console.writeLine(`${name} ${first} ${second}`);
+    }
+
+    private List<int> withMore(List<int> given, int item)
+    {
+        let own = given;
+        own.add(item);
+
+        return own;
+    }
+
+    private int nestedField(int count)
+    {
+        this.holder = new Holder();
+        for (let at = 0; at < count; at++) {
+            this.holder.items.add(at);
+            this.holder.places[at] = at;
+            this.holder.text += "x";
+        }
+
+        return this.holder.items.count() + this.holder.places.count() + this.holder.text.length();
+    }
+
+    private int passedOn(int count)
+    {
+        List<int> list = [];
+        for (let at = 0; at < count; at++) {
+            list = this.withMore(list, at);
+        }
+
+        return list.count();
+    }
+
+    private string added(string given, string more)
+    {
+        let own = given;
+        own += more;
+
+        return own;
+    }
+
+    private Map<int, int> marked(Map<int, int> given, int key)
+    {
+        let own = given;
+        own[key] = key * 2;
+
+        return own;
+    }
+
+    private int copies(int count)
+    {
+        const first = [1, 2, 3];
+        const more = this.withMore(first, 4);
+        const twice = this.withMore(this.withMore(first, 5), 6);
+        let list = more;
+        list = this.withMore(list, 7);
+        let text = "a";
+        const before = text;
+        text = this.added(text, "b");
+        text = this.added(this.added(text, "c"), before);
+        Map<int, int> map = [:];
+        for (let at = 0; at < count; at++) {
+            const held = map;
+            map = this.marked(map, at);
+            if (at == 3) {
+                list = this.withMore(list, held.count());
+            }
+        }
+        this.holder.items = first;
+        this.holder.items = this.withMore(this.holder.items, 8);
+        const joined = [...this.holder.items, ...first];
+        this.console.writeLine([first, more, twice, list, this.holder.items, joined].map((List<int> one) => one.map((int number) => `${number}`).join("")).join(" "));
+        this.console.writeLine(`${text} ${before} ${map.count()} ${map[7] ?? 0}`);
+
+        return first.count();
+    }
+
+    private int structs(int count)
+    {
+        let basket = new Basket("me", []);
+        for (let at = 0; at < count; at++) {
+            basket = basket.with(at);
+        }
+
+        return basket.items.count();
+    }
+
+    private int gridded(int count)
+    {
+        this.grid = [[], []];
+        for (let at = 0; at < count; at++) {
+            this.grid[at % 2].add(at);
+            this.grid[at % 2][at / 2] = at + 1;
+        }
+
+        return this.grid[0].count() + this.grid[1].last();
+    }
+
+    private int placed(int count)
+    {
+        let grid = [[0, 0], [0, 0]];
+        const place = new Place(1, 0);
+        for (let at = 0; at < count; at++) {
+            grid[place.y][place.x] += at;
+            grid[place.y + 1][at % 2] = grid[place.y][place.x] % 7;
+            grid[this.grid.count() - 1][0]++;
+        }
+
+        return grid[0][1] + grid[1][0] * 3 + grid[1][1];
+    }
+
+    private int rows(int count)
+    {
+        List<int> row = [];
+        for (let at = 0; at < count; at++) {
+            row.add(at);
+        }
+        let rows = [row, row];
+        for (let at = 0; at < count; at++) {
+            let one = rows[1];
+            one[at] = at * 2;
+            rows[1] = one;
+        }
+
+        return rows[1].last();
+    }
+
+    private int swapped(int count)
+    {
+        List<int> list = [];
+        for (let at = 0; at < count; at++) {
+            list.add(at);
+        }
+        for (let at = 0; at + 1 < count; at++) {
+            const one = list[at];
+            list[at] = list[at + 1];
+            list[at + 1] = one;
+        }
+
+        return list[0] + list.last();
+    }
+
+    private int grouped(int count)
+    {
+        this.groups = [:];
+        for (let at = 0; at < count; at++) {
+            const key = `k${at % 2}`;
+            const held = this.groups.get(key) ?? [];
+            this.groups[key] = [...held, at];
+        }
+
+        return this.groups.sumOf((List<int> group) => group.count());
+    }
+
+    private int captured(int count)
+    {
+        List<int> seen = [];
+        const note = (int item) => {
+            seen.add(item);
+        };
+        for (let at = 0; at < count; at++) {
+            note(at);
+        }
+
+        return seen.count();
+    }
+
+    private int folded(int count)
+    {
+        List<int> numbers = [];
+        for (let at = 0; at < count; at++) {
+            numbers.add(at);
+        }
+        List<int> none = [];
+        const list = numbers.fold(none, (List<int> sofar, int item) => item % 2 == 0 ? [...sofar, item] : sofar);
+        const text = numbers.fold("", (string sofar, int item) => `${sofar}${item % 10}`);
+
+        return list.count() + text.length();
+    }
+
+    private int drained(int count)
+    {
+        List<int> work = [];
+        for (let at = 0; at < count; at++) {
+            work.add(at);
+        }
+        let sum = 0;
+        while (work.isNotEmpty()) {
+            sum += work[0];
+            work = work.slice(1);
+        }
+
+        return sum;
+    }
+
+    private int setted(int count)
+    {
+        Set<int> seen = [];
+        let last = 0;
+        for (let at = 0; at < count; at++) {
+            const before = seen;
+            if (!before.contains(at)) {
+                last = before.count();
+            }
+            seen.add(at);
+        }
+
+        return seen.count() + last;
+    }
+
+    private int returned(int count)
+    {
+        for (let at = 0; at < count; at++) {
+            this.holder.add(at);
+            const items = this.items();
+            if (items.count() % 1000 == 0) {
+                this.holder.add(items[0]);
+            }
+        }
+
+        return this.items().count();
+    }
+
+    private List<int> items() => this.holder.items;
+
+    private int mapEach(int count)
+    {
+        Map<int, int> counts = [:];
+        for (let at = 0; at < count; at++) {
+            counts[at] = at;
+        }
+        for (const [key, value] of counts) {
+            counts[key] = value + 1;
+        }
+        for (const key of counts.keys()) {
+            if (key % 2 == 0) {
+                counts.remove(key);
+            }
+        }
+
+        return counts.count();
+    }
+
+    private int lines(int count)
+    {
+        let text = "";
+        for (let at = 0; at < count; at++) {
+            text = text.replace("\r", "") + "line\n";
+            if (text.endsWith("x")) {
+                text = "";
+            }
+        }
+
+        return text.length();
+    }
+
+    public void main()
+    {
+        this.measured("nested", 100, (int count) => this.nestedField(count));
+        this.measured("passed", 100, (int count) => this.passedOn(count));
+        this.measured("copies", 10, (int count) => this.copies(count));
+        this.measured("structs", 100, (int count) => this.structs(count));
+        this.measured("gridded", 100, (int count) => this.gridded(count));
+        this.measured("placed", 100, (int count) => this.placed(count));
+        this.measured("rows", 100, (int count) => this.rows(count));
+        this.measured("swapped", 100, (int count) => this.swapped(count));
+        this.measured("grouped", 100, (int count) => this.grouped(count));
+        this.measured("captured", 100, (int count) => this.captured(count));
+        this.measured("folded", 100, (int count) => this.folded(count));
+        this.measured("drained", 100, (int count) => this.drained(count));
+        this.measured("setted", 100, (int count) => this.setted(count));
+        this.measured("returned", 100, (int count) => this.returned(count));
+        this.measured("mapEach", 100, (int count) => this.mapEach(count));
+        this.measured("lines", 50, (int count) => this.lines(count));
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    internal List<int> items { get; set; } = [];
+
+    internal Map<int, int> places { get; set; } = [:];
+
+    internal string text { get; set; } = "";
+
+    internal void add(int item)
+    {
+        this.items.add(item);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Place.sharp <<'SHARP'
+namespace App;
+
+internal struct Place
+{
+    internal Place(
+        internal int x { get; },
+        internal int y { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/handed-values" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/handed-values" > handed-values.out
+diff - handed-values.out <<'OUTPUT'
+nested 300 1200
+passed 100 400
+123 1234 12356 123473 1238 1238123
+abca a 10 14
+123 1234 12356 123473 1238 1238123
+abca a 40 14
+copies 3 3
+structs 100 400
+gridded 150 600
+placed 4957 79806
+rows 198 798
+swapped 1 1
+grouped 100 400
+captured 100 400
+folded 150 600
+drained 4950 79800
+setted 199 799
+returned 104 504
+mapEach 50 200
+lines 250 1000
+OUTPUT
+echo "A native build changes what a method is given where its caller is done with it, and else a copy."
 }
 
 text_parse() {

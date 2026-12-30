@@ -301,6 +301,14 @@ impl FieldList {
         self.with(words)
     }
 
+    /// Adds the elements that the words are, whose references it holds once more.
+    fn extend(&mut self, words: &[u64]) {
+        let fields = self.own();
+        fields.shape.hold(words);
+        fields.reserve(words.len() / fields.shape.size(), true);
+        fields.change(|held| held.extend_from_slice(words));
+    }
+
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
     fn own(&mut self) -> &mut Fields {
         if self.0.holders() > 1 {
@@ -342,8 +350,13 @@ pub unsafe extern "C" fn sharp_list_fields(
 
 /// The `List` of the elements of `left`, then of `right`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_join_fields(left: FieldList, right: FieldList) -> FieldList {
-    left.with([left.fields().words(), right.fields().words()].concat())
+pub extern "C" fn sharp_list_join_fields(mut left: FieldList, right: FieldList) -> FieldList {
+    if left.0.holders() > 1 {
+        return left.with([left.fields().words(), right.fields().words()].concat());
+    }
+    left.extend(right.fields().words());
+
+    left
 }
 
 #[unsafe(no_mangle)]
@@ -397,11 +410,7 @@ pub extern "C" fn sharp_list_clear_fields(list: &mut FieldList) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_extend_fields(list: &mut FieldList, more: ManuallyDrop<FieldList>) {
-    let words = more.fields().words().to_vec();
-    let fields = list.own();
-    fields.shape.hold(&words);
-    fields.reserve(more.count(), true);
-    fields.change(|held| held.extend_from_slice(&words));
+    list.extend(more.fields().words());
 }
 
 /// Takes the element at an index the list has out of it. The compiled code read it before, and becomes its holder.

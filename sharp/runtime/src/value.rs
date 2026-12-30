@@ -917,6 +917,19 @@ impl<T: 'static> List<T> {
         elements.capacity() - elements.length >= more
     }
 
+    /// The list with the elements of `more` after its own: a new one where another holds this one.
+    fn followed(mut self, more: &Self) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            return Self::new([&*self, &**more].concat());
+        }
+        self.change(|held| held.extend_from_slice(more));
+
+        self
+    }
+
     /// Puts `element` before the one at `index`, or at the end. A list with other holders becomes a copy first.
     pub(crate) fn insert(&mut self, index: usize, element: T)
     where
@@ -1111,7 +1124,7 @@ pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> 
 /// The `List` of the values of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> List<Held> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
 /// Takes every value out of the list the slot holds.
@@ -1161,18 +1174,18 @@ pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, valu
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_words(left: List<i64>, right: List<i64>) -> List<i64> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_bytes(left: List<bool>, right: List<bool>) -> List<bool> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
 /// The `List` of the objects of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<Reference>) -> List<Reference> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
 /// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, the same
