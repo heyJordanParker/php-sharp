@@ -19,7 +19,10 @@ use mago_database::clock::SystemClock;
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
+#[cfg(feature = "native")]
+use crate::commands::native_project::NativeProject;
 use crate::commands::run::run_generated;
+use crate::commands::test_run::TestProgram;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
@@ -433,7 +436,12 @@ impl TestCommand {
         if self.no_run {
             return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
         }
-        let install = match Install::find() {
+        #[cfg(feature = "native")]
+        let native = NativeProject::of(&root).map(|project| (project, configuration.clone()));
+        #[cfg(not(feature = "native"))]
+        let native = None::<((), ())>;
+        // A native project runs its tests in its own program, so it needs no engine.
+        let install = match native.is_none().then(Install::find).transpose() {
             Ok(install) => install,
             Err(message) => {
                 eprintln!("{message}");
@@ -452,8 +460,23 @@ impl TestCommand {
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
+        #[cfg(feature = "native")]
+        let built = match native {
+            Some((project, configuration)) => match project.build_tests(configuration, color_choice)? {
+                Ok(program) => Some(program),
+                Err(code) => return Ok(code),
+            },
+            None => None,
+        };
+        #[cfg(not(feature = "native"))]
+        let built = None::<PathBuf>;
+        let program = match (&built, &install) {
+            (Some(program), _) => TestProgram::Native(program),
+            (None, Some(install)) => TestProgram::Engine(install),
+            (None, None) => return Ok(ExitCode::FAILURE),
+        };
         let run = TestRun {
-            install: &install,
+            program,
             root: &root,
             threads,
             limit: Duration::from_secs(self.test_timeout),

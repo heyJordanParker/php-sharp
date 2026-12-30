@@ -43,7 +43,29 @@ impl NativeProject {
 
     /// Compiles the project into its executable, as `sharp debug native` does.
     pub(crate) fn build(&self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        if let Some(folder) = self.executable.parent()
+        self.compile(configuration, color_choice, self.executable.clone(), false)
+    }
+
+    /// Compiles the program that runs the project's tests, and returns its path, or how `sharp` exits when it could not.
+    pub(crate) fn build_tests(
+        &self,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<Result<PathBuf, ExitCode>, Error> {
+        let program = configuration.source.workspace.join(".sharp").join("native").join("tests");
+        let code = self.compile(configuration, color_choice, program.clone(), true)?;
+
+        Ok(if code == ExitCode::SUCCESS { Ok(program) } else { Err(code) })
+    }
+
+    fn compile(
+        &self,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+        executable: PathBuf,
+        tests: bool,
+    ) -> Result<ExitCode, Error> {
+        if let Some(folder) = executable.parent()
             && let Err(error) = std::fs::create_dir_all(folder)
         {
             eprintln!("error: sharp can't create {}: {error}.", folder.display());
@@ -60,16 +82,16 @@ impl NativeProject {
         };
         let runtime = if self.web { "libsharp_web.a" } else { "libsharp_runtime.a" };
         let command = NativeCommand {
-            executable: self.executable.clone(),
+            executable: executable.clone(),
             runtime: self.libraries.join(runtime),
             system,
             records: None,
             program: None,
-            tests: false,
+            tests,
         };
         let code = command.execute(configuration, color_choice)?;
         // The object the linker read, which no one reads again.
-        let _ = std::fs::remove_file(self.executable.with_extension("o"));
+        let _ = std::fs::remove_file(executable.with_extension("o"));
 
         Ok(code)
     }

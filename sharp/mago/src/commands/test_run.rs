@@ -7,6 +7,7 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::process::ExitCode;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -171,9 +172,17 @@ enum Sent {
     End,
 }
 
+/// What runs the built tests.
+pub(crate) enum TestProgram<'run> {
+    /// The runner script, under the install's engine host.
+    Engine(&'run Install),
+    /// The native program of a project's tests.
+    Native(&'run Path),
+}
+
 /// Where and how one `sharp test` runs its tests.
 pub(crate) struct TestRun<'run> {
-    pub(crate) install: &'run Install,
+    pub(crate) program: TestProgram<'run>,
     pub(crate) root: &'run Path,
     pub(crate) threads: usize,
     pub(crate) limit: Duration,
@@ -319,12 +328,18 @@ impl Run<'_> {
     fn start(&mut self, share: usize) -> std::io::Result<std::io::PipeReader> {
         let (reader, writer) = std::io::pipe()?;
         let of = self.workers.len();
-        let mut command = self.run.install.program();
+        let mut command = match &self.run.program {
+            TestProgram::Engine(install) => {
+                let mut command = install.program();
+                command.arg(&self.runner);
+                command
+            }
+            TestProgram::Native(program) => Command::new(program),
+        };
         command
             .current_dir(self.run.root)
             .env(TEST_LIST, &self.list)
             .env(TEST_FROM, self.workers[share].from.to_string())
-            .arg(&self.runner)
             .args(["run", &share.to_string(), &of.to_string()])
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)

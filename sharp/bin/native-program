@@ -176,6 +176,27 @@ if [[ $output != $'Hello from cli.\nHello from cli.' ]]; then
   exit 1
 fi
 echo "sharp build and sharp run of a native project ran as expected."
+cat > tests/CommandsTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class CommandsTests
+{
+    [Test]
+    public void adds()
+    {
+        Expect.that(1 + 1 == 2);
+    }
+}
+SHARP
+output="$("$project/install/bin/sharp" test)"
+if [[ $output != *"1 test passed."* ]]; then
+  echo "sharp test of a native project printed: $output" >&2
+  exit 1
+fi
+echo "sharp test of a native project ran as expected."
 
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
