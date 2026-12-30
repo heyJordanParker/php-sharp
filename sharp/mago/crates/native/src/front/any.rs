@@ -296,6 +296,15 @@ impl<'program> Front<'program, '_> {
 
             return Ok((test, mir::Expression::Local(held), Type::Mixed));
         }
+        // An intersection takes a value that every one of its types takes, and gives it as an object.
+        if let Hint::Intersection(intersection) = hint {
+            let (left, ..) = self.type_test(body, held, intersection.left)?;
+            let (right, ..) = self.type_test(body, held, intersection.right)?;
+            let test = mir::Expression::And(Box::new(left), Box::new(right));
+            let read = mir::Expression::Unboxed(Type::Object, Box::new(mir::Expression::Local(held)));
+
+            return Ok((test, read, Type::Object));
+        }
         // A `T?` takes null beside what `T` takes, and gives the value as it is held.
         if let Hint::Nullable(nullable) = hint {
             let (of_it, ..) = self.type_test(body, held, nullable.hint)?;
@@ -555,10 +564,20 @@ impl<'program> Front<'program, '_> {
         }
         // An enum's case is an object of the enum's class, as an object of a class or a struct is.
         let kind = templates.get(class).map(|template| &template.kind);
-        if !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
+        let interface = body.tables.interfaces.contains_key(class);
+        if !interface && !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
-        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
+        let implements = |key: &[u8]| {
+            interface
+                && inheritance::lineage(templates, key).iter().any(|found| {
+                    super::closure(&body.tables.interfaces, &found.implements, &[])
+                        .iter()
+                        .any(|held| held.class == class)
+                })
+        };
+        let mut keys: Vec<&Vec<u8>> =
+            templates.keys().filter(|key| inheritance::is_a(templates, key, class) || implements(key)).collect();
         keys.sort_unstable();
         let mut classes = Vec::new();
         for key in keys {

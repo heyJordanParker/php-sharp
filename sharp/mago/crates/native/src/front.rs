@@ -897,6 +897,8 @@ pub struct Declared {
     json: Option<mir::Json<Vec<u8>>>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
     constants: Vec<(Vec<u8>, f64)>,
+    /// The constants whose value is a case of an enum: each with the enum's key and the case's name.
+    case_constants: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// The stored properties that have an initial value, which `parse` keeps when the data leaves them out.
     initialized: Vec<Vec<u8>>,
     /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
@@ -4886,6 +4888,7 @@ impl<'program, 'check> Front<'program, 'check> {
             kind: Kind::Class,
             cases: Vec::new(),
             constants: Vec::new(),
+            case_constants: Vec::new(),
             initialized: Vec::new(),
             backed: false,
             wraps: None,
@@ -5722,14 +5725,24 @@ impl<'program, 'check> Front<'program, 'check> {
         if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
             return None;
         }
-        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-        if let Some((found, template)) = self.data_case(body, given_by, &class, case.value) {
+        self.case_of(body, given_by, &self.checked.names().get(&name.name).to_ascii_lowercase(), case.value)
+    }
+
+    /// The case `case` of the enum `class`.
+    fn case_of(
+        &self,
+        body: &Body<'_>,
+        given_by: &Expression<'_>,
+        class: &[u8],
+        case: &[u8],
+    ) -> Option<mir::Expression> {
+        if let Some((found, template)) = self.data_case(body, given_by, class, case) {
             return (!template.methods.iter().any(|method| method.name == CONSTRUCTOR))
                 .then_some(mir::Expression::Case(found.id, 0));
         }
-        let class = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?;
+        let class = body.tables.classes.get(&Instance { class: class.to_vec(), arguments: Vec::new() })?;
 
-        class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
+        class.cases.get(case).map(|index| mir::Expression::Case(class.id, *index))
     }
 
     /// `from` or `tryFrom` of a backed enum: the case whose value the argument is. For any other, `from` throws and
@@ -5964,6 +5977,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 };
                 let class = self.checked.names().get(&name.name).to_ascii_lowercase();
                 let declared = body.tables.templates.get(&class)?;
+                if let Some((_, enum_key, case)) = declared.case_constants.iter().find(|(held, ..)| held == read.value)
+                {
+                    return self.case_of(body, expression, enum_key, case);
+                }
                 let float = declared.constants.iter().find(|(held, _)| held == read.value);
                 let collection = || declared.reflected_constants.iter().find_map(|held| held.held(read.value));
 
@@ -6009,6 +6026,7 @@ impl<'program, 'check> Front<'program, 'check> {
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
         let mut constants = Vec::new();
+        let mut case_constants = Vec::new();
         let mut statics = Vec::new();
         let mut code_statics = Vec::new();
         let mut static_constructor = false;
@@ -6265,6 +6283,14 @@ impl<'program, 'check> Front<'program, 'check> {
                         if let Some(value) = platform_float(item.value) {
                             constants.push((item.name.value.to_vec(), value));
                         }
+                        if let Expression::Access(Access::Property(access)) = item.value
+                            && let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
+                                (access.object, &access.property)
+                            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+                        {
+                            let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                            case_constants.push((item.name.value.to_vec(), class, case.value.to_vec()));
+                        }
                     }
                 }
                 ClassLikeMember::Operator(operator) => {
@@ -6364,6 +6390,7 @@ impl<'program, 'check> Front<'program, 'check> {
             value: None,
             cases,
             constants,
+            case_constants,
             initialized: self.initialized(class),
             backed: class.backing.is_some(),
             wraps,
@@ -6664,6 +6691,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 kind: Kind::Union,
                 cases,
                 constants: Vec::new(),
+                case_constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
                 wraps: None,
