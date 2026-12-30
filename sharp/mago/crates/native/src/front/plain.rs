@@ -22,6 +22,7 @@ use super::Runs;
 use super::Signature;
 use super::Tables;
 use super::Unsupported;
+use super::Written;
 use super::any::any_shape;
 use super::setter;
 use super::table_answer;
@@ -450,14 +451,10 @@ pub fn stub_name(class: &[u8]) -> Vec<u8> {
     class.iter().map(|byte| if *byte == b'.' { b'\\' } else { byte.to_ascii_lowercase() }).collect()
 }
 
-/// The type arguments of a generic class that plain PHP makes by its name, which are its bounds (spec section 11).
-fn raw_arguments(template: &Declared) -> Option<Vec<Concrete>> {
-    if template.type_parameters.is_empty() || template.is_abstract {
-        return None;
-    }
-
-    template
-        .bounds
+/// The type arguments a generic class or method gets where plain PHP makes or calls it by name, which are its bounds
+/// (spec section 11).
+fn raw_bounds(bounds: &[Option<Written>]) -> Option<Vec<Concrete>> {
+    bounds
         .iter()
         .map(|bound| match bound {
             Some(written) => written.with(&[]),
@@ -466,19 +463,37 @@ fn raw_arguments(template: &Declared) -> Option<Vec<Concrete>> {
         .collect()
 }
 
-/// Each class of `declared` that is generic, and plain PHP makes by one of `names`, as `Tables::new` is told to
-/// compile it with its bounds as type arguments.
+fn raw_arguments(template: &Declared) -> Option<Vec<Concrete>> {
+    if template.type_parameters.is_empty() || template.is_abstract {
+        return None;
+    }
+
+    raw_bounds(&template.bounds)
+}
+
+/// Each generic class of `declared` that plain PHP makes by one of `names`, with its bounds as type arguments, and
+/// each generic method of such a class, that `Tables::new` is told to compile.
 #[must_use]
 pub fn plain_raw(declared: &[Declared], names: &[Vec<u8>]) -> Vec<super::Specialization> {
-    declared
-        .iter()
-        .filter(|template| names.contains(&stub_name(&template.key)))
-        .filter_map(|template| {
-            let arguments = raw_arguments(template)?;
+    let mut found = Vec::new();
+    for template in declared.iter().filter(|template| names.contains(&stub_name(&template.key))) {
+        let arguments = if template.type_parameters.is_empty() { Some(Vec::new()) } else { raw_arguments(template) };
+        let Some(arguments) = arguments else {
+            continue;
+        };
+        let instance = Instance { class: template.key.clone(), arguments };
+        if !template.type_parameters.is_empty() {
+            found.push(super::Specialization(super::Use::Class(instance.clone())));
+        }
+        for method in template.methods.iter().filter(|method| !method.type_parameters.is_empty()) {
+            if let Some(bounds) = raw_bounds(&method.bounds) {
+                let used = super::Use::Method(instance.clone(), method.name.clone(), bounds);
+                found.push(super::Specialization(used));
+            }
+        }
+    }
 
-            Some(super::Specialization(super::Use::Class(Instance { class: template.key.clone(), arguments })))
-        })
-        .collect()
+    found
 }
 
 /// A class of the program that plain PHP may make by its name.
@@ -589,13 +604,14 @@ impl Tables {
         self.method_taken(instance, template, method)
     }
 
-    /// Each public instance method of the class that a call by name reaches, with what it takes.
+    /// Each public instance method of the class that a call by name reaches, with what it takes. A generic method is the
+    /// one compiled for its bounds.
     fn methods_taken(&self, instance: &Instance, template: &Declared) -> Vec<(mir::FunctionId, Vec<mir::Taken>)> {
         template
             .methods
             .iter()
             .filter(|method| method.name != CONSTRUCTOR && !method.is_static && !method.is_abstract)
-            .filter(|method| method.type_parameters.is_empty() && !method.computed && !method.variadic)
+            .filter(|method| !method.computed && !method.variadic)
             .filter_map(|method| self.method_taken(instance, template, method))
             .collect()
     }
@@ -608,12 +624,13 @@ impl Tables {
         template: &Declared,
         method: &super::DeclaredMethod,
     ) -> Option<(mir::FunctionId, Vec<mir::Taken>)> {
-        let signature = self.signatures.get(&(instance.clone(), method.name.clone(), Vec::new()))?;
+        let types = if method.type_parameters.is_empty() { Vec::new() } else { raw_bounds(&method.bounds)? };
+        let signature = self.signatures.get(&(instance.clone(), method.name.clone(), types))?;
         if signature.by_ref.is_some() || signature.is_static {
             return None;
         }
         let first = signature.parameters.len().saturating_sub(method.optional.len());
-        let arguments = super::bound(&template.type_parameters, &instance.arguments)?;
+        let arguments = &signature.arguments;
         let mut taken = Vec::new();
         for (at, kind) in signature.parameters.iter().enumerate() {
             let default = match at.checked_sub(first) {
@@ -621,7 +638,7 @@ impl Tables {
                 None => None,
             };
             let name = format!("$arg{at}").into_bytes();
-            let written = method.parameters.get(at)?.with(&arguments)?;
+            let written = method.parameters.get(at)?.with(arguments)?;
             let shown = type_text(&self.templates, &self.interfaces, &written).unwrap_or_default();
             let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
             let told = format!(
