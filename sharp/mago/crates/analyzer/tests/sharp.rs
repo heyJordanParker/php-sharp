@@ -29070,7 +29070,7 @@ fn an_internal_move_of_a_case_reaches_the_namespace_its_machine_is_declared_in()
     assert_eq!(
         refusals(outside, &[lamp]),
         [
-            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off` `public` where it is the API, or move this code under `App`."
+            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off.turnOn` `public` where it is the API, or move this code under `App`."
         ]
     );
 }

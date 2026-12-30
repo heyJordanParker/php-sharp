@@ -1,5 +1,5 @@
 //! `sharp graph <symbol>...`: what uses a declaration, what it reaches, the listeners of the events it reaches, its
-//! tests, the test nearest to it and its file.
+//! tests, the test nearest to it, how that test is written, and its file.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -16,12 +16,15 @@ use mago_analyzer::reach::TEST_ATTRIBUTE;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
+use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_hash::HashSet;
 use mago_server::Server;
+use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
 
@@ -29,6 +32,7 @@ use crate::commands::read::declaration;
 use crate::commands::read::whole;
 use crate::commands::show::analyzed;
 use crate::commands::show::dotted;
+use crate::commands::show::signature;
 use crate::commands::show::uses;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -39,8 +43,8 @@ use crate::error::Error;
     name = "graph",
     about = "Show what uses a declaration and what it reaches.",
     long_about = "Show what uses a declaration, the classes it reaches, the listeners of the events it reaches, the \
-                  tests that use it or those events, the test in the folder nearest to its own, and its whole \
-                  file.\n\n\
+                  tests that use it or those events, the test in the folder nearest to its own with that \
+                  test's modules and first `[Test]` signature, and its whole file.\n\n\
                   A symbol is a name as `sharp show` takes it, as `Checkout` or `App.Shop.Checkout.pay`."
 )]
 pub struct GraphCommand {
@@ -108,7 +112,9 @@ impl GraphCommand {
             let file = server.database().get(&entry)?;
             if !self.no_tests {
                 let nearest = nearest_test(&server, &String::from_utf8_lossy(&file.name));
-                print!("{}", line("Nearest test", nearest.into_iter(), ", "));
+                if let Some(test) = nearest {
+                    print!("Nearest test: {}", conventions(&server, test)?);
+                }
             }
             entries.push(root.join(String::from_utf8_lossy(&file.name).as_ref()));
         }
@@ -315,9 +321,49 @@ fn tests_using(server: &Server, classes: &HashSet<Word>) -> Vec<String> {
         .collect()
 }
 
+/// The path of the test file `test`, and under it what a test there is written like: the file's test modules, and the
+/// signature of its first `[Test]` method.
+fn conventions(server: &Server, test: FileId) -> Result<String, Error> {
+    let codebase = server.codebase();
+    let file = server.database().get(&test)?;
+    let contents = String::from_utf8_lossy(file.sharp_source());
+    let mut shown = format!("{}\n", String::from_utf8_lossy(&file.name));
+
+    let mut modules: Vec<Span> = codebase
+        .modules
+        .iter()
+        .filter(|module| module.kind == ModuleKind::Test && module.span.file_id == test)
+        .map(|module| module.span)
+        .collect();
+    modules.sort_unstable_by_key(|span| span.start.offset);
+    for module in modules {
+        for line in contents[module.start.offset as usize..module.end.offset as usize].lines() {
+            let _ = writeln!(shown, "  {line}");
+        }
+    }
+
+    let first = codebase
+        .function_likes
+        .values()
+        .filter(|method| method.span.file_id == test && is_marked_test(method))
+        .min_by_key(|method| method.span.start.offset);
+    if let Some(method) = first {
+        let after = method.attributes.iter().map(|mark| mark.span.end.offset as usize).max().unwrap_or_default();
+        let from = contents[after..].find(']').map_or(after, |at| after + at + 1);
+        let written = signature(&contents[from..method.span.end.offset as usize]);
+        let _ = writeln!(shown, "  [Test]\n  {written}");
+    }
+
+    Ok(shown)
+}
+
+fn is_marked_test(method: &FunctionLikeMetadata) -> bool {
+    method.attributes.iter().any(|mark| mark.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))
+}
+
 /// The project's test file in the folder nearest to the one of `entry`: the one that shares the most folders with it,
 /// counted below `app/` and `tests/`, and the first by its path among equals.
-fn nearest_test(server: &Server, entry: &str) -> Option<String> {
+fn nearest_test(server: &Server, entry: &str) -> Option<FileId> {
     let folders = |path: &str| {
         let mut parts: Vec<String> = path.split('/').map(str::to_owned).collect();
         parts.pop();
@@ -328,7 +374,7 @@ fn nearest_test(server: &Server, entry: &str) -> Option<String> {
         .codebase()
         .function_likes
         .values()
-        .filter(|method| method.attributes.iter().any(|mark| mark.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE)))
+        .filter(|method| is_marked_test(method))
         .map(|method| method.span.file_id)
         .collect();
     let near = folders(entry);
@@ -337,11 +383,12 @@ fn nearest_test(server: &Server, entry: &str) -> Option<String> {
         .database()
         .files()
         .filter(|file| file.file_type == FileType::Host && tests.contains(&file.id))
-        .map(|file| String::from_utf8_lossy(&file.name).into_owned())
-        .filter(|path| is_test(path) && !path.starts_with("vendor/"))
-        .min_by_key(|path| {
+        .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
+        .filter(|(_, path)| is_test(path) && !path.starts_with("vendor/"))
+        .min_by_key(|(_, path)| {
             let shared = folders(path).iter().zip(&near).take_while(|(one, other)| one == other).count();
 
             (Reverse(shared), path.clone())
         })
+        .map(|(id, _)| id)
 }

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use mago_database::file::FileId;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -13,6 +14,7 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::expander::StaticClassType;
 use mago_codex::ttype::union::TUnion;
+use mago_reporting::Annotation;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Argument;
@@ -343,6 +345,19 @@ impl<'ctx> InvocationTarget<'ctx> {
             InvocationTarget::FunctionLike { metadata, .. } => Some(metadata),
             InvocationTarget::Callable { .. } | InvocationTarget::ExternalMethod { .. } => None,
         }
+    }
+
+    /// The annotation that shows the signature of the target in another file than `file`, so a wrong call is fixed
+    /// without opening it.
+    pub fn declared_elsewhere(&self, file: FileId) -> Option<Annotation> {
+        let metadata = self.get_function_like_metadata()?;
+        if metadata.flags.is_built_in() || metadata.flags.is_external() || metadata.span.file_id == file {
+            return None;
+        }
+        let name = metadata.name_span.unwrap_or(metadata.span);
+        let signature = metadata.parameters.last().map_or(name, |last| name.join(last.span));
+
+        Some(Annotation::secondary(signature).with_message("Declared here."))
     }
 
     /// Returns the dialect the target is declared in: PHP# for a function or method a `.sharp` file declares, plain PHP
