@@ -242,7 +242,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.mcp_tools();
     checker.project_shape();
     checker.written_type_arguments();
-    checker.unused_classes();
+    checker.use_rules();
     checker.family_keys();
     checker.declared_values();
     checker.imports();
