@@ -838,8 +838,14 @@ impl<T: 'static> List<T> {
         if self.holders() > 1 {
             return Self::new(order.into_iter().map(|at| self[at].clone()).collect());
         }
-        let elements = self.own();
-        in_order(order, |one, other| elements.swap(one, other));
+        self.change(|held| {
+            let mut ordered = Vec::with_capacity(held.len());
+            // SAFETY: `order` names each element once, so each moves out of `held` once, which then has none.
+            ordered.extend(order.into_iter().map(|at| unsafe { std::ptr::read(&raw const held[at]) }));
+            // SAFETY: as above.
+            unsafe { held.set_len(0) };
+            *held = ordered;
+        });
 
         self
     }
@@ -858,22 +864,6 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         self.own().change(change)
-    }
-}
-
-/// Puts what `swap` swaps two of into `order`, which says where each stood. Each round of places that take from one
-/// another goes on until it is back at the first.
-fn in_order(mut order: Vec<usize>, mut swap: impl FnMut(usize, usize)) {
-    for start in 0..order.len() {
-        let mut at = start;
-        loop {
-            let from = std::mem::replace(&mut order[at], at);
-            if from == start || from == at {
-                break;
-            }
-            swap(at, from);
-            at = from;
-        }
     }
 }
 

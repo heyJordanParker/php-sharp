@@ -11,7 +11,6 @@ use super::Header;
 use super::List;
 use super::Object;
 use super::Reference;
-use super::in_order;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 
@@ -215,10 +214,13 @@ impl FieldList {
         let fields = self.own();
         let size = fields.shape.size();
         fields.change(|words| {
-            in_order(order, |one, other| {
-                let (low, high) = words.split_at_mut(one.max(other) * size);
-                low[one.min(other) * size..][..size].swap_with_slice(&mut high[..size]);
-            });
+            *words = match size {
+                1 => gathered::<1>(words, &order),
+                2 => gathered::<2>(words, &order),
+                3 => gathered::<3>(words, &order),
+                4 => gathered::<4>(words, &order),
+                _ => order.iter().flat_map(|at| &words[at * size..][..size]).copied().collect(),
+            };
         });
 
         self
@@ -244,6 +246,13 @@ impl FieldList {
         // SAFETY: as in `fields`, and no other holder reads it.
         unsafe { &mut self.0.0.cast::<Object<Plain>>().as_mut().body.0 }
     }
+}
+
+/// The elements of `SIZE` words in the order that says where each stood.
+fn gathered<const SIZE: usize>(words: &[u64], order: &[usize]) -> Vec<u64> {
+    let (elements, _) = words.as_chunks::<SIZE>();
+
+    order.iter().map(|at| elements[*at]).collect::<Vec<_>>().into_flattened()
 }
 
 /// The `List` of the `count` elements at `values`, each `words` long, whose holder it becomes. A bit of `counted` says
