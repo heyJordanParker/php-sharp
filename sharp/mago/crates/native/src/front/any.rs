@@ -239,6 +239,8 @@ impl<'program> Front<'program, '_> {
                 Ok(mir::Expression::Collected(shape, Box::new(written)))
             }
             // A function goes in as its closure, which holds its type.
+            // A function plain PHP gives is held as it is.
+            Type::Function(_) if self.is_plain_call(body, expression) => Ok(written),
             Type::Function(_) => Ok(mir::Expression::Boxed(Type::Object, Box::new(written))),
             _ => self.refuse(expression, "A value of this type as an `Any`"),
         }
