@@ -1,5 +1,7 @@
 //! ext/intl's `IntlDateFormatter`, which holds a date formatter of ICU's.
 
+#![expect(clippy::float_arithmetic, reason = "ICU counts an instant in a `double` of milliseconds")]
+
 use std::ffi::CString;
 use std::ffi::c_void;
 
