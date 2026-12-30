@@ -28,7 +28,7 @@ pub struct SearchCommand {
     #[arg(required = true, value_name = "PATTERN")]
     pub patterns: Vec<String>,
 
-    /// Print each file that holds a line whole, after the lines.
+    /// Print each `.sharp` file that holds a line whole, after the lines.
     #[arg(long)]
     pub read: bool,
 
@@ -86,8 +86,13 @@ impl SearchCommand {
                 print!("{lines}");
             }
         }
-        if self.read {
-            print!("\n{}", whole(&root, found.into_iter().map(|(path, _)| path).collect())?);
+        let sources: Vec<PathBuf> = found
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| self.read && path.extension().is_some_and(|extension| extension == "sharp"))
+            .collect();
+        if !sources.is_empty() {
+            print!("\n{}", whole(&root, sources)?);
         }
 
         Ok(ExitCode::SUCCESS)

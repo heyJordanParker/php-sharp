@@ -192,7 +192,7 @@ Sees: `sharp read Order app/Shop/Invoice.sharp` prints each file whole, once, un
 Goes to: the shell.
 
 ## Search the project
-Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
+Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each `.sharp` file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
 Goes to: the shell.
 
 ## See what surrounds a declaration

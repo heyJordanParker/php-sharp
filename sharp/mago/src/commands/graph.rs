@@ -1,5 +1,5 @@
 //! `sharp graph <symbol>...`: what uses a declaration, what it reaches, the listeners of the events it reaches, the
-//! tests that name it and its file.
+//! tests that use any of those and its file.
 
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -12,7 +12,9 @@ use clap::Parser;
 
 use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
+use mago_codex::metadata::module::BindingValueMetadata;
 use mago_database::DatabaseReader;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -35,7 +37,7 @@ use crate::error::Error;
     name = "graph",
     about = "Show what uses a declaration and what it reaches.",
     long_about = "Show what uses a declaration, the classes it reaches, the listeners of the events it reaches, the \
-                  tests that name it, and its whole file.\n\n\
+                  tests that use any of them, and its whole file.\n\n\
                   A symbol is a name as `sharp show` takes it, as `Checkout` or `App.Shop.Checkout.pay`."
 )]
 pub struct GraphCommand {
@@ -97,6 +99,7 @@ impl GraphCommand {
             print!("{}", line("Downstream", graph.reached.into_iter(), ", "));
             print!("{}", line("Events", graph.listened.into_iter(), "; "));
             if !self.no_tests {
+                tests.extend(tests_using(&server, &graph.classes));
                 print!("{}", line("Related tests", tests.into_iter(), ", "));
             }
             let file = server.database().get(&entry)?;
@@ -132,82 +135,170 @@ fn line(label: &str, held: impl Iterator<Item = String>, between: &str) -> Strin
 struct Graph {
     /// The classes the files it reaches name, nearest first.
     reached: Vec<String>,
+    /// Those classes and the classes of the declaration's own file.
+    classes: HashSet<Word>,
     /// Each event among them with the methods that listen to it.
     listened: Vec<String>,
 }
 
 impl Graph {
-    /// Follows the classes the file `entry` names, and those their files name, for `depth` steps. An interface or an
-    /// abstract class leads to the project's classes of it, which a module or the runtime may give in its place, and an
-    /// event leads to the classes that listen to it.
+    /// Follows the classes the file `entry` names, and those their files name, for `depth` steps. A service a module
+    /// binds leads to what the binding builds it from, and an event leads to the methods that hear it.
     fn of(server: &Server, entry: FileId, depth: usize) -> Self {
         let codebase = server.codebase();
-        let listeners = server.listeners();
-        // The project's own class of a name, and not one of a package or of the standard library.
-        let own = |class: &ClassLikeMetadata| {
-            server.database().get(&class.span.file_id).is_ok_and(|file| {
-                file.file_type == FileType::Host && !file.is_standard_library && !file.name.starts_with(b"vendor/")
-            })
-        };
+        let heard_by = heard_by(server);
         let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_owned();
 
-        let mut graph = Self { reached: Vec::new(), listened: Vec::new() };
-        let mut seen: HashSet<Word> =
+        let mut reached = Vec::new();
+        let mut listened = Vec::new();
+        let mut classes: HashSet<Word> =
             codebase.class_likes.values().filter(|class| class.span.file_id == entry).map(|class| class.name).collect();
         let mut files = VecDeque::from([(entry, 0)]);
         while let Some((file, steps)) = files.pop_front() {
             if steps == depth {
                 continue;
             }
-            let mut names: Vec<Word> = server.resolved_names(file).iter().map(|name| word(name.as_slice())).collect();
-            for (_, targets) in server.call_targets(file) {
-                names.extend(targets.iter().filter_map(|target| match target {
-                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, _), .. } => Some(*class),
-                    _ => None,
-                }));
-            }
 
-            let mut next = VecDeque::from_iter(names);
+            let mut next = VecDeque::from(names(server, file));
             while let Some(name) = next.pop_front() {
-                let Some(class) = codebase.get_class_like(name).filter(|class| own(class)) else {
+                let Some(class) = codebase.get_class_like(name).filter(|class| is_own(server, class)) else {
                     continue;
                 };
-                if !seen.insert(class.name) {
+                if !classes.insert(class.name) {
                     continue;
                 }
                 let written = dotted(class.original_name.as_bytes());
-                graph.reached.push(short(&written));
+                reached.push(short(&written));
                 files.push_back((class.span.file_id, steps + 1));
+                next.extend(bound(server, class.name));
 
-                next.extend(codebase.class_likes.values().filter_map(|other| {
-                    other
-                        .all_parent_interfaces
-                        .iter()
-                        .chain(&other.all_parent_classes)
-                        .any(|parent| *parent == class.name)
-                        .then_some(other.name)
-                }));
-
-                let heard: Vec<String> = listeners
-                    .iter()
-                    .filter(|listener| {
-                        listener
-                            .events
-                            .iter()
-                            .any(|event| event.split('<').next().unwrap_or_default().replace('\\', ".") == written)
-                    })
-                    .map(|listener| {
-                        next.push_back(listener.class);
-
-                        format!("{}.{}", short(&dotted(listener.class.as_bytes())), dotted(listener.method.as_bytes()))
-                    })
-                    .collect();
+                let mut heard = Vec::new();
+                for (event, listener, method) in &heard_by {
+                    if *event != written {
+                        continue;
+                    }
+                    next.push_back(*listener);
+                    heard.push(format!("{}.{method}", short(&dotted(listener.as_bytes()))));
+                }
                 if !heard.is_empty() {
-                    graph.listened.push(format!("{} -> {}", short(&written), heard.join(", ")));
+                    listened.push(format!("{} -> {}", short(&written), heard.join(", ")));
                 }
             }
         }
 
-        graph
+        Self { reached, classes, listened }
     }
+}
+
+/// Whether `class` is the project's own, and not one of a package or of the standard library.
+fn is_own(server: &Server, class: &ClassLikeMetadata) -> bool {
+    server.database().get(&class.span.file_id).is_ok_and(|file| {
+        file.file_type == FileType::Host && !file.is_standard_library && !file.name.starts_with(b"vendor/")
+    })
+}
+
+/// The classes `file` names or calls a method of.
+fn names(server: &Server, file: FileId) -> Vec<Word> {
+    let mut names: Vec<Word> = server.resolved_names(file).iter().map(|name| word(name.as_slice())).collect();
+    for (_, targets) in server.call_targets(file) {
+        names.extend(targets.iter().filter_map(|target| match target {
+            CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, _), .. } => Some(*class),
+            _ => None,
+        }));
+    }
+
+    names
+}
+
+/// The classes the modules build the service `service` from.
+fn bound(server: &Server, service: Word) -> Vec<Word> {
+    let codebase = server.codebase();
+    let named = |name: Word| codebase.get_class_like(name).map(|class| class.name);
+    let mut bound = Vec::new();
+    for binding in codebase.modules.iter().flat_map(|module| &module.bindings) {
+        let Some(serves) = binding.service.type_union.get_single_named_object() else {
+            continue;
+        };
+        if named(serves.name) != Some(service) {
+            continue;
+        }
+        match &binding.value {
+            BindingValueMetadata::Class(class, _) => bound.push(*class),
+            BindingValueMetadata::Classes(classes) => bound.extend(classes.iter().map(|(class, _)| *class)),
+            // The classes the expression names, which are the names written inside the binding.
+            BindingValueMetadata::Expression(_) => {
+                let file = binding.span.file_id;
+                let written = server.resolved_names(file).into_iter().filter(|name| {
+                    server
+                        .name_references(file, name)
+                        .iter()
+                        .any(|(start, end)| *start >= binding.span.start.offset && *end <= binding.span.end.offset)
+                });
+                bound.extend(written.map(|name| word(name.as_slice())));
+            }
+        }
+    }
+
+    bound
+}
+
+/// Each event with a method of the project that hears it: one an `on` clause names, and one marked `[Listen]`, whose
+/// first parameter is the event.
+fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
+    let codebase = server.codebase();
+    let mut heard: Vec<(String, Word, String)> = server
+        .listeners()
+        .iter()
+        .flat_map(|listener| {
+            listener.events.iter().map(|event| {
+                let event = event.split('<').next().unwrap_or_default().replace('\\', ".");
+
+                (event, listener.class, dotted(listener.method.as_bytes()))
+            })
+        })
+        .collect();
+    let mut marked: Vec<(String, Word, String)> = codebase
+        .class_likes
+        .values()
+        .filter(|class| is_own(server, class))
+        .flat_map(|class| class.methods.iter().filter_map(|method| listens(codebase, class, *method)))
+        .collect();
+    marked.sort_unstable_by(|a, b| a.1.as_bytes().cmp(b.1.as_bytes()).then_with(|| a.2.cmp(&b.2)));
+    heard.extend(marked);
+
+    heard
+}
+
+/// The event the method `method` of `class` hears, when it is marked `[Listen]`.
+fn listens(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, method: Word) -> Option<(String, Word, String)> {
+    let method = codebase.get_method(class.name, method)?;
+    let marked = method.attributes.iter().any(|attribute| {
+        dotted(attribute.name.as_bytes()).rsplit('.').next().is_some_and(|name| name.eq_ignore_ascii_case("Listen"))
+    });
+    if !marked {
+        return None;
+    }
+    let event = method.parameters.first()?.type_metadata.as_ref()?.type_union.get_single_named_object()?;
+    let event = codebase.get_class_like(event.name)?;
+
+    Some((dotted(event.original_name.as_bytes()), class.original_name, dotted(method.original_name.as_bytes())))
+}
+
+/// The test files that use one of `classes`.
+fn tests_using(server: &Server, classes: &HashSet<Word>) -> Vec<String> {
+    let codebase = server.codebase();
+
+    server
+        .database()
+        .files()
+        .filter(|file| file.file_type == FileType::Host)
+        .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
+        .filter(|(file, path)| {
+            is_test(path)
+                && names(server, *file)
+                    .into_iter()
+                    .any(|name| codebase.get_class_like(name).is_some_and(|class| classes.contains(&class.name)))
+        })
+        .map(|(_, path)| path)
+        .collect()
 }
