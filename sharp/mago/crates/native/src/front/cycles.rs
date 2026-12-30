@@ -15,6 +15,7 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
         while let Some(kind) = pending.pop() {
             match kind {
                 Concrete::Object(instance) => held.extend(made(instance)),
+                Concrete::Either(parts) => pending.extend(parts),
                 Concrete::Both(instances) => instances.iter().for_each(|instance| held.extend(made(instance))),
                 Concrete::Tuple(elements) => pending.extend(elements),
                 Concrete::List(inner) | Concrete::Nullable(inner) => pending.push(inner),

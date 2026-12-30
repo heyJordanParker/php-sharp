@@ -672,18 +672,7 @@ impl Tables {
             )
             .into_bytes();
             let convert = self.collection_taken(&written, &told);
-            let object = match &written {
-                Concrete::Object(wanted) => Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told }),
-                // The classes that are each of the types, which is every one the first accepts and the others do.
-                Concrete::Both(wanted) => {
-                    let mut classes = wanted.iter().map(|each| self.accepted(each));
-                    let first = classes.next().unwrap_or_default();
-                    let classes = first.into_iter().filter(|id| classes.clone().all(|other| other.contains(id)));
-
-                    Some(mir::ClassCheck { classes: classes.collect(), name: shown, told })
-                }
-                _ => None,
-            };
+            let object = self.accepted_by(&written).map(|classes| mir::ClassCheck { classes, name: shown, told });
             let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
             if checked && !plain && convert.is_none() && object.is_none() {
                 return None;
@@ -692,6 +681,31 @@ impl Tables {
         }
 
         Some((signature.id, taken))
+    }
+
+    /// The classes of the program an object of the type may be of, or none for a type that is no class.
+    fn accepted_by(&self, written: &Concrete) -> Option<Vec<mir::ClassId>> {
+        match written {
+            Concrete::Object(wanted) => Some(self.accepted(wanted)),
+            // The classes that are each of the types: every one the first accepts that the others accept too.
+            Concrete::Both(wanted) => {
+                let mut classes = wanted.iter().map(|each| self.accepted(each));
+                let first = classes.next().unwrap_or_default();
+
+                Some(first.into_iter().filter(|id| classes.clone().all(|other| other.contains(id))).collect())
+            }
+            Concrete::Either(parts) => {
+                let mut classes: Vec<mir::ClassId> = Vec::new();
+                for part in parts {
+                    classes.extend(self.accepted_by(part)?);
+                }
+                classes.sort_by_key(|id| id.0);
+                classes.dedup();
+
+                Some(classes)
+            }
+            _ => None,
+        }
     }
 
     /// The classes of the program an object of the class `wanted` names may be of, each with the type arguments `wanted`

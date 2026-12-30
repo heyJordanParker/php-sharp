@@ -564,6 +564,8 @@ enum Written {
     Iterable(Box<Written>),
     /// An intersection: the classes and interfaces an object is each of.
     Both(Vec<Written>),
+    /// A union that has an intersection in it: the types an object is one of.
+    Either(Vec<Written>),
 }
 
 impl Written {
@@ -599,6 +601,9 @@ impl Written {
             Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
             Written::Async(None) => Some(Concrete::Async(None)),
             Written::Iterable(element) => Some(Concrete::Iterable(Box::new(element.with(arguments)?))),
+            Written::Either(parts) => {
+                parts.iter().map(|part| part.with(arguments)).collect::<Option<_>>().map(Concrete::Either)
+            }
             Written::Both(parts) => {
                 let parts = parts.iter().map(|part| part.with(arguments)).collect::<Option<Vec<_>>>()?;
 
@@ -635,6 +640,8 @@ enum Concrete {
     Iterable(Box<Concrete>),
     /// An object of each of the classes and interfaces.
     Both(Vec<Instance>),
+    /// An object of one of the types, each an `Object` or a `Both`.
+    Either(Vec<Concrete>),
 }
 
 impl Concrete {
@@ -650,7 +657,7 @@ impl Concrete {
     fn kind(&self) -> Type {
         match self {
             Concrete::Value(kind) => *kind,
-            Concrete::Object(_) | Concrete::Both(_) => Type::Object,
+            Concrete::Object(_) | Concrete::Both(_) | Concrete::Either(_) => Type::Object,
             Concrete::List(element) => Type::List(element.slot().element()),
             Concrete::Map(key, value) => {
                 let text = key.kind() == Type::Text || keys::written(key);
@@ -7173,6 +7180,13 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Union(union) if self.given_or_async(union.left, union.right, scope).is_some() => {
                 Written::Async(self.given_or_async(union.left, union.right, scope).map(Box::new))
             }
+            // A union with an intersection in it keeps each of its types, which the plain PHP boundary tests.
+            Hint::Union(_) if self.writes_classes(hint, scope) && Self::has_intersection(hint) => {
+                let mut parts = Vec::new();
+                self.united(hint, scope, &mut parts)?;
+
+                Written::Either(parts)
+            }
             // A union of classes holds an object of one of them.
             Hint::Union(union) if self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope) => {
                 Written::Value(Type::Object)
@@ -7291,6 +7305,31 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Object(_) => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
         })
+    }
+
+    /// Whether the union `hint` has an intersection in it.
+    fn has_intersection(hint: &Hint<'_>) -> bool {
+        match hint {
+            Hint::Intersection(_) => true,
+            Hint::Union(union) => Self::has_intersection(union.left) || Self::has_intersection(union.right),
+            Hint::Parenthesized(inner) => Self::has_intersection(inner.hint),
+            _ => false,
+        }
+    }
+
+    /// The type each side of the union `hint` writes.
+    fn united(&self, hint: &Hint<'_>, scope: &[Vec<u8>], parts: &mut Vec<Written>) -> Result<(), Unsupported> {
+        match hint {
+            Hint::Union(union) => {
+                self.united(union.left, scope, parts)?;
+                self.united(union.right, scope, parts)
+            }
+            Hint::Parenthesized(inner) if matches!(inner.hint, Hint::Union(_)) => self.united(inner.hint, scope, parts),
+            part => {
+                parts.push(self.written(part, scope)?);
+                Ok(())
+            }
+        }
     }
 
     /// The type each class or interface of the intersection `hint` writes.
@@ -14861,6 +14900,7 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         | Concrete::Tuple(_)
         | Concrete::Async(_)
         | Concrete::Both(_)
+        | Concrete::Either(_)
         | Concrete::Iterable(_) => return None,
         // A list of a `T?` holds each element as a value of any type.
         Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),
