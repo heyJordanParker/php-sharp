@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface MethodAssertionProvider : TargetedProvider<MethodTarget>
-{
-    InvocationAssertions? assertions(AssertionProviderContext context);
-}
