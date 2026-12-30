@@ -286,7 +286,7 @@ public class Owned
             c.count = 1;
             let list = [1];
             list[0] = 2;
-            return c.count;
+            return c.count + list[0];
         });
         all.parallel().map(one => { // expect: parallel-shared-write
             const list = [one];
