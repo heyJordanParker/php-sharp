@@ -10129,10 +10129,14 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// Whether the call writes to the response of the request the program answers, which a test of it has none of: it
+    /// writes to the response a `TestServer` records.
     fn writes_response(&self, expression: &Expression<'_>) -> bool {
-        self.checked.types().call_target(expression).is_some_and(|target| {
-            target.class.as_bytes().eq_ignore_ascii_case(web::RESPONSE.as_bytes()) && target.name.as_bytes() == b"write"
-        })
+        !self.tests
+            && self.checked.types().call_target(expression).is_some_and(|target| {
+                target.class.as_bytes().eq_ignore_ascii_case(web::RESPONSE.as_bytes())
+                    && target.name.as_bytes() == b"write"
+            })
     }
 
     fn writes_line(&self, expression: &Expression<'_>) -> bool {
