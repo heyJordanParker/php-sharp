@@ -149,6 +149,16 @@ fn read_prints_each_target_whole_and_once() {
 }
 
 #[test]
+fn read_prints_the_paths_alone_when_asked() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["read", "Checkout", "app/Shop/Checkout.sharp", "Payments", "--paths"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(stdout(&output), "app/Shop/Checkout.sharp\napp/Shop/Payments.sharp\n");
+}
+
+#[test]
 fn read_names_every_declaration_an_ambiguous_name_ends_and_reads_the_rest() {
     let project = shop();
     write(project.path(), "app/Other/Checkout.sharp", "namespace App.Other;\n\npublic class Checkout\n{\n}\n");
@@ -205,9 +215,10 @@ fn graph_shows_the_callers_what_is_reached_the_listeners_the_tests_and_the_file(
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(
         stdout(&output),
-        "# Graph: App.Shop.Checkout (depth=3)\n\
+        "# Graph: App.Shop.Checkout (depth=1)\n\
          Incoming: <- app/Commands.sharp\n\
-         Downstream: Payments, OrderPaid, StripePayments, Receipts\n\
+         Downstream: Payments (app/Shop/Payments.sharp), OrderPaid (app/Shop/OrderPaid.sharp), \
+         StripePayments (app/Shop/StripePayments.sharp), Receipts (app/Shop/Receipts.sharp)\n\
          Events: OrderPaid -> Receipts.send\n\
          Related tests: tests/Shop/CheckoutTests.sharp\n"
             .to_owned()
@@ -240,9 +251,12 @@ fn graph_follows_what_a_module_binds_and_no_other_class_of_a_reached_parent() {
         "namespace App.Shop;\n\ninternal class Refunds : Gateway, Payments\n{\n    public void charge(int amount) {}\n}\n",
     );
 
-    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+    let near = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+    let far = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry", "--depth", "2"]));
 
-    assert!(shown.contains("Downstream: Payments, OrderPaid, StripePayments, Receipts, Gateway\n"), "{shown}");
+    assert!(near.contains("Receipts (app/Shop/Receipts.sharp)\n"), "{near}");
+    assert!(!near.contains("Refunds") && !far.contains("Refunds"), "{far}");
+    assert!(far.contains("Receipts (app/Shop/Receipts.sharp), Gateway (app/Shop/Gateway.sharp)\n"), "{far}");
 }
 
 #[test]
@@ -262,7 +276,7 @@ fn graph_lists_the_listen_methods_of_a_reached_event() {
     let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
 
     assert!(shown.contains("Events: OrderPaid -> Receipts.send, Shipping.ship\n"), "{shown}");
-    assert!(shown.contains("Receipts, Shipping, Listen\n"), "{shown}");
+    assert!(shown.contains("Receipts (app/Shop/Receipts.sharp), Shipping (app/Shop/Shipping.sharp)\n"), "{shown}");
 }
 
 #[test]
