@@ -271,8 +271,7 @@ impl Front<'_> {
         if bound {
             statements.push(mir::Statement::Instance);
         }
-        self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
-        let count = inner.locals.len();
+        let count = self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let passed = (1..=parameters.parameters.len()).map(mir::Local).collect();
         self.take_arguments(&mut inner, Node::Expression(expression), None, passed, &mut statements);
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {

@@ -1371,14 +1371,15 @@ impl<'program> Front<'program> {
         })
     }
 
-    /// Writes the parameters of a script's function, each checked against the type it declares.
+    /// Writes the parameters of a script's function, each checked against the type it declares. It gives the number of
+    /// locals the arguments come in, which the shared value of each parameter by reference follows.
     pub(super) fn script_parameters(
         &mut self,
         of: &[u8],
         body: &mut Body,
         list: &FunctionLikeParameterList<'_>,
         statements: &mut Vec<mir::Statement>,
-    ) -> Result<(), Unsupported> {
+    ) -> Result<usize, Unsupported> {
         let mut references = Vec::new();
         for (position, parameter) in list.parameters.iter().enumerate() {
             // Only a closure's call gathers the arguments of a variadic parameter, whose type no check reads yet.
@@ -1402,6 +1403,7 @@ impl<'program> Front<'program> {
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
+        let arguments = body.locals.len();
         for (position, parameter, incoming) in references {
             // A call by name passes a value, which the function then holds a copy of, and a call of a closure that the
             // code writes passes the shared value of its variable.
@@ -1423,7 +1425,7 @@ impl<'program> Front<'program> {
             }
         }
 
-        Ok(())
+        Ok(arguments)
     }
 
     /// A function the script declares, whose parameters and result hold values of any type, each checked against the
@@ -1437,8 +1439,7 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         let written = [name, b"()".as_slice()].concat();
         self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written, ..Default::default() };
-        self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
-        let parameters = body.locals.len();
+        let parameters = self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let mut written = function.body.statements.iter();
         let generator = written.any(|statement| super::generator::yields(Node::Statement(statement)));
         if !generator {

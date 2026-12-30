@@ -3089,12 +3089,12 @@ class Kept
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
-            $add = static function (string $text, int $times): string {
-                return $text . $times;
+            $add = static function (string &$text, int $times): void {
+                $text = $text . $times;
             };
             $word = 'a';
-            $word = $add($word, 1);
-            $word = $add($word, 2);
+            $add($word, 1);
+            $add($word, 2);
             $out = $word;
         }
 
