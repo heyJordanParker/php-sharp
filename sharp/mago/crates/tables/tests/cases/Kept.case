@@ -5,7 +5,7 @@ public class Kept
     private int hidden = 1; // expect: unused-property
     private int stored = 1; // expect: write-only-property
     private int counted = 1;
-    int quiet = 1;
+    int quiet = 1; // expect: unused-property
 
     internal const int LIMIT = 10;
 

@@ -54,5 +54,5 @@ public class Creator
 public class Sized
 {
     public int count { get; set; }
-    private int secret { get; set; } // expect: write-only-property
+    private int secret { get; set; } // expect: unused-property
 }

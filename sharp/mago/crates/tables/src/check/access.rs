@@ -46,6 +46,15 @@ impl Checker<'_> {
         }
     }
 
+    /// Marks the use of `member` just recorded as a write.
+    pub(super) fn wrote(&mut self, member: u32) {
+        if let Some(used) = self.uses.last_mut()
+            && used.member == member
+        {
+            used.write = true;
+        }
+    }
+
     /// Refuses an import of an `internal` class from outside its namespace.
     pub(super) fn imports(&mut self) {
         for (at, full) in self.declarations.imported.clone() {

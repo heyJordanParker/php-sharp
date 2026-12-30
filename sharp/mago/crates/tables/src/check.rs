@@ -2017,10 +2017,8 @@ impl Checker<'_> {
             let writes = self.writing == Some(at) && !self.compound;
             let code = if writes { "invalid-property-write" } else { "invalid-property-read" };
             self.reach(member, writes, at, code);
-            if writes && self.declarations.members[member as usize].private {
-                if let Some(used) = self.uses.last_mut() {
-                    used.write = true;
-                }
+            if writes {
+                self.wrote(member);
             }
         }
         let mut value = self.value_of(member);

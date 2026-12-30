@@ -183,11 +183,7 @@ impl Checker<'_> {
                 continue;
             };
             self.reach(member, true, written, "invalid-property-write");
-            if self.declarations.members[member as usize].private {
-                if let Some(used) = self.uses.last_mut() {
-                    used.write = true;
-                }
-            }
+            self.wrote(member);
             let held = self.value_of(member);
             let held = self.apply(held, &own);
             let wanted = self.apply(held, given);
