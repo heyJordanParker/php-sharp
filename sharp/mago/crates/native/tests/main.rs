@@ -5811,8 +5811,8 @@ class Posting
 /// What PHP 8.5 prints for the same code: a property a class below declares, of an object another property holds, and a
 /// call of one of PHP's functions that names its arguments.
 #[test]
-fn a_compiled_package_reads_what_a_class_below_declares_and_names_arguments()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_compiled_package_reads_what_a_class_below_declares_and_names_arguments() -> Result<(), Box<dyn std::error::Error>>
+{
     let source = b"<?php
 namespace App;
 
@@ -5855,6 +5855,44 @@ class Posting
     functions.insert(0, main);
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "712\n"));
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints for the same code: an array beside a number or another array, and `assert` that names what it
+/// says.
+#[test]
+fn a_compiled_package_orders_arrays_and_names_what_assert_says() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Posting
+{
+    private static function over(mixed $one, mixed $two): int
+    {
+        return $one > $two ? 1 : 0;
+    }
+
+    public static function run(int $turns): string
+    {
+        $told = self::over([1, 2], 0) . self::over(0, [1]) . self::over([1, 3], [1, 2]) . self::over([1], [1, 2]);
+        try {
+            assert($turns > 1, description: 'too few');
+        } catch (\\AssertionError $error) {
+            return $told . ' ' . $error->getMessage();
+        }
+
+        return $told;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "1010 too few\n"));
 
     Ok(())
 }

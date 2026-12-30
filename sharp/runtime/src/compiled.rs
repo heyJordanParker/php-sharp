@@ -437,7 +437,7 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 ///
 /// # Panics
 ///
-/// Panics for two arrays or two objects, which this does not order yet.
+/// Panics for a `Map`, a `Set`, or an object beside a value of another kind, which this does not order yet.
 pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
     match (one, two) {
         (Mixed::String(one), Mixed::String(two)) => numeric_order(one, two).or_else(|| Some((**one).cmp(&**two))),
@@ -453,6 +453,10 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
         (Mixed::Object(_), Mixed::Object(_)) => crate::mixed::object_order(one, two),
+        (Mixed::Array(one), Mixed::Array(two)) => Some(crate::mixed::compare_arrays(one, two)),
+        // An array is past every value that is no array, but the null and the bool above.
+        (Mixed::Array(_), Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_)) => Some(Ordering::Greater),
+        (Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_), Mixed::Array(_)) => Some(Ordering::Less),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
