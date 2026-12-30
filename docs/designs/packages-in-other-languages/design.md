@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core for C, Rust, and Go (Revision 14)
+# Foreign packages: one C ABI core for C, Rust, and Go (Revision 15)
 
 ## Request
 
@@ -86,11 +86,11 @@ Rust (staticlib + .h) ──────────┤
 Go (-buildmode=c-archive .h+.a) ┘
 ```
 
-- `crates/packages`: unified `sharp.toml` and `sharp.lock` (PHP#, C/Rust/Go, npm via Bun lock, legacy PHP) plus `packages/npm/declare.ts` as the single `.d.ts` reader for npm.
-- New `importer` crate in `sharp/mago`: shared typed foreign declaration IR (identifying target and link/JS implementation) and `c_abi/` libclang header reader using the build's target triple.
-- `crates/analyzer`: transitive entry-point target checker (server vs browser wall, and mixed native + PHP-fallback refusal).
-- `crates/native`: consumes C ABI link inputs for the native server binary; browser build owns WASM, JS glue, runtime validation, and Vite bundling.
-- `Sharp/Interop/Pointer.sharp` + `sharp/runtime`: raw unchecked `Pointer<T>` operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`).
+- `sharp/compiler/packages/`: unified `sharp.toml` and `sharp.lock` (PHP#, C/Rust/Go, npm via Bun lock, legacy PHP) plus `npm/declare.ts` as the single `.d.ts` reader for npm.
+- `sharp/compiler/importer/`: shared typed foreign declaration IR (identifying target and link/JS implementation) and `c_abi/` libclang header reader using the build's target triple.
+- `sharp/compiler/analyzer/`: transitive entry-point target checker (server vs browser wall, and mixed native + PHP-fallback refusal).
+- `sharp/compiler/native/` and `sharp/compiler/browser/`: native consumes C ABI link inputs for the server binary; browser owns WASM, JS glue, runtime validation, and Vite bundling.
+- `sharp/library/Sharp/Interop/` + `sharp/runtime/`: raw unchecked `Pointer<T>` operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`). New compiler modules live under `sharp/compiler/` (no new folders under legacy `sharp/mago/` or `crates/`).
 - Build order: Slice 1 (C `.h` importer + `Pointer<T>` + static/system linking), Slice 2 (Go `-buildmode=c-archive` and Rust `staticlib` build integration into the same importer).
 
 ## sharp, `sharp/mago`
@@ -237,7 +237,7 @@ Go (-buildmode=c-archive .h+.a) ┘
 
 ## Overlaps
 
-- `crates/packages` owns `[dependencies]` and `sharp.lock`; the new `importer` crate owns C header reading and binding generation.
+- `sharp/compiler/packages/` owns `[dependencies]` and `sharp.lock`; `sharp/compiler/importer/` owns C header reading and binding generation.
 
 ## Verification
 
@@ -252,6 +252,7 @@ On CI's Mac and Linux runners, Slice 1 passes all C verification checks (SQLite,
 
 ## Revisions
 
+- 15: Replaced legacy `sharp/mago/crates/` paths with clean `sharp/compiler/` and `sharp/library/` paths (no `mago` or `crates` remnants).
 - 14: Folded in first-principles review: paired every C declaration with its link/build implementation using the same target triple, added transitive server/browser target checking and mixed-server compile refusal, aligned file tree with `packages/npm/declare.ts`, and dropped the unmeasured 1 ns claim.
 - 13: Documented the idiomatic thin PHP# wrapper package pattern for generic/trait-heavy Rust crates (matching `polars`/`pydantic-core`), built on the same single C ABI core.
 - 12: Tightened to one mechanism (C ABI core only, dropping deferred UniFFI Layer 2) and documented the ABI first principles for why Rust and C++ cross via C ABI.
