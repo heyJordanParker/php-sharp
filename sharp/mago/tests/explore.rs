@@ -224,3 +224,76 @@ fn graph_leaves_out_what_it_is_told_to() {
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(stdout(&output), "# Graph: App.Shop.Checkout (depth=0)\nIncoming: <- app/Commands.sharp\n");
 }
+
+#[test]
+fn graph_follows_what_a_module_binds_and_no_other_class_of_a_reached_parent() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Gateway.sharp",
+        "namespace App.Shop;\n\ninternal abstract class Gateway\n{\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;\n\npublic class StripePayments : Gateway, Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Refunds.sharp",
+        "namespace App.Shop;\n\ninternal class Refunds : Gateway, Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(shown.contains("Downstream: Payments, OrderPaid, StripePayments, Receipts, Gateway\n"), "{shown}");
+}
+
+#[test]
+fn graph_lists_the_listen_methods_of_a_reached_event() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Listen.sharp",
+        "namespace App.Shop;\n\nimport Attribute;\n\n[Attribute]\npublic class Listen\n{\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Shipping.sharp",
+        "namespace App.Shop;\n\ninternal class Shipping\n{\n    [Listen]\n    public void ship(OrderPaid paid) {}\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(shown.contains("Events: OrderPaid -> Receipts.send, Shipping.ship\n"), "{shown}");
+    assert!(shown.contains("Receipts, Shipping\n"), "{shown}");
+}
+
+#[test]
+fn graph_names_the_tests_that_use_anything_it_printed() {
+    let project = shop();
+    write(
+        project.path(),
+        "tests/Shop/StripePaymentsTests.sharp",
+        "namespace App.Tests.Shop;\n\nimport App.Shop.StripePayments;\nimport Sharp.Testing.Test;\n\npublic class StripePaymentsTests\n{\n    [Test]\n    public void charges(StripePayments payments)\n    {\n        payments.charge(1);\n    }\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
+
+    assert!(
+        shown.contains("Related tests: tests/Shop/CheckoutTests.sharp, tests/Shop/StripePaymentsTests.sharp\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn search_appends_only_the_sharp_files_and_lists_every_match() {
+    let project = shop();
+    write(project.path(), "docs/payments.md", "Call `.pay(` once.\n");
+
+    let shown = stdout(&sharp(project.path(), &["search", "\\.pay\\(", "--read"]));
+
+    assert!(shown.contains("docs/payments.md:1: Call `.pay(` once.\n"), "{shown}");
+    assert!(shown.contains("=== app/Commands.sharp ("), "{shown}");
+    assert!(!shown.contains("=== docs/"), "{shown}");
+}
