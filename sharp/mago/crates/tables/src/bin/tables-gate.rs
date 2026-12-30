@@ -111,7 +111,7 @@ fn main() -> std::io::Result<()> {
     if std::env::var_os("TABLES_LINES").is_some() {
         for found in &report.found {
             let path = &paths[found.file as usize];
-            let at = found.offset as usize;
+            let at = tables.files[found.file as usize][found.row as usize].at as usize;
             let contents = std::fs::read(path)?;
             let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
             println!("@{}:{line} {}", path.display(), found.code);
@@ -122,7 +122,7 @@ fn main() -> std::io::Result<()> {
     if let Some(wanted) = std::env::var_os("TABLES_SHOW") {
         for found in report.found.iter().filter(|found| *found.code == *wanted).take(8) {
             let path = &paths[found.file as usize];
-            let at = found.offset as usize;
+            let at = tables.files[found.file as usize][found.row as usize].at as usize;
             let contents = std::fs::read(path)?;
             let before = &contents[..at.min(contents.len())];
             let start = before.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
