@@ -626,6 +626,7 @@ fn make(program: &mut Program, held: &PlainMade) {
     if let Some((_, signature)) = &held.construct {
         program.classes[held.class.0].signatures.push((made, signature.clone()));
     }
+    eprintln!("DBG2 {} {:?}", String::from_utf8_lossy(&program.classes[held.class.0].name), held.methods.iter().map(|(f, t)| (program.functions.get(f.0).map(|g| String::from_utf8_lossy(&g.name).into_owned()), t.len())).collect::<Vec<_>>());
     for (function, taken) in &held.methods {
         program.classes[held.class.0].signatures.push((*function, taken.clone()));
     }
