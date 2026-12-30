@@ -138,7 +138,7 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let (program, plain, children) = loop {
+        let (program, plain, children, interfaces) = loop {
             let tables = match front::Tables::new(
                 declared.clone(),
                 &used,
@@ -169,7 +169,8 @@ impl NativeCommand {
             }
             if found == used {
                 let children = tables.plain_children();
-                break (tables.program(functions), plain, children);
+                let interfaces = tables.plain_interfaces();
+                break (tables.program(functions), plain, children, interfaces);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -194,9 +195,14 @@ impl NativeCommand {
                 .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
                 .collect();
             match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
-                Ok(linked) => {
-                    mago_native::package::join(program, linked.classes, linked.functions, &linked.slots, &children)
-                }
+                Ok(linked) => mago_native::package::join(
+                    program,
+                    linked.classes,
+                    linked.functions,
+                    &linked.slots,
+                    &children,
+                    &interfaces,
+                ),
                 Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
             }
         };

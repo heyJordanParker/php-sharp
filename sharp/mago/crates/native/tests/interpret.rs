@@ -14455,7 +14455,7 @@ class Queue
         Program { classes: own, functions: own_functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let (classes, functions) = mago_native::php::lower(&[("Queue.php", source)], b"Queue", b"start", 0)?;
     let at = program.functions.len();
-    let mut joined = mago_native::package::join(program, classes, functions, &[], &[]);
+    let mut joined = mago_native::package::join(program, classes, functions, &[], &[], &[]);
     joined.functions[0] = printing(Expression::Call(FunctionId(at), vec![Expression::Int(0)]));
     assert_eq!(compiled(&joined)?, "a:x,z b:y\n0\n");
 
