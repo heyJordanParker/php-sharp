@@ -153,6 +153,10 @@ impl<'arena> Reader<'_, 'arena> {
             Node::PositionalArgument(argument) if argument.ellipsis.is_some() => self.tables.names.intern(b"..."),
             Node::FunctionLikeParameter(parameter) if parameter.ellipsis.is_some() => self.tables.names.intern(b"..."),
             Node::Modifier(modifier) => self.source(modifier),
+            // Whether a local is disposed at its block's end, which its keyword alone says.
+            Node::LocalDeclaration(declaration) if declaration.keyword.is_some() => {
+                declaration.keyword.as_ref().map_or(0, |keyword| self.source(keyword))
+            }
             Node::Literal(literal) => self.source(literal),
             Node::LiteralInteger(integer) => self.source(integer),
             Node::BinaryOperator(operator) => self.source(operator),

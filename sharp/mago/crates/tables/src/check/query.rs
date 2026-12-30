@@ -84,7 +84,7 @@ impl Checker<'_> {
     }
 
     /// The string the value `at` writes.
-    fn string_of(&self, at: At) -> Option<Vec<u8>> {
+    pub(super) fn string_of(&self, at: At) -> Option<Vec<u8>> {
         (self.kind(at) == NodeKind::LiteralString).then(|| {
             let text = self.text(self.name(at));
             let bare = text.strip_prefix(b"\"").and_then(|rest| rest.strip_suffix(b"\""));

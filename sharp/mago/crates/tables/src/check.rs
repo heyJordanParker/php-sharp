@@ -4,6 +4,7 @@
 
 mod php;
 mod query;
+mod routes;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -101,6 +102,8 @@ struct Checker<'tables> {
     writing: Option<At>,
     quiet: Option<At>,
     report: Report,
+    /// The rows of the method being checked whose value is a `Routes`.
+    routes: Vec<u32>,
 }
 
 /// Checks every body of the program.
@@ -134,9 +137,11 @@ pub fn check(tables: &mut Tables) -> Report {
         lambda: None,
         writing: None,
         quiet: None,
+        routes: Vec::new(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.field_attributes();
+    checker.route_paths();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }
@@ -785,7 +790,9 @@ impl Checker<'_> {
         }
         let returns = self.value_of(member);
         self.returns = returns;
+        self.routes.clear();
         self.body(inner, at);
+        self.route_chains(at);
     }
 
     /// A method's body of either form, against what it returns.
@@ -1354,6 +1361,15 @@ impl Checker<'_> {
     // ---- expressions
 
     fn value(&mut self, at: At, wanted: TypeId) -> TypeId {
+        let value = self.value_at(at, wanted);
+        if self.is_routes(value) {
+            self.routes.push(at.row);
+        }
+
+        value
+    }
+
+    fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
         self.report.expressions += 1;
         let parts = self.parts(at);
         match self.kind(at) {
@@ -2059,6 +2075,7 @@ impl Checker<'_> {
             return self.unknown("a method of another type");
         };
         self.query_call(of, before, called, arguments);
+        self.route_call(of, called, arguments);
         let owner = &self.declarations.members[member as usize];
         let (private, class, sort) = (owner.private, owner.class, owner.sort);
         if private && !self.shares(class) {
