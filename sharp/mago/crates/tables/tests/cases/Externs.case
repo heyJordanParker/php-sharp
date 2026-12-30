@@ -16,6 +16,7 @@ public class Unlined
     public string run(Courier courier, Mailer mailer)
     {
         courier.track();
+        courier.locate(); // expect: missing-extern
         courier.dispatch(); // expect: missing-extern
         mailer.flush(); // expect: missing-extern
         new Courier(); // expect: missing-extern
@@ -28,6 +29,7 @@ public class Unlined
 }
 
 extern Courier.track uses none;
+extern Courier.locate uses none; // expect: non-existent-method
 extern Exception uses none;
 extern DateTime.format uses none;
 
