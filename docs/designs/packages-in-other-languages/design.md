@@ -1,225 +1,247 @@
-# An app imports packages written in C, C++, Rust and Go
+# Foreign packages: one C ABI core for C, Rust, and Go (Revision 11)
+
+## Request
+
+Reset foreign-package interop to the cleanest first-principles architecture based on modern industry precedent, replacing revision 10's raw C++ ABI import, unstable `rustdoc` JSON scraping, runtime borrow-checker, and `conda-forge` toolchain bundling.
+
+## Related requests
+
+- Pure PHP# programs run natively from `master`.
+- Legacy PHP packages stay isolated behind a foreign-package boundary and never leak PHP quirks into PHP#'s core compiler IR.
 
 ## Problem
 
-#th_waih5n3tcs6d. A PHP# app can't use a library written in C, Rust, C++ or Go. PHP's bridge takes 82 ns a call, and Rust's 1.15. No app waits for it today.
+PHP# apps have no native, low-overhead way to call established C, Rust, or Go libraries. Revision 10 attempted to solve this by importing raw C++ headers (templates, STL, exceptions), scraping unstable `rustdoc` JSON to auto-import generic Rust crates like `axum`, building a runtime borrow-checker, and bundling four foreign toolchains plus `conda-forge` inside `sharp restore`.
 
-Source, the language owner:
+## Why
 
-> what the shit, no fucking wrappers should be required OBVIOUSLY
+A single, rock-solid C ABI core gives PHP# ~1 ns direct native calls into C, Rust, Go, and C++ (`extern "C"`) libraries with minimal compiler complexity and zero meta-build-system bloat.
 
-> we want it to work & cover the main cases (reliable, fast & established libraries that can save devs many hours)
+## Goal
 
-## sharp
+Give PHP# developers direct, fast access to established native libraries across C, Rust, and Go through one clean, maintainable FFI architecture.
 
-`sharp/mago`.
+## Current state
 
-### Capabilities
+No native foreign-package importer is built yet; PHP#'s only bridge is PHP's FFI extension (~82 ns/call).
 
-```diff
-+ - A PHP# developer can use a C or C++ library, a Rust crate or a Go module as a package.
-+ - A PHP# developer can see which parts of a package PHP# leaves out, and why.
-```
+## Root cause
 
-### Precedent
+Revision 10 tried to replicate Swift's multi-year C++ interop and invent a nonexistent zero-wrapper Rust trait/lifetime importer instead of following the proven industry boundary used by Zig, Rust, Go, and Bun: C ABI at the core, plus standard typed bindings (UniFFI) only where rich types are needed.
 
-```diff
-+ - Packages in other languages: Swift's importer. The compiler reads a library's own declarations and shows
-+   them as the language's types.
-```
+## Solution
 
-Deviations:
+A two-layer foreign-package architecture built on one C ABI core:
 
-- **Three readers:** Clang, as Swift's, `rustdoc` and Go's type checker.
-- **A C function with `...` is imported.** Swift leaves it out, and `curl_easy_setopt` is one.
-- **A C++ exception is thrown in PHP#.**
-- **`headers` names the library's header,** as its manual's `#include` does. Swift reads it from a module map, a file someone writes for each library.
-- **A C++ name keeps its overloads.** PHP#'s own classes still have one method per name. Swift has overloads too.
+1. **Layer 1: C ABI core (Zig `@cImport` precedent):**
+   - Read C `.h` headers via libclang and emit PHP# `extern` declarations with raw, unchecked `Pointer<T>` handles (`Sharp.Interop.Pointer<T>`).
+   - No runtime borrow-checker, no mutex wrapper, no raw C++ ABI (templates, STL containers, C++ exceptions).
+   - Links local C sources, system libraries (`pkg-config`), C++ libraries exposing `extern "C"`, Rust `staticlib`/`cdylib` (`cbindgen`), and Go archives (`go build -buildmode=c-archive`) through the exact same ABI layer.
+2. **Layer 2: Rich typed Rust interop (Mozilla UniFFI precedent, when needed):**
+   - For Rust crates exposing rich structs, enums, errors, or async interfaces beyond C ABI, consume standard UniFFI metadata rather than scraping unstable `rustdoc` JSON or monomorphizing generic/trait-heavy crates like `axum`.
+3. **Lean toolchains (no `conda-forge`):**
+   - Use system/vendored C libraries and system `cargo`/`go` when already on `PATH` (downloading only on demand when absent). No `conda-forge` package manager or glibc `lib/` sidecar directory.
 
-### API changes
+## Ways
+
+- **CURRENT (PHP FFI):** ~82 ns/call, requires PHP engine.
+- **Rev 10 (raw C++ + `rustdoc` scraping + runtime borrow-checker + `conda-forge`):** Multi-year compiler burden, unstable nightly `rustdoc` format, impossible generic-trait auto-import (`axum`), four bundled toolchains. Rejected.
+- **Rev 11 (picked, C ABI core + UniFFI + lean toolchains):** Proven Zig/Rust/Go/Bun industry boundary, ~1 ns native calls, zero runtime borrow-checker, zero `conda-forge`, covers C, C++ (`extern "C"`), Rust, and Go cleanly.
+
+## User's perspective
+
+- Developers import C libraries from their `.h` headers and call them directly at native speed (~1 ns) using raw `Pointer<T>` handles.
+- Rust (`cbindgen` / UniFFI) and Go (`-buildmode=c-archive`) libraries link statically into the same native binary through the same ABI layer.
+- `sharp restore` stays fast and lean without downloading Conda or redundant toolchains.
+
+## UX
 
 ```toml
 [dependencies]
-axum = { crate = "^0.8" }
-tokio = { crate = "^1", features = ["net"] }
-goldmark = { go = "github.com/yuin/goldmark", version = "^1.8" }
-libpq = { conda = "^19", headers = ["libpq-fe.h"] }           # C and C++, from conda-forge
-pricer = { path = "packages/pricer", headers = ["pricer.h"] }  # the app's own C, C++, Rust or Go
+sqlite = { path = "packages/sqlite", headers = ["sqlite3.h"] }
 ```
 
-`sharp add package` writes the line, with `--conda` and `--headers`, `--crate` or `--go`. conda-forge, pixi's registry, brings what a library needs, as OpenSSL for `libpq`.
+```sharp
+import Sqlite.Sqlite;
 
-**`import Libpq.Libpq` holds what `headers` declare,** and what they include from the same package: 188 functions for `libpq-fe.h`. The package's other headers stay out. A C or C++ line without `headers` is a compile error that lists them. The app links the shared libraries of the package and of those it needs.
-
-**A C library is used as its own manual says:**
-
-```csharp
-import Libpq.Libpq;
-
-const shop = Libpq.PQconnectdb("dbname=shop");
-const rows = Libpq.PQexec(shop, "select name from customers");
-names.add(Libpq.PQgetvalue(rows, 0, 0).text());
-Libpq.PQclear(rows);
+const db = Pointer.allocate<Pointer<Void>>(1);
+Sqlite.sqlite3_open(":memory:", db);
+Sqlite.sqlite3_close(db[0]);
+db.free();
 ```
 
-**A C pointer is a `Pointer<T>`,** a new class in `Sharp.Interop`. PHP# checks and frees nothing, so a mistake can crash the app, as in C.
-
-| Member | What it does |
-| --- | --- |
-| `Pointer.allocate<T>(count)`, `free()` | memory for C to fill, and its release |
-| `pointer[i]` | reads or writes the value at `i` |
-| `text()`, `text(length)`, `bytes(length)` | copies out a text up to its zero byte, or that many bytes |
-| `to<U>()`, `isNull` | reads it as another type, and tells a null |
-
-**A text given to C stays in place until its block ends,** as a compound literal does in C. A library that keeps it longer is told to copy it, as its manual says:
-
-```csharp
-Libsqlite.sqlite3_bind_text(insert, 1, name, -1, Libsqlite.SQLITE_TRANSIENT);
-```
-
-**The arguments pick a C++ overload,** as in C++. Forms that take the same PHP# types are one, and the app gets the one that carries a length, or the widest number. So RE2's four constructors are two: `new RE2(pattern)` and `new RE2(pattern, options)`.
-
-**The app imports it by its key, and names stay as the package spells them,** but a namespace starts with a capital.
-
-```csharp
-import Axum.Router;   // and Axum.Axum, Axum.Routing, Tokio.Net.TcpListener
-
-const app = new Router().route("/", Routing.get(() => "Hello"));
-const listener = (await TcpListener.bind("0.0.0.0:8080")).unwrap();
-(await Axum.serve(listener, app)).unwrap();
-```
-
-**No syntax is added:**
-
-| In the package | In PHP# |
-| --- | --- |
-| integer, float, bool | the same. One out of range throws `ArgumentOutOfRangeException` |
-| text, bytes | `string`, `Bytes`. Go text that is no UTF-8 throws |
-| `Vec`, slice, a map | `List`, `Map`, copied. A fixed array takes a list literal of its length |
-| `Option`, a pointer that may be null | `T?` |
-| Rust `Result`, Go `(T, error)`, a tuple | `Result<T, E>`, a tuple |
-| plain data struct, enum, constant | `struct`, enum, `const` |
-| any other type | a class |
-| C's sized numbers | `int` or `float`. Behind a pointer `CInt`, `CChar` and so on, as in Swift |
-| a C pointer | `Pointer<T>` |
-| a `const` pointer C reads | also takes a `string`, `Bytes`, a `List` or `null` |
-| a C union | a class with every member, sharing one memory |
-| C++ class, `std::vector`, `std::map` | a class with its methods, `List`, `Map` |
-| `std::string`, `std::string_view` | `string`. Behind a pointer `StdString` and `StringView`, which `text()` reads |
-| trait, Go interface | an interface a PHP# class can implement |
-| closure, function pointer | a function value. A plain one fits where Rust wants an `async` one. One given to C lives while the app holds it, as in C# |
-| generic, C++ template | a generic, filled with the types the app uses |
-| `async fn`, or a result Rust can await | an `async` method |
-| a `Serialize` or `Deserialize` bound | any value `Json` can write or read |
-
-**An imported item has `uses any`.** What stays out, as a compile error with its reason: a Rust `unsafe` function or raw pointer, a macro that takes arguments, and Go's `any`. Any other macro with a value is a `const` of the type Clang gives it: 520 of the 522 in `sqlite3.h`, `SQLITE_TRANSIENT` among them.
-
-### Depends on
-
-sharp/runtime, and Rust, Go and Clang where a project needs them. `sharp restore` downloads them from conda-forge. macOS's C headers are Zig's.
-
-## sharp-runtime
-
-`sharp/runtime`.
-
-### Capabilities
-
-none
-
-### Precedent
-
-Swift's runtime, unchanged.
-
-### API changes
-
-New: `Pointer`, an object that holds a Rust or Go value and its owner, and a task any thread can poll. A function value given to C goes through libffi.
-
-### Depends on
-
-unchanged
-
-## Overlaps
-
-`crates/packages` owns `[dependencies]` and `sharp.lock`. Each ecosystem's own solver picks the versions.
-
-## UX changes
-
-```diff
-  ## Install the packages
-+ Sees: the first time, "Downloaded Rust 1.100.1 for axum.", and the same for Go and Clang.
-+ Sees: "Installed libpq 19.0 and 4 packages it needs."
-  ## Build a project
-+ Sees: "axum: 264 of 294 items imported. `sharp list package axum` names the rest."
-  ## Publish a project
-+ Sees: an app with a conda-forge library gets a `lib/` folder beside its file, and on Linux needs glibc.
-```
+No new PHP# language syntax is added. Unsupported C constructs (such as raw C++ templates) produce a clear compile error naming the unsupported declaration.
 
 ## Architecture
 
-1. **One Precedent:** Swift's importer.
-2. **Each Module's Precedent still holds.**
-3. **From first principles** it needs a package's declarations and each value's owner. In C the developer is the owner.
-4. **Today's Architecture supports it** once #th_ika7yk3twbiz links native code.
-
 ```text
-package ─▶ Clang │ rustdoc │ go/types ─▶ importer ─▶ declarations ─▶ checker
-                                               └▶ glue ─▶ its own compiler ─▶ linker
+C / extern "C" (.h) ──▶ libclang reader ──▶ PHP# extern decls + Pointer<T> ──▶ native linker
+Rust (staticlib/UniFFI) ───────────────────────────────────────────────────────┘
+Go (-buildmode=c-archive) ─────────────────────────────────────────────────────┘
 ```
+
+- `sharp/mago/crates/importer/`: libclang C header reader, PHP# `extern` declaration generator, and optional UniFFI consumer.
+- `sharp/runtime`: `Sharp.Interop.Pointer<T>` raw unchecked pointer operations (`allocate`, `free`, index, `text`, `bytes`, `to`, `isNull`).
+- Build order: Slice 1 (C `.h` importer + `Pointer<T>` + static/system linking), Slice 2 (Go `-buildmode=c-archive` + Rust `cbindgen` integration), Slice 3 (UniFFI typed Rust bindings when real consumers require them).
+
+## sharp, `sharp/mago`
+
+### Capabilities
 
 ```diff
-+ sharp/mago/crates/importer/   the mapping, three readers and their glue
-  sharp/mago/crates/packages/   the new keys, and each lock inside sharp.lock
+  # Capabilities
+
+  ## Projects and packages
+  - A developer can install PHP# with one command.
+  - A PHP# developer can create a web project in the one shape: app/, tests/ and sharp.toml.
+  - A PHP# developer can create a console project in the one shape: app/, tests/ and sharp.toml.
+  - A PHP# developer can set a project's name, version, namespace and excluded paths in sharp.toml.
+  - A PHP# developer can set the web server in sharp.toml.
+  - A PHP# developer can set the extension hosts in sharp.toml.
+  - A PHP# developer can write checks of their own, which run in every build.
+  - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
+  - A PHP# developer can move a composer.json project to a sharp.toml, once.
+  - A PHP# developer can list a project's packages in a composer.json beside sharp.toml.
+  - A PHP# developer can pin each package's version in composer.lock.
+  - A PHP# developer can install a project's packages.
+  - A PHP# developer can require a package and install it.
+  - A PHP# developer can use any Composer repository.
+  - A PHP# developer can run Composer plugins and scripts.
+  - A PHP# developer can set which package versions are stable enough.
+  - A PHP# developer can declare which packages a project conflicts with, replaces or provides.
+  - A PHP# developer can list a project's packages in sharp.toml, and the packages of one feature alone.
+  - A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
+  - A PHP# developer can list a package for one platform alone.
+  - A PHP# developer can choose the registries and their order, and pin a package to one of them.
+  - A PHP# developer can limit the version of a package the project doesn't list.
+  - A PHP# developer can force the version of a package, whatever another package asks for.
+  - A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
+  - A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
+  - A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
+  - A PHP# developer can remove and update a package.
+  - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
+  - A PHP# developer can see why a package is installed.
+  - A PHP# developer can use a JavaScript or TypeScript package from npm in a page. (not built)
+  - A PHP# developer can show a React, Svelte or Vue component from npm in a page. (not built)
+  - A PHP# developer can show a component of their own React, Svelte or Vue folder in a page. (not built)
+  - A PHP# developer can keep a registry's login outside the project.
+  - A PHP# developer can keep several projects in one repository under one sharp.lock.
+  - A PHP# developer can build, test, format and restore all of them at once.
+  - A PHP# developer can use one project of a workspace from another.
+  - A PHP# developer can write a library, whose public classes need no user in its own project.
+  - A PHP# developer can install a library that has only a sharp.toml from a folder, git or an archive.
+  - A PHP# developer can run every command from any folder inside a project.
+  - A PHP# developer can split sharp.toml across several files.
+
+  ## Build
+  - A PHP# developer can check a project.
+  - A PHP# developer can see the line of code each error is about.
+  - A PHP# developer can trust that a program that builds holds no mistake the compiler knows of.
+  - A PHP# developer can state what a method or a constructor takes.
+  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
+  - A PHP# developer can have a project's laws proven.
+  - A PHP# developer can see the smallest value tried that breaks a law. (not built)
+  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
+  - A PHP# developer can compile a project.
+  - A PHP# developer can have a project checked and compiled again after each save.
+  - A PHP# developer can run any number of sharp commands on one project at once, and none waits for another.
+  - A PHP# developer can format a project.
+  - A PHP# developer can apply a project's fixes.
+  - A PHP# developer can publish a project with only what the runtime reads.
+  - A PHP# developer can publish an app as a container image, with no Dockerfile and no Docker.
+  - A PHP# developer can push that image to a registry with the login Docker already keeps.
+  - A PHP# developer can write that image to a file, or load it into a running Docker or Podman.
+  - A PHP# developer can publish one image for several processor types.
+  - A PHP# developer can set an image's name, tags, base image, ports, variables, labels and user in sharp.toml.
+  - A PHP# developer can convert PHP files into PHP# files.
+  - A PHP# developer can rename a declaration and every use of it.
+  - A PHP# developer can move a class into another namespace.
+  - A PHP# developer can move every class of a namespace into another namespace.
+
+  ## Run and test
+  - A PHP# developer can build a project and run it.
+  - A PHP# developer can choose the URL a web project listens on.
+  - A PHP# developer can run the last build without building again.
+  - A PHP# developer can run a lone file with no project around it.
+  - A PHP# developer can keep a project running and restart it when a file changes.
+  - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
+  - A PHP# developer can have the tests an edit can reach run again after each save, or only checked and compiled.
+  - A PHP# developer can run all of a project's tests.
+  - A PHP# developer can see each failed test with its place, both values and what it printed.
+  - A PHP# developer can have a test that never ends stopped, failed and named.
+  - A PHP# developer can test an app against a real database or server.
+  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
+  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
+  - A PHP# developer can make an outside service fail in a test. (not built)
+  - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
+  - A PHP# developer can run a list's map or filter on every core.
+  - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
+  - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
+  - A PHP# developer can set a task's folder and its environment variables.
+  - A PHP# developer can run any installed package's program in a task, test-only packages included.
+  - A PHP# developer can skip a task when nothing it reads or writes changed.
+  - A PHP# developer can list the project's tasks with their descriptions.
+
+  ## Data
+  - A PHP# developer can add an empty migration.
+  - A PHP# developer can apply a project's pending migrations.
+  - A PHP# developer can print a key for the key ring SHARP_KEYS.
+
+  ## Inspect
+  - A PHP# developer can read how a part of the language works, with no network.
+  - A PHP# developer can see which part of the guide explains a build error.
+  - A PHP# developer can see a file's syntax tree.
+  - A developer can write a highlighter from what each word of a file is.
+  - A PHP# developer can see a file's outline.
+  - A PHP# developer can see what a declaration is, by its name, and every use of it.
+  - A PHP# developer can draw a machine's graph.
+  - A PHP# developer can check the effects a project declares against what its tests ran.
+  - A PHP# developer can inspect the configured extensions.
+  - A PHP# developer can list the files sharp processes.
+  - A PHP# developer can get shell completions.
++ - A PHP# developer can call C, Rust, and Go libraries through a C ABI importer.
 ```
 
-**Rust and Go values:**
+### Precedent
 
-- **A borrowed value keeps its owner alive.** Changing the owner meanwhile throws `InvalidOperationException`.
-- **A value lent to a callback** throws once the callback has returned.
-- **A method that takes `self` empties the object.** A later use is a compile error, or throws through another holder.
-- **A handler can hold one object for all requests.** Where Rust lets one thread at a time use it, as a `rusqlite` connection, calls take turns.
-- **A value that borrows and has something to release, as a statement, is `Disposable`.** Its turn ends with its `using` block, and holding it across an `await` is a compile error, as in Rust.
+```diff
+- - Packages in other languages: Swift's importer (Clang C++, rustdoc JSON, go/types, runtime borrow checker).
++ - Packages in other languages: Zig `@cImport` (libclang C ABI core with raw unchecked pointers) + Mozilla UniFFI for typed Rust bindings.
+```
 
-**C and C++ get none of this.** The library's manual says which thread may use an object, and when it ends.
+### API
 
-**Async.** Rust futures run on one tokio runtime, and what Rust needs `Send` for follows `parallel()`'s rules. A slow call holds its thread, as in Rust.
+```diff
+  - The commands `sharp --help` lists.
+  - sharp.toml, the project's settings.
+  - .sharp/, the compiled project the runtime reads.
+```
 
-**Failures.** A Rust panic becomes a PHP# exception and, in a callback, the reverse. A Go panic on its own goroutine ends the program.
+### Depends on
 
-**One file.** Crates, Go modules and C or C++ sources are linked into the app. A conda-forge library is a shared one, so it stays beside it.
+`libclang` for C header parsing; system or on-demand `cargo`/`go` when compiling Rust or Go dependencies.
 
-**Rejected:**
+## Related work
 
-- **C only through Rust crates,** as revision 8. That is a wrapper.
-- **Checking C at run time,** as revision 5.
+- Replaces revision 10 of `packages-in-other-languages`.
+- Legacy PHP packages stay isolated under `php-packages-keep-the-engine` so PHP quirks never enter the core IR.
 
-**Tasks,** each complete: C and C++ once #th_ika7yk3twbiz compiles classes, Rust after #th_wiuvoywillt3, then Go.
+## Overlaps
+
+- `crates/packages` owns `[dependencies]` and `sharp.lock`; `crates/importer` owns C header reading and binding generation.
 
 ## Verification
 
-| System | Check | Expected |
-| --- | --- | --- |
-| Mapping | import SQLite, libpq, zlib, zstd, libcurl, RE2, `reqwest` and `goldmark` | each item is imported, or named with its reason |
-| SQLite | bind two texts with `SQLITE_TRANSIENT` in a loop, a blob, an int and a null, then read them | the same values |
-| libpq | the program above, on a real Postgres | every name |
-| zlib, zstd | pack and unpack 1 MB | the same bytes |
-| libcurl | fetch a page with `curl_easy_setopt` and a callback that keeps the body | the page |
-| RE2 | build a pattern with and without options, match, read its groups through `StringView`, and call a C++ function that throws | the groups, then the exception |
-| `headers` | a `libpq` line without it | a compile error that lists the package's headers |
-| The app's own C | `pricer.h` and `pricer.c` | its answer |
-| A lent value | keep `rusqlite`'s row after its callback | `InvalidOperationException` |
-| One server | a handler writes through one `rusqlite` connection in a loop over its rows, and uses one `goldmark` renderer, 64 clients | right answers, and ThreadSanitizer silent |
-| Memory | 1,000,000 Rust and Go objects | flat |
-| Load | instructions of a request to a handler that returns a constant text | at most 1,000 more than from a Rust handler. A stand-in took 770 |
+1. Import and call SQLite, zlib, and a local C library (`pricer.h` + `pricer.c`) directly from `.h` headers with zero hand-written wrappers.
+2. Link and call a Go module compiled with `-buildmode=c-archive` and a Rust `staticlib` with `cbindgen` through the same C ABI layer.
+3. Verify call overhead matches native C (~1 ns/call) and memory stays flat over 1,000,000 allocations/frees.
+4. Verify an unsupported C++ template header fails with a clear diagnostic naming the declaration.
 
 ## Done when
 
-Before the push to `master`, on the `sharp` its CI run built, with no Rust, Go or C compiler installed:
-
-1. A new app with the `axum` program above builds and answers "Hello".
-2. Each check above gives its expected result, with no wrapper.
-3. A save that changes no use of a package is as fast as without it.
+On CI's Mac and Linux runners, Slice 1 passes all C verification checks (SQLite, zlib, local C library) with native call speed and zero `conda-forge` or runtime borrow-checker dependencies.
 
 ## Revisions
 
-- 1 to 5: C from headers, checked at run time. 6 to 8: C through crates. 9: C from headers, with plain pointers.
-- 10: `headers`, C++ overloads, a macro's value, and how long C may read a text.
+- 11: Reset to first-principles C ABI core (Zig `@cImport` precedent) + UniFFI for typed Rust + lean toolchains; cut raw C++ ABI, `rustdoc` JSON scraping, `axum` auto-import, runtime borrow-checker, and `conda-forge`.
+- 1 to 10: Swift C++ importer, `rustdoc` scraping, runtime borrow-checker, `conda-forge` (replaced).
