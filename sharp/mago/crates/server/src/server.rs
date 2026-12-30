@@ -191,6 +191,12 @@ impl Server {
         self.service.call_targets(file_id)
     }
 
+    /// Every name the file `file_id` writes, each in full, as PHP writes it.
+    #[must_use]
+    pub fn resolved_names(&self, file_id: FileId) -> Vec<Vec<u8>> {
+        self.service.resolved_names(file_id)
+    }
+
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
     #[must_use]
     pub fn name_references(&self, file_id: FileId, name: &[u8]) -> Vec<(u32, u32)> {

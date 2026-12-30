@@ -7530,7 +7530,7 @@ fn a_call_of_a_case_s_name_never_runs_the_name_as_a_function() {
         refusals(("src/App/Shop.sharp", sharp), &[INTERACTION, POPUP_INTERACTION, level]),
         [
             "5:73 ambiguous-object-method-access `audience.name()` calls a method on `Interaction` but a function in a property on `App.Level`, so PHP# cannot tell how to call it. | Narrow `audience` to one class first, as in `if (audience is Interaction interaction)`.",
-            "7:54 non-existent-method Method `App.Level.name` does not exist. | Ensure the method `App.Level.name` is defined.",
+            "7:54 non-existent-method Method `App.Level.name` does not exist. | `App.Level` has `cases`.",
         ]
     );
 }
@@ -12649,7 +12649,7 @@ fn a_collection_property_read_through_a_union_with_a_scalar_is_the_declared_coll
         [
             "7:16 invalid-property-access Attempting to access a property on a non-object type (`int`). | Cannot access property here | This expression has type `int`",
             "7:9 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?.`) if `null` is an expected value.",
-            "7:26 invalid-argument Invalid argument type for argument #1 of `Set<string>.add`: expected `string`, but found `int`. | This has type `int` | Arguments to this method are incorrect | The provided type `int` is not compatible with the expected type `string`. | Change the argument value to match `string`, or update the parameter's type declaration.",
+            "7:26 invalid-argument Invalid argument type for argument #1 of `Set<string>.add`: expected `string`, but found `int`. | This has type `int` | Arguments to this method are incorrect | Declared here. | The provided type `int` is not compatible with the expected type `string`. | Change the argument value to match `string`, or update the parameter's type declaration.",
             "8:16 invalid-property-access Attempting to access a property on a non-object type (`int`). | Cannot access property here | This expression has type `int`",
             "8:9 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?.`) if `null` is an expected value.",
             "8:22 non-existent-method Method `get` does not exist on `Set<string>`. | This method selection is invalid | This expression has type `Set<string>` | A `Set<string>` has the methods `add`, `any`, `clear`, `contains`, `count`, `filter`, `first`, `firstOrNull`, `intersect`, `isEmpty`, `isNotEmpty`, `isSubsetOf`, `map`, `remove`, `sortedBy`, `subtract`, `sumOf`, `toList`, `union`.",
@@ -28514,7 +28514,7 @@ fn a_readonly_value_calls_no_plain_php_method() {
             "7:15 missing-readonly-marker render cannot call order.save: order is readonly. | save is a plain PHP method of Model, which PHP# does not check.",
             "8:15 missing-readonly-marker render cannot call order.touch: order is readonly. | touch is a plain PHP method of Model, which PHP# does not check.",
             "9:15 missing-readonly-marker render cannot call order.publish: order is readonly. | publish is a plain PHP method of Model, which PHP# does not check.",
-            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | Ensure the method `Order.publish` is defined.",
+            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | `Order` has `parse`, `save` and `touch`.",
         ]
     );
 }
@@ -29128,7 +29128,7 @@ fn an_internal_move_of_a_case_reaches_the_namespace_its_machine_is_declared_in()
     assert_eq!(
         refusals(outside, &[lamp]),
         [
-            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off` `public` where it is the API, or move this code under `App`."
+            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off.turnOn` `public` where it is the API, or move this code under `App`."
         ]
     );
 }

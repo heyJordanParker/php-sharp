@@ -1828,6 +1828,9 @@ pub fn analyze_invocation<'ctx, 'arena>(
         };
 
         issue = issue.with_help("Provide all required arguments.");
+        if let Some(declared) = invocation.target.declared_elsewhere(context.source_file.id) {
+            issue = issue.with_annotation(declared);
+        }
         context.collector.report_with_code(IssueCode::TooFewArguments, issue);
     } else if has_too_many_arguments
         || (!invocation
@@ -1880,6 +1883,9 @@ pub fn analyze_invocation<'ctx, 'arena>(
                 number_of_provided_parameters.saturating_sub(receiver)
             ))
             .with_help("Remove the extra argument(s).");
+        if let Some(declared) = invocation.target.declared_elsewhere(context.source_file.id) {
+            issue = issue.with_annotation(declared);
+        }
 
         context.collector.report_with_code(IssueCode::TooManyArguments, issue);
     }
