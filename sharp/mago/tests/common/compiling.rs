@@ -203,13 +203,13 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
         .into_iter()
-        .filter(|path| !path.starts_with("objects") && !path.starts_with("runs") && !path.starts_with("generations"))
+        .filter(|path| !path.starts_with("objects") && !path.starts_with("generations"))
         .chain(
             generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
         )
-        .map(|path| match path.strip_prefix("sources") {
-            Ok(inside) => Path::new("sources/*").join(inside.components().skip(1).collect::<PathBuf>()),
-            Err(_) => path,
+        .map(|path| match ["sources", "runs"].iter().find_map(|folder| Some((folder, path.strip_prefix(folder).ok()?))) {
+            Some((folder, inside)) => Path::new(folder).join("*").join(inside.components().skip(1).collect::<PathBuf>()),
+            None => path,
         })
         .collect();
     files.sort();
