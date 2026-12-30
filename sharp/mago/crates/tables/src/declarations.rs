@@ -67,6 +67,8 @@ pub struct Declarations {
     pub classes: Vec<Class>,
     pub members: Vec<Member>,
     pub by_name: HashMap<Name, u32>,
+    /// PHP's functions, as the prelude declares them.
+    pub functions: HashMap<Name, u32>,
     /// The first member each row declares.
     pub by_row: HashMap<(u32, u32), u32>,
     /// What each file's short names are imported as.
@@ -106,6 +108,17 @@ pub fn child(tables: &Tables, of: At, wanted: NodeKind) -> Option<At> {
 impl Declarations {
     pub fn collect(tables: &mut Tables) -> Declarations {
         let mut declarations = Declarations::default();
+        // The first class holds what no class does: the functions.
+        declarations.classes.push(Class {
+            name: 0,
+            at: At::default(),
+            kind: NodeKind::Program,
+            parameters: Vec::new(),
+            above: Vec::new(),
+            members: HashMap::new(),
+            receiver: 0,
+            outer: 0,
+        });
         for file in 0..tables.files.len() as u32 {
             declarations.walk(tables, At { file, row: 0 }, 0);
         }
@@ -126,6 +139,10 @@ impl Declarations {
                     self.walk(tables, one, namespace);
                 }
                 NodeKind::Use => self.import(tables, one),
+                NodeKind::Function => {
+                    let member = self.method(tables, one, 0);
+                    self.functions.entry(self.members[member as usize].name).or_insert(member);
+                }
                 _ => {}
             }
         }
@@ -202,7 +219,9 @@ impl Declarations {
                     self.class(tables, part, namespace);
                     self.classes[inner].outer = number;
                 }
-                NodeKind::Inheritance => class.above = children(tables, part).collect(),
+                NodeKind::Inheritance | NodeKind::Extends | NodeKind::Implements => {
+                    class.above.extend(children(tables, part));
+                }
                 NodeKind::Method | NodeKind::Operator => {
                     let member = self.method(tables, part, number);
                     let called = self.members[member as usize].name;
@@ -275,10 +294,13 @@ impl Declarations {
 
     fn method(&mut self, tables: &mut Tables, at: At, class: u32) -> u32 {
         let mut member = Self::blank(class, 0, Sort::Method, at);
-        for part in children(tables, at) {
+        let parts: Vec<At> = children(tables, at).collect();
+        for part in parts {
             match kind(tables, part) {
                 NodeKind::Modifier => modifier(tables, part, &mut member),
                 NodeKind::LocalIdentifier | NodeKind::BinaryOperator => member.name = name(tables, part),
+                // Statements PHP# does not have end what a member is read from.
+                NodeKind::Block => break,
                 NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part),
                 NodeKind::FunctionLikeReturnTypeHint => member.hint = child(tables, part, NodeKind::Hint),
                 NodeKind::FunctionLikeParameterList => member.parameters = parameters(tables, part),
@@ -297,11 +319,12 @@ impl Declarations {
         let Some(list) = child(tables, at, NodeKind::FunctionLikeParameterList) else {
             return declared;
         };
-        for one in children(tables, list) {
+        let all: Vec<At> = children(tables, list).collect();
+        for one in all {
             if child(tables, one, NodeKind::Modifier).is_none() {
                 continue;
             }
-            let called = child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v));
+            let called = variable(tables, one);
             let mut member = Self::blank(class, called, Sort::Property, one);
             member.hint = child(tables, one, NodeKind::Hint);
             for part in children(tables, one) {
@@ -351,7 +374,11 @@ impl Declarations {
                     data = child(tables, one, NodeKind::FunctionLikeParameterList);
                     row = tables.files[one.file as usize][one.row as usize].end;
                 }
-                NodeKind::DirectVariable => named.push(name(tables, one)),
+                NodeKind::DirectVariable => {
+                    let text = tables.names.text(name(tables, one));
+                    let bare = text.strip_prefix(b"$").unwrap_or(text).to_vec();
+                    named.push(tables.names.intern(&bare));
+                }
                 NodeKind::PropertyHookList
                 | NodeKind::PropertyHookConcreteExpressionBody
                 | NodeKind::FunctionLikeParameterList => break,
@@ -379,10 +406,26 @@ impl Declarations {
     }
 }
 
-fn parameters(tables: &Tables, list: At) -> Vec<Parameter> {
-    children(tables, list)
+/// The name of the variable `of` declares, without the `$` PHP writes and PHP# does not.
+fn variable(tables: &mut Tables, of: At) -> Name {
+    let Some(called) = child(tables, of, NodeKind::DirectVariable).map(|one| name(tables, one)) else {
+        return 0;
+    };
+    match tables.names.text(called).strip_prefix(b"$") {
+        Some(rest) => {
+            let rest = rest.to_vec();
+            tables.names.intern(&rest)
+        }
+        None => called,
+    }
+}
+
+fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
+    let all: Vec<At> = children(tables, list).collect();
+
+    all.into_iter()
         .map(|one| Parameter {
-            name: child(tables, one, NodeKind::DirectVariable).map_or(0, |v| name(tables, v)),
+            name: variable(tables, one),
             hint: child(tables, one, NodeKind::Hint),
             default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
             variadic: name(tables, one) != 0,

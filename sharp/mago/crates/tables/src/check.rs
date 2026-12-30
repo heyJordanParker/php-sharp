@@ -88,7 +88,7 @@ struct Checker<'tables> {
 }
 
 /// Checks every body of the program.
-pub fn check(tables: &mut Tables) -> Report {
+pub fn check(tables: &mut Tables, first: u32) -> Report {
     let declarations = Declarations::collect(tables);
     let mut checker = Checker {
         tables,
@@ -107,48 +107,15 @@ pub fn check(tables: &mut Tables) -> Report {
         lambda: None,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
-    for class in 0..checker.declarations.classes.len() as u32 {
-        checker.class(class);
+    // The files before `first` only declare what the program may use.
+    for class in 1..checker.declarations.classes.len() as u32 {
+        if checker.declarations.classes[class as usize].at.file >= first {
+            checker.class(class);
+        }
     }
     checker.report.types = checker.types.all.len();
 
     checker.report
-}
-
-/// What the native runtime declares of PHP's functions, as `mago-native`'s builtins do: what each takes and returns.
-fn native(called: &[u8]) -> Option<(&'static [TypeId], TypeId)> {
-    const F: &[TypeId] = &[FLOAT];
-    const T: &[TypeId] = &[TEXT];
-    const TT: &[TypeId] = &[TEXT, TEXT];
-
-    Some(match called {
-        b"acos" | b"asin" | b"atan" | b"ceil" | b"cos" | b"exp" | b"floor" | b"log" | b"log10" | b"sin" | b"sqrt"
-        | b"tan" => (F, FLOAT),
-        b"atan2" => (&[FLOAT, FLOAT], FLOAT),
-        b"is_finite" | b"is_nan" => (F, BOOL),
-        b"round" => (&[FLOAT, INT], FLOAT),
-        b"spl_object_id" => (&[OBJECT], INT),
-        b"base64_encode" | b"bin2hex" | b"rawurldecode" | b"rawurlencode" | b"strtolower" | b"strtoupper"
-        | b"ucfirst" => (T, TEXT),
-        b"crc32" | b"ord" | b"strlen" => (T, INT),
-        b"intval" => (&[ANY], INT),
-        b"is_numeric" => (T, BOOL),
-        b"str_contains" | b"str_ends_with" | b"str_starts_with" => (TT, BOOL),
-        b"mb_strlen" => (TT, INT),
-        b"mb_substr" => (&[TEXT, INT, INT, TEXT], TEXT),
-        b"mb_strpos" | b"mb_strrpos" => (&[TEXT, TEXT, INT, TEXT], INT),
-        b"mb_convert_case" => (&[TEXT, INT, TEXT], TEXT),
-        b"mb_trim" | b"mb_ltrim" | b"mb_rtrim" | b"mb_strtolower" | b"mb_strtoupper" | b"mb_ucfirst"
-        | b"mb_lcfirst" => (TT, TEXT),
-        b"mb_str_pad" => (&[TEXT, INT, TEXT, INT, TEXT], TEXT),
-        b"mb_ord" => (TT, INT),
-        b"mb_chr" => (&[INT, TEXT], TEXT),
-        b"str_repeat" => (&[TEXT, INT], TEXT),
-        b"str_replace" => (&[ANY, ANY, ANY], ANY),
-        b"strpbrk" => (TT, TEXT),
-        b"substr" => (&[TEXT, INT], TEXT),
-        _ => return None,
-    })
 }
 
 impl Checker<'_> {
@@ -209,6 +176,9 @@ impl Checker<'_> {
         let short = self.short_name(called);
         if let Some(full) = self.declarations.imports.get(&(at.file, short)) {
             return self.declarations.by_name.get(full).copied();
+        }
+        if self.declarations.imports.iter().any(|(&(file, _), &full)| file == at.file && full == called) {
+            return None;
         }
         let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
         let prelude = self.tables.names.intern(&prelude);
@@ -282,6 +252,11 @@ impl Checker<'_> {
             b"void" => return VOID,
             b"never" => return NEVER,
             b"null" => return NULL,
+            b"mixed" => return ANY,
+            b"array" | b"iterable" | b"callable" => return ANY,
+            b"false" | b"true" => return BOOL,
+            b"object" => return OBJECT,
+            b"self" | b"static" => return self.instance(class),
             b"Any" => return ANY,
             b"Object" => return OBJECT,
             b"Self" => return self.instance(class),
@@ -664,7 +639,9 @@ impl Checker<'_> {
             }
             _ => {
                 self.statement(inner);
-                if !self.now.dead && self.returns != VOID {
+                let yields = (inner.row..self.tables.files[inner.file as usize][inner.row as usize].end)
+                    .any(|row| self.kind(At { file: inner.file, row }) == NodeKind::Yield);
+                if !self.now.dead && !matches!(self.returns, VOID | NEVER) && !yields {
                     self.found("missing-return-statement", at);
                 }
             }
@@ -776,8 +753,13 @@ impl Checker<'_> {
                         let test = match self.kind(tested) {
                             NodeKind::TypePattern => {
                                 let hint = self.child(tested, NodeKind::Hint);
-                                let wanted = hint.map_or(ANY, |hint| self.hint(hint, self.class, self.member));
-                                (1 << 32) | u64::from(wanted)
+                                match hint.and_then(|hint| self.case(hint)) {
+                                    Some(case) => (2 << 32) | u64::from(case),
+                                    None => {
+                                        let wanted = hint.map_or(ANY, |hint| self.hint(hint, self.class, self.member));
+                                        (1 << 32) | u64::from(wanted)
+                                    }
+                                }
                             }
                             NodeKind::Literal => u64::from(self.name(tested)),
                             _ => return,
@@ -792,6 +774,39 @@ impl Checker<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The name of the case a pattern's hint tests, when it tests a case rather than a type.
+    fn case(&mut self, hint: At) -> Option<Name> {
+        let called = self.parts(hint).first().map(|&one| self.name(one))?;
+        let text = self.tables.names.text(called);
+        let split = text.iter().rposition(|&byte| byte == b'\\')?;
+        let (enumeration, case) = (text[..split].to_vec(), text[split + 1..].to_vec());
+        let enumeration = self.tables.names.intern(&enumeration);
+        let class = self.class_named(enumeration, hint)?;
+        let case = self.tables.names.intern(&case);
+        let member = *self.declarations.classes[class as usize].members.get(&case)?;
+
+        (self.declarations.members[member as usize].sort == Sort::Case).then_some(called)
+    }
+
+    /// Declares each name a pattern binds, as the type the pattern tests it to be.
+    fn bind(&mut self, pattern: At) {
+        let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
+        for row in pattern.row + 1..end {
+            let one = At { file: pattern.file, row };
+            if self.kind(one) != NodeKind::TypePattern {
+                continue;
+            }
+            let (Some(hint), Some(bound)) =
+                (self.child(one, NodeKind::Hint), self.child(one, NodeKind::LocalIdentifier))
+            else {
+                continue;
+            };
+            let wanted = self.hint(hint, self.class, self.member);
+            let called = self.name(bound);
+            self.declare(called, wanted, wanted);
         }
     }
 
@@ -1086,8 +1101,10 @@ impl Checker<'_> {
         let broken = self.breaks.pop().flatten();
         self.restore(&before);
         self.known.truncate(known);
-        let endless =
-            condition.is_some_and(|one| self.kind(one) == NodeKind::Literal && self.text(self.name(one)) == b"true");
+        let endless = match condition {
+            Some(one) => self.kind(one) == NodeKind::Literal && self.text(self.name(one)) == b"true",
+            None => self.kind(at) == NodeKind::For,
+        };
         match broken {
             Some(broken) => self.merge(&broken),
             None if endless => self.now.dead = true,
@@ -1238,6 +1255,11 @@ impl Checker<'_> {
                         Some(promise) => self.awaited(value, promise),
                         None => value,
                     },
+                    b"(string)" => TEXT,
+                    b"(int)" => INT,
+                    b"(float)" => FLOAT,
+                    b"(bool)" => BOOL,
+                    b"(array)" | b"(object)" => ANY,
                     b"!" => {
                         if value != BOOL && value != ANY {
                             self.found("condition-type", parts[1]);
@@ -1282,19 +1304,7 @@ impl Checker<'_> {
             NodeKind::Is if parts.len() == 2 => {
                 self.value(parts[0], ANY);
                 let pattern = parts[1];
-                let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
-                for row in pattern.row + 1..end {
-                    let one = At { file: pattern.file, row };
-                    if self.kind(one) == NodeKind::TypePattern {
-                        if let (Some(hint), Some(bound)) =
-                            (self.child(one, NodeKind::Hint), self.child(one, NodeKind::LocalIdentifier))
-                        {
-                            let wanted = self.hint(hint, self.class, self.member);
-                            let called = self.name(bound);
-                            self.declare(called, wanted, wanted);
-                        }
-                    }
-                }
+                self.bind(pattern);
 
                 BOOL
             }
@@ -1323,7 +1333,11 @@ impl Checker<'_> {
                 for &arm in arms {
                     for inner in self.parts(arm) {
                         self.restore(&before);
+                        let count = self.locals.len();
                         for part in self.parts(inner) {
+                            if self.kind(part) == NodeKind::Pattern {
+                                self.bind(part);
+                            }
                             if self.kind(part) == NodeKind::PatternMatchArmBody {
                                 for body in self.parts(part) {
                                     let value = self.value(body, wanted);
@@ -1331,6 +1345,7 @@ impl Checker<'_> {
                                 }
                             }
                         }
+                        self.leave(count);
                     }
                 }
                 self.restore(&before);
@@ -1600,6 +1615,17 @@ impl Checker<'_> {
         chosen
     }
 
+    /// Whether a `?.` somewhere in the chain can leave the whole of it null.
+    fn skips(&self, at: At) -> bool {
+        match self.kind(at) {
+            NodeKind::NullSafePropertyAccess | NodeKind::NullSafeMethodCall => true,
+            NodeKind::PropertyAccess | NodeKind::MethodCall => {
+                self.parts(at).first().is_some_and(|&before| self.skips(before))
+            }
+            _ => false,
+        }
+    }
+
     /// What stands before a member's name: its type, whether a class was named, and whether `?.` guards it.
     fn receiver(&mut self, at: At, before: At, guarded: bool) -> (TypeId, bool, bool) {
         if let Some(named) = self.static_target(before) {
@@ -1607,6 +1633,7 @@ impl Checker<'_> {
         }
         let mut of = self.value(before, ANY);
         let nullable = self.types.holds(of, NULL);
+        let guarded = guarded || self.skips(before);
         if nullable {
             if !guarded {
                 self.found("possible-null-access", at);
@@ -1648,7 +1675,15 @@ impl Checker<'_> {
         if self.declarations.members[member as usize].private && !self.shares(owner) {
             self.found("private-member", at);
         }
-        let value = self.value_of(member);
+        let mut value = self.value_of(member);
+        if self.declarations.members[member as usize].sort == Sort::Method {
+            let count = self.declarations.members[member as usize].parameters.len();
+            let mut all = vec![value];
+            for number in 0..count {
+                all.push(self.parameter_of(member, number));
+            }
+            value = self.types.make(Shape::Function, 0, &all);
+        }
         let value = self.apply(value, &given);
 
         if optional { self.types.unite(value, NULL) } else { value }
@@ -1725,7 +1760,7 @@ impl Checker<'_> {
             return ANY;
         }
         if self.global(parts[0]) {
-            return self.native_call(parts[1], self.child(at, NodeKind::ArgumentList));
+            return self.native_call(parts[1], self.child(at, NodeKind::ArgumentList), at);
         }
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let (of, named, optional) = self.receiver(at, parts[0], guarded);
@@ -1819,23 +1854,22 @@ impl Checker<'_> {
         self.text(short) == b"global" && self.local(short).is_none()
     }
 
-    /// A call of a function the native runtime declares the types of.
-    fn native_call(&mut self, called: At, arguments: Option<At>) -> TypeId {
+    /// A call of one of PHP's functions, as the prelude declares it.
+    fn native_call(&mut self, called: At, arguments: Option<At>, at: At) -> TypeId {
         let called = self.name(called);
-        let Some((taken, returned)) = native(self.text(called)) else {
+        let Some(&member) = self.declarations.functions.get(&called) else {
             self.loose(arguments);
 
-            return self.unknown("a function whose types nothing declares");
+            return self.unknown("a function nothing declares");
         };
-        for (number, argument) in arguments.map(|list| self.parts(list)).unwrap_or_default().into_iter().enumerate() {
-            if let Some(&value) = self.parts(argument).last() {
-                let asked = taken.get(number).copied().unwrap_or(ANY);
-                let got = self.value(value, asked);
-                self.take(got, asked, value, "invalid-argument", "possibly-null-argument");
-            }
+        let mut given = Given::new();
+        self.given(member, arguments, &mut given, at);
+        let value = self.value_of(member);
+        if value == NEVER {
+            self.now.dead = true;
         }
 
-        returned
+        self.apply(value, &given)
     }
 
     fn instantiation(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {

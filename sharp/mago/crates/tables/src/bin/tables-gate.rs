@@ -12,11 +12,18 @@ use mimalloc::MiMalloc;
 static GLOBAL: MiMalloc = MiMalloc;
 
 fn main() -> std::io::Result<()> {
+    // The first folder declares what PHP has, and the rest are the program.
     let mut paths = Vec::new();
-    for folder in std::env::args_os().skip(1) {
-        find(Path::new(&folder), &mut paths)?;
+    let mut declared = 0;
+    for (number, folder) in std::env::args_os().skip(1).enumerate() {
+        let extension = if number == 0 { "php" } else { "sharp" };
+        let start = paths.len();
+        find(Path::new(&folder), extension, &mut paths)?;
+        paths[start..].sort();
+        if number == 0 {
+            declared = paths.len();
+        }
     }
-    paths.sort();
 
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
@@ -53,7 +60,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables);
+    let report = mago_tables::check::check(&mut tables, declared as u32);
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
         report.bodies,
@@ -93,12 +100,12 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-fn find(folder: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn find(folder: &Path, wanted: &str, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
         if path.is_dir() {
-            find(&path, paths)?;
-        } else if path.extension().is_some_and(|extension| extension == "sharp") {
+            find(&path, wanted, paths)?;
+        } else if path.extension().is_some_and(|extension| extension == wanted) {
             paths.push(path);
         }
     }
