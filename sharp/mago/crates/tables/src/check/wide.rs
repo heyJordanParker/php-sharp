@@ -39,7 +39,7 @@ impl Checker<'_> {
             (self.declarations.classes[self.declarations.members[member as usize].class as usize].outer, from)
         });
         for (on, from) in classes.chain(members) {
-            if on != from {
+            if on != from && !self.a_test_of(from, on) {
                 used.insert(on);
             }
         }
@@ -59,6 +59,17 @@ impl Checker<'_> {
             let named = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
             self.found("unused-class", named);
         }
+    }
+
+    /// Whether `from` is a test and `on` is not. A deploy leaves the tests out, so such a use keeps nothing alive.
+    fn a_test_of(&self, from: u32, on: u32) -> bool {
+        let tests = |class: u32| {
+            let at = self.declarations.classes[class as usize].at;
+
+            class != NOWHERE && self.tables.places.get(at.file as usize) == Some(&Place::Tests)
+        };
+
+        tests(from) && !tests(on)
     }
 
     /// The classes the project's own code declares, its tests apart.

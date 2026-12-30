@@ -93,7 +93,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables, &Packages(autoload, project.clone()));
+    let report = mago_tables::check::check(&mut tables, &Packages(autoload, project));
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
         report.bodies,
