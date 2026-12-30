@@ -2,7 +2,10 @@
 //!
 //! `list = [...list, item]` makes a list of all the elements for each one it adds. Nothing else reads the shorter list
 //! between, so this adds the item to the list itself, as `list.add(item)` does. The place is a local, a field, or an
-//! entry of a `Map` that is read as `map[key] ?? []`.
+//! entry of a `Map` that is read as `map[key] ?? []`. A local that a function returns with more behind it is the last to
+//! read its list too.
+
+use std::ops::Range;
 
 use crate::mir::Element;
 use crate::mir::Expression;
@@ -20,19 +23,40 @@ use crate::walk::each;
 
 pub(crate) fn extend(program: &mut Program) {
     for function in &mut program.functions {
-        block(&mut function.body, &mut function.locals);
+        let own = function.parameters..function.locals.len();
+        block(&mut function.body, &mut function.locals, &own);
     }
 }
 
-fn block(statements: &mut Vec<Statement>, locals: &mut Vec<Type>) {
+/// `own` are the locals that nothing reads once the function returns.
+fn block(statements: &mut Vec<Statement>, locals: &mut Vec<Type>, own: &Range<usize>) {
     let mut at = 0;
     while at < statements.len() {
-        blocks(&mut statements[at], &mut |statements| block(statements, locals));
-        let added = added(&statements[at], locals).unwrap_or_else(|| vec![statements[at].clone()]);
+        // A `finally` can read what a `return` in its `try` leaves behind.
+        let inside = if matches!(statements[at], Statement::Try { .. }) { &(0..0) } else { own };
+        blocks(&mut statements[at], &mut |statements| block(statements, locals, inside));
+        let added = returned(&statements[at], own)
+            .or_else(|| added(&statements[at], locals))
+            .unwrap_or_else(|| vec![statements[at].clone()]);
         let count = added.len();
         statements.splice(at..=at, added);
         at += count;
     }
+}
+
+/// The statements that add to the list of a local in place, where the statement returns a longer one.
+fn returned(statement: &Statement, own: &Range<usize>) -> Option<Vec<Statement>> {
+    let Statement::Return(Some(value)) = statement else {
+        return None;
+    };
+    let (element, first, rest) = joined(value)?;
+    let local = local_of(first).filter(|local| own.contains(&local.0))?;
+    let place = Place::Local(local);
+    if rest.iter().any(|part| reads(part, &place)) {
+        return None;
+    }
+
+    Some(vec![adds(place, element, rest), Statement::Return(Some(Expression::Local(local)))])
 }
 
 /// The statements that add to the list in place, where the statement gives its place a longer one.
