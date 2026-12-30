@@ -188,6 +188,8 @@ impl<'arena> Reader<'_, 'arena> {
                 declaration.keyword.as_ref().map_or(0, |keyword| self.source(keyword))
             }
             Node::Literal(literal) => self.source(literal),
+            // What an `extern` line names, as written: the name's own row holds only its class.
+            Node::Extern(declaration) => self.source(&declaration.target),
             // Whether a constructor calls `super` or `this`, which its keyword alone says.
             Node::ConstructorInitializer(initializer) => self.source(&initializer.keyword),
             Node::LiteralInteger(integer) => self.source(integer),

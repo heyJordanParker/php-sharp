@@ -83,6 +83,8 @@ pub struct Member {
     pub attributes: Vec<At>,
     /// Whether it stores a value with no accessor, which makes it a field and no property.
     pub field: bool,
+    /// Whether it is declared with an effect.
+    pub effect: bool,
 }
 
 #[derive(Default)]
@@ -332,6 +334,7 @@ impl Declarations {
             set: Access::Open,
             mutates: false,
             open: false,
+            effect: false,
             is_async: false,
             parameters: Vec::new(),
             type_parameters: Vec::new(),
@@ -361,6 +364,12 @@ impl Declarations {
             }
         }
         member.taken = vec![None; member.parameters.len()];
+        // Each method of an effect's object is that effect, and a method without a body has the ones its `uses` lists.
+        let of_effect = !member.is_static
+            && self.classes.get(class as usize).is_some_and(|one| class != 0 && modified(tables, one.at, b"effect"));
+        let uses = child(tables, at, NodeKind::Uses)
+            .is_some_and(|uses| children(tables, uses).any(|one| tables.names.text(name(tables, one)) != b"none"));
+        member.effect = of_effect || uses;
         let interface = tables.files[at.file as usize].len() > at.row as usize
             && self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
         if class != 0 && !interface {

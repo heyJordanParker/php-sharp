@@ -39,3 +39,34 @@ public class Web
         } finally {}
     }
 }
+
+public effect class Printer
+{
+    public void print(string line) {}
+}
+
+public class Printed
+{
+    public Printed(Printer printer) {}
+
+    public string show(Page page) => page.slug;
+
+    public void main(Routes routes)
+    {
+        this.log();
+        routes.get(Paths.about, this.show);
+        const count = this.count();
+        this.log(); // expect: invalid-effect
+        this.printer.print("");
+    }
+
+    public void later(Routes routes)
+    {
+        routes.get(Paths.about, this.show);
+        const lines = [1].map((int line) => this.log()); // expect: invalid-effect
+    }
+
+    private int count() => 1;
+
+    private void log() => this.printer.print("");
+}

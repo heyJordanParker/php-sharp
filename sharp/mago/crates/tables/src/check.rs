@@ -4,6 +4,7 @@
 
 mod access;
 mod declared;
+mod effects;
 mod entity;
 mod locals;
 mod mcp;
@@ -126,6 +127,7 @@ struct Checker<'tables> {
     report: Report,
     /// The rows of the method being checked whose value is a `Routes`.
     routes: Vec<u32>,
+    effects: effects::Effects,
 }
 
 /// Checks every body of the program.
@@ -165,8 +167,10 @@ pub fn check(tables: &mut Tables) -> Report {
         writing: None,
         quiet: None,
         routes: Vec::new(),
+        effects: effects::Effects::default(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
+    checker.externs();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }
@@ -179,6 +183,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.declared_values();
     checker.imports();
     checker.unused_members();
+    checker.effects_after_routes();
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -719,6 +724,8 @@ impl Checker<'_> {
         self.known.clear();
         self.breaks.clear();
         self.lambda = None;
+        self.effects.made.clear();
+        self.effects.routed = false;
         self.this = self.instance(class);
     }
 
@@ -844,6 +851,7 @@ impl Checker<'_> {
         self.routes.clear();
         self.body(inner, at);
         self.route_chains(at);
+        self.keep_calls(member);
     }
 
     /// The default of each parameter of the method at `at`, against what it takes.
@@ -1181,6 +1189,9 @@ impl Checker<'_> {
 
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
+        if self.kind(at) == NodeKind::Emit {
+            self.ran(at, None, effects::EFFECT, self.effects.made.len());
+        }
         match self.kind(at) {
             NodeKind::Block => {
                 let count = self.locals.len();
@@ -2103,6 +2114,8 @@ impl Checker<'_> {
                 all.push(self.parameter_of(member, number));
             }
             value = self.types.make(Shape::Function, 0, &all);
+            // A method taken as a value may run wherever it goes, so its effects count here.
+            self.effects.made.push(member);
         }
         let value = self.apply(value, &given);
 
@@ -2210,6 +2223,7 @@ impl Checker<'_> {
         if self.global(before) {
             return self.native_call(after, self.child(at, NodeKind::ArgumentList), at);
         }
+        let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let alone = self.alone == Some(at);
         let receiver = self.index_root(before).or_else(|| self.read(before)).map(|local| (local, self.was_read(local)));
@@ -2276,6 +2290,9 @@ impl Checker<'_> {
         }
         self.given(member, arguments, &mut given, at);
         self.data_call(member, &given, at);
+        let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
+        let callee = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
+        self.ran(at, Some(of), callee, start);
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
@@ -2327,7 +2344,11 @@ impl Checker<'_> {
             return self.unknown("a function nothing declares");
         };
         let mut given = Given::new();
+        let start = self.effects.made.len();
         self.given(member, arguments, &mut given, at);
+        let short = self.short_name(called);
+        let callee = if self.externed(self.text(short), b"") { effects::EFFECT } else { member };
+        self.ran(at, None, callee, start);
         let value = self.value_of(member);
         if value == NEVER {
             self.now.dead = true;
