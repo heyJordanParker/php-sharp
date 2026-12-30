@@ -15055,7 +15055,7 @@ fn hook_body<'program>(hook: &'program PropertyHook<'program>) -> Option<&'progr
 /// Each field of a PHP# class under the name PHP reads it by, in the order of the fields. A field the compiler adds
 /// has no name, so no call reads it by one.
 fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> {
-    let named = template.fields.iter().zip(kinds).map(|((field, _), kind)| {
+    let named = template.fields.iter().zip(kinds).map(|((field, written), kind)| {
         let member = template
             .members
             .iter()
@@ -15084,6 +15084,7 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             takes: Vec::new(),
             state: 0,
             writers,
+            nullable: matches!(written, Written::Nullable(_)),
         }
     });
 

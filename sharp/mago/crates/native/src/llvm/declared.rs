@@ -326,7 +326,20 @@ pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Funct
     // A property no field holds, as an enum case's, is never written.
     let set = held.fields.get(at).map(|kind| {
         let value = Box::new(Expression::Local(Local(1)));
-        let value = if *kind == Type::Mixed { value } else { Box::new(Expression::Cast(*kind, value)) };
+        let nullable = held.properties.get(at).is_some_and(|property| property.nullable);
+        let value = if *kind == Type::Mixed {
+            value
+        } else if nullable && matches!(kind, Type::Text | Type::Object) {
+            // A written null stays null, which a cast would make the empty string.
+            let none = Box::new(Expression::IsNull(value.clone()));
+            Box::new(Expression::Conditional(
+                none,
+                Box::new(Expression::Null(*kind)),
+                Box::new(Expression::Cast(*kind, value)),
+            ))
+        } else {
+            Box::new(Expression::Cast(*kind, value))
+        };
         let object = Box::new(Expression::Local(Local(0)));
 
         Statement::Evaluate(Expression::SetField(object, ClassId(class), at, value))

@@ -917,6 +917,8 @@ public class Note
 $note = new App\Note();
 $note->text = 'ready';
 $note->shown();                      // "ready"
+$note->text = null;
+$note->shown();                      // "none": a written null is null, and no empty string
 $note->unwritten();                  // "App.Note.text is read before its first write."
 ```
 

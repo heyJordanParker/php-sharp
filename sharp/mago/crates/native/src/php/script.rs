@@ -567,6 +567,7 @@ impl<'program> Front<'program> {
                 takes,
                 state: 0,
                 writers: 0,
+                nullable: false,
                 word: None,
                 set: None,
             }

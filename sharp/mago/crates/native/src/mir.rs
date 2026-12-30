@@ -144,6 +144,8 @@ pub struct Property {
     pub state: u8,
     /// Who may write it, as `sharp/runtime`'s writers number them.
     pub writers: u8,
+    /// Whether its type is `T?` for a `T` its field holds as a pointer, so a write of null stays null.
+    pub nullable: bool,
 }
 
 /// A class as its objects are laid out: one slot for each field.
