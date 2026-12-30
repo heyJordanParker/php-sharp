@@ -354,10 +354,42 @@ struct Cache {
     compiled: HashMap<Rc<[u8]>, Rc<Regex>, RandomState>,
     /// The patterns in the order they were compiled, so a full cache drops the oldest eighth, as PHP's does.
     oldest: VecDeque<Rc<[u8]>>,
+    recent: [Option<Recent>; RECENT],
+}
+
+/// A pattern beside what it compiles to.
+type Recent = (Rc<[u8]>, Rc<Regex>);
+
+/// How many patterns are found again by their first bytes alone.
+const RECENT: usize = 16;
+
+/// Where the pattern stands among the recent ones.
+fn place(pattern: &[u8]) -> usize {
+    let first = pattern.first_chunk().map_or(0, |first| crate::value::word(*first));
+    let last = pattern.last_chunk().map_or(0, |last| crate::value::word(*last));
+    let mixed = (first ^ last.rotate_left(21) ^ pattern.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+
+    (mixed >> 32) as usize % RECENT
 }
 
 /// The compiled `pattern`, whose warnings name `function`, the PHP function that reads it.
 fn cached(function: &str, pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
+    let place = place(pattern);
+    let recent = CACHE.with_borrow(|cache| match &cache.recent[place] {
+        Some((held, regex)) if **held == *pattern => Some(Rc::clone(regex)),
+        _ => None,
+    });
+    if let Some(regex) = recent {
+        return Ok(regex);
+    }
+    let regex = kept(function, pattern, warn)?;
+    CACHE.with_borrow_mut(|cache| cache.recent[place] = Some((pattern.into(), Rc::clone(&regex))));
+
+    Ok(regex)
+}
+
+/// [`cached`] of a pattern that is not the recent one of its place.
+fn kept(function: &str, pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
     if let Some(regex) = CACHE.with_borrow(|cache| cache.compiled.get(pattern).cloned()) {
         return Ok(regex);
     }

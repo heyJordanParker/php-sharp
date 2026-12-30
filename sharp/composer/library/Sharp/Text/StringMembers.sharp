@@ -182,7 +182,10 @@ public static class StringMembers
             return parts;
         }
 
-        public List<string> lines() => global.preg_split("/\\r\\n|\\n|\\r/", text) as List<string> ?? [text];
+        public List<string> lines() =>
+            global.str_contains(text, "\r")
+                ? global.preg_split("/\\r\\n|\\n|\\r/", text) as List<string> ?? [text]
+                : global.explode("\n", text);
 
         public List<string> characters() => global.mb_str_split(text, 1, "UTF-8");
 

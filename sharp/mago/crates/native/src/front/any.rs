@@ -258,21 +258,26 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         // A collection plain PHP gave is an array, which `is` and `as` read as it stands.
-        let shape = self
-            .concrete(self.checked.types().expression_type(expression), body.arguments)
-            .and_then(|found| any_shape(&found));
-        let collected =
-            |written: mir::Expression| shape.map(|shape| mir::Expression::Collected(shape, Box::new(written)));
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let collected = |written: mir::Expression, kind: Type| {
+            let shape = match (&found, kind) {
+                // PHP's own function gives its texts or `false`, and its native one a `List` of them or null.
+                (Some(Concrete::Value(Type::Mixed)), Type::List(mir::Element::Counted)) => b"Ls".to_vec(),
+                (found, _) => any_shape(found.as_ref()?)?,
+            };
+
+            Some(mir::Expression::Collected(shape, Box::new(written)))
+        };
         if let Some((read, kind)) = named {
             return Ok(match kind {
                 Type::Mixed => Some(read),
-                Type::List(_) | Type::Table { .. } => collected(read),
+                Type::List(_) | Type::Table { .. } => collected(read, kind),
                 _ => None,
             });
         }
         match self.type_of(body, expression) {
             Ok(Type::Mixed) => Ok(Some(self.expression(body, expression)?)),
-            Ok(Type::List(_) | Type::Table { .. }) => Ok(collected(self.expression(body, expression)?)),
+            Ok(kind @ (Type::List(_) | Type::Table { .. })) => Ok(collected(self.expression(body, expression)?, kind)),
             _ => Ok(None),
         }
     }
@@ -679,6 +684,40 @@ impl<'program> Front<'program, '_> {
             }
             _ => self.refuse(subject, "This pattern of an `Any`"),
         }
+    }
+
+    /// Whether `list`, a list or null that a value of any type of this `shape` would hold, is of the type `pattern` names,
+    /// or none where that is another type than its own. A list of its own type is one as it stands.
+    pub(super) fn listed_test(
+        &self,
+        body: &mut Body<'_>,
+        shape: &[u8],
+        list: &mir::Expression,
+        pattern: &Pattern<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
+            return Ok(None);
+        };
+        if matches!(hint, Hint::Union(_) | Hint::Nullable(_)) {
+            return Ok(None);
+        }
+        let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+        let Some(found @ Concrete::List(_)) = self.written(hint, &scope)?.with(body.arguments) else {
+            return Ok(None);
+        };
+        if !is_built_in(&found) || any_shape(&found).as_deref() != Some(shape) {
+            return Ok(None);
+        }
+        let kind = found.kind();
+        let held = match variable {
+            Some(variable) => body.declare(variable.value, kind),
+            None => body.temporary(kind),
+        };
+        let held_list = mir::Expression::Assign(held, Box::new(list.clone()));
+        let null = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+        let test = mir::Expression::Unary(mir::Unary::Not, Box::new(null));
+
+        Ok(Some(mir::Expression::Then(Box::new(held_list), Box::new(test))))
     }
 
     /// `value as Type` of a value of any type: the value where it is of the type, and null where it is not.

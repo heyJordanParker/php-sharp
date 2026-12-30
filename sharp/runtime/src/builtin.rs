@@ -215,7 +215,7 @@ pub extern "C" fn sharp_text_is_each(text: ManuallyDrop<Text>, class: ManuallyDr
         return MaybeInt { value: i64::from(each), there: true };
     }
     let pattern = [br"/\A[", &class[..], br"]+\z/u"].concat();
-    let found = crate::pcre::preg_match(&pattern, &text, &mut |_| {}).map(|found| found.is_some());
+    let found = crate::pcre::preg_test(&pattern, &text, &mut |_| {});
 
     MaybeInt { value: found.as_ref().map_or(0, |found| i64::from(*found)), there: found.is_ok() }
 }
@@ -1251,16 +1251,36 @@ mod text {
         texts(string::explode(&separator, &text, limit).unwrap_or_default())
     }
 
+    /// The part at `place` of the text cut at each `delimiter`, or null where it has none there.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_part(text: Taken, delimiter: Taken, place: i64) -> Option<Text> {
+        let mut rest = &**text;
+        for _ in 0..place {
+            let found = found(&delimiter, rest)?;
+            rest = &rest[found + delimiter.len()..];
+        }
+
+        Some(match found(&delimiter, rest) {
+            Some(length) => Text::cut(rest, length),
+            None => Text::copied(rest),
+        })
+    }
+
+    /// Where the delimiter is in the text.
+    #[inline]
+    fn found(delimiter: &[u8], rest: &[u8]) -> Option<usize> {
+        match *delimiter {
+            [byte] => near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest)),
+            _ => memchr::memmem::find(rest, delimiter),
+        }
+    }
+
     /// The part of the text from `place` to the next `delimiter`, and moves the place past it, or below 0 at the end.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_next_part(place: &mut i64, text: Taken, delimiter: Taken) -> Text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
-        let found = match **delimiter {
-            [byte] => near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest)),
-            _ => memchr::memmem::find(rest, &delimiter),
-        };
 
-        cut(place, rest, found.map(|at| (at, delimiter.len())))
+        cut(place, rest, found(&delimiter, rest).map(|at| (at, delimiter.len())))
     }
 
     /// Where the byte is, when it is one of the first 8. The parts of a text are mostly short, and a search of a long
@@ -1312,7 +1332,7 @@ mod text {
     /// Whether the text matches: 1 or 0, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match(pattern: Taken, subject: Taken) -> i64 {
-        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
+        let found = quietly(|warn| pcre::preg_test(&pattern, &subject, warn));
 
         found.map_or(-1, i64::from)
     }
@@ -1325,8 +1345,16 @@ mod text {
 
     /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
     fn matched(found: &pcre::Matches<'_>) -> Keyed {
-        let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
+        let text = |bytes: &[u8]| Mixed::String(Text::copied(bytes)).into_slot();
         let mut groups = Keyed::new(true);
+        if found.mark.is_none() && found.groups.iter().all(|group| group.name.is_none()) {
+            let each = |(number, group): (usize, &pcre::Group<'_>)| {
+                (Key::Word(number as i64), text(group.value.unwrap_or_default()))
+            };
+            groups.fill(found.groups.iter().enumerate().map(each));
+
+            return groups;
+        }
         for (number, group) in (0..).zip(&found.groups) {
             let value = group.value.unwrap_or_default();
             if let Some(name) = &group.name {
@@ -1898,12 +1926,14 @@ macro_rules! list_runs {
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
-            List::new(values[start..start + length].to_vec())
+            List::beside(length, values[start..start + length].iter().cloned())
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<List<$element>> {
-            List::new(values.chunks(size).map(|run| List::new(run.to_vec())).collect())
+            let runs = values.chunks(size).map(|run| List::beside(run.len(), run.iter().cloned()));
+
+            List::new(runs.collect())
         }
     )* };
 }
@@ -1912,6 +1942,32 @@ list_runs! {
     i64: sharp_list_set_words sharp_list_slice_words sharp_list_chunk_words,
     bool: sharp_list_set_bytes sharp_list_slice_bytes sharp_list_chunk_bytes,
     Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
+}
+
+/// The numbers of the list, each once, in the order they first stand in it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_distinct_words(values: ManuallyDrop<List<i64>>) -> List<i64> {
+    let least = values.iter().copied().min().unwrap_or_default();
+    let most = values.iter().copied().max().unwrap_or_default();
+    // Numbers that lie close take one bit each.
+    let near = most.checked_sub(least).and_then(|range| usize::try_from(range).ok());
+    let near = near.filter(|&range| range / 64 <= values.len());
+    if let Some(range) = near {
+        let mut seen = vec![0u64; range / 64 + 1];
+        let is_new = |value: &i64| {
+            let place = (value - least) as usize;
+            let bit = 1 << (place % 64);
+            let is_new = seen[place / 64] & bit == 0;
+            seen[place / 64] |= bit;
+
+            is_new
+        };
+
+        return List::new(values.iter().copied().filter(is_new).collect());
+    }
+    let mut seen = hashbrown::HashSet::with_hasher(foldhash::fast::RandomState::default());
+
+    List::new(values.iter().copied().filter(|&value| seen.insert(value)).collect())
 }
 
 /// The functions that remove the first value of a `List` that equals one, and say whether it held one.

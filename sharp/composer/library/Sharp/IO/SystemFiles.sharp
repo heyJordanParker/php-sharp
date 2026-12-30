@@ -21,7 +21,12 @@ public effect class SystemFiles : Files
             return [];
         }
 
-        return global.preg_split("/\\r\\n|\\n|\\r/", global.rtrim(contents, "\r\n")) is List<string> lines ? lines : [];
+        const held = global.rtrim(contents, "\r\n");
+        if (!global.str_contains(held, "\r")) {
+            return global.explode("\n", held);
+        }
+
+        return global.preg_split("/\\r\\n|\\n|\\r/", held) is List<string> lines ? lines : [];
     }
 
     public override async Iterable<string>? readLinesLazily(string path)

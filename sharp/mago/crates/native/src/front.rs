@@ -4054,6 +4054,48 @@ fn points_of(called: mir::Expression) -> Option<(mir::Expression, mir::Local, mi
     }
 }
 
+/// The delimiter and the place of the one part that is read of a text `split` cuts at every delimiter, or none where it
+/// is read in another way.
+fn part_of(list: &mir::Expression, index: &mir::Expression) -> Option<(Vec<u8>, i64)> {
+    match (list, index) {
+        (mir::Expression::At(_, list), _) => part_of(list, index),
+        (mir::Expression::Call(_, values), mir::Expression::Int(place @ 0..)) => match values.as_slice() {
+            [_, mir::Expression::Text(delimiter), mir::Expression::Int(0)] if !delimiter.is_empty() => {
+                Some((delimiter.clone(), *place))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The part at the place of the text that `list` splits, which no list ever holds. The list of them all answers for a
+/// text that has none there.
+fn one_part(
+    body: &mut Body<'_>,
+    mut list: mir::Expression,
+    index: mir::Expression,
+    (delimiter, place): (Vec<u8>, i64),
+) -> mir::Expression {
+    let mut called = &mut list;
+    while let mir::Expression::At(_, inner) = called {
+        called = inner;
+    }
+    let text = body.temporary(Type::Text);
+    let mut source = text_read(text);
+    if let mir::Expression::Call(_, values) = called {
+        std::mem::swap(&mut values[0], &mut source);
+    }
+    let part = body.temporary(Type::Text);
+    let taken = mir::Expression::Assign(text, Box::new(source));
+    let cut = vec![taken, mir::Expression::Text(delimiter), mir::Expression::Int(place)];
+    let found = mir::Expression::Assign(part, Box::new(mir::Expression::Runtime("sharp_text_part", Type::Text, cut)));
+    let is_none = mir::Expression::IsNull(Box::new(found));
+    let read = mir::Expression::Index(Box::new(list), Box::new(index), Type::Text);
+
+    mir::Expression::Conditional(Box::new(is_none), Box::new(read), Box::new(text_read(part)))
+}
+
 /// The first code point of the text `source` gives, which the local `text` holds. The list of them all answers for a
 /// text that has none, and `throws` for one that is not UTF-8.
 fn first_point(
@@ -9103,6 +9145,20 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(true)
     }
 
+    /// Whether the expression calls `split` of a `string`.
+    fn splits(&self, expression: &Expression<'_>) -> bool {
+        let expression = expression.unparenthesized();
+        let named = matches!(expression, Expression::Call(Call::Method(call))
+            if matches!(&call.method, ClassLikeMemberSelector::Identifier(name) if name.value == b"split"));
+
+        named
+            && self
+                .checked
+                .types()
+                .call_target(expression)
+                .is_some_and(|target| target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\StringMembers"))
+    }
+
     /// The loop of [`Self::each_piece`], whose turns each read what `cut` gives at the place, until that is below 0.
     fn each_cut(
         &self,
@@ -10477,7 +10533,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 let union = self.class_of(body, test.value).is_some_and(|instance| {
                     body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Union)
                 });
-                let (value, kind) = match self.raw(body, test.value)? {
+                let raw = self.raw(body, test.value)?;
+                if let Some(mir::Expression::Collected(shape, list)) = &raw
+                    && let Some(tested) = self.listed_test(body, shape, list, test.pattern)?
+                {
+                    return Ok(tested);
+                }
+                let (value, kind) = match raw {
                     Some(value) => (value, Type::Mixed),
                     None if union && !self.may_be_null(body, test.value) => {
                         (self.expression(body, test.value)?, self.type_of(body, test.value)?)
@@ -11051,9 +11113,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 let list = self.expression(body, access.array)?;
                 let index = self.expression(body, access.index)?;
                 let first = matches!(index, mir::Expression::Int(0)).then(|| points_of(list.clone())).flatten();
-                let read = match first {
-                    Some((source, text, throws)) => first_point(body, source, text, throws),
-                    None => mir::Expression::Index(Box::new(list), Box::new(index), element),
+                let part = if self.splits(access.array) { part_of(&list, &index) } else { None };
+                let read = match (first, part) {
+                    (Some((source, text, throws)), _) => first_point(body, source, text, throws),
+                    (None, Some(part)) => one_part(body, list, index, part),
+                    (None, None) => mir::Expression::Index(Box::new(list), Box::new(index), element),
                 };
 
                 self.narrowed(body, expression, element, read)
@@ -13796,7 +13860,10 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 mir::Expression::Call(fold, vec![list, operation, initial])
             }
-            (b"array_unique", _, _) if matches!(element, Type::Int | Type::Text) => {
+            (b"array_unique", _, _) if element == Type::Int => {
+                mir::Expression::Runtime("sharp_list_distinct_words", Type::List(mir::Element::Word), vec![list])
+            }
+            (b"array_unique", _, _) if element == Type::Text => {
                 let Some(walk) = body.tables.walk(b"toSet", element, None, None) else {
                     return self.refuse(expression, "`distinct` of a `List` of these values");
                 };
