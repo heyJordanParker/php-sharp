@@ -371,7 +371,13 @@ fn writes_back(statement: &Statement, local: Local, read: &Read) -> bool {
         place => place.clone(),
     };
 
-    held == read.place && kind == read.kind && stripped(key) == read.key && *bare(value) == Expression::Local(local)
+    let key = match bare(key) {
+        // A write keeps its index for what reads the element after it.
+        Expression::Assign(_, index) => stripped(index),
+        key => stripped(key),
+    };
+
+    held == read.place && kind == read.kind && key == read.key && *bare(value) == Expression::Local(local)
 }
 
 /// Whether the statements can throw, or run code that can look at a field.
