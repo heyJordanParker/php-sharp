@@ -36,6 +36,11 @@ required-features = ["interpret"]
 name = "phpt_host"
 required-features = ["llvm", "interpret"]
 
+# Runs LLVM's passes on the IR `sharp debug native --ir` writes.
+[[example]]
+name = "optimize"
+required-features = ["llvm"]
+
 [dependencies]
 inkwell = { version = "0.11", default-features = false, features = [
     "llvm23-1-force-static",

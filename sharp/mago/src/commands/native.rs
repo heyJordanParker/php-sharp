@@ -69,6 +69,10 @@ pub struct NativeCommand {
     /// Writes the program that runs the project's tests, as `sharp test` reads it.
     #[arg(long)]
     pub tests: bool,
+
+    /// Writes the program's LLVM IR to the file too, as it is before LLVM optimizes it.
+    #[arg(long, value_name = "FILE")]
+    pub ir: Option<PathBuf>,
 }
 
 impl NativeCommand {
@@ -207,6 +211,13 @@ impl NativeCommand {
             System::Musl { libraries: self.system }
         };
         let object = self.executable.with_extension("o");
+        if let Some(ir) = &self.ir {
+            let settings =
+                mago_native::web::serves(&program).then(|| serde_json::to_vec(&configuration.server)).transpose()?;
+            if let Err(message) = mago_native::llvm::write_ir(&program, settings.as_deref(), ir) {
+                return Ok(refuse(&message));
+            }
+        }
         let written = if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
         } else {

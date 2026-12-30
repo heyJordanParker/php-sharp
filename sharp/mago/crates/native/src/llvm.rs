@@ -20,6 +20,7 @@ use inkwell::context::Context;
 use inkwell::debug_info::AsDIScope;
 use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
+use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
@@ -123,6 +124,37 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
 /// As [`write_object`].
 pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
     write(program, Some(settings), object)
+}
+
+/// Writes the program's LLVM IR to `file`, as it is before LLVM optimizes it, for a reader of what the compiler writes.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_ir(program: &Program, settings: Option<&[u8]>, file: &Path) -> Result<(), String> {
+    let (triple, machine) = machine()?;
+    let context = Context::create();
+    let module = context.create_module("program");
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+
+    module.print_to_file(file).map_err(|message| message.to_string())
+}
+
+/// Runs LLVM's `passes` on the IR of `file`, and writes what they make of it to `optimized`.
+///
+/// # Errors
+///
+/// Returns LLVM's message when it can't read the file or knows none of the passes.
+pub fn optimize_ir(file: &Path, passes: &str, optimized: &Path) -> Result<(), String> {
+    let (_, machine) = machine()?;
+    let context = Context::create();
+    let read = MemoryBuffer::create_from_file(file).map_err(|message| message.to_string())?;
+    let module = context.create_module_from_ir(read).map_err(|message| message.to_string())?;
+    module.run_passes(passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+
+    module.print_to_file(optimized).map_err(|message| message.to_string())
 }
 
 /// The machine the executable runs on, and its target triple.
@@ -2174,7 +2206,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Statement::Clear(place) => {
                 let (object, slot) = self.place(place, &[])?;
-                self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
+                let moved = self.give_slot(slot)?;
+                self.builder.build_call(self.runtime.tables.clear, &[moved.into()], "")?;
+                self.take_slot(slot, moved)?;
                 if let Some(object) = object {
                     self.release(object)?;
                 }
@@ -2815,7 +2849,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let signature = pointer.fn_type(&[pointer.into(), index.get_type().into()], false);
             self.module.add_function("sharp_list_element", signature, None)
         });
-        let found = self.builder.build_call(function, &[slot.into(), index.into()], "")?;
+        let moved = self.give_slot(slot)?;
+        let found = self.builder.build_call(function, &[moved.into(), index.into()], "")?;
+        self.take_slot(slot, moved)?;
 
         Ok((object, found.try_as_basic_value().unwrap_basic().into_pointer_value()))
     }
@@ -3037,8 +3073,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             None => self.context.ptr_type(AddressSpace::default()).const_null(),
         };
         let (word, text) = self.word(key, kind)?;
-        let arguments = [slot.into(), word.into(), text.into(), held.into()];
+        let moved = self.give_slot(slot)?;
+        let arguments = [moved.into(), word.into(), text.into(), held.into()];
         let new = self.called(self.runtime.tables.put, &arguments)?;
+        self.take_slot(slot, moved)?;
         let held: Vec<_> = object.into_iter().chain(value.filter(|_| gives)).collect();
         self.key_threw(kind, &held)?;
         if let Some(object) = object {
@@ -3062,8 +3100,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let key = self.value(key)?;
         self.kept.truncate(mark);
         let (word, text) = self.word(key, kind)?;
-        let arguments = [slot.into(), word.into(), text.into()];
+        let moved = self.give_slot(slot)?;
+        let arguments = [moved.into(), word.into(), text.into()];
         let had = self.called(self.runtime.tables.remove, &arguments)?;
+        self.take_slot(slot, moved)?;
         let held: Vec<_> = object.into_iter().chain([key]).collect();
         self.key_threw(kind, &held)?;
         self.release(key)?;
@@ -3133,7 +3173,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.store_as(place, value, Memory::of_element(element))?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(copies);
-        self.builder.build_call(self.runtime.sets[element as usize], &[slot.into(), index.into(), held.into()], "")?;
+        let moved = self.give_slot(slot)?;
+        let arguments = [moved.into(), index.into(), held.into()];
+        self.builder.build_call(self.runtime.sets[element as usize], &arguments, "")?;
+        self.take_slot(slot, moved)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         if let Some(object) = object {
@@ -3173,7 +3216,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.tag_store(self.builder.build_store(place, longer)?, Memory::Length)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(grows);
-        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), held.into()], "")?;
+        let moved = self.give_slot(slot)?;
+        self.builder.build_call(self.runtime.adds[element as usize], &[moved.into(), held.into()], "")?;
+        self.take_slot(slot, moved)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         if let Some(object) = object {
@@ -3998,8 +4043,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         (object, slot, arguments)
                     }
                 };
+                let moved = self.give_slot(slot)?;
                 let passed: Vec<BasicValueEnum<'context>> =
-                    std::iter::once(slot.into()).chain(arguments.iter().copied()).collect();
+                    std::iter::once(moved.into()).chain(arguments.iter().copied()).collect();
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         passed.iter().map(|argument| argument.get_type().into()).collect();
@@ -4011,6 +4057,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 });
                 let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
                 let call = self.builder.build_call(function, &passed, "")?;
+                self.take_slot(slot, moved)?;
                 // The function keeps what it takes by holding it once more.
                 for argument in arguments {
                     self.release(argument)?;
@@ -4282,6 +4329,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(builder.build_alloca(kind, "room")?)
     }
 
+    /// The slot a runtime function changes in place of `slot`. A local whose own slot no function is given stays in a
+    /// register, so what it holds is moved to one of the call's own.
+    fn give_slot(&self, slot: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let Some(local) = self.locals.iter().position(|local| *local == slot).filter(|_| self.coroutine.is_none())
+        else {
+            return Ok(slot);
+        };
+        let given = self.room(self.kinds[local])?;
+        self.builder.build_store(given, self.load(local)?)?;
+
+        Ok(given)
+    }
+
+    /// Moves what the function left in the slot [`Self::give_slot`] gave back.
+    fn take_slot(&self, slot: PointerValue<'context>, given: PointerValue<'context>) -> Result<(), Failure> {
+        if let Some(local) = self.locals.iter().position(|local| *local == slot).filter(|_| given != slot) {
+            let held = self.builder.build_load(self.kinds[local], given, "")?;
+            self.builder.build_store(slot, held)?;
+        }
+
+        Ok(())
+    }
+
     /// A call of the method of a name, with the object and the arguments as one run of values of any type.
     fn named(
         &mut self,
@@ -4540,8 +4610,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.kept.truncate(mark);
         let [word, tag] = self.words(key)?;
         let [value_word, value_tag] = self.words(value)?;
-        let arguments = [slot.into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
+        let moved = self.give_slot(slot)?;
+        let arguments = [moved.into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
         self.builder.build_call(self.runtime.arrays.set, &arguments, "")?;
+        self.take_slot(slot, moved)?;
         self.release(key)?;
 
         self.released(object)
@@ -4556,7 +4628,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = self.value(value)?;
         self.kept.truncate(mark);
         let [word, tag] = self.words(value)?;
-        self.builder.build_call(self.runtime.arrays.push, &[slot.into(), word.into(), tag.into()], "")?;
+        let moved = self.give_slot(slot)?;
+        self.builder.build_call(self.runtime.arrays.push, &[moved.into(), word.into(), tag.into()], "")?;
+        self.take_slot(slot, moved)?;
 
         self.released(object)
     }
@@ -4570,7 +4644,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let key = self.value(key)?;
         self.kept.truncate(mark);
         let [word, tag] = self.words(key)?;
-        self.builder.build_call(self.runtime.arrays.increment, &[slot.into(), word.into(), tag.into()], "")?;
+        let moved = self.give_slot(slot)?;
+        self.builder.build_call(self.runtime.arrays.increment, &[moved.into(), word.into(), tag.into()], "")?;
+        self.take_slot(slot, moved)?;
         self.release(key)?;
 
         self.released(object)
