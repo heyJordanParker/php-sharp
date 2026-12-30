@@ -258,6 +258,29 @@ return $last * 2;
     Ok(())
 }
 
+/// PHP 8.5 reads a list of any length, as a package's data file holds one.
+#[test]
+fn an_array_literal_holds_more_entries_than_a_function_has_registers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "<?php
+class Posting
+{{
+    public static function run(int $turns): int
+    {{
+        $held = [{}];
+
+        return count($held) + ($held[69999] === 'ba' ? 2 : 0);
+    }}
+}}
+",
+        "strrev('ab'),".repeat(70000)
+    );
+
+    assert_eq!(interpreted(&[("Posting.php", source.as_bytes())], b"Posting", b"run", 1)?, "70002");
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
