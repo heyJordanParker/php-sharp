@@ -425,7 +425,9 @@ fn variable(tables: &mut Tables, of: At) -> Name {
 
 fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
     let mut all = Vec::new();
-    for one in children(tables, list).collect::<Vec<_>>() {
+    let mut rows = Vec::new();
+    rows.extend(children(tables, list));
+    for one in rows {
         all.push(Parameter {
             name: variable(tables, one),
             hint: child(tables, one, NodeKind::Hint),
