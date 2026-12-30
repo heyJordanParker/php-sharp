@@ -363,7 +363,7 @@ fn a_build_error_carries_what_the_fix_needs_from_the_other_file() {
     let output = process::output(command(project.path(), "never").env("MAGO_REPORTING_FORMAT", "rich")).unwrap();
     let shown = printed(&output);
 
-    assert!(shown.contains("`Checkout` has `pay`."), "{shown}");
+    assert!(shown.contains("`Checkout` has `parse` and `pay`."), "{shown}");
     assert_eq!(shown.matches("void charge(int amount);").count(), 3, "{shown}");
     assert_eq!(shown.matches("Declared here.").count(), 3, "{shown}");
     assert_eq!(shown.matches("app/Shop/Payments.sharp:5").count(), 3, "{shown}");
