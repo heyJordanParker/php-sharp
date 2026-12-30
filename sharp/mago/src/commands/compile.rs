@@ -446,7 +446,7 @@ fn write_analysis(
         std::fs::create_dir_all(ref_folder).map_err(|error| store_error(error, IOAction::CreateFolder, ref_folder))?;
         write_ref(&path, root).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
     }
-    if let Err(error) = objects.collect(&reached()) {
+    if let Err(error) = objects.moment().and_then(|moment| objects.collect(&reached(), moment)) {
         tracing::warn!(
             "The analysis store in {} keeps objects no analysis reaches: {error}",
             objects.folder().display()
@@ -2120,6 +2120,7 @@ fn publish_server_settings(
 /// or an object.
 fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), DatabaseError> {
     collect_old_generations(compiled_folder)?;
+    let moment = objects.moment().map_err(|error| store_error(error, IOAction::WriteFile, objects.folder()))?;
     let newest = unit::newest_generation(compiled_folder);
     let generations = compiled_folder.join(unit::GENERATIONS);
     let listed = match std::fs::read_dir(&generations) {
@@ -2146,7 +2147,7 @@ fn collect_generations(objects: &Objects, compiled_folder: &Path) -> Result<(), 
         std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
         drop(held);
     }
-    objects.collect(&roots).map_err(|error| store_error(error, IOAction::DeleteFile, objects.folder()))?;
+    objects.collect(&roots, moment).map_err(|error| store_error(error, IOAction::DeleteFile, objects.folder()))?;
 
     Ok(())
 }
