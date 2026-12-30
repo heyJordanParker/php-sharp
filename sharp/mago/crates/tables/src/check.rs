@@ -1837,7 +1837,11 @@ impl Checker<'_> {
 
                 NEVER
             }
-            NodeKind::ArrowFunction | NodeKind::Closure => self.lambda(&parts, wanted),
+            NodeKind::ArrowFunction | NodeKind::Closure => {
+                let asynchronous = self.text(self.name(at)) == b"async";
+
+                self.lambda(&parts, wanted, asynchronous)
+            }
             NodeKind::PatternMatch => {
                 let Some((&matched, arms)) = parts.split_first() else {
                     return ANY;
@@ -2787,7 +2791,7 @@ impl Checker<'_> {
         self.apply(instance, &given)
     }
 
-    fn lambda(&mut self, parts: &[At], wanted: TypeId) -> TypeId {
+    fn lambda(&mut self, parts: &[At], wanted: TypeId, asynchronous: bool) -> TypeId {
         let count = self.locals.len();
         let before = self.now.clone();
         self.lambdas += 1;
@@ -2814,7 +2818,6 @@ impl Checker<'_> {
                 body = Some(part);
             }
         }
-        let asynchronous = parts.iter().any(|&part| self.text(self.name(part)) == b"async");
         self.parallel_own(asynchronous);
         let returns = if typed { self.types.argument(wanted, 0) } else { ANY };
         if let Some(body) = body {

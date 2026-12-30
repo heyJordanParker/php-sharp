@@ -172,6 +172,8 @@ impl<'arena> Reader<'_, 'arena> {
 
         let span = node.span();
         let name = match node {
+            // The keyword itself has no row.
+            Node::ArrowFunction(lambda) if lambda.r#async.is_some() => self.tables.names.intern(b"async"),
             Node::Identifier(identifier) => match self.names.resolve(identifier) {
                 Some(resolved) => self.tables.names.intern(resolved),
                 None => self.source(identifier),
