@@ -4258,6 +4258,7 @@ pub fn lower(
             if let Some(statics) = &info.statics {
                 functions.extend(front.statics(tables, class, instance, info, statics)?);
                 // Plain PHP reads a static property by a function of its own name, as `static$name`.
+                eprintln!("DBG7 {:?}", statics.fields);
                 let mut fields: Vec<_> = statics.fields.iter().filter(|(_, (index, _))| *index > FAILURE).collect();
                 fields.sort_by_key(|(_, (index, _))| *index);
                 for (name, (index, kind)) in fields {
@@ -4279,6 +4280,7 @@ pub fn lower(
                         yields: None,
                         body: vec![mir::Statement::Return(Some(value))],
                     };
+                    eprintln!("DBG6 {}", String::from_utf8_lossy(&function.name));
                     let number = tables.number_function();
                     tables.write_function(number, function);
                 }
