@@ -701,7 +701,11 @@ impl Flattens {
                 let table = self.place(place);
                 *pack = self.pack(table);
             }
-            Statement::If { .. } | Statement::Loop { .. } | Statement::WriteLine(_) | Statement::Respond(_) => {
+            Statement::If { .. }
+            | Statement::Loop { .. }
+            | Statement::Write(_)
+            | Statement::WriteLine(_)
+            | Statement::Respond(_) => {
                 parts(statement, &mut |child| self.child(child));
             }
             Statement::Try { body, catches, finally } => {

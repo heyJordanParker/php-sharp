@@ -508,6 +508,8 @@ pub enum Statement {
     Global(Vec<(Vec<u8>, Local)>),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
+    /// Writes the parts to standard output.
+    Write(Vec<Part>),
     /// Writes the parts to standard output, then a newline.
     WriteLine(Vec<Part>),
     /// Adds the parts to the response of the request a web program answers.

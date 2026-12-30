@@ -185,7 +185,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
         | Statement::Break(_)
         | Statement::Continue(_) => {}
         Statement::ForEach { body, .. } => statements(body, offsets),
-        Statement::WriteLine(list) | Statement::Respond(list) => parts(list, offsets),
+        Statement::Write(list) | Statement::WriteLine(list) | Statement::Respond(list) => parts(list, offsets),
         Statement::If { condition, then, otherwise } => {
             expression(condition, offsets);
             statements(then, offsets);

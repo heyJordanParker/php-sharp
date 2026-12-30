@@ -45,7 +45,7 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
         | Statement::Global(_)
         | Statement::Break(_)
         | Statement::Continue(_) => {}
-        Statement::WriteLine(parts) | Statement::Respond(parts) => {
+        Statement::Write(parts) | Statement::WriteLine(parts) | Statement::Respond(parts) => {
             for part in parts {
                 if let Part::Int(value) | Part::Value(value) = part {
                     each(value, found);
@@ -543,7 +543,7 @@ pub(crate) fn parts(statement: &mut Statement, found: &mut dyn FnMut(Child<'_>))
             found(Child::Expression(line));
             found(Child::Expression(value));
         }
-        Statement::WriteLine(parts) | Statement::Respond(parts) => {
+        Statement::Write(parts) | Statement::WriteLine(parts) | Statement::Respond(parts) => {
             for part in parts {
                 if let Part::Int(value) | Part::Value(value) = part {
                     found(Child::Expression(value));

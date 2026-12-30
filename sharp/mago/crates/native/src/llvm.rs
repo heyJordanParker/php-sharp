@@ -440,7 +440,11 @@ fn emit<'context>(
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
         begin_line: module.add_function("sharp_console_begin_line", nothing.fn_type(&[], false), None),
-        end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
+        end_line: module.add_function(
+            "sharp_console_end_line",
+            nothing.fn_type(&[context.bool_type().into()], false),
+            None,
+        ),
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
@@ -2336,8 +2340,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Statement::Set(local, value) => self.set(*local, value)?,
             Statement::Evaluate(expression) => self.effect(expression)?,
-            Statement::WriteLine(parts) | Statement::Respond(parts) => {
-                let line = matches!(statement, Statement::WriteLine(_));
+            Statement::Write(parts) | Statement::WriteLine(parts) | Statement::Respond(parts) => {
+                let line = !matches!(statement, Statement::Respond(_));
                 let (write, write_int) = if line {
                     (self.runtime.write, self.runtime.write_int)
                 } else {
@@ -2378,7 +2382,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                 }
                 if line {
-                    self.builder.build_call(self.runtime.end_line, &[], "")?;
+                    let breaks = matches!(statement, Statement::WriteLine(_));
+                    let breaks = self.context.bool_type().const_int(u64::from(breaks), false);
+                    self.builder.build_call(self.runtime.end_line, &[breaks.into()], "")?;
                 }
             }
             Statement::If { condition, then, otherwise } => {

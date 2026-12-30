@@ -9353,7 +9353,7 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
-            && self.writes_line(expression)
+            && let Some(written) = self.console_write(expression)
         {
             if !matches!(call.object, Expression::Access(Access::Property(_))) {
                 return self.refuse(expression, "A `Console` that is no property");
@@ -9361,12 +9361,12 @@ impl<'program, 'check> Front<'program, 'check> {
             self.system_console(expression.span().start.offset)?;
             let mut arguments = call.argument_list.arguments.iter();
             let (Some(Argument::Positional(text)), None) = (arguments.next(), arguments.next()) else {
-                return self.refuse(expression, "A `writeLine` of other than one argument");
+                return self.refuse(expression, "A `write` or a `writeLine` of other than one argument");
             };
             let mut parts = Vec::new();
             self.text(body, text.value, &mut parts)?;
 
-            return Ok(mir::Statement::WriteLine(parts));
+            return Ok(written(parts));
         }
 
         if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
@@ -9686,12 +9686,18 @@ impl<'program, 'check> Front<'program, 'check> {
         })
     }
 
-    fn writes_line(&self, expression: &Expression<'_>) -> bool {
-        !self.tests
-            && self.checked.types().call_target(expression).is_some_and(|target| {
-                target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes())
-                    && target.name.as_bytes() == b"writeLine"
-            })
+    /// The statement that writes the parts of the text, where the expression writes one to the system's console.
+    fn console_write(&self, expression: &Expression<'_>) -> Option<fn(Vec<mir::Part>) -> mir::Statement> {
+        let target = self.checked.types().call_target(expression)?;
+        if self.tests || !target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes()) {
+            return None;
+        }
+
+        match target.name.as_bytes() {
+            b"write" => Some(mir::Statement::Write),
+            b"writeLine" => Some(mir::Statement::WriteLine),
+            _ => None,
+        }
     }
 
     /// The parts of a `string` that is written out, which builds no `string` for a literal or an interpolation.

@@ -868,7 +868,7 @@ impl Writer<'_> {
                 let at = self.take(file)?;
                 self.write_to(value, Slot { file, at })?;
             }
-            Statement::WriteLine(parts) => {
+            Statement::Write(parts) | Statement::WriteLine(parts) => {
                 // Each value is worked out before the line starts, so a throw writes no half line.
                 let mut line = Vec::with_capacity(parts.len() + 1);
                 for part in parts {
@@ -879,7 +879,7 @@ impl Writer<'_> {
                     });
                 }
                 self.instructions.extend(line);
-                self.instructions.push(Instruction::EndLine);
+                self.instructions.push(Instruction::EndLine { breaks: matches!(statement, Statement::WriteLine(_)) });
             }
             Statement::If { condition, then, otherwise } if counted(condition, otherwise).is_some() => {
                 let Some((array, key)) = counted(condition, otherwise) else {

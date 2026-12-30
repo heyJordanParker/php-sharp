@@ -199,6 +199,7 @@ impl<'program> Closing<'program> {
                 Statement::Append(place, _) | Statement::Clear(place, _) => of(place),
                 Statement::Try { catches, .. } => !catches.is_empty(),
                 Statement::Evaluate(_)
+                | Statement::Write(_)
                 | Statement::WriteLine(_)
                 | Statement::If { .. }
                 | Statement::Loop { .. }
