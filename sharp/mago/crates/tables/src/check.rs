@@ -33,6 +33,8 @@ pub struct Found {
     pub file: u32,
     pub row: u32,
     pub code: &'static str,
+    /// The two types that did not fit, or the member that was called.
+    pub note: String,
 }
 
 pub struct Report {
@@ -179,7 +181,7 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        self.report.found.push(Found { file: at.file, row: at.row, code });
+        self.report.found.push(Found { file: at.file, row: at.row, code, note: String::new() });
     }
 
     fn parts(&self, at: At) -> Vec<At> {
@@ -489,6 +491,27 @@ impl Checker<'_> {
         } else {
             self.found(code, at);
         }
+        let note = format!("{} into {}", self.describe(value), self.describe(wanted));
+        if let Some(found) = self.report.found.last_mut() {
+            found.note = note;
+        }
+    }
+
+    fn describe(&self, of: TypeId) -> String {
+        let made = &self.types.all[of as usize];
+        let mut text = format!("{:?}", made.shape);
+        if made.shape == Shape::Class {
+            text = String::from_utf8_lossy(self.text(self.declarations.classes[made.key as usize].name)).into_owned();
+        }
+        if made.shape == Shape::Parameter {
+            text = format!("Parameter {:#x}", made.key);
+        }
+        if !made.arguments.is_empty() {
+            let all: Vec<String> = made.arguments.iter().map(|&one| self.describe(one)).collect();
+            text = format!("{text}<{}>", all.join(", "));
+        }
+
+        text
     }
 
     // ---- classes and bodies
@@ -720,7 +743,12 @@ impl Checker<'_> {
             for known in &self.known {
                 if known.local == atom.local && known.test == atom.test {
                     let code = if known.holds == atom.holds { "redundant-condition" } else { "impossible-condition" };
-                    self.report.found.push(Found { file: condition.file, row: condition.row, code });
+                    self.report.found.push(Found {
+                        file: condition.file,
+                        row: condition.row,
+                        code,
+                        note: String::new(),
+                    });
 
                     return;
                 }
@@ -1081,6 +1109,9 @@ impl Checker<'_> {
                 if self.class_named(full).is_some() {
                     return self.unknown("a class as a value");
                 }
+                if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
+                    return self.unknown("a class the sources do not declare");
+                }
                 self.found("undefined-variable", at);
 
                 ANY
@@ -1186,9 +1217,8 @@ impl Checker<'_> {
             }
             NodeKind::As if parts.len() == 2 => {
                 self.value(parts[0], ANY);
-                let tested = self.hint(parts[1], self.class, self.member);
 
-                self.types.unite(tested, NULL)
+                self.hint(parts[1], self.class, self.member)
             }
             NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
             NodeKind::Throw => {
@@ -1447,6 +1477,9 @@ impl Checker<'_> {
     }
 
     fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
+        if of == ANY {
+            return None;
+        }
         let candidates = self.declarations.extensions.get(&called)?.clone();
         for member in candidates {
             let owner = &self.declarations.members[member as usize];

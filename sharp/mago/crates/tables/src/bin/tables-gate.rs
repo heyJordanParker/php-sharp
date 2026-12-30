@@ -78,9 +78,10 @@ fn main() -> std::io::Result<()> {
             let end =
                 contents[start..].iter().position(|&byte| byte == b'\n').map_or(contents.len(), |end| start + end);
             println!(
-                "{}:{} {}",
+                "{}:{} [{}] {}",
                 path.display(),
                 before.iter().filter(|&&byte| byte == b'\n').count() + 1,
+                found.note,
                 String::from_utf8_lossy(&contents[start..end]).trim()
             );
         }
