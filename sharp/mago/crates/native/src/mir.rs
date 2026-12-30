@@ -388,6 +388,18 @@ pub enum Element {
     Flat(Flat),
 }
 
+impl Element {
+    /// The runtime's function that adds the elements of one list to another.
+    pub(crate) const fn extending(self) -> &'static str {
+        match self {
+            Element::Word | Element::Maybe => "sharp_list_extend_words",
+            Element::Byte => "sharp_list_extend_bytes",
+            Element::Counted | Element::Flat(_) => "sharp_list_extend_references",
+            Element::Mixed => "sharp_list_extend_mixed",
+        }
+    }
+}
+
 impl Type {
     /// Whether a value of the type is counted, as its holders come and go, or holds one that is.
     #[must_use]

@@ -231,7 +231,7 @@ fn is_calm(expression: &Expression) -> bool {
 }
 
 /// Whether the key gives the same each time it is worked out, and does nothing else.
-fn is_plain(key: &Expression) -> bool {
+pub(crate) fn is_plain(key: &Expression) -> bool {
     match key {
         Expression::Local(_) | Expression::Int(_) | Expression::Text(_) => true,
         Expression::At(_, key) | Expression::IntToText(key) | Expression::Field(key, ..) => is_plain(key),
@@ -263,7 +263,7 @@ fn put_for(found: &mut Expression, read: &Read) {
     *found = Expression::Take(Box::new(read.place.clone()), key, read.kind, read.of);
 }
 
-fn bare(mut expression: &Expression) -> &Expression {
+pub(crate) fn bare(mut expression: &Expression) -> &Expression {
     while let Expression::At(_, inner) = expression {
         expression = inner;
     }
@@ -280,7 +280,7 @@ fn bare_mut(mut expression: &mut Expression) -> &mut Expression {
 }
 
 /// The expression with nothing that says where it is written.
-fn stripped(expression: &Expression) -> Expression {
+pub(crate) fn stripped(expression: &Expression) -> Expression {
     fn strip(expression: &mut Expression) {
         while let Expression::At(_, inner) = expression {
             *expression = std::mem::replace(&mut **inner, Expression::Int(0));

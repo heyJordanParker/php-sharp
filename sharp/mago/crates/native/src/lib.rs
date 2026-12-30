@@ -6,6 +6,8 @@
 mod builtins;
 #[cfg(feature = "llvm")]
 mod choices;
+#[cfg(feature = "llvm")]
+mod extend;
 // The list sharp/runtime reads too, which `mago` reads without linking the runtime.
 #[path = "../../../../runtime/src/constants.rs"]
 mod constants;

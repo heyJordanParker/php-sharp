@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4930,6 +4930,86 @@ ca
 Undefined array key -1
 OUTPUT
 echo "The native program's characters gave the expected output."
+}
+
+spreads() {
+# Lists that a spread makes longer, in a local, a field, an element and an entry of a Map.
+cd "$project"
+"$sharp" new console spreads-app
+cd spreads-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<int> held = [];
+
+    private Map<string, List<int>> groups = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void keep(int value)
+    {
+        this.held = [...this.held, value];
+    }
+
+    private void group(string name, int value)
+    {
+        this.groups[name] = [...(this.groups[name] ?? []), value];
+    }
+
+    public void main()
+    {
+        List<int> list = [];
+        for (let index = 0; index < 100000; index++) {
+            list = [...list, index];
+            this.keep(index);
+            this.group(`group ${index % 5}`, index);
+        }
+        const before = list;
+        list = [...list, ...list, list.count()];
+        list = [...list, ...before.slice(0, 2), 7];
+        List<List<string>> rows = [];
+        Map<int, List<string>> words = [:];
+        for (let index = 0; index < 7; index++) {
+            rows = [...rows, [`row ${index}`]];
+            words[index % 3] = [...(words[index % 3] ?? []), `word ${index}`, `size ${words.count()}`];
+            words[index % 2] = [...(words[index % 2] ?? []), ...rows[index]];
+        }
+        const first = rows[0];
+        rows[0] = [...rows[0], "more"];
+        for (let index = 0; index < 20; index++) {
+            rows[index % 7] = [...rows[index % 7], `${index}`];
+        }
+        try {
+            rows[9] = [...rows[9], "none"];
+        } catch (Throwable exception) {
+            this.console.writeLine(exception.getMessage());
+        }
+        this.console.writeLine(`${rows.map((List<string> row) => row.join(",")).join(" ")} ${first.count()}`);
+        for (const [key, value] of words) {
+            this.console.writeLine(`${key}: ${value.join(", ")}`);
+        }
+        list = [...list, 1, ...before, 2];
+        this.console.writeLine(`${list.count()} ${before.count()} ${this.held.count()} ${this.groups[`group ${3 + before.count() % 2}`]?.count() ?? 0}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/spreads" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/spreads" > spreads.out
+diff - spreads.out <<'OUTPUT'
+Undefined array key 9
+row 0,more,0,7,14 row 1,1,8,15 row 2,2,9,16 row 3,3,10,17 row 4,4,11,18 row 5,5,12,19 row 6,6,13 1
+0: word 0, size 0, row 0, row 2, word 3, size 3, row 4, word 6, size 3, row 6
+1: word 1, size 1, row 1, row 3, word 4, size 3, row 5
+2: word 2, size 2, word 5, size 3
+300006 100000 100000 20000
+OUTPUT
+echo "The native program's lists grew as expected."
 }
 
 text_parse() {

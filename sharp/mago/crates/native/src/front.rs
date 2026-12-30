@@ -2936,14 +2936,8 @@ impl Tables {
                 let Type::List(gathered) = given else {
                     return None;
                 };
-                let extending = match gathered {
-                    mir::Element::Word | mir::Element::Maybe => "sharp_list_extend_words",
-                    mir::Element::Byte => "sharp_list_extend_bytes",
-                    mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_extend_references",
-                    mir::Element::Mixed => "sharp_list_extend_mixed",
-                };
                 let place = Box::new(mir::Place::Local(result));
-                let extend = mir::Expression::Mutate(extending, place, vec![answer()], None);
+                let extend = mir::Expression::Mutate(gathered.extending(), place, vec![answer()], None);
                 (
                     given,
                     Some(mir::Expression::List(gathered, Vec::new())),
