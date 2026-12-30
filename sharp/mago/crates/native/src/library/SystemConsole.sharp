@@ -1,0 +1,262 @@
+namespace Sharp.IO;
+
+import Sharp.Bytes;
+import Sharp.Internal;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+
+extern Internal.consoleWrite uses Console;
+extern Internal.consoleWriteError uses Console;
+extern Internal.consoleWriteBytes uses Console;
+extern Internal.consoleReady uses Console;
+extern Internal.consoleReadLine uses Console;
+extern Internal.consoleReadChunk uses Console;
+extern Internal.consoleInputIsRedirected uses Console;
+extern Internal.consoleOutputIsRedirected uses Console;
+extern Internal.consoleErrorIsRedirected uses Console;
+extern Internal.consoleColumns uses Console;
+extern Internal.consoleRows uses Console;
+extern Internal.consoleRaw uses Console;
+extern Internal.consoleTakeKey uses Console;
+extern Internal.consoleKeyName uses Console;
+extern Internal.consoleInterrupt uses Console;
+extern Internal.consoleScreen uses Console;
+
+public effect class SystemConsole : Console
+{
+    public override void write(string text)
+    {
+        Internal.consoleWrite(text);
+    }
+
+    public override void writeLine(string text)
+    {
+        this.write(text + "\n");
+    }
+
+    public override void writeError(string text)
+    {
+        Internal.consoleWriteError(text);
+    }
+
+    public override void writeBytes(Bytes bytes)
+    {
+        Internal.consoleWriteBytes(bytes.data);
+    }
+
+    public override async string? readLine()
+    {
+        Internal.consoleReady(0);
+
+        return Internal.consoleReadLine();
+    }
+
+    public override async Bytes? readChunk()
+    {
+        Internal.consoleReady(1);
+        const read = Internal.consoleReadChunk();
+
+        return read is string chunk ? Bytes.held(chunk) : null;
+    }
+
+    public override bool isInputRedirected() => Internal.consoleInputIsRedirected();
+
+    public override bool isOutputRedirected() => Internal.consoleOutputIsRedirected();
+
+    public override bool isErrorRedirected() => Internal.consoleErrorIsRedirected();
+
+    public override TerminalSize? size()
+    {
+        const columns = Internal.consoleColumns();
+
+        return columns < 0 ? null : new TerminalSize(columns, Internal.consoleRows());
+    }
+
+    public override async bool confirm(string question, bool defaultValue = false)
+    {
+        const hint = defaultValue ? "[Y/n]" : "[y/N]";
+        this.ask(question, `${question} ${hint} `);
+        bool? answer = null;
+        try {
+            while (answer == null) {
+                const key = await this.answering(question);
+                if (key.name == "enter") {
+                    answer = defaultValue;
+                } else if (key.name == "y" || key.name == "Y") {
+                    answer = true;
+                } else if (key.name == "n" || key.name == "N") {
+                    answer = false;
+                }
+            }
+        } finally {
+            Internal.consoleRaw(false);
+        }
+        const chosen = answer;
+        this.answered(question, chosen ? "yes" : "no");
+
+        return chosen;
+    }
+
+    public override async string input(string question, string? defaultValue = null)
+    {
+        const hint = defaultValue is string preset ? ` [${preset}]` : "";
+        this.ask(question, `${question}${hint}: `);
+        string typed = "";
+        try {
+            while (true) {
+                const key = await this.answering(question);
+                if (key.name == "enter" && (typed != "" || defaultValue != null)) {
+                    break;
+                }
+                if (key.name == "backspace" && typed != "") {
+                    typed = typed.substring(0, typed.length() - 1);
+                    this.writeError("\u{8} \u{8}");
+                } else if (SystemConsole.character(key) is string character) {
+                    typed += character;
+                    this.writeError(character);
+                }
+            }
+        } finally {
+            Internal.consoleRaw(false);
+        }
+        const chosen = typed == "" ? defaultValue ?? "" : typed;
+        this.answered(question, chosen);
+
+        return chosen;
+    }
+
+    public override async string password(string question)
+    {
+        this.ask(question, `${question}: `);
+        string typed = "";
+        try {
+            while (true) {
+                const key = await this.answering(question);
+                if (key.name == "enter" && typed != "") {
+                    break;
+                }
+                if (key.name == "backspace" && typed != "") {
+                    typed = typed.substring(0, typed.length() - 1);
+                } else if (SystemConsole.character(key) is string character) {
+                    typed += character;
+                }
+            }
+        } finally {
+            Internal.consoleRaw(false);
+        }
+        this.writeError("\n");
+
+        return typed;
+    }
+
+    protected override async int choose(string question, List<string> labels)
+    {
+        if (labels.count() == 0) {
+            throw new InvalidOperationException(`Console.select: "${question}" has no choices`);
+        }
+        this.ask(question, `${question}\r\n`);
+        int chosen = 0;
+        try {
+            while (true) {
+                this.list(labels, chosen);
+                const key = await this.answering(question);
+                if (key.name == "enter" || key.name == "space") {
+                    break;
+                }
+                if (key.name == "up" || key.name == "k") {
+                    chosen = (chosen + labels.count() - 1) % labels.count();
+                } else if (key.name == "down" || key.name == "j") {
+                    chosen = (chosen + 1) % labels.count();
+                }
+                this.writeError(`\u{1b}[${labels.count()}A`);
+            }
+        } finally {
+            Internal.consoleRaw(false);
+        }
+        this.writeError(`\u{1b}[${labels.count() + 1}A\r\u{1b}[J`);
+        this.writeError(`${question} ${labels[chosen]}\n`);
+
+        return chosen;
+    }
+
+    public override Progress progress(string label, int? total = null)
+    {
+        SystemProgress.draw(this, label, 0, total);
+
+        return new SystemProgress(this, label, total);
+    }
+
+    public override Screen openScreen()
+    {
+        if (!Internal.consoleScreen(true)) {
+            throw new InvalidOperationException("Console.openScreen: a Screen needs a terminal");
+        }
+
+        return new SystemScreen(this);
+    }
+
+    // The next key, or `null` once the input ended.
+    internal async KeyEvent? key()
+    {
+        Internal.consoleReady(2);
+
+        return this.typed();
+    }
+
+    // The key that is there already, if any.
+    internal KeyEvent? typed()
+    {
+        const read = Internal.consoleTakeKey();
+
+        return read is string bytes ? new KeyEvent(Bytes.held(bytes), Internal.consoleKeyName(bytes)) : null;
+    }
+
+    // Shows a question and holds the terminal raw, which its caller lets go.
+    private void ask(string question, string shown)
+    {
+        if (this.isInputRedirected() || this.isErrorRedirected() || !Internal.consoleRaw(true)) {
+            throw new InvalidOperationException(
+                `Console: a question needs a terminal, and "${question}" was asked without one`,
+            );
+        }
+        this.writeError(shown);
+    }
+
+    // The next key of an answer. `ctrl+c` ends the program, as at any other time.
+    private async KeyEvent answering(string question)
+    {
+        const key = await this.key();
+        if (!(key is KeyEvent typed)) {
+            throw new InvalidOperationException(`Console: the terminal closed before "${question}" was answered`);
+        }
+        if (typed.name == "ctrl+c") {
+            this.writeError("\r\n");
+            Internal.consoleInterrupt();
+        }
+
+        return typed;
+    }
+
+    private void answered(string question, string answer)
+    {
+        this.writeError(`\r\u{1b}[2K${question} ${answer}\n`);
+    }
+
+    private void list(List<string> labels, int chosen)
+    {
+        for (int place = 0; place < labels.count(); place += 1) {
+            const mark = place == chosen ? ">" : " ";
+            this.writeError(`\r\u{1b}[2K${mark} ${labels[place]}\r\n`);
+        }
+    }
+
+    // The character the key types, if it types one.
+    private static string? character(KeyEvent key)
+    {
+        if (key.name == "space") {
+            return " ";
+        }
+
+        return key.name is string name && name.length() == 1 ? name : null;
+    }
+}

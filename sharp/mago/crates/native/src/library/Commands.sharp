@@ -1,0 +1,297 @@
+namespace Sharp.System;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.Internal;
+
+extern Internal.runCommand uses none;
+
+public final class Commands
+{
+    private List<Command> commands = [];
+    private Command? main = null;
+    // The command the line names, whose handler is recorded unless `problem` says why its words give it nothing.
+    private Command? chosen = null;
+    private string? problem = null;
+
+    public Commands(
+        private Environment environment,
+        private Console console,
+        private string? version = null,
+    ) {}
+
+    public Commands add<TOptions : Object>(
+        string name,
+        string description,
+        Function<ExitCode|Async<ExitCode>(TOptions)> handler,
+    ) {
+        const command = Commands.command<TOptions>(name, description);
+        this.commands.add(command);
+        const words = this.environment.arguments().slice(1);
+        const before = Commands.leading(words, [command]);
+        const length = command.words.count();
+        const longer = this.chosen is Command held ? length > held.words.count() : true;
+        if (longer && before + length <= words.count() && words.slice(before, before + length) == command.words) {
+            this.chosen = command;
+            let taken = words.slice(0, before);
+            for (const word of words.slice(before + length)) {
+                taken.add(word);
+            }
+            this.take<TOptions>(command, taken, handler);
+        }
+
+        return this;
+    }
+
+    // The command that runs when the line names none.
+    public Commands root<TOptions : Object>(string description, Function<ExitCode|Async<ExitCode>(TOptions)> handler)
+    {
+        const command = Commands.command<TOptions>("", description);
+        this.main = command;
+        if (this.chosen == null) {
+            this.take<TOptions>(command, this.environment.arguments().slice(1), handler);
+        }
+
+        return this;
+    }
+
+    public ExitCode run()
+    {
+        const all = this.environment.arguments();
+        const parts = all[0].split("/");
+        const program = parts[parts.count() - 1];
+        const words = all.slice(1);
+        const before = Commands.leading(words, this.commands);
+        const rest = words.slice(before);
+        if (this.chosen is Command found) {
+            // Only an option every command has stands before the name.
+            if (rest.count() >= found.words.count() && rest.slice(0, found.words.count()) == found.words) {
+                return this.finish(program, found, words);
+            }
+
+            return this.refuse(`unexpected argument '${words[0]}' found`, found.usage(program));
+        }
+        const first = rest.isEmpty() ? "" : rest[0];
+        const asksHelp = rest.contains("-h".trim()) || rest.contains("--help".trim());
+        if (first == "--version".trim() || first == "-V".trim()) {
+            this.console.writeLine(this.version is string version ? `${program} ${version}` : program);
+
+            return ExitCode.success;
+        }
+        if (first == "help".trim()) {
+            const named = rest.slice(1);
+            for (const held of this.commands) {
+                if (held.words == named) {
+                    this.console.writeLine(held.help(program));
+
+                    return ExitCode.success;
+                }
+            }
+        }
+        if (first == "-h".trim() || first == "--help".trim() || first == "help".trim()) {
+            this.console.writeLine(this.help(program));
+
+            return ExitCode.success;
+        }
+        if (first == "completions".trim()) {
+            const shell = rest.count() > 1 ? rest[1] : "";
+            if (CommandCompletions.script(shell, program, this.commands) is string script) {
+                this.console.write(script);
+
+                return ExitCode.success;
+            }
+
+            return this.refuse(`invalid shell '${shell}': bash, zsh or fish`, `Usage: ${program} completions <SHELL>`);
+        }
+        if (this.main is Command main) {
+            const positions = CommandWords.flat(main.options).filter((CommandOption option) => option.isPositional);
+            if (first == "" || first.startsWith("-") || positions.isNotEmpty() || this.commands.isEmpty()) {
+                return this.finish(program, main, words);
+            }
+        }
+        const under = this.commands.filter((Command held) => held.words[0] == first);
+        if (under.isNotEmpty()) {
+            if (asksHelp) {
+                this.console.writeLine(Commands.group(program, first, under));
+
+                return ExitCode.success;
+            }
+            this.console.writeError(`${Commands.group(program, first, under)}\n`);
+
+            return new ExitCode(2);
+        }
+        if (first == "") {
+            this.console.writeError(`${this.help(program)}\n`);
+
+            return new ExitCode(2);
+        }
+        const near = this.commands.filter((Command held) => Commands.isNear(held.words[0], first));
+        const meant = near.isEmpty() ? "" : ` Did you mean '${near[0].words[0]}'?`;
+
+        return this.refuse(`unrecognized command '${first}'.${meant}`, `Usage: ${program} <COMMAND>`);
+    }
+
+    private static Command command<TOptions : Object>(string name, string description)
+    {
+        Commands.checkArgumentOrder<TOptions>();
+
+        return new Command(name, description, CommandOption.of(typeof(TOptions)));
+    }
+
+    // Records the handler with the struct the words give.
+    private void take<TOptions : Object>(
+        Command command,
+        List<string> words,
+        Function<ExitCode|Async<ExitCode>(TOptions)> handler,
+    ) {
+        const reader = new CommandWords(command.options);
+        if (!(reader.read(words) is Map<int|string, Any?> values)) {
+            this.problem = reader.problem;
+
+            return;
+        }
+        const options = Commands.read<TOptions>(values);
+        if (options is Result.Ok(TOptions value)) {
+            Internal.endpoint(handler, value);
+            this.problem = null;
+        } else {
+            this.problem = options is Result.Err(ParseError error) ? reader.refusal(error) : "";
+        }
+    }
+
+    private ExitCode finish(string program, Command command, List<string> words)
+    {
+        for (const word of words) {
+            if (word == "--".trim()) {
+                break;
+            }
+            if (word == "--help".trim() || word == "-h".trim()) {
+                this.console.writeLine(command.help(program));
+
+                return ExitCode.success;
+            }
+        }
+        if (this.problem is string why) {
+            return this.refuse(why, command.usage(program));
+        }
+
+        return Internal.runCommand();
+    }
+
+    // How many words before a command's name are options that each of `commands` has.
+    private static int leading(List<string> words, List<Command> commands)
+    {
+        if (commands.isEmpty()) {
+            return 0;
+        }
+        let index = 0;
+        while (index < words.count() && words[index].startsWith("-") && words[index] != "--") {
+            const word = words[index];
+            const equals = word.indexOf("=");
+            const written = equals is null ? word : word.substring(0, equals);
+            let shared = true;
+            let takes = false;
+            for (const command of commands) {
+                const found =
+                    CommandWords.flat(command.options).filter(
+                        (CommandOption option) => !option.isPositional
+                        && (written == `--${option.long}`
+                            || (option.short is string letter && written == `-${letter}`)),
+                    );
+                if (found.isEmpty()) {
+                    shared = false;
+                } else {
+                    takes = !found[0].isFlag;
+                }
+            }
+            if (!shared) {
+                break;
+            }
+            index += takes && equals is null ? 2 : 1;
+        }
+
+        return index < words.count() ? index : words.count();
+    }
+
+    private string help(string program)
+    {
+        let text = this.main is Command main ? `${main.description}\n\n` : "";
+        if (this.commands.isEmpty() && this.main is Command only) {
+            return only.help(program);
+        }
+        text += `Usage: ${program} [OPTIONS] <COMMAND>\n\nCommands:\n`;
+        let lines = this.commands.map((Command command) => [command.name, command.description]);
+        lines.add(["completions", "Print the script that completes these in bash, zsh or fish"]);
+        text += Command.columns(lines);
+        let options = this.main is Command root ? root.listed() : [];
+        options.add(["-h, --help", "Print help"]);
+        options.add(["-V, --version", "Print version"]);
+
+        return `${text}\n\nOptions:\n${Command.columns(options)}`;
+    }
+
+    // The help of the commands under `name`, as `remote add` is under `remote`.
+    private static string group(string program, string name, List<Command> commands)
+    {
+        const lines = commands.map((Command command) => [command.words.slice(1).join(" "), command.description]);
+
+        return `Usage: ${program} ${name} <COMMAND>\n\nCommands:\n${Command.columns(lines)}\n\n`
+        + "Options:\n  -h, --help  Print help";
+    }
+
+    private ExitCode refuse(string problem, string usage)
+    {
+        this.console.writeError(`error: ${problem}\n\n${usage}\n\nFor more information, try '--help'.\n`);
+
+        return new ExitCode(2);
+    }
+
+    // Whether `typed` is `name` with a letter wrong, left out, added, or two swapped.
+    private static bool isNear(string name, string typed)
+    {
+        const longer = name.length() >= typed.length() ? name : typed;
+        const shorter = name.length() >= typed.length() ? typed : name;
+        if (longer.length() - shorter.length() > 1) {
+            return false;
+        }
+        let start = 0;
+        while (start < shorter.length() && shorter.substring(start, start + 1) == longer.substring(start, start + 1)) {
+            start++;
+        }
+        if (start == shorter.length()) {
+            return true;
+        }
+        if (longer.length() != shorter.length()) {
+            return longer.substring(start + 1) == shorter.substring(start);
+        }
+        const swapped =
+            start + 1 < shorter.length()
+                && shorter.substring(start, start + 1) == longer.substring(start + 1, start + 2)
+                && shorter.substring(start + 1, start + 2) == longer.substring(start, start + 1)
+                && shorter.substring(start + 2) == longer.substring(start + 2);
+
+        return swapped || shorter.substring(start + 1) == longer.substring(start + 1);
+    }
+
+    private static void checkArgumentOrder<TOptions : Object>()
+    {
+        let optional = "";
+        for (const parameter of typeof(TOptions).constructor()?.parameters() ?? []) {
+            if (parameter.attributes<Argument>().count() == 0) {
+                continue;
+            }
+            if (parameter.isOptional || parameter.type.isNullable()) {
+                optional = optional == "" ? parameter.name : optional;
+            } else if (optional != "") {
+                const parts = typeof(TOptions).name().split(".");
+                const owner = parts[parts.count() - 1];
+                throw new ArgumentException(
+                    `\`${owner}.${parameter.name}\` is required, so it comes before the optional \`${owner}.${optional}\`.`,
+                );
+            }
+        }
+    }
+
+    private static Result<TOptions, ParseError> read<TOptions : Object>(Map<int|string, Any?> values) =>
+        Internal.parseAs(typeof(TOptions), values, true);
+}

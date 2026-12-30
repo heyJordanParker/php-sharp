@@ -14,6 +14,7 @@ pub mod bcmath;
 pub mod budget;
 pub mod builtin;
 pub mod child;
+pub mod child_process;
 mod class_constants;
 pub mod class_value;
 pub mod classes;
@@ -86,9 +87,11 @@ pub mod statics;
 pub mod stream;
 pub mod string;
 pub mod syslog;
+pub mod terminal;
 pub mod tests;
 pub mod throw;
 pub mod trace;
+pub mod tty;
 pub mod upload;
 pub mod url;
 pub mod value;
@@ -112,10 +115,12 @@ unsafe extern "C" {
 }
 
 /// Keeps mimalloc from committing its first arena whole, which Linux then backs with a 2 MiB page at the first write,
-/// more than a small program holds. It runs before `main`, ahead of the first allocation.
+/// more than a small program holds. It runs before `main`, ahead of the first allocation. A program spawned as a
+/// keeper of a terminal runs that here, and never reaches `main`.
 extern "C" fn start() {
     // SAFETY: mimalloc takes an option at any time before it reads it, and this one as its first arena is reserved.
     unsafe { mi_option_set_enabled(ARENA_EAGER_COMMIT, false) }
+    terminal::keeper::run_if_asked();
 }
 
 #[used]

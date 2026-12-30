@@ -21,9 +21,9 @@ public class Commands
                 names.add(`name${x}`);
             }
         }
-        const sorted = numbers.sorted();
+        const sorted = numbers.sortedBy(number => number);
         const byLast = numbers.sortedBy(number => number % 1000);
-        const alphabetic = names.sorted();
+        const alphabetic = names.sortedBy(name => name);
         this.console.writeLine(`${sorted[0]} ${sorted[500000]} ${sorted[999999]}`);
         this.console.writeLine(`${byLast[0]} ${byLast[500000]} ${byLast[999999]}`);
         this.console.writeLine(`${alphabetic[0]} ${alphabetic[125000]} ${alphabetic[249999]}`);

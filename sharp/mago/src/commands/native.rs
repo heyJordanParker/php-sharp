@@ -481,8 +481,7 @@ impl Named {
         });
         let mut binds = false;
         for binding in bindings {
-            // The compiler writes `Console` itself, so no service of it is built.
-            let service = named(&names, &binding.service).filter(|service| service != b"sharp\\io\\console");
+            let service = named(&names, &binding.service);
             if !service.is_some_and(|service| self.taken.contains(&service) && !self.bound.contains(&service)) {
                 continue;
             }
@@ -541,6 +540,18 @@ fn is_compiled(file: &File, tests: bool) -> bool {
     file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
 }
 
+/// The library's file `name` with `contents`, beside `child_process` in its `System` folder.
+fn added(child_process: &File, name: &str, contents: &'static [u8]) -> File {
+    let folder = child_process.name.len().saturating_sub("System/ChildProcess.sharp".len());
+    let mut path = child_process.name.get(..folder).unwrap_or_default().to_vec();
+    path.extend_from_slice(name.as_bytes());
+    let mut file = File::new(Cow::Owned(path), child_process.file_type, None, Cow::Borrowed(contents));
+    file.is_standard_library = true;
+    file.dev_packages = child_process.dev_packages.clone();
+
+    file
+}
+
 /// The class the type names.
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
     match hint {
@@ -576,10 +587,19 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 3] = [
+    let replaced: [(&[u8], &[u8]); 12] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
         (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
+        (b"/sharp/system/process.sharp", front::PROCESS),
+        (b"/sharp/system/systemprocess.sharp", front::SYSTEM_PROCESS),
+        (b"/sharp/system/childprocess.sharp", front::CHILD_PROCESS),
+        (b"/sharp/testing/fakeprocess.sharp", front::FAKE_PROCESS),
+        (b"/sharp/io/console.sharp", front::CONSOLE_CLASS),
+        (b"/sharp/io/systemconsole.sharp", front::SYSTEM_CONSOLE_CLASS),
+        (b"/sharp/testing/fakeconsole.sharp", front::FAKE_CONSOLE),
+        (b"/sharp/system/commands.sharp", front::COMMANDS),
+        (b"/sharp/system/argument.sharp", front::ARGUMENT),
     ];
     let own: Vec<_> = database
         .files()
@@ -593,6 +613,15 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         .collect();
     for (id, contents) in own {
         database.update(id, Cow::Borrowed(contents));
+    }
+    // The classes only a native program's library has, each beside `ChildProcess`.
+    let beside = database.files().find(|file| {
+        file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/system/childprocess.sharp")
+    });
+    if let Some(beside) = beside {
+        for (name, contents) in front::ADDED {
+            database.add(added(&beside, name, contents));
+        }
     }
     if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made
@@ -616,6 +645,14 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         for file in &found {
             // `Json.schema` reflects on the app's classes, so what its file calls is made as the app's own calls are.
             named.read(file, file.name.ends_with(b"/JsonSchema.sharp"), &app);
+            // `Process.run` reads the `Duration` of its timeout, also in an app that sets none and so never names it.
+            if file.name.ends_with(b"/SystemProcess.sharp") {
+                named.called.insert(b"sharp\\time\\duration".to_vec());
+            }
+            // Help lists an enum's values through `EnumCase`, which no app names.
+            if file.name.ends_with(b"/CommandOption.sharp") {
+                named.called.insert(b"sharp\\enumcase".to_vec());
+            }
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.

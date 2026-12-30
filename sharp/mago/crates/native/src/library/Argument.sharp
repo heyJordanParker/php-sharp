@@ -1,0 +1,12 @@
+namespace Sharp.System;
+
+import Attribute;
+
+// A value the command takes by its place.
+[Attribute(Attribute.TARGET_PARAMETER)]
+public class Argument
+{
+    public Argument(
+        public string description { get; } = "",
+    ) {}
+}

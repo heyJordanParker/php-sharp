@@ -13,3 +13,12 @@ fn an_output_buffer_keeps_what_is_written() {
     assert_eq!(console::ob_get_level(), 0);
     assert_eq!(console::ob_get_contents(), None);
 }
+
+#[test]
+fn a_line_of_input_comes_without_what_ends_it_until_the_input_ends() {
+    let mut input: &[u8] = b"Ada\r\n\ntwo\r\r\nlast";
+
+    let lines: Vec<_> = std::iter::from_fn(|| console::read_line(&mut input)).collect();
+
+    assert_eq!(lines, [b"Ada".to_vec(), Vec::new(), b"two".to_vec(), b"last".to_vec()]);
+}

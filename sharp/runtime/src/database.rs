@@ -147,6 +147,21 @@ pub async fn waited(longest: Option<Duration>) {
     }
 }
 
+/// Whether a call of this thread runs.
+pub(crate) fn is_running() -> bool {
+    lock(&here().calls).running > 0
+}
+
+/// Runs the thread's own loop until `until` is over.
+pub(crate) fn run(until: impl Future<Output = ()>) {
+    event_loop();
+    OWN.with_borrow(|own| {
+        if let Some(own) = own {
+            own.block_on(until);
+        }
+    });
+}
+
 /// Runs the thread's own loop until a call ends or `longest` passes. Gives false, having waited for nothing, when no
 /// call runs.
 pub(crate) fn wait(longest: Option<Duration>) -> bool {

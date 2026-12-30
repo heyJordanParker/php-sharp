@@ -1,9 +1,9 @@
 namespace App;
 
-public class Node
+internal class Node
 {
     public Node(
-        public readonly Node? left,
-        public readonly Node? right,
+        internal readonly Node? left { get; },
+        internal readonly Node? right { get; },
     ) {}
 }

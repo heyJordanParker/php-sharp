@@ -539,11 +539,18 @@ impl<'program> Front<'program, '_> {
             return Ok(Vec::new());
         }
         // An enum's case is an object of the enum's class, as an object of a class or a struct is.
-        let kind = templates.get(class).map(|template| &template.kind);
-        if !matches!(kind, Some(Kind::Class | Kind::Struct | Kind::Enum)) {
+        let mut keys: Vec<&Vec<u8>> = if body.tables.interfaces.contains_key(class) {
+            let implements = |template: &super::Declared| {
+                super::closure(&body.tables.interfaces, &template.implements, &[])
+                    .iter()
+                    .any(|interface| interface.class == class)
+            };
+            templates.iter().filter(|(_, template)| implements(template)).map(|(key, _)| key).collect()
+        } else if templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct | Kind::Enum)) {
+            templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect()
+        } else {
             return self.refuse(hint, "A type test of an `Any` for this type");
-        }
-        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
+        };
         keys.sort_unstable();
         let mut classes = Vec::new();
         for key in keys {
@@ -555,6 +562,38 @@ impl<'program> Front<'program, '_> {
         }
 
         Ok(classes)
+    }
+
+    /// The classes whose objects `hint` takes, where it names classes, structs and interfaces alone.
+    pub(super) fn object_classes(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+    ) -> Result<Option<Vec<mir::ClassId>>, Unsupported> {
+        Ok(match hint {
+            Hint::Parenthesized(inner) => self.object_classes(body, inner.hint)?,
+            Hint::Union(union) => {
+                let left = self.object_classes(body, union.left)?;
+                let right = self.object_classes(body, union.right)?;
+
+                left.zip(right).map(|(mut classes, more)| {
+                    classes.extend(more);
+
+                    classes
+                })
+            }
+            Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
+                let class = self.checked.names().get(name).to_ascii_lowercase();
+                let named = body.tables.interfaces.contains_key(&class)
+                    || body
+                        .tables
+                        .templates
+                        .get(&class)
+                        .is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct));
+                if named { Some(self.classes_of(body, hint, &class)?) } else { None }
+            }
+            _ => None,
+        })
     }
 
     /// Whether the value of any type `held` holds matches `pattern`.

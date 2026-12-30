@@ -1,10 +1,10 @@
 namespace App;
 
-public struct Order
+internal struct Order
 {
-    public int id { get; init; }
-    public string customer { get; init; }
-    public float total { get; init; }
-    public bool paid { get; init; }
-    public List<Line> lines { get; init; }
+    internal int id { get; init; }
+    internal string customer { get; init; }
+    internal float total { get; init; }
+    internal bool paid { get; init; }
+    internal List<Line> lines { get; init; }
 }

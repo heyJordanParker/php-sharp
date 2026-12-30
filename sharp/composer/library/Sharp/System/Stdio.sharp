@@ -1,0 +1,14 @@
+namespace Sharp.System;
+
+/** Where one of a program's streams goes. */
+public enum Stdio
+{
+    /** To the app, over a pipe. */
+    case Piped;
+
+    /** To the app's own stream, so the program shares the person's terminal. */
+    case Inherit;
+
+    /** Nowhere: it reads nothing, and what it writes is dropped. */
+    case Discard;
+}

@@ -1,0 +1,9 @@
+namespace Sharp.IO;
+
+// How far a piece of work is, shown to the person until it is disposed.
+public abstract class Progress : Disposable
+{
+    public abstract void advance(int by = 1) uses Console;
+
+    public abstract void dispose() uses Console;
+}

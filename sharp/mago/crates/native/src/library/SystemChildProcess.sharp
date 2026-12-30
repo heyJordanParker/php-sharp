@@ -1,0 +1,119 @@
+namespace Sharp.System;
+
+import Sharp.Bytes;
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.childQueue uses Process;
+extern Internal.childWritten uses Process;
+extern Internal.childCloseInput uses Process;
+extern Internal.childDeadline uses Process;
+extern Internal.childReady uses Process;
+extern Internal.childReadLine uses Process;
+extern Internal.childReadChunk uses Process;
+extern Internal.childReadOutput uses Process;
+extern Internal.childReadErrors uses Process;
+extern Internal.childWait uses Process;
+extern Internal.childSignal uses Process;
+extern Internal.childKill uses Process;
+
+public class SystemChildProcess : ChildProcess
+{
+    internal SystemChildProcess(
+        private Any child,
+    ) {}
+
+    public override async void writeInput(string text)
+    {
+        if (await this.write(text) is string why) {
+            throw new IOException(`ChildProcess.writeInput: ${why}`);
+        }
+    }
+
+    public override async void writeInputBytes(Bytes bytes)
+    {
+        if (await this.write(bytes.data) is string why) {
+            throw new IOException(`ChildProcess.writeInputBytes: ${why}`);
+        }
+    }
+
+    public override async void closeInput()
+    {
+        if (Internal.childCloseInput(this.child) is string why) {
+            throw new IOException(`ChildProcess.closeInput: ${why}`);
+        }
+    }
+
+    public override async string? readOutputLine()
+    {
+        Internal.childReady(this.child, 0, -1);
+
+        return Internal.childReadLine(this.child);
+    }
+
+    public override async Bytes? readOutputChunk()
+    {
+        Internal.childReady(this.child, 1, -1);
+        const read = Internal.childReadChunk(this.child);
+
+        return read is string chunk ? Bytes.held(chunk) : null;
+    }
+
+    public override async string readOutput()
+    {
+        await this.closeInput();
+        Internal.childReady(this.child, 2, -1);
+
+        return Internal.childReadOutput(this.child);
+    }
+
+    public override async string readError()
+    {
+        await this.wait();
+
+        return Internal.childReadErrors(this.child);
+    }
+
+    public override async int wait(Duration? timeout = null)
+    {
+        await this.closeInput();
+
+        return await this.waitWithInputOpen(timeout);
+    }
+
+    internal async int waitWithInputOpen(Duration? timeout)
+    {
+        const deadline = timeout is Duration after ? Internal.childDeadline(after.nanoseconds) : -1;
+        Internal.childReady(this.child, 3, deadline);
+        const status = Internal.childWait(this.child);
+        if (status is string why) {
+            throw new IOException(`ChildProcess.wait: ${why}`);
+        }
+        if (status is int code) {
+            return code;
+        }
+
+        throw new IOException("ChildProcess.wait: the program ran past its timeout");
+    }
+
+    public override async void signal(PosixSignal signal)
+    {
+        if (Internal.childSignal(this.child, SystemProcess.number(signal)) is string why) {
+            throw new IOException(`ChildProcess.signal: ${why}`);
+        }
+    }
+
+    // Waits for the program to take the text, and answers why it can't.
+    private async string? write(string text)
+    {
+        const written = Internal.childQueue(this.child, text);
+        Internal.childReady(this.child, 4, written);
+
+        return Internal.childWritten(this.child, written);
+    }
+
+    public override async void kill()
+    {
+        Internal.childKill(this.child);
+    }
+}

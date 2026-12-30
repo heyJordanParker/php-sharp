@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::child::Process;
+use crate::child_process::Started;
 use crate::context::Context;
 use crate::mixed::Mixed;
 use crate::stream;
@@ -30,6 +31,8 @@ enum Holding {
     /// The program, and the pipes `proc_close` closes before it waits.
     Process(Process, Vec<Resource>),
     Context(Context),
+    /// A program `Process.start` started.
+    Started(Started),
 }
 
 impl Body for Held {}
@@ -44,6 +47,20 @@ impl Resource {
     #[must_use]
     pub fn process(process: Process, pipes: Vec<Self>) -> Self {
         Self::holding(Holding::Process(process, pipes))
+    }
+
+    /// What a `ChildProcess` of a native program holds.
+    #[must_use]
+    pub(crate) fn started(started: Started) -> Self {
+        Self::holding(Holding::Started(started))
+    }
+
+    /// Runs `used` on the started program, and gives `None` where it holds none.
+    pub(crate) fn with_started<R>(&self, used: impl FnOnce(&mut Started) -> R) -> Option<R> {
+        match self.held().holding.borrow_mut().as_mut() {
+            Some(Holding::Started(started)) => Some(used(started)),
+            _ => None,
+        }
     }
 
     /// The resource `stream_context_create` gives.
@@ -116,7 +133,7 @@ impl Resource {
     pub fn kind(&self) -> &'static str {
         match *self.held().holding.borrow() {
             Some(Holding::Stream(_)) => "stream",
-            Some(Holding::Process(..)) => "process",
+            Some(Holding::Process(..) | Holding::Started(_)) => "process",
             Some(Holding::Context(_)) => "stream-context",
             None => "Unknown",
         }

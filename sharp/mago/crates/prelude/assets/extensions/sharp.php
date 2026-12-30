@@ -1221,6 +1221,117 @@ function databaseFirst(int $call): ?array {}
 function databaseScalar(int $call): mixed {}
 
 /**
+ * The calls a native program's `SystemProcess` and `ChildProcess` make. `processRun` starts a run and gives its number,
+ * `processRunAwait` pauses until it ends, and the rest of `processRun` read how it ended. A negative time sets no limit.
+ *
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function processRun(string $program, array $arguments, int $milliseconds, int $stream, string $directory, array $changes): int {}
+
+function processRunAwait(int $run): void {}
+
+function processRunStatus(int $run): int {}
+
+function processRunCode(int $run): int {}
+
+function processRunOutput(int $run): string {}
+
+function processRunErrors(int $run): string {}
+
+function processRunForget(int $run): void {}
+
+function processId(): int {}
+
+function processExit(int $code): never {}
+
+/**
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function processExec(string $program, array $arguments, string $directory, array $changes): bool {}
+
+function processSignalCatch(int $signal): bool {}
+
+function processSignalAwait(int $signal): void {}
+
+/**
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function childStart(string $program, array $arguments, int $streams, string $directory, array $changes): mixed {}
+
+/**
+ * @param list<string> $arguments
+ * @param list<string> $changes
+ */
+function terminalStart(string $program, array $arguments, string $keepAt, string $directory, array $changes): mixed {}
+
+function terminalAttach(string $path): mixed {}
+
+function childDeadline(int $nanoseconds): int {}
+
+function childReady(mixed $child, int $awaited, int $number): bool {}
+
+function childResize(mixed $child, int $columns, int $rows): ?string {}
+
+function childSignal(mixed $child, int $signal): ?string {}
+
+function childReadChunk(mixed $child): ?string {}
+
+function childQueue(mixed $child, string $text): int {}
+
+function childWritten(mixed $child, int $count): ?string {}
+
+function childCloseInput(mixed $child): ?string {}
+
+function childReadLine(mixed $child): ?string {}
+
+function childReadOutput(mixed $child): string {}
+
+function childReadErrors(mixed $child): string {}
+
+function childWait(mixed $child): int|string|null {}
+
+function childKill(mixed $child): void {}
+
+function consoleWrite(string $text): bool {}
+
+function consoleWriteError(string $text): bool {}
+
+function consoleWriteBytes(string $bytes): bool {}
+
+function consoleReady(int $awaited): bool {}
+
+function consoleReadLine(): ?string {}
+
+function consoleReadChunk(): ?string {}
+
+function consoleInputIsRedirected(): bool {}
+
+function consoleOutputIsRedirected(): bool {}
+
+function consoleErrorIsRedirected(): bool {}
+
+function consoleColumns(): int {}
+
+function consoleRows(): int {}
+
+function consoleRaw(bool $on): bool {}
+
+function consoleScreen(bool $open): bool {}
+
+function consoleResized(): bool {}
+
+function consoleTakeKey(): ?string {}
+
+function consoleKeyName(string $bytes): ?string {}
+
+function consoleDraw(string $frame): bool {}
+
+function consoleInterrupt(): bool {}
+
+/**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
  * into the static `$field`, as a direct write from the caller's code would reach it, with no accessor, no initializer of
  * a lazy object and no initial value of statics run, so a lazy object that has not loaded takes it without loading. The

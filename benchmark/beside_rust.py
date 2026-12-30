@@ -12,6 +12,7 @@ ratios, where below 1 is less than Rust.
 """
 
 import argparse
+import concurrent.futures
 import json
 import math
 import os
@@ -68,19 +69,45 @@ def build(sharp, libraries, name):
     return str(built), str(twins / "release" / name)
 
 
+# Starts a program and prints its CPU microseconds and its largest resident set in kB to file descriptor 3. Linux counts
+# the memory of the process that starts a program into that program's own peak, so this one holds next to none.
+LAUNCHER = """
+#include <stdio.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int count, char **arguments) {
+    pid_t child = vfork();
+    if (child == 0) { close(3); execv(arguments[1], arguments + 1); _exit(127); }
+    int status;
+    struct rusage used;
+    wait4(child, &status, 0, &used);
+    char line[96];
+    int length = snprintf(line, sizeof line, "%d %ld %ld", status,
+        (used.ru_utime.tv_sec + used.ru_stime.tv_sec) * 1000000 + used.ru_utime.tv_usec + used.ru_stime.tv_usec,
+        used.ru_maxrss);
+    return write(3, line, length) != length;
+}
+"""
+
+
 def once(command):
-    """The output, CPU milliseconds, peak bytes and instructions of one run."""
-    counts = WORK / "counts"
+    """The output, CPU milliseconds and peak bytes of one run."""
+    told, tell = os.pipe()
     read, write = os.pipe()
-    child = os.posix_spawn(command[0], command, os.environ,
-                           file_actions=[(os.POSIX_SPAWN_DUP2, write, 1), (os.POSIX_SPAWN_CLOSE, read)])
+    launcher = str(WORK / "launch")
+    actions = [(os.POSIX_SPAWN_DUP2, write, 1), (os.POSIX_SPAWN_DUP2, tell, 3)]
+    actions += [(os.POSIX_SPAWN_CLOSE, one) for one in (told, tell, read, write) if one != 3]
+    child = os.posix_spawn(launcher, [launcher, *command], os.environ, file_actions=actions)
     os.close(write)
-    with os.fdopen(read, "rb") as out:
+    os.close(tell)
+    with os.fdopen(read, "rb") as out, os.fdopen(told) as line:
         output = out.read()
-    _, status, usage = os.wait4(child, 0)
+        status, cpu, peak = map(int, line.read().split())
+    os.waitpid(child, 0)
     if status != 0:
         sys.exit(f"{' '.join(command)} ended with {status}:\n{output.decode()}")
-    return output, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss * 1024
+    return output, cpu / 1000, peak * 1024
 
 
 def instructions(command):
@@ -99,11 +126,17 @@ def main():
     given = parser.parse_args()
     WORK.mkdir(parents=True, exist_ok=True)
     names = given.programs or sorted(path.name for path in (HERE / "cli").iterdir())
+    (WORK / "launch.c").write_text(LAUNCHER)
+    run(["cc", "-O2", "-static", "-o", str(WORK / "launch"), str(WORK / "launch.c")])
     rows, failed = {}, []
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        built = {name: pool.submit(build, os.path.abspath(given.sharp), os.path.abspath(given.libraries), name)
+                 for name in names}
+        concurrent.futures.wait(built.values())
     print(f"{'program':<12}{'CPU ms':>20}{'':>7}{'Minstructions':>20}{'':>7}{'peak MB':>16}{'':>7}{'file KB':>14}")
     for name in names:
         try:
-            ours, theirs = build(os.path.abspath(given.sharp), os.path.abspath(given.libraries), name)
+            ours, theirs = built[name].result()
         except subprocess.CalledProcessError as error:
             failed.append(name)
             print(f"{name:<12}does not build: {error}")

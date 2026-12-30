@@ -1849,12 +1849,17 @@ impl<'analysis> Types<'analysis> {
     /// raises what PHP raises when it runs, as the hosts' compile lowers it, spec section 27.
     #[must_use]
     pub fn call_target(&self, call: &Expression) -> Option<Declaration> {
-        // A native of `Internal` is one of PHP's functions, which no declaration of the program answers.
+        // A native of `Internal` is one of PHP's functions, and a call of a tuple's element runs the function it holds,
+        // so no declaration of the program answers either.
         let targets: Vec<&CallTarget> = self
             .artifacts
             .get_callees(call)
             .filter(|target| {
-                !matches!(target, CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. })
+                !matches!(
+                    target,
+                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. }
+                        | CallTarget::Element { .. }
+                )
             })
             .collect();
         let calls_property = targets.iter().any(|target| matches!(target, CallTarget::Property { .. }));

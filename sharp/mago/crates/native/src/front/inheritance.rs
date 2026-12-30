@@ -378,9 +378,6 @@ impl<'program> Front<'program, '_> {
         let Some(constructor) = self.method_of(tables, &base, CONSTRUCTOR, Vec::new()) else {
             return self.refuse(node, "This base class's constructor");
         };
-        if constructor.takes_console {
-            return self.refuse(node, "A base class's constructor that takes a `Console`");
-        }
         if constructor.variadic.is_some() && initializer.is_some() {
             return self.refuse(node, "A `super(…)` of a `...` constructor");
         }

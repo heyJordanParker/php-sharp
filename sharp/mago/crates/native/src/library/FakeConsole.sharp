@@ -1,0 +1,152 @@
+namespace Sharp.Testing;
+
+import Sharp.Bytes;
+import Sharp.IO.Console;
+import Sharp.IO.KeyEvent;
+import Sharp.IO.Progress;
+import Sharp.IO.Screen;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+
+public class FakeConsole : Console
+{
+    public List<string> written {
+        get;
+        private set;
+    } = [];
+
+    public List<string> writtenErrors {
+        get;
+        private set;
+    } = [];
+
+    // Each frame a `Screen` drew.
+    public List<string> drawn {
+        get;
+        private set;
+    } = [];
+
+    private int read = 0;
+
+    private int answered = 0;
+
+    private int typed = 0;
+
+    private List<string> lines;
+
+    public FakeConsole(
+        List<string> input = [],
+        private bool inputRedirected = true,
+        private bool outputRedirected = true,
+        private bool errorRedirected = true,
+        private List<string> answers = [],
+        private List<KeyEvent|TerminalSize> keys = [],
+        private TerminalSize? windowSize = null,
+    ) {
+        this.lines = input;
+    }
+
+    public override bool isInputRedirected() => this.inputRedirected;
+
+    public override bool isOutputRedirected() => this.outputRedirected;
+
+    public override bool isErrorRedirected() => this.errorRedirected;
+
+    public override void write(string text)
+    {
+        this.written.add(text);
+    }
+
+    public override void writeLine(string text)
+    {
+        this.write(text + "\n");
+    }
+
+    public override void writeError(string text)
+    {
+        this.writtenErrors.add(text);
+    }
+
+    public override void writeBytes(Bytes bytes)
+    {
+        this.written.add(bytes.data);
+    }
+
+    public override async string? readLine()
+    {
+        if (this.read >= this.lines.count()) {
+            return null;
+        }
+        this.read += 1;
+
+        return this.lines[this.read - 1];
+    }
+
+    public override async Bytes? readChunk()
+    {
+        const line = await this.readLine();
+
+        return line is string text ? Bytes.held(text) : null;
+    }
+
+    public override TerminalSize? size() => this.windowSize;
+
+    public override async bool confirm(string question, bool defaultValue = false)
+    {
+        const answer = this.answer(question);
+
+        return answer == "" ? defaultValue : answer == "y" || answer == "yes";
+    }
+
+    public override async string input(string question, string? defaultValue = null)
+    {
+        const answer = this.answer(question);
+
+        return answer == "" ? defaultValue ?? "" : answer;
+    }
+
+    public override async string password(string question) => this.answer(question);
+
+    protected override async int choose(string question, List<string> labels)
+    {
+        const answer = this.answer(question);
+        for (int place = 0; place < labels.count(); place += 1) {
+            if (labels[place] == answer) {
+                return place;
+            }
+        }
+
+        throw new InvalidOperationException(`FakeConsole: "${question}" has no choice "${answer}"`);
+    }
+
+    public override Progress progress(string label, int? total = null) => new FakeProgress(this, label);
+
+    public override Screen openScreen() => new FakeScreen(this);
+
+    // The next key or size of `keys`, or `null` once all were read.
+    internal (KeyEvent|TerminalSize)? nextKey()
+    {
+        if (this.typed >= this.keys.count()) {
+            return null;
+        }
+        this.typed += 1;
+
+        return this.keys[this.typed - 1];
+    }
+
+    internal void draw(string frame)
+    {
+        this.drawn.add(frame);
+    }
+
+    private string answer(string question)
+    {
+        this.writtenErrors.add(question);
+        if (this.answered >= this.answers.count()) {
+            throw new InvalidOperationException(`FakeConsole: no answer for "${question}"`);
+        }
+        this.answered += 1;
+
+        return this.answers[this.answered - 1];
+    }
+}

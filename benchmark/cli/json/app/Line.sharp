@@ -1,7 +1,7 @@
 namespace App;
 
-public struct Line
+internal struct Line
 {
-    public string sku { get; init; }
-    public int quantity { get; init; }
+    internal string sku { get; init; }
+    internal int quantity { get; init; }
 }

@@ -1,0 +1,169 @@
+namespace Sharp.System;
+
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.processRun uses any;
+extern Internal.processRunAwait uses any;
+extern Internal.processRunStatus uses any;
+extern Internal.processRunCode uses any;
+extern Internal.processRunOutput uses any;
+extern Internal.processRunErrors uses any;
+extern Internal.processRunForget uses any;
+extern Internal.processExec uses any;
+extern Internal.processId uses any;
+extern Internal.processExit uses any;
+extern Internal.processSignalCatch uses any;
+extern Internal.processSignalAwait uses any;
+extern Internal.childStart uses any;
+extern Internal.terminalStart uses any;
+extern Internal.terminalAttach uses any;
+
+public effect class SystemProcess : Process
+{
+    public override never exit(ExitCode code)
+    {
+        Internal.processExit(code.code);
+    }
+
+    public override int id() => Internal.processId();
+
+    public override async ProcessResult run(
+        string program,
+        List<string> arguments = [],
+        Duration? timeout = null,
+        Stdio stdio = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        const limit = timeout is Duration after ? (after.nanoseconds + 999_999) / 1_000_000 : -1;
+        const run =
+            Internal.processRun(
+                program,
+                arguments,
+                limit,
+                SystemProcess.stream(stdio),
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
+        Internal.processRunAwait(run);
+        const status = Internal.processRunStatus(run);
+        const code = Internal.processRunCode(run);
+        const output = Internal.processRunOutput(run);
+        const errors = Internal.processRunErrors(run);
+        Internal.processRunForget(run);
+        if (status == 1) {
+            throw new IOException(`Process.run: ${program} ran past its timeout`);
+        }
+        if (status == 3) {
+            throw new IOException(`Process.run: the folder ${directory ?? ""} is not there`);
+        }
+        if (status != 0) {
+            throw new IOException(`Process.run: ${program} cannot start`);
+        }
+
+        return new ProcessResult(code, output, errors);
+    }
+
+    public override ChildProcess start(
+        string program,
+        List<string> arguments = [],
+        Stdio stdin = Stdio.Piped,
+        Stdio stdout = Stdio.Piped,
+        Stdio stderr = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        const child =
+            Internal.childStart(
+                program,
+                arguments,
+                SystemProcess.stream(stdin) + 3 * SystemProcess.stream(stdout) + 9 * SystemProcess.stream(stderr),
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
+        if (child is null) {
+            throw new IOException(`Process.start: ${program} cannot start`);
+        }
+
+        return new SystemChildProcess(child);
+    }
+
+    public override async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        const started =
+            Internal.terminalStart(
+                program,
+                arguments,
+                keepAt ?? "",
+                directory ?? "",
+                SystemProcess.changes(environment),
+            );
+        if (started is string why) {
+            throw new IOException(`Process.startInTerminal: ${why}`);
+        }
+        if (started is null) {
+            throw new IOException(`Process.startInTerminal: ${program} cannot start`);
+        }
+
+        return new SystemTerminalProcess(started);
+    }
+
+    public override async TerminalProcess? attach(string path)
+    {
+        const found = Internal.terminalAttach(path);
+        if (found is string why) {
+            throw new IOException(`Process.attach: ${why}`);
+        }
+
+        return found is null ? null : new SystemTerminalProcess(found);
+    }
+
+    public override never exec(
+        string program,
+        List<string> arguments = [],
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        Internal.processExec(program, arguments, directory ?? "", SystemProcess.changes(environment));
+
+        throw new IOException(`Process.exec: ${program} cannot start`);
+    }
+
+    public override async void waitForSignal(PosixSignal signal)
+    {
+        const number = SystemProcess.number(signal);
+        Internal.processSignalCatch(number);
+        Internal.processSignalAwait(number);
+    }
+
+    private static int stream(Stdio stdio) => match (stdio) {
+            Stdio.Piped => 0,
+            Stdio.Inherit => 1,
+            Stdio.Discard => 2,
+        };
+
+    // A variable to set is `name=value`, and one to remove is its name alone.
+    private static List<string> changes(Map<string, string?> environment)
+    {
+        List<string> changes = [];
+        for (const [name, value] of environment) {
+            changes.add(value is string set ? `${name}=${set}` : name);
+        }
+
+        return changes;
+    }
+
+    // Each system numbers these four the same.
+    internal static int number(PosixSignal signal) => match (signal) {
+            PosixSignal.SIGINT => 2,
+            PosixSignal.SIGTERM => 15,
+            PosixSignal.SIGHUP => 1,
+            PosixSignal.SIGQUIT => 3,
+        };
+}

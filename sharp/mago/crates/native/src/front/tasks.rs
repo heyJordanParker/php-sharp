@@ -43,6 +43,17 @@ fn each(index: usize, count: mir::Expression, body: Vec<mir::Statement>) -> [mir
     [set(index, mir::Expression::Int(0)), turns]
 }
 
+/// What the ended call gives, which is null where it gives nothing. A call that threw throws here.
+fn given_value(call: mir::Expression, gives: Option<Type>) -> mir::Expression {
+    let taken = mir::Expression::Taken(Box::new(call), gives);
+    if gives.is_some() {
+        return taken;
+    }
+    let null = Box::new(mir::Expression::Null(Type::Mixed));
+
+    mir::Expression::Around(vec![mir::Statement::Evaluate(taken)], null, Vec::new())
+}
+
 impl Front<'_, '_> {
     /// What a call of one of these natives of `Internal` gives, or none for any other native.
     pub(super) fn task_native(
@@ -69,7 +80,16 @@ impl Front<'_, '_> {
             _ => {
                 return match self.request_native(body, expression, name, &taken)? {
                     Some(call) => Ok(Some(call)),
-                    None => self.database_native(body, expression, name, &taken),
+                    None => match self.process_native(body, expression, name, &taken)? {
+                        Some(call) => Ok(Some(call)),
+                        None => match self.command_native(body, expression, name, &taken)? {
+                            Some(call) => Ok(Some(call)),
+                            None => match self.console_native(body, expression, name, &taken)? {
+                                Some(call) => Ok(Some(call)),
+                                None => self.database_native(body, expression, name, &taken),
+                            },
+                        },
+                    },
                 };
             }
         }))
@@ -255,11 +275,11 @@ impl Front<'_, '_> {
         self.refuse(expression, "A wait for other than a time, a signal, a process or the disk")
     }
 
-    /// The kind of what each `Async` of the type gives.
-    fn given_by(&self, expression: &Expression<'_>, found: Option<Concrete>) -> Result<Type, Unsupported> {
+    /// The kind of what each `Async` of the type gives, or none for calls that give nothing.
+    fn given_by(&self, expression: &Expression<'_>, found: Option<Concrete>) -> Result<Option<Type>, Unsupported> {
         match found {
-            Some(Concrete::Async(Some(gives))) => Ok(gives.kind()),
-            _ => self.refuse(expression, "`Async.parallel` or `Clock.timeout` of calls that give nothing"),
+            Some(Concrete::Async(gives)) => Ok(gives.map(|gives| gives.kind())),
+            _ => self.refuse(expression, "`Async.parallel` or `Clock.timeout` of other than `Async` calls"),
         }
     }
 
@@ -273,7 +293,8 @@ impl Front<'_, '_> {
         limit: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
-        let gives = self.given_by(expression, found)?;
+        let output = self.given_by(expression, found)?;
+        let gives = output.unwrap_or(Type::Mixed);
         let values = vec![self.expression(body, call)?, self.expression(body, limit)?];
         let kinds = [Type::Bool, gives];
         let outcome = tuple_type(kinds.to_vec());
@@ -299,7 +320,7 @@ impl Front<'_, '_> {
             mir::Statement::Evaluate(mir::Expression::Begin(Box::new(read(0)))),
             set(2, until),
             turn,
-            set(3, mir::Expression::Taken(Box::new(read(0)), Some(gives))),
+            set(3, given_value(read(0), output)),
             mir::Statement::Return(Some(ended(true, read(3)))),
         ];
         let locals = vec![Type::Async, Type::Int, Type::Int, gives];
@@ -358,6 +379,7 @@ impl Front<'_, '_> {
         };
         let mut calls = Vec::with_capacity(taken.len());
         let mut kinds = Vec::with_capacity(taken.len());
+        let mut outputs = Vec::with_capacity(taken.len());
         for (spread, call) in &taken {
             let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
             let found = match found {
@@ -365,7 +387,9 @@ impl Front<'_, '_> {
                 found if !*spread => found,
                 _ => return self.refuse(expression, "A call of `Async.parallel` with calls beside a spread `List`"),
             };
-            kinds.push(self.given_by(expression, found)?);
+            let gives = self.given_by(expression, found)?;
+            outputs.push(gives);
+            kinds.push(gives.unwrap_or(Type::Mixed));
             calls.push(self.expression(body, call)?);
         }
         let drive = self.driven(body);
@@ -385,7 +409,7 @@ impl Front<'_, '_> {
             // The locals: `atOnce`, the calls, the results, their number, and one call's place.
             let [list, gathered, count, index] = [1, 2, 3, 4];
             let one = Box::new(mir::Expression::Index(Box::new(read(list)), Box::new(read(index)), Type::Async));
-            let taken = mir::Expression::Taken(one, Some(gives));
+            let taken = given_value(*one, outputs.first().copied().flatten());
             let append = mir::Statement::Append(mir::Place::Local(mir::Local(gathered)), taken);
             let ran = mir::Expression::Call(drive, vec![read(0), read(list)]);
             let mut statements = vec![
@@ -404,11 +428,7 @@ impl Front<'_, '_> {
         let list = (1..=calls.len()).map(read).collect();
         let list = mir::Expression::List(Type::Async.element(), list);
         let ran = mir::Expression::Call(drive, vec![read(0), list]);
-        let values = kinds
-            .iter()
-            .enumerate()
-            .map(|(place, gives)| mir::Expression::Taken(Box::new(read(place + 1)), Some(*gives)))
-            .collect();
+        let values = outputs.iter().enumerate().map(|(place, gives)| given_value(read(place + 1), *gives)).collect();
         let outcome = tuple_type(kinds.clone());
         let statements = vec![
             mir::Statement::Evaluate(mir::Expression::Await(Box::new(ran), Some(Type::Bool))),

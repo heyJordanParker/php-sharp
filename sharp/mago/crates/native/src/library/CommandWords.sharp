@@ -1,0 +1,225 @@
+namespace Sharp.System;
+
+import Sharp.ParseError;
+
+// Reads the words of a line by the options of the command they name, as clap does.
+internal class CommandWords
+{
+    private Map<string, string> values = [:];
+
+    private Map<string, List<string>> lists = [:];
+
+    private int position = 0;
+
+    internal CommandWords(
+        private List<CommandOption> options,
+    ) {}
+
+    // What the words give the command's struct, or `null` where `problem` says why they give none.
+    internal Map<int|string, Any?>? read(List<string> words)
+    {
+        this.problem = this.take(words);
+        if (this.problem == null) {
+            this.problem = this.missing();
+        }
+
+        return this.problem == null ? this.built(this.options) : null;
+    }
+
+    internal string? problem {
+        get;
+        private set;
+    } = null;
+
+    // What the line says of the first value its option can't read, as clap words it.
+    internal string refusal(ParseError error)
+    {
+        for (const [path, problem] of error.fields) {
+            for (const option of CommandWords.flat(this.options)) {
+                if (path == option.key || path.startsWith(`${option.key}[`)) {
+                    const got = problem.indexOf(", got ");
+                    let why = got is null ? problem : problem.substring(0, got);
+                    if (why.endsWith("?")) {
+                        why = why.substring(0, why.length() - 1);
+                    }
+
+                    return `invalid value '${this.typed(option, path)}' for '${option.shown()}': ${why}`;
+                }
+            }
+        }
+
+        return error.message;
+    }
+
+    // The word the line gave at `path`, which ends in a place for a `List`.
+    private string typed(CommandOption option, string path)
+    {
+        if (!option.isList) {
+            return this.values.get(option.key) ?? "";
+        }
+        // A `List`'s path is as `port[1]`.
+        const place = Int.parse(path.substring(option.key.length() + 1, path.length() - 1)).ok() ?? 0;
+
+        const given = this.lists.get(option.key) ?? [];
+
+        return place < given.count() ? given[place] : "";
+    }
+
+    // Every option and argument, with those of each struct of options in place of the struct.
+    internal static List<CommandOption> flat(List<CommandOption> options)
+    {
+        List<CommandOption> found = [];
+        for (const option of options) {
+            if (option.children.isEmpty()) {
+                found.add(option);
+            } else {
+                for (const child of CommandWords.flat(option.children)) {
+                    found.add(child);
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private string? take(List<string> words)
+    {
+        const all = CommandWords.flat(this.options);
+        const positions = all.filter((CommandOption option) => option.isPositional);
+        let ended = false;
+        let index = 0;
+        while (index < words.count()) {
+            const word = words[index];
+            index++;
+            if (!ended && word == "--") {
+                ended = true;
+            } else if (!ended && word.startsWith("--")) {
+                const equals = word.indexOf("=");
+                const long = equals is null ? word.substring(2) : word.substring(2, equals);
+                const found = all.filter((CommandOption option) => !option.isPositional && option.long == long);
+                if (found.isEmpty()) {
+                    return `unexpected argument '--${long}' found`;
+                }
+                const option = found[0];
+                let value = equals is null ? null : word.substring(equals + 1);
+                if (value == null && option.isFlag) {
+                    value = "true";
+                }
+                if (value == null && index < words.count() && !CommandWords.isOption(words[index])) {
+                    value = words[index];
+                    index++;
+                }
+                if (value is string given) {
+                    if (this.give(option, given) is string why) {
+                        return why;
+                    }
+                } else {
+                    return `a value is required for '${option.shown()}' but none was supplied`;
+                }
+            } else if (!ended && CommandWords.isOption(word)) {
+                let at = 1;
+                while (at < word.length()) {
+                    const letter = word.substring(at, at + 1);
+                    at++;
+                    const found = all.filter((CommandOption option) => !option.isPositional && option.short == letter);
+                    if (found.isEmpty()) {
+                        return `unexpected argument '-${letter}' found`;
+                    }
+                    const option = found[0];
+                    let value = option.isFlag && !word.substring(at).startsWith("=") ? "true" : null;
+                    if (value == null) {
+                        if (at < word.length()) {
+                            const rest = word.substring(at);
+                            value = rest.startsWith("=") ? rest.substring(1) : rest;
+                            at = word.length();
+                        } else if (index < words.count() && !CommandWords.isOption(words[index])) {
+                            value = words[index];
+                            index++;
+                        }
+                    }
+                    if (value is string given) {
+                        if (this.give(option, given) is string why) {
+                            return why;
+                        }
+                    } else {
+                        return `a value is required for '${option.shown()}' but none was supplied`;
+                    }
+                }
+            } else {
+                if (this.position >= positions.count()) {
+                    return `unexpected argument '${word}' found`;
+                }
+                const option = positions[this.position];
+                if (!option.isList) {
+                    this.position++;
+                }
+                if (this.give(option, word) is string why) {
+                    return why;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private string? give(CommandOption option, string value)
+    {
+        if (option.choices.isNotEmpty() && !option.choices.contains(value)) {
+            const choices = option.choices.join(", ");
+
+            return `invalid value '${value}' for '${option.shown()}'\n  [possible values: ${choices}]`;
+        }
+        if (option.isList) {
+            let held = this.lists.get(option.key) ?? [];
+            held.add(value);
+            this.lists.set(option.key, held);
+
+            return null;
+        }
+        if (this.values.has(option.key)) {
+            return `the argument '${option.shown()}' cannot be used multiple times`;
+        }
+        this.values.set(option.key, value);
+
+        return null;
+    }
+
+    private string? missing()
+    {
+        const absent =
+            CommandWords.flat(this.options).filter(
+                (CommandOption option) => option.isRequired && !this.values.has(option.key),
+            );
+        if (absent.isEmpty()) {
+            return null;
+        }
+        const names = absent.map((CommandOption option) => `\n  ${option.shown()}`).join("");
+
+        return `the following required arguments were not provided:${names}`;
+    }
+
+    private Map<int|string, Any?> built(List<CommandOption> options)
+    {
+        Map<int|string, Any?> made = [:];
+        for (const option of options) {
+            if (!option.children.isEmpty()) {
+                made[option.name] = this.built(option.children);
+            } else if (this.lists.get(option.key) is List<string> many) {
+                made[option.name] = many;
+            } else if (this.values.get(option.key) is string one) {
+                made[option.name] = one;
+            } else if (!option.hasDefault && option.isFlag) {
+                made[option.name] = "false";
+            } else if (!option.hasDefault && option.isList) {
+                List<string> none = [];
+                made[option.name] = none;
+            }
+        }
+
+        return made;
+    }
+
+    // Whether the word names an option, which a negative number and a lone `-` don't.
+    private static bool isOption(string word) =>
+        word.length() > 1 && word.startsWith("-") && !"0123456789.".contains(word.substring(1, 2));
+}

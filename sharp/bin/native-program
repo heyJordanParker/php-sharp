@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -150,9 +150,6 @@ cd "$project"
 commands() {
 "$sharp" new console cli
 cd cli
-# The template's main returns an ExitCode, a struct, which the native compiler doesn't compile yet.
-sed -e 's/public ExitCode main()/public void main()/' -e '/return ExitCode\.success;/d' app/Commands.sharp > Commands.sharp
-mv Commands.sharp app/Commands.sharp
 "$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/program")"
 if [[ $output != "Hello from cli." ]]; then
@@ -160,6 +157,55 @@ if [[ $output != "Hello from cli." ]]; then
   exit 1
 fi
 echo "The native program printed: $output"
+
+# A `main` may return a `Result`, spec section 27: its `Ok` code ends the program, and its `Err` says why.
+cd "$project"
+"$sharp" new console resulting-app
+cd resulting-app
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Error;
+
+internal class Refused : Error
+{
+    public Refused(
+        public string message { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+    ) {}
+
+    public Result<ExitCode, Refused> main() => this.environment.arguments().count() == 1
+        ? Result.Ok(new ExitCode(3))
+        : Result.Err(new Refused("file missing"));
+}
+SHARP
+"$sharp" debug native "$project/resulting" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+output="$("$project/resulting" 2>&1)" || status=$?
+if [[ $status != 3 || -n $output ]]; then
+  echo "The native program whose main gives an Ok exited with $status and printed: $output" >&2
+  exit 1
+fi
+status=0
+output="$("$project/resulting" refused 2>&1)" || status=$?
+if [[ $status != 1 || $output != "Error: file missing" ]]; then
+  echo "The native program whose main gives an Err exited with $status and printed: $output" >&2
+  exit 1
+fi
+echo "The native program ended as its main's Result says."
+cd "$project/cli"
 
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
@@ -3511,18 +3557,15 @@ OUTPUT
 echo "The native program's powers ran as expected."
 }
 
+# The number methods of `int` and `float` come from the standard library's extensions, spec section 25.
 numbers() {
-# `Decimal` and `BigInteger`, whose arithmetic and rounding the native build does as PHP's `BcMath.Number` does.
-mkdir -p "$project/numbers/app"
-cd "$project/numbers"
-printf '[workspace]\nname = "app/numbers"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cd "$project"
+"$sharp" new console numbers-app
+cd numbers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
-import Sharp.Decimal;
-import Sharp.BigInteger;
-import Sharp.RoundingMode;
 
 public class Commands
 {
@@ -3530,51 +3573,28 @@ public class Commands
 
     public void main()
     {
-        const a = Decimal.parse("007.50").unwrap();
-        const b = Decimal.parse("-0.125").unwrap();
-        const c = Decimal.of(3);
-        this.console.writeLine(`${a} ${b} ${a + b} ${a - b} ${a * b} ${a.scale}`);
-        this.console.writeLine(`${a <=> b} ${a == Decimal.parse("7.5").unwrap()} ${a.divide(c, 4)} ${b.divide(c, 2)}`);
-        const modes = [
-            RoundingMode.HalfEven, RoundingMode.HalfUp, RoundingMode.HalfDown, RoundingMode.Up,
-            RoundingMode.Down, RoundingMode.Ceiling, RoundingMode.Floor,
-        ];
-        for (const value of ["2.5", "-2.5", "1.35", "-0.001", "0.001", "9.995"]) {
-            const number = Decimal.parse(value).unwrap();
-            const scale = value.length() - (value.indexOf(".") ?? 0) - 2;
-            const shown = modes.map(mode => number.round(scale, mode).toString()).join(" ");
-            this.console.writeLine(`${value}: ${shown}`);
-        }
-        const big = BigInteger.parse("123456789012345678901234567890").unwrap();
-        const small = BigInteger.of(-7);
-        this.console.writeLine(`${big + small} ${big - small} ${big * small} ${big / small} ${big % small}`);
-        this.console.writeLine(`${small.pow(3)} ${big.toString(16)} ${small.toString(2)} ${big <=> small}`);
-        this.console.writeLine(`${big.toIntOrNull() == null} ${small.toIntOrNull() ?? 0}`);
+        const int owed = -7;
+        const float price = -2.5;
+        this.console.writeLine(`${owed.floorDiv(2)} ${owed.mod(2)}`);
+        this.console.writeLine(`${price.floor() == -3.0} ${price.ceil() == -2.0}`);
+        this.console.writeLine(`${owed.abs()} ${price.abs() == 2.5}`);
         try {
-            this.console.writeLine(`${big / BigInteger.of(0)}`);
-        } catch (DivideByZeroException error) {
-            this.console.writeLine(error.getMessage());
+            this.console.writeLine(`${Int.MIN.abs()}`);
+        } catch (OverflowException failure) {
+            this.console.writeLine(failure.getMessage());
         }
     }
 }
 SHARP
-"$sharp" --colors never debug native numbers --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-./numbers > numbers.out
+"$sharp" debug native "$project/number-methods" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/number-methods" > numbers.out
 diff - numbers.out <<'OUTPUT'
-7.50 -0.125 7.375 7.625 -0.93750 2
-1 true 2.5000 -0.04
-2.5: 2 3 2 3 2 3 2
--2.5: -2 -3 -2 -3 -2 -2 -3
-1.35: 1.4 1.4 1.3 1.4 1.3 1.4 1.3
--0.001: 0.00 0.00 0.00 -0.01 0.00 0.00 -0.01
-0.001: 0.00 0.00 0.00 0.01 0.00 0.01 0.00
-9.995: 10.00 10.00 9.99 10.00 9.99 10.00 9.99
-123456789012345678901234567883 123456789012345678901234567897 -864197523086419752308641975230 -17636684144620811271604938270 0
--343 18ee90ff6c373e0ee4e3f0ad2 -111 1
-true -7
-Division by zero
+-4 1
+true true
+7 true
+`abs` of the smallest int is larger than the largest int.
 OUTPUT
-echo "The native program's numbers ran as expected."
+echo "The native program's number methods ran as expected."
 }
 
 library_calls() {
@@ -10884,6 +10904,1175 @@ widths [40,2]
 spare untitled
 changed untitled
 OUTPUT
+}
+
+# Console reads standard input line by line and writes standard output and error, with what ends each line taken off.
+# Each read after the input ended gives null, as readLine's `string?` says.
+console_streams() {
+cd "$project"
+"$sharp" new console streams-app
+cd streams-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        this.console.write("name? ");
+        const name = await this.console.readLine() ?? "nobody";
+        this.console.writeLine(`hello ${name}`);
+        const input = this.console.isInputRedirected();
+        const output = this.console.isOutputRedirected();
+        this.console.writeError(`redirected ${input} ${output} ${this.console.isErrorRedirected()}\n`);
+        while (await this.console.readLine() is string line) {
+            this.console.writeLine(`[${line}]`);
+        }
+        this.console.writeLine(await this.console.readLine() ?? "ended");
+    }
+}
+SHARP
+"$sharp" debug native "$project/streams" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf 'Ada\r\n\ntwo\r\r\nlast' | "$project/streams" > streams.out 2> streams.err
+diff - streams.out <<'OUTPUT'
+name? hello Ada
+[]
+[two]
+[last]
+ended
+OUTPUT
+diff - streams.err <<'OUTPUT'
+redirected true true true
+OUTPUT
+echo "The native program of the console ran as expected."
+}
+
+# Console asks, shows progress and opens a Screen in the person's terminal. Where the input is piped, a style is left
+# out and a question throws.
+console_questions() {
+cd "$project"
+"$sharp" new console asking-app
+cd asking-app
+cat > app/Shortcut.sharp <<'SHARP'
+namespace App;
+
+internal enum Shortcut : string
+{
+    case Quit = "q";
+    case Down = "down";
+    case Stop = "ctrl+c";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.KeyEvent;
+import Sharp.IO.Style;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        this.console.writeLine(Style.green("styled") + " and " + Style.bold("bold"));
+        if (this.console.isInputRedirected()) {
+            while (await this.console.readLine() is string line) {
+                this.console.writeLine(`read ${line}`);
+            }
+            try {
+                await this.console.confirm("Move it?");
+            } catch (InvalidOperationException refused) {
+                this.console.writeLine(refused.getMessage());
+            }
+
+            return;
+        }
+        const size = this.console.size();
+        this.console.writeLine(`size ${size?.columns ?? 0}x${size?.rows ?? 0}`);
+        this.console.writeLine(`moved ${await this.console.confirm("Move it?")}`);
+        this.console.writeLine(`kept ${await this.console.confirm("Keep it?", true)}`);
+        this.console.writeLine(`name ${await this.console.input("Name", "nobody")}`);
+        this.console.writeLine(`secret ${await this.console.password("Secret")}`);
+        const picked = await this.console.select("Which?", [1, 2, 3], n => `number ${n}`);
+        this.console.writeLine(`picked ${picked}`);
+        {
+            using bar = this.console.progress("copy", 4);
+            bar.advance();
+            bar.advance(3);
+        }
+        {
+            using screen = this.console.openScreen();
+            screen.draw("one\ntwo");
+            let row = 0;
+            while (await screen.read() is KeyEvent|TerminalSize input) {
+                if (input is TerminalSize now) {
+                    screen.draw(`now ${now.columns}x${now.rows}`);
+                } else if (input is KeyEvent key) {
+                    const shortcut = key.name is string name ? typeof(Shortcut).parse(name).ok() : null;
+                    if (shortcut is Shortcut known) {
+                        row += match (known) {
+                            Shortcut.Down => 1,
+                            Shortcut.Quit => 0,
+                            Shortcut.Stop => 0,
+                        };
+                        if (known != Shortcut.Down) {
+                            break;
+                        }
+                    }
+                    screen.draw(`key ${key.name ?? ""} ${key.bytes.length()} row ${row}`);
+                }
+            }
+        }
+        this.console.writeLine("closed");
+    }
+}
+SHARP
+cat > ../person.py <<'PYTHON'
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+
+child, terminal = pty.fork()
+if child == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 90, 0, 0))
+    os.execv(sys.argv[1], [sys.argv[1]])
+seen = b''
+
+
+def until(text):
+    global seen
+    end = time.time() + 20
+    while text not in seen:
+        if not select.select([terminal], [], [], max(0, end - time.time()))[0]:
+            print('MISSING', text, repr(seen[-600:]))
+            os.kill(child, signal.SIGKILL)
+            sys.exit(1)
+        piece = os.read(terminal, 4096)
+        if not piece:
+            print('ENDED', text, repr(seen[-600:]))
+            sys.exit(1)
+        seen += piece
+
+
+def then(text, typed):
+    global seen
+    until(text)
+    seen = seen[seen.index(text) + len(text):]
+    os.write(terminal, typed)
+
+
+then(b'size 90x30', b'')
+then(b'Move it? [y/N] ', b'y')
+then(b'moved true', b'')
+then(b'Keep it? [Y/n] ', b'\r')
+then(b'kept true', b'')
+then(b'Name [nobody]: ', b'Adx\x7fa\r')
+then(b'name Ada', b'')
+then(b'Secret: ', b'hush\r')
+then(b'secret hush', b'')
+then(b'> number 1', b'\x1b[B')
+then(b'> number 2', b'\x1b[B')
+then(b'> number 3', b'\r')
+then(b'picked 3', b'')
+then(b'4/4', b'')
+then(b'one', b'\x1b[B')
+then(b'key down 3 row 1', b'\x1b[1;5C')
+then(b'key ctrl+right 6 row 1', b'')
+fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+then(b'now 100x40', b'q')
+then(b'closed', b'')
+_, status = os.waitpid(child, 0)
+print('exit', os.waitstatus_to_exitcode(status), 'all seen')
+PYTHON
+"$sharp" debug native ../asking --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+python3 ../person.py ../asking
+printf 'piped line\nsecond\n' | ../asking > ../asking.out
+diff ../asking.out - <<'OUT'
+styled and bold
+read piped line
+read second
+Console: a question needs a terminal, and "Move it?" was asked without one
+OUT
+cat > tests/CommandsTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.IO.KeyEvent;
+import Sharp.InvalidOperationException;
+import Sharp.System.TerminalSize;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeConsole;
+import Sharp.Testing.Test;
+
+public class CommandsTests
+{
+    [Test]
+    public async void answers()
+    {
+        const console = new FakeConsole(answers: ["y", "", "Ada", "hush", "number 2"]);
+        Expect.that(await console.confirm("Move it?"));
+        Expect.that(await console.confirm("Keep it?", true));
+        Expect.that((await console.input("Name")).length() == 3);
+        Expect.that((await console.password("Secret")).length() == 4);
+        const picked = await console.select("Which?", [1, 2, 3], n => `number ${n}`);
+        Expect.that(picked == 2);
+        let said = "";
+        try {
+            await console.confirm("Again?");
+        } catch (InvalidOperationException error) {
+            said = error.getMessage();
+        }
+        Expect.that(said.length() > 0);
+    }
+
+    [Test]
+    public async void draws()
+    {
+        const console = new FakeConsole(
+            keys: [new KeyEvent("q".toBytes(), "q"), new TerminalSize(10, 5)],
+            windowSize: new TerminalSize(80, 24),
+        );
+        int seen = 0;
+        {
+            using bar = console.progress("copy", 2);
+            bar.advance();
+        }
+        {
+            using screen = console.openScreen();
+            while (await screen.read() is KeyEvent|TerminalSize input) {
+                seen += 1;
+                screen.draw(input is TerminalSize size ? `${size.columns}x${size.rows}` : "key");
+            }
+        }
+        Expect.that(seen == 2 && console.drawn == ["key", "10x5"]);
+        Expect.that(console.size()?.columns == 80);
+        Expect.that(console.writtenErrors.count() == 1);
+    }
+}
+SHARP
+"$sharp" debug native "$project/asking-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\\\CommandsTests::answers","Tests\\\\CommandsTests::draws"]' > list.json
+SHARP_TEST_LIST=list.json "$project/asking-tested" run 0 1 > asking-tested.out
+if (($(grep -c '"failure":null}' asking-tested.out) != 2)); then
+  cat asking-tested.out >&2
+  exit 1
+fi
+echo "The native program of the console's questions ran as expected."
+cd "$project"
+}
+
+# Process runs a program to its end or in the background, with its input, output, exit code and timeout.
+child_processes() {
+cd "$project"
+"$sharp" new console processes-app
+cd processes-app
+# A class that keeps a program reads it in one call and types into it in another.
+cat > app/Relay.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Bytes;
+import Sharp.System.ChildProcess;
+
+internal class Relay
+{
+    public Relay(
+        private ChildProcess child,
+    ) {}
+
+    // What the program said up to `until`, which was typed while the read waited.
+    internal async string talk(string typed, string until)
+    {
+        const results = await Async.parallel(this.heard(until), this.child.writeInput(typed));
+
+        return results[0];
+    }
+
+    // Writes `first`, then `second` and `third` at once, closes the input, and gives all the program wrote.
+    internal async string through(string first, string second, string third)
+    {
+        const results = await Async.parallel(this.rest(), this.send(first, second, third));
+
+        return results[0];
+    }
+
+    private async string heard(string until)
+    {
+        let read = "";
+        while (await this.child.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+            if (read.contains(until)) {
+                break;
+            }
+        }
+
+        return read;
+    }
+
+    private async string rest()
+    {
+        let read = "";
+        while (await this.child.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+        }
+
+        return read;
+    }
+
+    private async string send(string first, string second, string third)
+    {
+        await this.child.writeInput(first);
+        await Async.parallel(this.child.writeInput(second), this.child.writeInput(third));
+        await this.child.closeInput();
+
+        return "";
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Bytes;
+import Sharp.IOException;
+import Sharp.System.ExitCode;
+import Sharp.System.PosixSignal;
+import Sharp.System.Process;
+import Sharp.System.Stdio;
+import Sharp.System.TerminalProcess;
+import Sharp.System.TerminalSize;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.Time.TimedOut;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Process process,
+        private Clock clock,
+    ) {}
+
+    public async void main()
+    {
+        const ran = await this.process.run("sh", ["-c", "echo out; echo err >&2; exit 3"]);
+        this.console.write(`${ran.exitCode} ${ran.output}${ran.errorOutput}`);
+        try {
+            await this.process.run("sleep", ["30"], Duration.ofMilliseconds(100));
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            await this.process.run("no-such-program");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const child = this.process.start("sh", ["-c", "read a; echo got $a; read b; echo then $b >&2; printf end; exit 5"]);
+        await child.writeInput("one\n");
+        this.console.writeLine(await child.readOutputLine() ?? "nothing");
+        await child.writeInput("two\n");
+        this.console.writeLine(await child.readOutput());
+        this.console.write(await child.readError());
+        this.console.writeLine(`${await child.wait()}`);
+        const stuck = this.process.start("sleep", ["30"]);
+        try {
+            await stuck.wait(Duration.ofMilliseconds(100));
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(`${await stuck.wait()} ${this.process.id() > 0}`);
+        const reading = this.process.start("cat");
+        await reading.writeInput("whole\n");
+        await reading.closeInput();
+        this.console.writeLine(await reading.readOutput() + `${await reading.wait()}`);
+        try {
+            await reading.writeInput("late");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const placed = await this.process.run(
+            "sh",
+            ["-c", "pwd; echo \"${ADDED:-none} ${HOME:-no home}\""],
+            directory: "/",
+            environment: ["ADDED": "added", "HOME": null],
+        );
+        this.console.writeLine(placed.output);
+        try {
+            await this.process.run("true", directory: "/no-such-folder");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        await this.process.run("sh", ["-c", "echo inherited"], stdio: Stdio.Inherit);
+        await this.process.run("sh", ["-c", "echo dropped"], stdio: Stdio.Discard);
+        const shown = this.process.start("sh", ["-c", "echo shown"], stdout: Stdio.Inherit);
+        this.console.writeLine(`${await shown.wait()}`);
+        const shell = await this.process.startInTerminal("sh", keepAt: "kept.sock");
+        await shell.writeInput("stty -echo; echo ready-$((1 + 1))\n");
+        await this.until(shell, "ready-2");
+        await shell.resize(new TerminalSize(100, 30));
+        const again = await this.process.attach("kept.sock");
+        if (again is not null) {
+            await again.writeInput("stty size; echo done-$((2 + 2))\n");
+            await this.until(again, "done-4");
+            await again.writeInput("exit 7\n");
+            while (await again.readOutputChunk() is Bytes rest) {}
+            this.console.writeLine(`${await again.wait()}`);
+        }
+        // The older holder reads what came for it before the takeover, then its output ends.
+        while (await shell.readOutputChunk() is Bytes rest) {}
+        this.console.writeLine("taken over");
+        try {
+            await shell.writeInput("late");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(await this.process.attach("kept.sock") is null ? "nothing kept" : "kept");
+        const own = await this.process.startInTerminal("cat");
+        await own.writeInput("typed\n");
+        await own.closeInput();
+        await own.readOutput();
+        this.console.writeLine(`${await own.wait()}`);
+        const told = await this.process.startInTerminal("sleep", ["30"]);
+        await told.signal(PosixSignal.SIGTERM);
+        this.console.writeLine(`${await told.wait()}`);
+        try {
+            await this.process.startInTerminal("no-such-program");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const spoken = await new Relay(await this.process.startInTerminal("cat")).talk("hello\n", "hello");
+        this.console.writeLine(spoken.contains("hello") ? "typed while read" : "not typed");
+        const big = "0123456789abcde\n".repeat(65536);
+        const second = "a".repeat(262144);
+        const third = "b".repeat(262144);
+        const through = await new Relay(this.process.start("cat")).through(big, second, third);
+        this.console.writeLine(through == big + second + third ? "all of it in order" : `lost: ${through.length()}`);
+        // A write no call waits for any more still reaches the program, and its input then closes.
+        await this.process.run("mkfifo", ["go"]);
+        const late = this.process.start("sh", ["-c", "read x < go; wc -c"]);
+        const sent = await this.clock.timeout(Duration.ofMilliseconds(100), late.writeInput(big));
+        this.console.writeLine(sent is Result.Err(TimedOut _) ? "timed out" : "taken in time");
+        await Async.parallel(late.wait(Duration.ofSeconds(10)), this.release("go"));
+        this.console.writeLine((await late.readOutput()).trim());
+        // So does the end of a terminal's input, typed behind one.
+        await this.process.run("mkfifo", ["typing"]);
+        const full = await this.process.startInTerminal("sh", [
+            "-c",
+            "stty raw -echo; echo ready; read x < typing; head -c 1048577 | tail -c 1 | od -An -tx1; echo done",
+        ]);
+        await this.until(full, "ready");
+        const typing = await this.clock.timeout(Duration.ofMilliseconds(100), full.writeInput(big));
+        this.console.writeLine(typing is Result.Err(TimedOut _) ? "input full" : "input taken");
+        await full.closeInput();
+        const last = await this.clock.timeout(
+            Duration.ofSeconds(10),
+            Async.parallel(this.typedAll(full), this.release("typing")),
+        );
+        if (last is Result.Err(TimedOut _)) {
+            this.console.writeLine("stuck");
+        }
+        await full.kill();
+        const endless = this.process.start("tail", ["-f", "/dev/null"]);
+        await endless.kill();
+        this.console.writeLine(`killed ${await endless.wait()}`);
+        this.process.start("sh", ["-c", `sleep 0.2; kill -TERM ${this.process.id()}`]);
+        await this.process.waitForSignal(PosixSignal.SIGTERM);
+        this.console.writeLine("told to stop");
+        this.process.exit(ExitCode.failure);
+    }
+    private async void release(string path)
+    {
+        await this.process.run("sh", ["-c", `echo > ${path}`]);
+    }
+
+    private async void typedAll(TerminalProcess shell)
+    {
+        let read = "";
+        while (await shell.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+            if (read.contains("done")) {
+                break;
+            }
+        }
+        this.console.writeLine(read.contains("04") ? "typed to the end" : "no end of input");
+    }
+
+    private async void until(TerminalProcess shell, string text)
+    {
+        let read = "";
+        while (await shell.readOutputChunk() is Bytes chunk) {
+            read += chunk.toText();
+            if (read.contains(text)) {
+                return;
+            }
+        }
+        this.console.writeLine(`ended before ${text}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+"$project/processes" > processes.out || status=$?
+if ((status != 1)); then
+  echo "The native program of processes exited with $status." >&2
+  exit 1
+fi
+diff - processes.out <<'OUTPUT'
+3 out
+err
+Process.run: sleep ran past its timeout
+Process.run: no-such-program cannot start
+got one
+end
+then two
+5
+ChildProcess.wait: the program ran past its timeout
+-1 true
+whole
+0
+ChildProcess.writeInput: the input is closed
+/
+added no home
+
+Process.run: the folder /no-such-folder is not there
+inherited
+shown
+0
+7
+taken over
+ChildProcess.writeInput: a newer attach took the program over
+nothing kept
+0
+-1
+Process.startInTerminal: no-such-program: No such file or directory (os error 2)
+typed while read
+all of it in order
+timed out
+1048576
+input full
+typed to the end
+killed -1
+told to stop
+OUTPUT
+# A test gives a fake of processes what each program says.
+cd "$project"
+"$sharp" new console fakes-app
+cd fakes-app
+sed "s/^namespace App;/namespace Tests;/; s/^internal class/public class/" ../processes-app/app/Relay.sharp > tests/Relay.sharp
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+public class Commands
+{
+    public void main() {}
+}
+SHARP
+cat > tests/CommandsTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Bytes;
+import Sharp.System.ProcessResult;
+import Sharp.System.TerminalSize;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeChildProcess;
+import Sharp.Testing.FakeProcess;
+import Sharp.Testing.FakeTerminalProcess;
+import Sharp.Testing.Test;
+
+public class CommandsTests
+{
+    [Test]
+    public async void runs()
+    {
+        const process = new FakeProcess(results: [new ProcessResult(2, "out", "")]);
+        const ran = await process.run("one", ["a"]);
+        Expect.that(ran.exitCode == 2 && ran.output == "out");
+        Expect.that(process.ran.count() == 1);
+    }
+
+    [Test]
+    public async void starts()
+    {
+        const child = new FakeChildProcess("first\nrest", 3);
+        const process = new FakeProcess(children: [child]);
+        const started = process.start("two");
+        await started.writeInput("typed");
+        const line = await started.readOutputLine();
+        const rest = await started.readOutput();
+        const code = await started.wait();
+        Expect.that(line == "first" && rest == "rest" && code == 3);
+        Expect.that(child.written == ["typed"]);
+    }
+
+    [Test]
+    public void turns()
+    {
+        const process = new FakeProcess();
+        let said = "";
+        try {
+            process.exec("three", ["b"]);
+        } catch (InvalidOperationException error) {
+            said = error.getMessage();
+        }
+        Expect.that(said == "FakeProcess.exec: the run turned into three");
+        Expect.that(process.ran.count() == 1);
+    }
+
+    [Test]
+    public async void talks()
+    {
+        const opened = new FakeTerminalProcess("heard");
+        const said = await new Relay(opened).talk("typed", "heard");
+        Expect.that(said == "heard" && opened.written == ["typed"]);
+        const child = new FakeChildProcess("all");
+        const through = await new Relay(child).through("a", "b", "c");
+        Expect.that(through == "all" && child.written == ["a", "b", "c"]);
+    }
+
+    [Test]
+    public async void keeps()
+    {
+        const opened = new FakeTerminalProcess("ready", 4);
+        const process = new FakeProcess(terminals: [opened], kept: ["a.sock": new FakeTerminalProcess("kept")]);
+        const terminal = await process.startInTerminal("four", keepAt: "b.sock");
+        await terminal.resize(new TerminalSize(10, 5));
+        const chunk = await terminal.readOutputChunk();
+        Expect.that(chunk is Bytes read && read.toText() == "ready");
+        Expect.that(await terminal.readOutputChunk() is null);
+        Expect.that(opened.sizes.count() == 1);
+        const found = await process.attach("a.sock");
+        Expect.that(found is not null);
+        Expect.that(await process.attach("c.sock") is null);
+    }
+}
+SHARP
+"$sharp" debug native "$project/processes-tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\\\CommandsTests::runs","Tests\\\\CommandsTests::starts","Tests\\\\CommandsTests::turns","Tests\\\\CommandsTests::keeps","Tests\\\\CommandsTests::talks"]' > list.json
+SHARP_TEST_LIST=list.json "$project/processes-tested" run 0 1 > processes-tested.out
+if (($(grep -c '"failure":null}' processes-tested.out) != 5)); then
+  cat processes-tested.out >&2
+  exit 1
+fi
+echo "The native program of processes ran as expected."
+}
+
+# Commands reads a command's options into the struct its handler takes.
+command_lines() {
+cd "$project"
+"$sharp" new console commands-app
+cd commands-app
+cat > app/Output.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Option;
+
+internal struct Output
+{
+    public Output(
+        [Option("Write JSON")]
+        public bool json { get; } = false,
+    ) {}
+}
+SHARP
+cat > app/Color.sharp <<'SHARP'
+namespace App;
+
+internal enum Color : string
+{
+    case Red = "red";
+    case Blue = "blue";
+}
+SHARP
+cat > app/Add.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+
+internal struct Add
+{
+    public Add(
+        [Argument("What to add")]
+        public string name { get; },
+        public int times { get; } = 1,
+        public bool loud { get; } = false,
+        public Output output { get; } = new Output(),
+    ) {}
+}
+SHARP
+cat > app/Listing.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+import Sharp.System.Option;
+
+internal struct Listing
+{
+    public Listing(
+        [Option("How many", short: "c")]
+        public int count { get; } = 1,
+        [Option(short: "f")]
+        public bool force { get; } = false,
+        public List<string> tag { get; } = [],
+        public Color? color { get; } = null,
+        public List<int> port { get; } = [],
+        public float? ratio { get; } = null,
+        [Argument]
+        public List<string> paths { get; } = [],
+        public Output output { get; } = new Output(),
+    ) {}
+}
+SHARP
+cat > app/Remote.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+
+internal struct Remote
+{
+    public Remote(
+        [Argument]
+        public string url { get; },
+        public Output output { get; } = new Output(),
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Commands as CommandLine;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+        private Console console,
+    ) {}
+
+    public ExitCode main() => new CommandLine(this.environment, this.console, "1.2.0")
+            .add("add", "Adds a name.", this.add)
+            .add("list", "Lists paths.", this.listing)
+            .add("remote add", "Adds a remote.", this.remote)
+            .root("Keeps names.", this.status)
+            .run();
+
+    private ExitCode status(Output options)
+    {
+        this.console.writeLine(`status json ${options.json}`);
+
+        return ExitCode.success;
+    }
+
+    private ExitCode add(Add options)
+    {
+        for (let turn = 0; turn < options.times; turn++) {
+            this.console.writeLine(options.loud ? options.name.uppercase() : options.name);
+        }
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode listing(Listing options)
+    {
+        const color = options.color?.value ?? "none";
+        this.console.writeLine(`count ${options.count} force ${options.force} json ${options.output.json}`);
+        this.console.writeLine(`tags ${options.tag.join("+")} color ${color} paths ${options.paths.join(" ")}`);
+
+        return ExitCode.success;
+    }
+
+    private ExitCode remote(Remote options)
+    {
+        this.console.writeLine(`remote ${options.url} json ${options.output.json}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/tool" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# Each line, then what it wrote and the status it ended with.
+  ran() {
+    local status=0
+    "$project/tool" "$@" 2>&1 || status=$?
+    echo "= $status"
+  }
+{
+    ran add x --times 2 --loud
+    ran list -c 3 --force --tag a --tag b -- -odd-name
+    ran --json list -c3 -f --color=blue one two
+    ran list --count=3 --force=false
+    ran remote add origin --json
+    ran list -h
+    ran --help
+    ran --version
+    ran lsit
+    ran list --color green
+    ran list --bogus
+    ran add
+    ran add x --times 1 --times 2
+    ran remote
+    ran add x --times many
+    ran add x --loud=maybe
+    ran list --port 80 --port http
+    ran list --ratio=half
+    ran remote --help
+    ran help remote add
+    ran
+    ran --json
+} > commands.out
+diff - commands.out <<'OUTPUT'
+X
+X
+= 0
+count 3 force true json false
+tags a+b color none paths -odd-name
+= 0
+count 3 force true json true
+tags  color blue paths one two
+= 0
+count 3 force false json false
+tags  color none paths 
+= 0
+remote origin json true
+= 0
+Lists paths.
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+Arguments:
+  [PATHS]...
+
+Options:
+  -c, --count <COUNT>  How many [default: 1]
+  -f, --force
+      --tag <TAG>
+      --color <COLOR>  [possible values: red, blue]
+      --port <PORT>
+      --ratio <RATIO>
+      --json           Write JSON
+  -h, --help           Print help
+= 0
+Keeps names.
+
+Usage: tool [OPTIONS] <COMMAND>
+
+Commands:
+  add          Adds a name.
+  list         Lists paths.
+  remote add   Adds a remote.
+  completions  Print the script that completes these in bash, zsh or fish
+
+Options:
+      --json     Write JSON
+  -h, --help     Print help
+  -V, --version  Print version
+= 0
+tool 1.2.0
+= 0
+error: unrecognized command 'lsit'. Did you mean 'list'?
+
+Usage: tool <COMMAND>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'green' for '--color <COLOR>'
+  [possible values: red, blue]
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: unexpected argument '--bogus' found
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: the following required arguments were not provided:
+  <NAME>
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: the argument '--times <TIMES>' cannot be used multiple times
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+Usage: tool remote <COMMAND>
+
+Commands:
+  add  Adds a remote.
+
+Options:
+  -h, --help  Print help
+= 2
+error: invalid value 'many' for '--times <TIMES>': expected int
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'maybe' for '--loud': expected bool
+
+Usage: tool add [OPTIONS] <NAME>
+
+For more information, try '--help'.
+= 2
+error: invalid value 'http' for '--port <PORT>': expected int
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+error: invalid value 'half' for '--ratio <RATIO>': expected float
+
+Usage: tool list [OPTIONS] [PATHS]...
+
+For more information, try '--help'.
+= 2
+Usage: tool remote <COMMAND>
+
+Commands:
+  add  Adds a remote.
+
+Options:
+  -h, --help  Print help
+= 0
+Adds a remote.
+
+Usage: tool remote add [OPTIONS] <URL>
+
+Arguments:
+  <URL>
+
+Options:
+      --json  Write JSON
+  -h, --help  Print help
+= 0
+status json false
+= 0
+status json true
+= 0
+OUTPUT
+"$project/tool" completions bash > completions.bash
+"$project/tool" completions zsh > /dev/null
+"$project/tool" completions fish > /dev/null
+bash -c 'source completions.bash; COMP_WORDS=(tool list --co); COMP_CWORD=2; _tool; echo "${COMPREPLY[*]}"' > completed.out
+diff - completed.out <<'OUTPUT'
+--count --color
+OUTPUT
+echo "The native program of commands ran as expected."
+}
+
+# A class, a struct and an interface as a pattern's type, in `is` and `match`, over unions and a sealed interface. PHP's
+# engine prints the same lines.
+kinds() {
+cd "$project"
+"$sharp" new console kinds-app
+cd kinds-app
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal sealed interface Shape {}
+SHARP
+cat > app/Circle.sharp <<'SHARP'
+namespace App;
+
+internal class Circle : Shape
+{
+    internal Circle(
+        internal int radius { get; },
+    ) {}
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal struct Square : Shape
+{
+    internal Square(
+        internal int side { get; },
+    ) {}
+}
+SHARP
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note
+{
+    internal Note(
+        internal string text { get; },
+    ) {}
+}
+SHARP
+cat > app/Signal.sharp <<'SHARP'
+namespace App;
+
+internal enum Signal
+{
+    case Stop;
+    case Go(int speed);
+}
+SHARP
+cat > app/Report.sharp <<'SHARP'
+namespace App;
+
+internal class Report
+{
+    internal List<string> lines()
+    {
+        List<string> said = [];
+        for (const at of [0, 1, 2, 3]) {
+            const one = this.either(at);
+            const some = this.maybe(at);
+            const shape = this.shape(at);
+            said.add(match (one) {
+                Circle circle => `circle ${circle.radius}`,
+                Square square => `square ${square.side}`,
+                Note note => `note ${note.text}`,
+            });
+            said.add(match (some) {
+                Note note => `some note ${note.text}`,
+                null => "nothing",
+                Square => "some square",
+                Circle circle => `some circle ${circle.radius}`,
+            });
+            said.add(match (shape) {
+                Circle circle => `shape circle ${circle.radius}`,
+                Square square => `shape square ${square.side}`,
+            });
+            said.add(match (one) {
+                Shape found => this.name(found),
+                default => "no shape",
+            });
+            if (one is Circle|Square both) {
+                said.add(this.name(both));
+            }
+            if (some is Shape drawn) {
+                said.add(`drawn ${this.name(drawn)}`);
+            }
+            if (some is Square|Note other) {
+                said.add(match (other) { Square square => `other ${square.side}`, Note note => note.text });
+            }
+            said.add(`${one is Note} ${one is not Shape} ${some is null} ${shape is Square}`);
+            said.add(match (this.signal(at)) {
+                Signal.Stop => "stop",
+                Signal.Go(int speed) => `go ${speed}`,
+                null => "no signal",
+            });
+            said.add(match (this.found(at)) {
+                null => "found nothing",
+                Circle circle => `found circle ${circle.radius}`,
+                Square => "found square",
+            });
+            Any? any = some;
+            said.add(match (any) {
+                Shape drawn => this.name(drawn),
+                null => "any nothing",
+                default => "any note",
+            });
+            said.add(`${any is Shape} ${any is Circle|Note}`);
+        }
+
+        return said;
+    }
+
+    private Circle|Square|Note either(int at) =>
+        at == 0 ? new Circle(1) : (at == 1 ? new Square(2) : new Note("three"));
+
+    private (Circle|Square|Note)? maybe(int at) => at == 3 ? null : this.either(at);
+
+    private Signal? signal(int at) => at == 0 ? null : (at == 1 ? Signal.Stop : Signal.Go(at));
+
+    private Shape? found(int at) => at == 3 ? null : this.shape(at);
+
+    private Shape shape(int at) => at == 0 ? new Circle(4) : new Square(5);
+
+    private string name(Shape shape) => match (shape) {
+        Circle => "a circle",
+        Square => "a square",
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        for (const line of new Report().lines()) {
+            this.console.writeLine(line);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/kinds" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/kinds" > kinds.out
+diff - kinds.out <<'OUTPUT'
+circle 1
+some circle 1
+shape circle 4
+a circle
+a circle
+drawn a circle
+false false false false
+no signal
+found circle 4
+a circle
+true true
+square 2
+some square
+shape square 5
+a square
+a square
+drawn a square
+other 2
+false false false true
+stop
+found square
+a square
+true false
+note three
+some note three
+shape square 5
+no shape
+three
+true true false true
+go 2
+found square
+any note
+false true
+note three
+nothing
+shape square 5
+no shape
+true true true true
+go 3
+found nothing
+any nothing
+false false
+OUTPUT
+echo "The native program's patterns of classes, structs and interfaces ran as expected."
 }
 
 spec() {

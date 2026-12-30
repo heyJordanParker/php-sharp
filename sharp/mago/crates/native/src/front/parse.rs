@@ -910,7 +910,7 @@ impl Front<'_, '_> {
                 };
             let otherwise = match default {
                 Some(default) => {
-                    vec![mir::Statement::Set(held, default.value(kind.kind(), &tables.classes).ok_or(UNREAD)?)]
+                    vec![mir::Statement::Set(held, self.filled_default(tables, default, kind.kind()).ok_or(UNREAD)?)]
                 }
                 None if position.is_none() && template.initialized.contains(name) => Vec::new(),
                 None if nullable => {

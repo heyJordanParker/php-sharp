@@ -1,0 +1,49 @@
+namespace Sharp.System;
+
+import Sharp.Time.Duration;
+
+public effect abstract class Process
+{
+    public abstract never exit(ExitCode code);
+
+    public abstract int id();
+
+    public abstract async ProcessResult run(
+        string program,
+        List<string> arguments = [],
+        Duration? timeout = null,
+        Stdio stdio = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    );
+
+    public abstract ChildProcess start(
+        string program,
+        List<string> arguments = [],
+        Stdio stdin = Stdio.Piped,
+        Stdio stdout = Stdio.Piped,
+        Stdio stderr = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    );
+
+    public abstract async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    );
+
+    // Takes over the program kept at `path`, or gives `null` where nothing is kept there.
+    public abstract async TerminalProcess? attach(string path);
+
+    public abstract never exec(
+        string program,
+        List<string> arguments = [],
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    );
+
+    public abstract async void waitForSignal(PosixSignal signal);
+}

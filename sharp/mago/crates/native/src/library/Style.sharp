@@ -1,0 +1,25 @@
+namespace Sharp.IO;
+
+// Each gives the text with the style. A stream that is no terminal drops it.
+public static class Style
+{
+    public static string bold(string text) => Style.wrapped("1", text, "22");
+
+    public static string dim(string text) => Style.wrapped("2", text, "22");
+
+    public static string underline(string text) => Style.wrapped("4", text, "24");
+
+    public static string red(string text) => Style.wrapped("31", text, "39");
+
+    public static string green(string text) => Style.wrapped("32", text, "39");
+
+    public static string yellow(string text) => Style.wrapped("33", text, "39");
+
+    public static string blue(string text) => Style.wrapped("34", text, "39");
+
+    public static string magenta(string text) => Style.wrapped("35", text, "39");
+
+    public static string cyan(string text) => Style.wrapped("36", text, "39");
+
+    private static string wrapped(string on, string text, string off) => `\u{1b}[${on}m${text}\u{1b}[${off}m`;
+}

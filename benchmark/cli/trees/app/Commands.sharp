@@ -12,7 +12,7 @@ public class Commands
     private static Node build(int depth) =>
         depth == 0 ? new Node(null, null) : new Node(Commands.build(depth - 1), Commands.build(depth - 1));
 
-    private static int check(Node node)
+    private static int check(readonly Node node)
     {
         const left = node.left;
         const right = node.right;

@@ -1,0 +1,61 @@
+namespace Sharp.System;
+
+import Sharp.Bytes;
+import Sharp.Internal;
+import Sharp.Time.Duration;
+
+extern Internal.childResize uses Process;
+
+public class SystemTerminalProcess : TerminalProcess
+{
+    private SystemChildProcess child;
+
+    internal SystemTerminalProcess(
+        private Any handle,
+    ) {
+        this.child = new SystemChildProcess(handle);
+    }
+
+    public override async void writeInput(string text)
+    {
+        await this.child.writeInput(text);
+    }
+
+    public override async void writeInputBytes(Bytes bytes)
+    {
+        await this.child.writeInputBytes(bytes);
+    }
+
+    public override async void closeInput()
+    {
+        await this.child.closeInput();
+    }
+
+    public override async string? readOutputLine() => await this.child.readOutputLine();
+
+    public override async Bytes? readOutputChunk() => await this.child.readOutputChunk();
+
+    public override async string readOutput() => await this.child.readOutput();
+
+    // A terminal has one output, so a program in one writes no errors apart.
+    public override async string readError() => "";
+
+    public override async int wait(Duration? timeout = null) => await this.child.waitWithInputOpen(timeout);
+
+    public override async void resize(TerminalSize size)
+    {
+        if (Internal.childResize(this.handle, size.columns, size.rows) is string why) {
+            throw new IOException(`TerminalProcess.resize: ${why}`);
+        }
+    }
+
+    public override async void signal(PosixSignal signal)
+    {
+        await this.child.signal(signal);
+    }
+
+    public override async void kill()
+    {
+        await this.child.kill();
+    }
+}

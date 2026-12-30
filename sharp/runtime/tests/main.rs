@@ -50,6 +50,8 @@ mod stream;
 mod string;
 mod string_members;
 mod system;
+mod terminal;
+mod tty;
 mod url;
 mod value;
 mod var;

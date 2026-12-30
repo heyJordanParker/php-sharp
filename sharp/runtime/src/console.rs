@@ -1,11 +1,16 @@
 //! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::io::BufRead;
 use std::io::StdoutLock;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 
 use crate::Warn;
+use crate::process::posix_isatty;
+use crate::value::Text;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -17,13 +22,95 @@ use crate::Warn;
 pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
     // SAFETY: the caller's contract above.
     let text = unsafe { std::slice::from_raw_parts(text, length) };
-    log(|output| output.write_all(text));
+    log(|output| output.write_all(&styled(1, text)));
 }
 
 /// Writes `value` to standard output in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_write_int(value: i64) {
     log(|output| write!(output, "{value}"));
+}
+
+/// Writes `text` to standard output, and sends it on: `Console.write`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_write_text(text: ManuallyDrop<Text>) -> bool {
+    buffered(false, "write", |output| output.write_all(&styled(1, &text)).and_then(|()| output.flush()));
+
+    true
+}
+
+/// Writes `bytes` to standard output as they are: `Console.writeBytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_write_bytes(bytes: ManuallyDrop<Text>) -> bool {
+    buffered(false, "writeBytes", |output| output.write_all(&bytes).and_then(|()| output.flush()));
+
+    true
+}
+
+/// `text` as the stream `descriptor` takes it: without its styles where that is no terminal, or `NO_COLOR` is set.
+fn styled(descriptor: i64, text: &[u8]) -> Cow<'_, [u8]> {
+    if !text.contains(&0x1b)
+        || posix_isatty(descriptor) && std::env::var_os("NO_COLOR").is_none_or(|set| set.is_empty())
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut plain = Vec::with_capacity(text.len());
+    let mut left = text;
+    while let Some((&first, rest)) = left.split_first() {
+        // A style is `ESC [`, numbers and `;`, and `m`.
+        let style = left.strip_prefix(b"\x1b[").and_then(|parameters| {
+            let end = parameters.iter().position(|byte| !byte.is_ascii_digit() && *byte != b';')?;
+
+            parameters.get(end..)?.strip_prefix(b"m")
+        });
+        match style {
+            Some(after) => left = after,
+            None => {
+                plain.push(first);
+                left = rest;
+            }
+        }
+    }
+
+    Cow::Owned(plain)
+}
+
+/// Writes `text` to standard error: `Console.writeError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_write_error(text: ManuallyDrop<Text>) -> bool {
+    if std::io::stderr().lock().write_all(&styled(2, &text)).is_err() {
+        end("error: IOException: Console.writeError: standard error is closed");
+    }
+
+    true
+}
+
+/// The next line of `input` without what ends it, or none once `input` ended. An input that can't be read has ended.
+pub fn read_line(input: &mut dyn BufRead) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    if input.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+        return None;
+    }
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+
+    Some(line)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_input_is_redirected() -> bool {
+    !posix_isatty(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_output_is_redirected() -> bool {
+    !posix_isatty(1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_error_is_redirected() -> bool {
+    !posix_isatty(2)
 }
 
 thread_local! {
@@ -84,16 +171,16 @@ pub fn put_output(output: Output) {
 /// Writes what PHP writes: to the innermost output buffer, else to the response of the request this thread answers,
 /// else to standard output.
 pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
-    buffered(true, written);
+    buffered(true, "writeLine", written);
 }
 
 /// Writes what goes past the response, such as a line of `Console` or a warning: to the innermost output buffer, or to
 /// standard output.
 pub fn log(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
-    buffered(false, written);
+    buffered(false, "writeLine", written);
 }
 
-fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+fn buffered(answers: bool, member: &str, written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
     let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
         Some(buffer) => written(buffer),
         None => PAGE.with_borrow_mut(|page| match page {
@@ -102,7 +189,7 @@ fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Resu
         }),
     });
     if written.is_err() {
-        end("error: IOException: Console.writeLine: standard output is closed");
+        end(&format!("error: IOException: Console.{member}: standard output is closed"));
     }
 }
 
