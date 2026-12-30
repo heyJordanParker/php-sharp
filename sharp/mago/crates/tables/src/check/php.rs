@@ -8,6 +8,7 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::reference::TReference;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::union::TUnion;
@@ -359,6 +360,12 @@ impl Checker<'_> {
                 self.classed(named.name, &arguments)
             }
             TAtomic::Object(TObject::Enum(case)) => self.classed(case.name, &[]),
+            // A class the prelude only names, such as one of the standard library's own.
+            TAtomic::Reference(TReference::Symbol { name, parameters, .. }) => {
+                let arguments: Vec<TypeId> = parameters.iter().flatten().map(|one| self.union(one, scope)).collect();
+
+                self.classed(*name, &arguments)
+            }
             TAtomic::Array(TArray::List(list)) => {
                 // `list{K, V}` names each of its elements, as a tuple does.
                 if let Some(known) = &list.known_elements

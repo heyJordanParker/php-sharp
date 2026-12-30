@@ -119,6 +119,13 @@ public class Counted
         return "";
     }
 
+    public string named<TLit : Lit>(List<[int count, TLit lamp]> pairs)
+    {
+        return pairs[0].count; // expect: invalid-return-statement
+    }
+
+    public string boundOf<TLit : Lit>(TLit lamp) => lamp.watts; // expect: invalid-return-statement
+
     public Set<int> kept(List<int> numbers) => Internal.toSet(numbers);
 }
 

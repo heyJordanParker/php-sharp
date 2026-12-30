@@ -98,6 +98,8 @@ struct Checker<'tables> {
     prelude: &'tables CodebaseMetadata,
     /// The classes taken from the prelude, by their name there.
     outside: HashMap<u32, Word>,
+    /// The names of each named tuple type's elements.
+    tuples: Vec<Vec<Name>>,
     /// The prelude's constants, decoded when code first reads one.
     constants: Option<HashMap<Word, TUnion>>,
     /// What a parameter left out of a call stands for.
@@ -150,6 +152,7 @@ pub fn check(tables: &mut Tables) -> Report {
     let mut checker = Checker {
         prelude: &prelude,
         outside: HashMap::default(),
+        tuples: Vec::new(),
         constants: None,
         defaults: HashMap::default(),
         tables,
@@ -310,7 +313,22 @@ impl Checker<'_> {
             NodeKind::TupleHint => {
                 let all: Vec<TypeId> = self.parts(at).iter().map(|&one| self.hint(one, class, member)).collect();
 
-                self.types.make(Shape::Tuple, 0, &all)
+                let named: Vec<Name> = self
+                    .parts(at)
+                    .iter()
+                    .map(|&one| self.child(one, NodeKind::LocalIdentifier).map_or(0, |named| self.name(named)))
+                    .collect();
+                // A tuple's key is where its elements' names are, one past it, and 0 when none has a name.
+                let mut key = 0;
+                if named.iter().any(|&one| one != 0) {
+                    let place = self.tuples.iter().position(|one| *one == named).unwrap_or_else(|| {
+                        self.tuples.push(named);
+                        self.tuples.len() - 1
+                    });
+                    key = place as u32 + 1;
+                }
+
+                self.types.make(Shape::Tuple, key, &all)
             }
             // What it returns is written first, as in `Function<R(T)>`.
             NodeKind::FunctionHint => {
@@ -1938,7 +1956,16 @@ impl Checker<'_> {
                     (INT | FLOAT, INT | FLOAT) => FLOAT,
                     (TEXT, TEXT) if operator == b"+" => TEXT,
                     (ANY, _) | (_, ANY) => ANY,
-                    _ if self.types.shape(left) == Shape::Class => self.unknown("a class's operator"),
+                    _ if self.types.shape(left) == Shape::Class => {
+                        let called = self.tables.names.intern(&operator);
+                        let Some((member, given)) = self.find(left, called) else {
+                            return self.unknown("a class's operator");
+                        };
+                        self.effects.made.push(member);
+                        let value = self.value_of(member);
+
+                        self.apply(value, &given)
+                    }
                     _ => {
                         self.found("invalid-operand", at);
 
@@ -2016,7 +2043,9 @@ impl Checker<'_> {
 
             return self.types.make(Shape::Tuple, 0, &all);
         }
-        if asked_value != ANY && self.fits(values, asked_value) {
+        // A type parameter no argument has given yet takes what the literal holds.
+        let open = self.types.shape(asked_value) == Shape::Parameter && values != NEVER;
+        if asked_value != ANY && !open && self.fits(values, asked_value) {
             values = asked_value;
         }
         if keyed || shape == Shape::Map {
@@ -2072,8 +2101,21 @@ impl Checker<'_> {
 
     /// The member `called` of `of`, with the type arguments `of` gives it.
     fn find(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
-        if self.types.shape(of) != Shape::Class {
-            return None;
+        match self.types.shape(of) {
+            Shape::Class => {}
+            // A value of a type parameter has the members its bound has.
+            Shape::Parameter => return self.bound(of).and_then(|bound| self.find(bound, called)),
+            // A value of one class or another has the member both give the same type.
+            Shape::Union => {
+                let mut one_of = self.types.all[of as usize].arguments.clone().into_iter();
+                let first = self.find(one_of.next()?, called)?;
+                let value = self.value_of(first.0);
+
+                return one_of
+                    .all(|one| self.find(one, called).is_some_and(|other| self.value_of(other.0) == value))
+                    .then_some(first);
+            }
+            _ => return None,
         }
         let class = self.types.all[of as usize].key;
         let member = self.declarations.classes[class as usize].members.get(&called).copied();
@@ -2186,6 +2228,34 @@ impl Checker<'_> {
         })
     }
 
+    /// The element the named tuple `of` calls `called`.
+    fn element_named(&mut self, of: TypeId, called: Name) -> Option<TypeId> {
+        let key = self.types.all[of as usize].key;
+        if self.types.shape(of) != Shape::Tuple || key == 0 {
+            return None;
+        }
+        let number = self.tuples[key as usize - 1].iter().position(|&one| one == called)?;
+
+        Some(self.types.argument(of, number))
+    }
+
+    /// The hint a type parameter is bound by.
+    fn bound(&mut self, of: TypeId) -> Option<TypeId> {
+        let key = self.types.all[of as usize].key;
+        let at = (key & 0xff) as usize;
+        if key & 0x8000_0000 != 0 {
+            let class = (key & 0x7fff_ffff) >> 8;
+            let hint = self.declarations.classes[class as usize].parameters.get(at)?.1?;
+
+            return Some(self.hint(hint, class, u32::MAX));
+        }
+        let member = key >> 8;
+        let owner = &self.declarations.members[member as usize];
+        let (hint, class) = (owner.type_parameters.get(at)?.1?, owner.class);
+
+        Some(self.hint(hint, class, member))
+    }
+
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
         let &[before, after] = parts else {
             return ANY;
@@ -2204,7 +2274,7 @@ impl Checker<'_> {
 
                 return ANY;
             }
-            if let Some(value) = self.shared_property(of, called, at) {
+            if let Some(value) = self.element_named(of, called).or_else(|| self.shared_property(of, called, at)) {
                 return if optional { self.types.unite(value, NULL) } else { value };
             }
 
