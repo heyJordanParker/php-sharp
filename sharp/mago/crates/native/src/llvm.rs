@@ -80,6 +80,7 @@ mod facts;
 mod goto;
 mod keys;
 mod layouts;
+mod loops;
 mod parse;
 mod trace;
 mod web;
@@ -280,6 +281,8 @@ struct Runtime<'context> {
     adds: [FunctionValue<'context>; 4],
     joins: [FunctionValue<'context>; 4],
     sets: [FunctionValue<'context>; 4],
+    /// What makes a slot the only holder of its list.
+    copies: [FunctionValue<'context>; 4],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
@@ -389,6 +392,8 @@ fn emit<'context>(
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
+    let copies = ["sharp_list_own_word", "sharp_list_own_byte", "sharp_list_own_reference", "sharp_list_own_mixed"]
+        .map(|name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None));
     // A web program counts what it holds against its heap-hard-limit.
     let counts = settings.is_some();
     let (malloc, zeroed, free) = if counts {
@@ -398,6 +403,7 @@ fn emit<'context>(
     };
     let runtime = Runtime {
         sets,
+        copies,
         lists,
         adds,
         joins,
@@ -549,6 +555,10 @@ fn emit<'context>(
         objects: Vec::new(),
         locals: Vec::new(),
         kinds: Vec::new(),
+        types: &[],
+        alone: Vec::new(),
+        headers: Vec::new(),
+        proven: loops::Proven::default(),
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
         kept: Vec::new(),
@@ -565,7 +575,9 @@ fn emit<'context>(
         served: settings.is_some(),
         closes,
         closing: false,
+        raises: RefCell::default(),
     };
+    writer(exception.make).write_exception_maker()?;
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
         let written = Writer { lender, ..writer(*value) };
@@ -1031,6 +1043,8 @@ struct ExceptionLayout<'context> {
     table: PointerValue<'context>,
     /// The function that frees an exception, then the one that does while a `parallel()` runs.
     drops: [PointerValue<'context>; 2],
+    /// The function that makes one.
+    make: FunctionValue<'context>,
 }
 
 impl<'context> ExceptionLayout<'context> {
@@ -1063,8 +1077,14 @@ impl<'context> ExceptionLayout<'context> {
         table.set_linkage(Linkage::Private);
 
         let drops = [drop_entry, shared_drop];
+        let shape = pointer.fn_type(&[pointer.into(), pointer.into()], false);
+        let make = module.add_function("exception.make", shape, Some(Linkage::Internal));
+        for name in ["cold", "noinline", "nounwind"] {
+            let held = context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
+            make.add_attribute(AttributeLoc::Function, held);
+        }
 
-        Ok(Self { object, table: table.as_pointer_value(), drops })
+        Ok(Self { object, table: table.as_pointer_value(), drops, make })
     }
 
     /// The function that frees an exception.
@@ -1182,6 +1202,11 @@ fn declare<'context>(
     let declared = module.add_function(&name, signature, Some(Linkage::Internal));
     if stops {
         coroutine::mark(context, declared);
+    }
+    // The checks a small function makes on the way would keep LLVM from inlining what a language without them inlines.
+    if borrow::is_small(function) {
+        let bound = context.create_string_attribute("function-inline-threshold", "600");
+        declared.add_attribute(AttributeLoc::Function, bound);
     }
 
     declared
@@ -1818,6 +1843,14 @@ struct Writer<'context, 'program, 'body> {
     locals: Vec<PointerValue<'context>>,
     /// The type of the value each local holds.
     kinds: Vec<BasicTypeEnum<'context>>,
+    /// The type of each local, as the program says it.
+    types: &'body [Type],
+    /// The lists in locals that have no other holder for as long as the loop around the code runs.
+    alone: Vec<Local>,
+    /// The lists that stay where they are for as long as the loop around the code runs.
+    headers: Vec<loops::Header<'context>>,
+    /// The checks the code being written needs none of.
+    proven: loops::Proven,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     jumps: goto::Jumps<'context, 'body>,
@@ -1844,12 +1877,25 @@ struct Writer<'context, 'program, 'body> {
     closes: bool,
     /// Whether the statements being written run as their paused body is closed.
     closing: bool,
+    /// The blocks that let go of what the function holds as it throws, which the throws that hold the same share.
+    raises: RefCell<Vec<Raise<'context>>>,
+}
+
+/// A block that throws on what reaches it.
+struct Raise<'context> {
+    /// The handler the throw goes to, or none when it leaves the function.
+    handler: Option<BasicBlock<'context>>,
+    /// What the block releases before the locals.
+    releases: Vec<BasicValueEnum<'context>>,
+    block: BasicBlock<'context>,
+    thrown: PhiValue<'context>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        self.types = &function.locals;
         // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
         // paused.
         let generator = match function.yields {
@@ -2126,25 +2172,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Statement::Loop { condition, body, step, test_first } => {
-                let (test, turn) = (self.block("test"), self.block("turn"));
-                let (next, after) = (self.block("next"), self.block("after"));
-                self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
-                // A `??` in the condition may `continue` or `break` this loop.
-                self.scopes.push(Scope::Loop { next, after });
-                self.builder.position_at_end(test);
-                let condition = self.condition(condition)?;
-                self.builder.build_conditional_branch(condition, turn, after)?;
-                self.builder.position_at_end(turn);
-                self.end_if_timed_out()?;
-                if self.statements(body)? {
-                    self.builder.build_unconditional_branch(next)?;
-                }
-                self.builder.position_at_end(next);
-                if self.statements(step)? {
-                    self.builder.build_unconditional_branch(test)?;
-                }
-                self.scopes.pop();
-                self.builder.position_at_end(after);
+                self.turns(loops::Turns { condition, body, step, test_first: *test_first })?;
             }
             Statement::Break(out) | Statement::Continue(out) => {
                 // The front end refuses either outside a loop, as the checker does.
@@ -2281,6 +2309,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Scope::Loop { .. } => None,
         });
         let from = handler.map_or(0, |(_, _, kept)| kept);
+        // A destructor can ask which line the code is at, and a paused body's locals are read where it threw.
+        let shares = !self.closes && self.coroutine.is_none();
+        let mut thrown = thrown;
+        if shares {
+            let block = handler.map(|(block, ..)| block);
+            let at = self.current()?;
+            for raise in self.raises.borrow().iter() {
+                if raise.handler == block && raise.releases == self.kept[from..] {
+                    raise.thrown.add_incoming(&[(&thrown, at)]);
+                    self.builder.build_unconditional_branch(raise.block)?;
+                    return Ok(());
+                }
+            }
+            let raises = self.block("raises");
+            self.builder.build_unconditional_branch(raises)?;
+            self.builder.position_at_end(raises);
+            let phi = self.builder.build_phi(thrown.get_type(), "")?;
+            phi.add_incoming(&[(&thrown, at)]);
+            thrown = phi.as_basic_value().into_pointer_value();
+            let releases = self.kept[from..].to_vec();
+            let raise = Raise { handler: block, releases, block: raises, thrown: phi };
+            self.raises.borrow_mut().push(raise);
+        }
         for value in self.kept[from..].iter().copied() {
             self.release(value)?;
         }
@@ -2310,7 +2361,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn rethrow(&self, raised: PointerValue<'context>) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
         let fine = self.builder.build_is_null(raised, "")?;
-        self.builder.build_conditional_branch(fine, goes_on, throws)?;
+        self.expect(fine, goes_on, throws)?;
         self.builder.position_at_end(throws);
         self.raise(raised)?;
         self.builder.position_at_end(goes_on);
@@ -2636,6 +2687,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(header) = self.known(list) {
+            let at = self.value(index)?.into_int_value();
+            let value = self.element_in((header.start, header.length), at, index, kind)?;
+            self.retain(value)?;
+            return Ok(value);
+        }
         let (list, lent) = self.lend_beside(list, &[index], false)?;
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
@@ -2656,13 +2713,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if !lent {
             self.keep(list);
         }
-        let index = self.value(index)?.into_int_value();
-        let (start, length) = self.elements(list.into_pointer_value())?;
-        self.within(index, length)?;
+        let at = self.value(index)?.into_int_value();
+        let elements = self.elements(list.into_pointer_value())?;
+        let value = self.element_in(elements, at, index, kind)?;
         self.kept.truncate(mark);
+
+        Ok(value)
+    }
+
+    /// The element `at` a place of the list that starts there and is that long, which the source writes as `index`.
+    fn element_in(
+        &self,
+        (start, length): (PointerValue<'context>, IntValue<'context>),
+        at: IntValue<'context>,
+        index: &Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        if !self.proven.is_inside(index) {
+            self.within(at, length)?;
+        }
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
-        let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
+        let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[at], "")? };
         let value = self.builder.build_load(held, slot, "")?;
         self.tag(value, Memory::of_element(kind.element()))?;
 
@@ -3149,14 +3221,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
+        let source = index;
         let index = self.value(index)?.into_int_value();
         let value = self.value(value)?;
         self.keep(value);
         // The value may have grown the list, so the slot is read after it.
         let pointer = self.context.ptr_type(AddressSpace::default());
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
-        let (start, length) = self.elements(list)?;
-        self.within(index, length)?;
+        let known = match place {
+            Place::Local(local) => self.known(&Expression::Local(*local)),
+            _ => None,
+        };
+        let (start, length) = match known {
+            Some(header) => (header.start, header.length),
+            None => self.elements(list)?,
+        };
+        if !self.proven.is_inside(source) {
+            self.within(index, length)?;
+        }
         self.kept.truncate(mark);
         // The list holds the value, and so does what reads the assignment.
         if gives {
@@ -3164,12 +3246,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let (element, held) = self.element(value)?;
         // A list no other holder reads is written where it is. The runtime copies any other first.
+        if matches!(place, Place::Local(local) if self.alone.contains(local)) {
+            // SAFETY: the index is one the list has.
+            let place = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
+            self.store_as(place, value, Memory::of_element(element))?;
+            return Ok(value);
+        }
         let alone = self.held_alone(list)?;
         let (writes, copies, after) = (self.block("writes"), self.block("copies"), self.block("after"));
         self.expect(alone, writes, copies)?;
         self.builder.position_at_end(writes);
         // SAFETY: the index is one the list has.
-        let place = unsafe { self.builder.build_gep(value.get_type(), start, &[index], "")? };
+        let place = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
         self.store_as(place, value, Memory::of_element(element))?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(copies);
@@ -3204,7 +3292,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let room = self.builder.build_load(integer, room, "")?;
         self.tag(room, Memory::Room)?;
         let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, room.into_int_value(), "")?;
-        let fits = self.builder.build_and(self.held_alone(list)?, has_room, "")?;
+        let fits = match place {
+            Place::Local(local) if self.alone.contains(local) => has_room,
+            _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
+        };
         let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
         self.expect(fits, writes, grows)?;
         self.builder.position_at_end(writes);
@@ -3228,6 +3319,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Makes the slot the only holder of the list in it, which becomes a copy where it has another.
+    fn hold_alone(&self, slot: PointerValue<'context>, element: Element) -> Result<(), Failure> {
+        let list = self.builder.build_load(self.context.ptr_type(AddressSpace::default()), slot, "")?;
+        let (copies, goes_on) = (self.block("copies"), self.block("goes_on"));
+        self.expect(self.held_alone(list.into_pointer_value())?, goes_on, copies)?;
+        self.builder.position_at_end(copies);
+        let moved = self.give_slot(slot)?;
+        self.builder.build_call(self.runtime.copies[element as usize], &[moved.into()], "")?;
+        self.take_slot(slot, moved)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
     /// Whether the object has one holder, whatever the collector knows of it.
     fn held_alone(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
         let integer = self.context.i64_type();
@@ -3246,8 +3352,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         rarely: BasicBlock<'context>,
     ) -> Result<(), Failure> {
         let branch = self.builder.build_conditional_branch(holds, often, rarely)?;
+
+        self.weigh(branch, [2000, 1])
+    }
+
+    /// Goes to `rarely` when `holds`, as nearly no run does, and else to `often`.
+    fn expect_not(
+        &self,
+        holds: IntValue<'context>,
+        rarely: BasicBlock<'context>,
+        often: BasicBlock<'context>,
+    ) -> Result<(), Failure> {
+        let branch = self.builder.build_conditional_branch(holds, rarely, often)?;
+
+        self.weigh(branch, [1, 2000])
+    }
+
+    fn weigh(&self, branch: InstructionValue<'context>, weights: [u64; 2]) -> Result<(), Failure> {
         let weight = |weight| self.context.i32_type().const_int(weight, false).into();
-        let weights = [self.context.metadata_string("branch_weights").into(), weight(2000), weight(1)];
+        let weights = [self.context.metadata_string("branch_weights").into(), weight(weights[0]), weight(weights[1])];
         branch
             .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
             .map_err(|_| Failure::new("a branch takes no weights"))
@@ -3328,6 +3451,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         name: &[u8],
         message: PointerValue<'context>,
     ) -> Result<PointerValue<'context>, Failure> {
+        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let number = |value| self.context.i64_type().const_int(value, false).into();
+        let text = |text: &[u8]| {
+            let [pointer, length] = self.text(text);
+
+            self.context.const_struct(&[pointer.into_pointer_value().into(), length.into_int_value().into()], false)
+        };
+        let fields = [number(tag), text(name).into(), text(file.as_bytes()).into(), number(u64::from(line))];
+        let site = self.context.const_struct(&fields, false);
+        let site = trace::private(self.module, site.get_type().into(), &site).as_pointer_value();
+
+        Ok(self.called(self.exception.make, &[message.into(), site.into()])?.into_pointer_value())
+    }
+
+    /// Writes the function that makes each exception a program throws, from its message and what
+    /// [`Self::exception_of`] says of it. It stands on its own, so a check that throws adds next to nothing to the
+    /// code around it.
+    fn write_exception_maker(self) -> Result<(), Failure> {
+        self.builder.position_at_end(self.block("entry"));
+        let missing = || Failure::new("the function that makes an exception takes a message and a site");
+        let message = self.function.get_nth_param(0).ok_or_else(missing)?;
+        let said = self.function.get_nth_param(1).ok_or_else(missing)?.into_pointer_value();
         let layout = *self.exception;
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
@@ -3337,11 +3482,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if self.declared.iter().any(|class| class.numbered) {
             self.number(layout.object, object)?;
         }
-        self.describe(object, tag, name)?;
-        let slot = self.message_slot(object)?;
-        self.builder.build_store(slot, message)?;
+        let (integer, text) = (self.context.i64_type().into(), layouts::text(self.context).into());
+        let shape = self.context.struct_type(&[integer, text, text, integer], false);
+        let fields =
+            [ExceptionLayout::KIND, ExceptionLayout::NAME, ExceptionLayout::FILE, ExceptionLayout::LINE];
+        for (from, to) in (0..).zip(fields) {
+            let slot = self.builder.build_struct_gep(shape, said, from, "")?;
+            let kind = shape.get_field_type_at_index(from).ok_or_else(missing)?;
+            let held = self.builder.build_load(kind, slot, "")?;
+            let slot = self.builder.build_struct_gep(layout.object, object, to, "")?;
+            self.builder.build_store(slot, held)?;
+        }
+        self.builder.build_store(self.message_slot(object)?, message)?;
+        self.builder.build_return(Some(&object))?;
 
-        Ok(object)
+        Ok(())
     }
 
     /// The slot of an exception object that holds its message.
@@ -3419,7 +3574,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Throws the exception `of` names when `fails` holds.
     fn throw_if(&self, fails: IntValue<'context>, of: (Exception, &str)) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
-        self.builder.build_conditional_branch(fails, throws, goes_on)?;
+        self.expect_not(fails, throws, goes_on)?;
         self.builder.position_at_end(throws);
         let exception = self.thrown(of.0, self.literal(of.1.as_bytes()))?;
         self.raise(exception)?;
@@ -3503,7 +3658,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn moved(&mut self, expression: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
         let attempts = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { .. }));
         match expression {
-            Expression::At(_, value) => self.moved(value),
+            Expression::At(site, value) => {
+                let outer = self.site.replace(site);
+                let value = self.moved(value);
+                self.site = outer;
+                value
+            }
             Expression::Local(local)
                 if !attempts
                     && self.coroutine.is_none()
@@ -3605,6 +3765,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (value, lent) = self.lend_beside(value, &[], false)?;
                 self.missing(value, lent)?.into()
             }
+            Expression::Count(list) if let Some(header) = self.known(list) => header.length.into(),
             Expression::Count(list) => {
                 let (list, lent) = self.lend_beside(list, &[], false)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
@@ -3837,6 +3998,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
+                    Type::Int if self.proven.is_exact(expression) => {
+                        let (lhs, rhs) = (lhs.into_int_value(), rhs.into_int_value());
+                        match operator {
+                            Binary::Add => self.builder.build_int_nsw_add(lhs, rhs, "")?,
+                            Binary::Subtract => self.builder.build_int_nsw_sub(lhs, rhs, "")?,
+                            _ => self.builder.build_int_nsw_mul(lhs, rhs, "")?,
+                        }
+                        .into()
+                    }
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
             }
@@ -4130,8 +4300,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 value
             }
             Expression::Index(list, index, kind) => {
-                let list = self.borrowed(list)?;
-                self.element_at(list, true, index, *kind)?
+                if let Some(header) = self.known(list) {
+                    let at = self.value(index)?.into_int_value();
+                    self.element_in((header.start, header.length), at, index, *kind)?
+                } else {
+                    let list = self.borrowed(list)?;
+                    self.element_at(list, true, index, *kind)?
+                }
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
@@ -5258,7 +5433,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         message: &str,
     ) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
-        self.builder.build_conditional_branch(unset, throws, goes_on)?;
+        self.expect_not(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
         self.let_go(object, lent)?;
         let exception = self.thrown(exception, self.literal(message.as_bytes()))?;
@@ -5329,13 +5504,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(call.try_as_basic_value().basic().ok_or_else(missing)?.into_float_value())
     }
 
-    /// The result of an overflow intrinsic such as `llvm.sadd.with.overflow`, which throws when it overflows.
-    fn checked(
+    /// The result of an overflow intrinsic such as `llvm.sadd.with.overflow`, and whether it overflowed.
+    fn overflowing(
         &self,
         intrinsic: &str,
         lhs: IntValue<'context>,
         rhs: IntValue<'context>,
-    ) -> Result<IntValue<'context>, Failure> {
+    ) -> Result<(IntValue<'context>, IntValue<'context>), Failure> {
         let declared = Intrinsic::find(intrinsic)
             .and_then(|found| found.get_declaration(self.module, &[self.context.i64_type().into()]))
             .ok_or(Failure::new("LLVM lacks an overflow intrinsic"))?;
@@ -5347,6 +5522,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .into_struct_value();
         let value = self.builder.build_extract_value(pair, 0, "")?.into_int_value();
         let overflowed = self.builder.build_extract_value(pair, 1, "")?.into_int_value();
+
+        Ok((value, overflowed))
+    }
+
+    /// As [`Self::overflowing`], which throws where it overflowed.
+    fn checked(
+        &self,
+        intrinsic: &str,
+        lhs: IntValue<'context>,
+        rhs: IntValue<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
+        let (value, overflowed) = self.overflowing(intrinsic, lhs, rhs)?;
         self.throw_if(overflowed, OVERFLOW)?;
 
         Ok(value)

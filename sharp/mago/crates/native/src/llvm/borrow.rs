@@ -32,17 +32,19 @@ pub(super) struct Lender<'program> {
     fixed: Vec<bool>,
     written: &'program Written,
     constructs: bool,
+    jumps: bool,
 }
 
 impl<'program> Lender<'program> {
     pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
         let count = function.locals.len();
-        let mut lender = Self { locals: vec![false; count], fixed: vec![false; count], written, constructs };
+        let mut lender = Self { locals: vec![false; count], fixed: vec![false; count], written, constructs, jumps: false };
         // The collector reads the locals of a paused `yield`, and takes each for a holder.
         if function.yields.is_some() {
             return lender;
         }
         let uses = Uses::of(function);
+        lender.jumps = uses.jumps;
         lender.fixed = (0..count).map(|local| uses.is_fixed(local, function.parameters)).collect();
         // An `async` body outlives the call that gave its values, so it holds each of them. Only a copy lends what a
         // local that is written more than once took from elsewhere.
@@ -66,6 +68,16 @@ impl<'program> Lender<'program> {
                 return lender;
             }
         }
+    }
+
+    /// Whether a jump can run a body from its middle.
+    pub(super) fn jumps(&self) -> bool {
+        self.jumps
+    }
+
+    /// Whether the local is written once, ahead of all that reads it.
+    pub(super) fn is_fixed(&self, local: Local) -> bool {
+        self.fixed[local.0]
     }
 
     pub(super) fn local(&self, local: Local) -> bool {
@@ -155,6 +167,83 @@ impl<'program> Lender<'program> {
     }
 }
 
+/// The lists a loop writes in every turn that have one holder in all of it once they have one before it: the loop only
+/// reads and writes their elements and counts them, so nothing else in it comes to hold one.
+pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[Statement]) -> Vec<Local> {
+    let mut written = Vec::new();
+    for statement in body {
+        match statement {
+            Statement::Evaluate(value) | Statement::Set(_, value) => sets_element(value, &mut written),
+            Statement::Append(Place::Local(local), _) => written.push(*local),
+            Statement::Line(_) => {}
+            // What follows may not run in every turn.
+            _ => {
+                let mut leaves = false;
+                each_statement(statement, &mut |node| {
+                    leaves |= matches!(
+                        node,
+                        Node::Statement(Statement::Break(_) | Statement::Continue(_) | Statement::Return(_))
+                    );
+                });
+                if leaves {
+                    break;
+                }
+            }
+        }
+    }
+    written.sort_unstable_by_key(|local| local.0);
+    written.dedup();
+    written.retain(|&local| {
+        let (mut named, mut read) = (0usize, 0usize);
+        let mut found = |node: Node<'_>| {
+            let list = match node {
+                Node::Expression(Expression::Local(held)) => {
+                    named += usize::from(*held == local);
+                    None
+                }
+                Node::Expression(Expression::Index(list, ..) | Expression::Count(list)) => Some(list),
+                Node::Expression(Expression::SetElement(..)) | Node::Statement(Statement::Append(..)) => None,
+                _ => {
+                    each_written(node, &mut |other| named += usize::from(other == local));
+                    None
+                }
+            };
+            read += usize::from(list.is_some_and(|list| without_site(list) == &Expression::Local(local)));
+        };
+        each(condition, &mut found);
+        each_in(body, &mut found);
+        each_in(step, &mut found);
+
+        named == read
+    });
+
+    written
+}
+
+/// Adds the local whose element the expression sets, whenever it is worked out.
+fn sets_element(expression: &Expression, written: &mut Vec<Local>) {
+    match expression {
+        Expression::At(_, value) => sets_element(value, written),
+        Expression::Then(one, two) => {
+            sets_element(one, written);
+            sets_element(two, written);
+        }
+        Expression::SetElement(place, ..) => {
+            if let Place::Local(local) = place.as_ref() {
+                written.push(*local);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn without_site(expression: &Expression) -> &Expression {
+    match expression {
+        Expression::At(_, value) => without_site(value),
+        _ => expression,
+    }
+}
+
 /// Whether working the expression out can write the local.
 fn writes(expression: &Expression, local: Local) -> bool {
     let mut found = false;
@@ -164,7 +253,7 @@ fn writes(expression: &Expression, local: Local) -> bool {
 }
 
 /// Whether working the expression out runs no code but its own and lets no object go.
-fn is_quiet(expression: &Expression) -> bool {
+pub(super) fn is_quiet(expression: &Expression) -> bool {
     match expression {
         Expression::Int(_)
         | Expression::Float(_)
@@ -189,7 +278,7 @@ fn is_quiet(expression: &Expression) -> bool {
 }
 
 /// Calls `found` with each local the node itself writes.
-fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
+pub(super) fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
     match node {
         Node::Expression(
             Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local),
@@ -240,7 +329,6 @@ fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
         _ => {}
     }
 }
-
 
 /// Where a body names each local, counted in the order the body is written.
 struct Uses {
@@ -322,6 +410,20 @@ fn local_of(place: &Place) -> Option<Local> {
         Place::Field(..) => None,
         Place::Element(outer, _) => local_of(outer),
     }
+}
+
+/// Whether the function has so little code that a call of it costs more than the code.
+pub(super) fn is_small(function: &Function) -> bool {
+    let mut size = 0;
+    each_in(&function.body, &mut |node| {
+        size += match node {
+            Node::Expression(Expression::At(..)) | Node::Begin | Node::End | Node::Statement(Statement::Line(_)) => 0,
+            Node::Statement(Statement::Loop { .. } | Statement::Try { .. }) => 40,
+            _ => 1,
+        };
+    });
+
+    size <= 40
 }
 
 /// The functions that write the fields of a new object: each that a `new` calls, and each `__construct`, which the
@@ -623,7 +725,7 @@ fn object_of(place: &Place) -> Option<&Expression> {
 
 /// A statement or an expression of a body.
 #[derive(Clone, Copy)]
-enum Node<'body> {
+pub(super) enum Node<'body> {
     Statement(&'body Statement),
     Expression(&'body Expression),
     /// The start of code that runs from there to its end, or not at all.
@@ -632,7 +734,7 @@ enum Node<'body> {
 }
 
 /// Calls `found` on each statement and each expression of the statements, at any depth.
-fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
+pub(super) fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
     found(Node::Begin);
     for statement in statements {
         each_statement(statement, found);
@@ -738,7 +840,7 @@ fn each_place<'body>(place: &'body Place, found: &mut dyn FnMut(Node<'body>)) {
     }
 }
 
-fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
+pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
     found(Node::Expression(expression));
     match expression {
         Expression::Int(_)

@@ -1224,6 +1224,27 @@ pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: us
     list.set(index, value);
 }
 
+/// Makes the slot the only holder of the list in it, which becomes a copy where it has another.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_own_word(list: &mut List<i64>) {
+    list.own();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_own_byte(list: &mut List<bool>) {
+    list.own();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_own_reference(list: &mut List<Reference>) {
+    list.own();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_own_mixed(list: &mut List<Held>) {
+    list.own();
+}
+
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
 /// functions the runtime calls.
 pub struct Keying {

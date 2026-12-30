@@ -197,7 +197,7 @@ impl<'context> Traces<'context> {
     }
 }
 
-fn private<'context>(
+pub(super) fn private<'context>(
     module: &Module<'context>,
     kind: inkwell::types::BasicTypeEnum<'context>,
     value: &dyn inkwell::values::BasicValue<'context>,
