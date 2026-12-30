@@ -496,9 +496,13 @@ impl Tables {
                 Some(Type::Text) => Some(b"string"),
                 _ => None,
             };
+            let written = type_text(&self.templates, &self.interfaces, &Concrete::Object(instance.clone()))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|byte| if byte == b'\\' { b'.' } else { byte })
+                .collect::<Vec<u8>>();
             let told = stated.map(|stated| {
-                [&*instance.class, b".", method, b"(): Return value must be of type ", stated, b", \0 returned"]
-                    .concat()
+                [&*written, b".", method, b"(): Return value must be of type ", stated, b", \0 returned"].concat()
             });
             let held = PlainMember {
                 name: method.to_ascii_lowercase(),
