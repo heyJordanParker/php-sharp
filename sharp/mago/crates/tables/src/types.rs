@@ -139,6 +139,20 @@ impl Types {
     }
 
     pub fn without(&mut self, of: TypeId, member: TypeId) -> TypeId {
+        // `bool` covers the values `true` and `false`.
+        if member == BOOL {
+            let of = self.without(of, TRUE);
+            let of = self.without(of, FALSE);
+            if of == BOOL {
+                return NEVER;
+            }
+            return self.one_without(of, BOOL);
+        }
+
+        self.one_without(of, member)
+    }
+
+    fn one_without(&mut self, of: TypeId, member: TypeId) -> TypeId {
         if of == member {
             return NEVER;
         }

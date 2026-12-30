@@ -993,7 +993,7 @@ impl Checker<'_> {
 
     fn condition(&mut self, at: At) {
         let value = self.value(at, BOOL);
-        if value != BOOL && value != ANY && value != NEVER {
+        if !self.fits(value, BOOL) {
             self.found("condition-type", at);
         }
         self.paradox(at);
@@ -1406,7 +1406,7 @@ impl Checker<'_> {
                     b"(bool)" => BOOL,
                     b"(array)" | b"(object)" => ANY,
                     b"!" => {
-                        if value != BOOL && value != ANY {
+                        if !self.fits(value, BOOL) {
                             self.found("condition-type", parts[1]);
                         }
 
