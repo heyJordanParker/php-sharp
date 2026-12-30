@@ -700,6 +700,17 @@ fn makes_with_self(method: &Method<'_>) -> bool {
         })
         .into_iter()
         .collect();
+    // `Self.NAME` reads a constant or a static of the class the call names, which the copy for that class reads.
+    let named: Vec<Span> = Node::Method(method)
+        .filter_map(|node| match node {
+            Node::PropertyAccess(access) => match access.object {
+                Expression::Self_(keyword) => Some(keyword.span),
+                _ => None,
+            },
+            _ => None,
+        })
+        .into_iter()
+        .collect();
     let returned = method.return_type_hint.as_ref().map(|hint| hint.hint.span());
     let reads: Vec<Span> = Node::Method(method)
         .filter_map(|node| match node {
@@ -710,7 +721,8 @@ fn makes_with_self(method: &Method<'_>) -> bool {
         .into_iter()
         .collect();
 
-    !made.is_empty() && reads.iter().all(|span| made.contains(span) || Some(*span) == returned)
+    (!made.is_empty() || !named.is_empty())
+        && reads.iter().all(|span| made.contains(span) || named.contains(span) || Some(*span) == returned)
 }
 
 /// The name a reflected type binds to the class it is read on, which no type parameter can have.
@@ -2230,6 +2242,18 @@ impl Tables {
                 if let Some(held) = raw {
                     layout.inherited.push((method.name.clone(), held.id));
                 }
+            }
+            // A method of a class above that reads `Self`, which this class has a copy of, is found by name here too.
+            let mut above = template.base.as_ref().and_then(|base| templates.get(base));
+            while let Some(class) = above {
+                for name in &class.late_clones {
+                    let key = (instance.clone(), name.clone(), Vec::new());
+                    let own = template.methods.iter().any(|method| method.name == *name);
+                    if let Some(held) = signatures.get(&key).filter(|_| !own) {
+                        layout.inherited.push((name.clone(), held.id));
+                    }
+                }
+                above = class.base.as_ref().and_then(|base| templates.get(base));
             }
         }
         let mut kept = (entry == web::ENTRY).then(|| Kept {
