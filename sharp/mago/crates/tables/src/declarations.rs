@@ -1,6 +1,6 @@
 //! The classes and members the rows declare. A type hint stays a row until something asks for its type.
 
-use std::collections::HashMap;
+use mago_hash::HashMap;
 
 use mago_syntax::cst::NodeKind;
 
@@ -93,14 +93,17 @@ pub fn children(tables: &Tables, of: At) -> impl Iterator<Item = At> + '_ {
     })
 }
 
+#[must_use]
 pub fn kind(tables: &Tables, at: At) -> NodeKind {
     tables.files[at.file as usize][at.row as usize].kind
 }
 
+#[must_use]
 pub fn name(tables: &Tables, at: At) -> Name {
     tables.files[at.file as usize][at.row as usize].name
 }
 
+#[must_use]
 pub fn child(tables: &Tables, of: At, wanted: NodeKind) -> Option<At> {
     children(tables, of).find(|&one| kind(tables, one) == wanted)
 }
@@ -115,7 +118,7 @@ impl Declarations {
             kind: NodeKind::Program,
             parameters: Vec::new(),
             above: Vec::new(),
-            members: HashMap::new(),
+            members: HashMap::default(),
             receiver: 0,
             outer: 0,
         });
@@ -181,7 +184,7 @@ impl Declarations {
             kind: what,
             parameters: Vec::new(),
             above: Vec::new(),
-            members: HashMap::new(),
+            members: HashMap::default(),
             receiver: 0,
             outer: number,
         });
@@ -199,7 +202,7 @@ impl Declarations {
             kind: what,
             parameters: Vec::new(),
             above: Vec::new(),
-            members: HashMap::new(),
+            members: HashMap::default(),
             receiver: 0,
             outer: number,
         };
@@ -421,9 +424,7 @@ fn variable(tables: &mut Tables, of: At) -> Name {
 }
 
 fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
-    let all: Vec<At> = children(tables, list).collect();
-
-    all.into_iter()
+    children(tables, list)
         .map(|one| Parameter {
             name: variable(tables, one),
             hint: child(tables, one, NodeKind::Hint),

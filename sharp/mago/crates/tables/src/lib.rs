@@ -4,7 +4,7 @@ pub mod check;
 pub mod declarations;
 pub mod types;
 
-use std::collections::HashMap;
+use mago_hash::HashMap;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;

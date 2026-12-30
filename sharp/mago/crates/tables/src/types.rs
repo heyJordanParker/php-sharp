@@ -1,6 +1,6 @@
 //! Types as numbers: equal types are equal numbers, and each question about two of them is answered once.
 
-use std::collections::HashMap;
+use mago_hash::HashMap;
 
 pub type TypeId = u32;
 
@@ -61,7 +61,7 @@ pub struct Types {
 
 impl Default for Types {
     fn default() -> Self {
-        let mut types = Types { all: Vec::new(), numbers: HashMap::new() };
+        let mut types = Types { all: Vec::new(), numbers: HashMap::default() };
         for shape in [
             Shape::Never,
             Shape::Null,
@@ -96,10 +96,12 @@ impl Types {
         number
     }
 
+    #[must_use]
     pub fn shape(&self, of: TypeId) -> Shape {
         self.all[of as usize].shape
     }
 
+    #[must_use]
     pub fn argument(&self, of: TypeId, at: usize) -> TypeId {
         self.all[of as usize].arguments.get(at).copied().unwrap_or(ANY)
     }
@@ -134,6 +136,7 @@ impl Types {
         }
     }
 
+    #[must_use]
     pub fn holds(&self, of: TypeId, member: TypeId) -> bool {
         of == member || (self.shape(of) == Shape::Union && self.all[of as usize].arguments.contains(&member))
     }

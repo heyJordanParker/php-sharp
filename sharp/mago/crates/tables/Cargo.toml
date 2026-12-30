@@ -19,6 +19,7 @@ workspace = true
 bincode = { workspace = true }
 mago-allocator = { workspace = true }
 mago-database = { workspace = true }
+mago-hash = { workspace = true }
 mago-names = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-codex = { workspace = true, features = ["serde"] }

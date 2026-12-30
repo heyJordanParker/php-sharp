@@ -1,10 +1,11 @@
-//! The one walk over a body's rows. It types every expression, follows the branches, and asks every rule of a node
-//! when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
+//! The one walk over a body's rows.
+//!
+//! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
 mod php;
 
+use mago_hash::HashMap;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_syntax::cst::NodeKind;
@@ -102,6 +103,11 @@ struct Checker<'tables> {
 }
 
 /// Checks every body of the program.
+///
+/// # Panics
+///
+/// Panics when the prelude this binary embeds does not decode.
+#[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
 pub fn check(tables: &mut Tables) -> Report {
     let declarations = Declarations::collect(tables);
     // The class-likes and the functions alone: nothing here reads the rest of the prelude.
@@ -109,13 +115,13 @@ pub fn check(tables: &mut Tables) -> Report {
         mago_codex::metadata::decode_part(mago_prelude::ENCODED_ENTRIES).expect("the embedded entries decode");
     let mut checker = Checker {
         prelude: &prelude,
-        outside: HashMap::new(),
-        defaults: HashMap::new(),
+        outside: HashMap::default(),
+        defaults: HashMap::default(),
         tables,
         declarations,
         types: Types::default(),
-        fits: HashMap::new(),
-        short: HashMap::new(),
+        fits: HashMap::default(),
+        short: HashMap::default(),
         locals: Vec::new(),
         now: Locals { types: Vec::new(), dead: false },
         known: Vec::new(),
@@ -249,9 +255,12 @@ impl Checker<'_> {
             }
             // What it returns is written first, as in `Function<R(T)>`.
             NodeKind::FunctionHint => {
-                let hints: Vec<At> =
-                    self.parts(at).into_iter().filter(|&one| self.kind(one) == NodeKind::Hint).collect();
-                let all: Vec<TypeId> = hints.into_iter().map(|one| self.hint(one, class, member)).collect();
+                let mut all = Vec::new();
+                for one in self.parts(at) {
+                    if self.kind(one) == NodeKind::Hint {
+                        all.push(self.hint(one, class, member));
+                    }
+                }
 
                 self.types.make(Shape::Function, 0, &all)
             }
@@ -1556,8 +1565,10 @@ impl Checker<'_> {
     }
 
     fn assignment(&mut self, parts: &[At]) -> TypeId {
-        let (target, value) = (parts[0], parts[2]);
-        let operator = self.text(self.name(parts[1])).to_vec();
+        let &[target, operator, value] = parts else {
+            return ANY;
+        };
+        let operator = self.text(self.name(operator)).to_vec();
         let (wanted, local) = match self.read(target) {
             Some(local) => (self.locals[local].declared, Some(local)),
             None => {
@@ -1593,40 +1604,40 @@ impl Checker<'_> {
     }
 
     fn binary(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
-        if parts.len() != 3 {
+        let &[first, operator, second] = parts else {
             return ANY;
-        }
-        let operator = self.text(self.name(parts[1])).to_vec();
+        };
+        let operator = self.text(self.name(operator)).to_vec();
         match operator.as_slice() {
             b"&&" | b"||" => {
-                self.condition(parts[0]);
+                self.condition(first);
                 let before = self.now.clone();
                 let known = self.known.len();
-                self.assume(parts[0], operator == b"&&");
-                self.condition(parts[2]);
+                self.assume(first, operator == b"&&");
+                self.condition(second);
                 self.restore(&before);
                 self.known.truncate(known);
 
                 BOOL
             }
             b"==" | b"!=" => {
-                self.value(parts[0], ANY);
-                self.value(parts[2], ANY);
+                self.value(first, ANY);
+                self.value(second, ANY);
 
                 BOOL
             }
             b"??" => {
-                self.quiet = Some(parts[0]);
-                let left = self.value(parts[0], wanted);
+                self.quiet = Some(first);
+                let left = self.value(first, wanted);
                 self.quiet = None;
                 let left = self.types.without(left, NULL);
-                let right = self.value(parts[2], if wanted == ANY { left } else { wanted });
+                let right = self.value(second, if wanted == ANY { left } else { wanted });
 
                 self.types.unite(left, right)
             }
             _ => {
-                let left = self.value(parts[0], ANY);
-                let right = self.value(parts[2], ANY);
+                let left = self.value(first, ANY);
+                let right = self.value(second, ANY);
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
                 let held = [left, right].map(|of| self.types.without(of, NULL));
                 let [first, second] = held.map(|of| self.types.shape(of) == Shape::Class);
@@ -1866,15 +1877,15 @@ impl Checker<'_> {
     }
 
     fn property(&mut self, at: At, parts: &[At]) -> TypeId {
-        if parts.len() != 2 {
+        let &[before, after] = parts else {
             return ANY;
-        }
-        if self.global(parts[0]) {
+        };
+        if self.global(before) {
             return self.unknown("a global constant");
         }
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
-        let (of, named, optional) = self.receiver(at, parts[0], guarded);
-        let called = self.name(parts[1]);
+        let (of, named, optional) = self.receiver(at, before, guarded);
+        let called = self.name(after);
         let Some((member, given)) = self.find(of, called) else {
             if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
                 self.found("non-existent-property", at);
@@ -1981,15 +1992,15 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
-        if parts.len() < 2 {
+        let &[before, after, ..] = parts else {
             return ANY;
-        }
-        if self.global(parts[0]) {
-            return self.native_call(parts[1], self.child(at, NodeKind::ArgumentList), at);
+        };
+        if self.global(before) {
+            return self.native_call(after, self.child(at, NodeKind::ArgumentList), at);
         }
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
-        let (of, named, optional) = self.receiver(at, parts[0], guarded);
-        let called = self.name(parts[1]);
+        let (of, named, optional) = self.receiver(at, before, guarded);
+        let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
         let Some((member, mut given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             self.loose(arguments);

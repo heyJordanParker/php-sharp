@@ -70,7 +70,7 @@ impl Checker<'_> {
             },
             parameters,
             above: Vec::new(),
-            members: Default::default(),
+            members: HashMap::default(),
             receiver: 0,
             outer: number,
         });
@@ -82,7 +82,7 @@ impl Checker<'_> {
     }
 
     /// Whether the prelude's class `class` is, or has above it, one of the class `of`.
-    pub(super) fn outside_is(&mut self, class: u32, of: u32) -> bool {
+    pub(super) fn outside_is(&self, class: u32, of: u32) -> bool {
         let Some(&wanted) = self.outside.get(&of) else {
             return false;
         };
