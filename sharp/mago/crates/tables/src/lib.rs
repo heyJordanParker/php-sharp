@@ -159,6 +159,7 @@ impl<'arena> Reader<'_, 'arena> {
             }
             Node::Literal(literal) => self.source(literal),
             Node::LiteralInteger(integer) => self.source(integer),
+            Node::LiteralString(string) => self.source(string),
             Node::BinaryOperator(operator) => self.source(operator),
             Node::UnaryPrefixOperator(operator) => self.source(operator),
             Node::UnaryPostfixOperator(operator) => self.source(operator),
