@@ -1854,7 +1854,14 @@ impl<'program> Front<'program> {
                 Some(parent) => Ok(Some(parent)),
                 // A program of PHP# names a class a package declares, whose parent another package may leave out.
                 None if self.stubs => Ok(None),
-                None => Err(self.unsupported("A class that extends one no file declares")),
+                None => {
+                    let construct = "A class that extends one no file declares";
+                    let declared = &self.classes[declared];
+                    let extends = declared.class.and_then(|class| class.extends.as_ref());
+                    let offset = extends.map_or(0, |extends| extends.span().start.offset);
+
+                    Err(Unsupported { file: declared.file.to_owned(), offset, construct })
+                }
             },
         }
     }
