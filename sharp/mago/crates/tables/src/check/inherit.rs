@@ -43,9 +43,12 @@ impl Checker<'_> {
 
     fn declares(&self, member: u32, word: &[u8]) -> bool {
         let declared = &self.declarations.members[member as usize];
+        if !self.sharp(declared.class) {
+            return false;
+        }
         match declared.sort {
             Sort::Method => self.modified(declared.at, word),
-            _ => self.sharp(declared.class) && self.member_modified(declared.at, word),
+            _ => self.member_modified(declared.at, word),
         }
     }
 
