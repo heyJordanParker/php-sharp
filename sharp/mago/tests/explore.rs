@@ -141,7 +141,7 @@ fn read_names_every_declaration_an_ambiguous_name_ends_and_reads_the_rest() {
 fn search_prints_the_lines_that_hold_a_pattern_outside_ignored_files_and_tests() {
     let project = shop();
 
-    let output = sharp(project.path(), &["search", "charge\\(int", "pay();"]);
+    let output = sharp(project.path(), &["search", "charge\\(int", "\\.pay\\(\\);"]);
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(
@@ -156,7 +156,7 @@ fn search_prints_the_lines_that_hold_a_pattern_outside_ignored_files_and_tests()
 fn search_reads_each_file_it_found_whole_and_the_tests_when_asked() {
     let project = shop();
 
-    let output = sharp(project.path(), &["search", "pay()", "--include-tests", "--files-only", "--read"]);
+    let output = sharp(project.path(), &["search", "\\.pay\\(", "--include-tests", "--files-only", "--read"]);
 
     assert!(output.status.success(), "{}", printed(&output));
     let shown = stdout(&output);
