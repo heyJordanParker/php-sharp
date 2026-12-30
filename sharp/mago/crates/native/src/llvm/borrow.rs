@@ -20,6 +20,7 @@ use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
 
 /// The class and the index of each field that is written while a function runs, after its object is made.
 pub(super) type Written = BTreeSet<(usize, usize)>;
@@ -433,6 +434,70 @@ pub(super) fn is_small(function: &Function) -> bool {
     });
 
     size <= 40
+}
+
+/// Whether the expression reads what is at the place, which is a local or a field of what a local holds.
+pub(super) fn reads(expression: &Expression, place: &Place) -> bool {
+    match (without_site(expression), place) {
+        (Expression::Local(local), Place::Local(held)) => local == held,
+        (Expression::Field(object, class, index), Place::Field(held, of, at)) => {
+            class == of && index == at && without_site(object) == without_site(held)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `value` is a number worked out from what the table holds at `key`, and from nothing that changes either.
+pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, kind: Type) -> bool {
+    let key = without_site(key);
+    let holder = match table {
+        Place::Local(local) => *local,
+        Place::Field(object, ..) => match without_site(object) {
+            Expression::Local(local) => *local,
+            _ => return false,
+        },
+        Place::Element(..) => return false,
+    };
+    let stays = match key {
+        Expression::Local(local) => *local != holder,
+        Expression::Int(_) | Expression::Text(_) => true,
+        _ => false,
+    };
+    if !stays || !matches!(kind, Type::Int | Type::Text) {
+        return false;
+    }
+    let (mut found, mut plain) = (0, true);
+    each(value, &mut |node| {
+        plain &= match node {
+            Node::Expression(Expression::Lookup(of, at, _, held)) => {
+                let same = reads(of, table) && without_site(at) == key;
+                found += usize::from(same);
+                same && matches!(held, Type::Int | Type::Float | Type::Bool)
+            }
+            Node::Expression(Expression::Assign(local, _)) => {
+                *local != holder && *key != Expression::Local(*local)
+            }
+            Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
+            Node::Expression(
+                Expression::At(..)
+                | Expression::Unwrap(_)
+                | Expression::IsNull(_)
+                | Expression::Conditional(..)
+                | Expression::IntToFloat(_)
+                | Expression::Field(..)
+                | Expression::Local(_)
+                | Expression::Text(_)
+                | Expression::Int(_)
+                | Expression::Float(_)
+                | Expression::Bool(_),
+            )
+            | Node::Begin
+            | Node::End => true,
+            _ => false,
+        };
+    });
+
+    plain && found == 1
 }
 
 /// Whether the function, whose place is `id`, calls itself where its caller waits for what it gives.

@@ -46,7 +46,8 @@ fn count(memory: *mut u8, old: usize, new: usize) -> *mut u8 {
     memory
 }
 
-fn is_mapped(layout: Layout) -> bool {
+/// Whether a block of the layout is a mapping of its own.
+pub(crate) fn is_mapped(layout: Layout) -> bool {
     cfg!(target_os = "linux") && layout.size() >= MAPPED && layout.align() <= 4096
 }
 

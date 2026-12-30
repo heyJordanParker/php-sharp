@@ -19,6 +19,7 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -591,6 +592,41 @@ impl Drop for Reference {
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
 
+/// The seed of the hash of a short `string`.
+static TEXT_SEED: LazyLock<(u64, u64)> =
+    LazyLock::new(|| (TEXT_HASHER.hash_one(1_u8), TEXT_HASHER.hash_one(2_u8)));
+
+/// The longest text that keeps no hash.
+const UNKEPT: usize = 2 * WORD;
+
+/// The bytes of a word.
+const WORD: usize = size_of::<u64>();
+
+/// The word of `bytes` at `from`, with 0 for each byte past the end. No read crosses from one word to the next, as a
+/// processor waits for a write that a later read covers only a part of.
+#[inline]
+fn word_of(bytes: &[u8], from: usize) -> u64 {
+    let rest = bytes.get(from..).unwrap_or_default();
+    if let Some(word) = rest.first_chunk() {
+        return u64::from_le_bytes(*word);
+    }
+    let (mut word, mut at) = (0, 0);
+    if let Some(part) = rest.first_chunk::<4>() {
+        (word, at) = (u64::from(u32::from_le_bytes(*part)), 4);
+    }
+    if let Some(part) = rest.get(at..).and_then(<[u8]>::first_chunk::<2>) {
+        (word, at) = (word | u64::from(u16::from_le_bytes(*part)) << (8 * at), at + 2);
+    }
+
+    rest.get(at).map_or(word, |&last| word | u64::from(last) << (8 * at))
+}
+
+/// The word the first bytes of `rest` are, `length` of them, with 0 for the others.
+#[inline]
+fn first_word(rest: &[u8; WORD], length: usize) -> u64 {
+    u64::from_le_bytes(*rest) & u64::MAX.unbounded_shr(64 - 8 * length as u32)
+}
+
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
@@ -628,7 +664,9 @@ impl Chars for Text {
 
     #[inline]
     fn utf8(&self) -> Option<&str> {
-        let kept = &self.bytes().hash;
+        let Some(kept) = self.kept() else {
+            return std::str::from_utf8(self).ok();
+        };
         match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
             // SAFETY: the mark is set below, on these bytes, which never change.
             UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
@@ -648,12 +686,19 @@ impl Chars for Text {
 #[derive(Clone, Debug)]
 pub struct Text(Reference);
 
-/// What every `string` object holds first. Compiled code writes a literal as one that no holder ever frees.
+/// What every `string` object holds first.
 #[derive(Debug)]
 #[repr(C)]
 struct Bytes {
     start: NonNull<u8>,
     length: usize,
+}
+
+/// What a `string` object holds first where its bytes are elsewhere. Compiled code writes a literal as one that no
+/// holder ever frees.
+#[repr(C)]
+struct Hashed {
+    bytes: Bytes,
     /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
     /// say whether the bytes are UTF-8, once that was asked.
     hash: AtomicU64,
@@ -664,14 +709,14 @@ pub const STRING: Layout = Layout {
     offsets: &[
         offset_of!(Object<Bytes>, header.holders),
         offset_of!(Object<Bytes>, header.table),
-        offset_of!(Object<Bytes>, body.start),
-        offset_of!(Object<Bytes>, body.length),
-        offset_of!(Object<Bytes>, body.hash),
+        offset_of!(Object<Hashed>, body.bytes.start),
+        offset_of!(Object<Hashed>, body.bytes.length),
+        offset_of!(Object<Hashed>, body.hash),
     ],
-    size: Some(size_of::<Object<Bytes>>()),
+    size: Some(size_of::<Object<Hashed>>()),
 };
 
-/// A text whose bytes follow it in its own memory.
+/// A text whose bytes follow it in its own memory, up to a whole word. Its hash follows them where it keeps one.
 static INLINE: Table = text_table(free_inline);
 
 /// A text whose bytes are a `Vec`'s, with room for more.
@@ -686,13 +731,13 @@ const fn text_table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
 
 #[repr(C)]
 struct Grown {
-    bytes: Bytes,
+    held: Hashed,
     capacity: usize,
 }
 
 #[repr(C)]
 struct View {
-    bytes: Bytes,
+    held: Hashed,
     /// The text whose bytes these are, which no change reaches while this one holds it.
     of: Text,
 }
@@ -707,7 +752,7 @@ unsafe extern "C" fn free_inline(object: NonNull<Header>) {
 unsafe extern "C" fn free_grown(object: NonNull<Header>) {
     // SAFETY: only a grown text has this free in its table, and its last holder is gone.
     let object = unsafe { Box::from_raw(object.cast::<Object<Grown>>().as_ptr()) };
-    let Grown { bytes, capacity } = &object.body;
+    let Grown { held: Hashed { bytes, .. }, capacity } = &object.body;
     // SAFETY: the parts are a `Vec`'s.
     drop(unsafe { Vec::from_raw_parts(bytes.start.as_ptr(), bytes.length, *capacity) });
 }
@@ -739,16 +784,39 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn copied(bytes: &[u8]) -> Self {
-        // SAFETY: the copy writes each of the bytes.
+        // SAFETY: the copy writes each of the bytes, and the room goes on to a whole word.
         unsafe {
-            Self::inline(bytes.len(), |room| room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()))
+            Self::inline(bytes.len(), |room| {
+                if bytes.len() > 32 {
+                    return room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                }
+                let words = room.cast::<u64>();
+                for place in 0..bytes.len().div_ceil(WORD) {
+                    words.add(place).write_unaligned(word_of(bytes, place * WORD));
+                }
+            })
         }
     }
 
+    /// A text of the first `length` bytes of `rest`. More bytes mostly follow them, so a short one is read as a word.
+    #[inline]
+    pub(crate) fn cut(rest: &[u8], length: usize) -> Self {
+        match rest.first_chunk() {
+            Some(first) if (1..=WORD).contains(&length) => {
+                let word = first_word(first, length);
+                // SAFETY: the room goes on to the end of the word.
+                unsafe { Self::inline(length, |room| room.cast::<u64>().write_unaligned(word)) }
+            }
+            _ => Self::copied(&rest[..length]),
+        }
+    }
+
+    /// The memory of a text of this length, whose bytes fill whole words, and of its hash where it keeps one.
     fn inline_layout(length: usize) -> std::alloc::Layout {
+        let room = length.next_multiple_of(WORD) + if length > UNKEPT { WORD } else { 0 };
         // SAFETY: the alignment is a power of two, and no text is as long as half the address space.
         unsafe {
-            std::alloc::Layout::from_size_align_unchecked(size_of::<Object<Bytes>>() + length, align_of::<Header>())
+            std::alloc::Layout::from_size_align_unchecked(size_of::<Object<Bytes>>() + room, align_of::<Header>())
         }
     }
 
@@ -766,11 +834,20 @@ impl Text {
         };
         // SAFETY: the memory goes on for `length` bytes from here.
         let start = unsafe { object.add(size_of::<Object<Bytes>>()) };
+        if length % WORD != 0 {
+            // The bytes past the end are 0, so a key is hashed and compared by whole words.
+            // SAFETY: the memory goes on to the end of the word the last byte is in.
+            unsafe { start.add(length - length % WORD).cast::<u64>().write(0) };
+        }
+        if length > UNKEPT {
+            // SAFETY: the word after the bytes is the hash's.
+            unsafe { start.add(length.next_multiple_of(WORD)).cast::<u64>().write(0) };
+        }
         write(start.as_ptr());
         let header = Header { holders: Cell::new(1), table: Cell::new(&INLINE) };
         let object = object.cast::<Object<Bytes>>();
         // SAFETY: the memory is the object's, and nothing else names it.
-        unsafe { object.write(Object { header, body: Bytes { start, length, hash: AtomicU64::new(0) } }) };
+        unsafe { object.write(Object { header, body: Bytes { start, length } }) };
 
         Self(Reference(object.cast()))
     }
@@ -782,7 +859,7 @@ impl Text {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
         let header = Header { holders: Cell::new(1), table: Cell::new(&GROWN) };
-        let body = Grown { bytes: Bytes { start, length, hash: AtomicU64::new(0) }, capacity };
+        let body = Grown { held: Hashed { bytes: Bytes { start, length }, hash: AtomicU64::new(0) }, capacity };
 
         Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
     }
@@ -814,17 +891,18 @@ impl Text {
         }
         // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
         let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
-        let start = grown.bytes.start.as_ptr();
+        let bytes = &mut grown.held.bytes;
+        let start = bytes.start.as_ptr();
         // SAFETY: the parts are a `Vec`'s, which go back into the object below.
-        let mut bytes = ManuallyDrop::new(unsafe { Vec::from_raw_parts(start, grown.bytes.length, grown.capacity) });
-        bytes.reserve(more);
+        let mut buffer = ManuallyDrop::new(unsafe { Vec::from_raw_parts(start, bytes.length, grown.capacity) });
+        buffer.reserve(more);
         // SAFETY: the room for `more` bytes begins past the last one.
-        write(unsafe { bytes.as_mut_ptr().add(bytes.len()) });
+        write(unsafe { buffer.as_mut_ptr().add(buffer.len()) });
         // SAFETY: a `Vec`'s pointer is never null.
-        grown.bytes.start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
-        grown.bytes.length = length;
-        grown.bytes.hash = AtomicU64::new(0);
-        grown.capacity = bytes.capacity();
+        bytes.start = unsafe { NonNull::new_unchecked(buffer.as_mut_ptr()) };
+        bytes.length = length;
+        grown.held.hash = AtomicU64::new(0);
+        grown.capacity = buffer.capacity();
     }
 
     /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
@@ -858,24 +936,82 @@ impl Text {
             self.clone()
         };
         let header = Header { holders: Cell::new(1), table: Cell::new(&VIEW) };
-        let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len(), hash: AtomicU64::new(0) };
-        let object = Object { header, body: View { bytes, of } };
+        let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len() };
+        let object = Object { header, body: View { held: Hashed { bytes, hash: AtomicU64::new(0) }, of } };
 
         Self(Reference(NonNull::from(Box::leak(Box::new(object))).cast()))
     }
 
-    /// The hash of the bytes as a key, worked out once for each text.
+    /// The text of `part`, some of this one's bytes: this text's own where it is most of them, and a copy where it
+    /// would keep many more alive than it is.
+    pub(crate) fn part(&self, part: &[u8]) -> Self {
+        let from = (part.as_ptr() as usize).wrapping_sub(self.as_ptr() as usize);
+        let inside = from.checked_add(part.len()).is_some_and(|end| end <= self.len());
+        if inside && part.len() >= self.len() / 2 { self.view(from..from + part.len()) } else { Self::copied(part) }
+    }
+
+    /// The hash of the bytes as a key, worked out once for a text of more than two words.
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
-        let kept = &self.bytes().hash;
+        let Some(kept) = self.kept() else {
+            let seed: &(u64, u64) = &TEXT_SEED;
+            let (first, last) = self.words();
+            let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ (self.len() as u64) << 56);
+
+            return ((mixed as u64) ^ (mixed >> 64) as u64) & !UTF8_CHECKED;
+        };
         let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
         if hash != 0 {
             return hash;
         }
         let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
-        kept.fetch_or(hash, Ordering::Relaxed);
+        // A plain write, as one that keeps a mark another thread sets now takes twenty times as long. The mark is then
+        // worked out again.
+        kept.store(kept.load(Ordering::Relaxed) & UTF8_CHECKED | hash, Ordering::Relaxed);
 
         hash
+    }
+
+    /// Where the text keeps its hash and whether it is UTF-8. A short one keeps neither, as both take no longer to work
+    /// out than to read.
+    #[inline]
+    fn kept(&self) -> Option<&AtomicU64> {
+        let bytes = self.bytes();
+        if bytes.length <= UNKEPT {
+            return None;
+        }
+        if std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
+            // SAFETY: the word after the bytes of an inline text of this length is its hash's.
+            return Some(unsafe { bytes.start.add(bytes.length.next_multiple_of(WORD)).cast::<AtomicU64>().as_ref() });
+        }
+
+        // SAFETY: any other text's object starts with a `Hashed`.
+        Some(&unsafe { self.0.body::<Hashed>() }.hash)
+    }
+
+    /// The first two words of a text of at most two, with 0 for each byte past its end.
+    #[inline]
+    fn words(&self) -> (u64, u64) {
+        let bytes: &[u8] = self;
+        if !std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
+            return (word_of(bytes, 0), word_of(bytes, WORD));
+        }
+        let start = bytes.as_ptr().cast::<u64>();
+        // SAFETY: an inline text starts where a word does, and its memory goes on to the end of the last one.
+        unsafe {
+            match bytes.len() {
+                0 => (0, 0),
+                1..=WORD => (start.read(), 0),
+                _ => (start.read(), start.add(1).read()),
+            }
+        }
+    }
+
+    /// Whether the two are the same bytes, which mostly short keys are asked.
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && if self.len() <= UNKEPT { self.words() == other.words() } else { **self == **other }
     }
 
     /// How many hold the text.
@@ -1063,8 +1199,12 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
+    /// The elements there is room for, and 0 where they lie in the memory of the list's own object, right after it.
     capacity: usize,
 }
+
+/// The most bytes of elements a list's own object holds.
+const BESIDE: usize = 1024;
 
 pub const LIST: Layout = Layout {
     name: "List",
@@ -1094,6 +1234,7 @@ impl<T> Elements<T> {
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        self.move_out(self.length);
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
         let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
@@ -1103,10 +1244,28 @@ impl<T> Elements<T> {
         given
     }
 
+    /// Whether the elements lie in the memory of the list's own object.
+    fn are_beside(&self) -> bool {
+        size_of::<T>() > 0 && self.capacity == 0 && self.length > 0
+    }
+
+    /// Moves elements that lie beside the object to a `Vec`'s memory, with room for `room` of them.
+    fn move_out(&mut self, room: usize) {
+        if self.are_beside() {
+            let mut held = Vec::with_capacity(room.max(self.length));
+            // SAFETY: the room takes them all, and the place they leave is read no more.
+            unsafe {
+                self.start.as_ptr().copy_to_nonoverlapping(held.as_mut_ptr(), self.length);
+                held.set_len(self.length);
+            }
+            std::mem::forget(std::mem::replace(self, Self::new(held)));
+        }
+    }
+
     /// Adds `element` at the end.
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.length == self.capacity {
+        if self.length >= self.capacity {
             self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
@@ -1120,6 +1279,7 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
+        self.move_out(self.length * 2);
         self.change(|held| held.reserve(1));
     }
 
@@ -1227,6 +1387,11 @@ where
 
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
+        if self.are_beside() {
+            // SAFETY: the elements are the list's, and their memory goes with its object.
+            unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.start.as_ptr(), self.length)) };
+            return;
+        }
         // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
         drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
     }
@@ -1247,6 +1412,39 @@ impl<T: Element> List<T> {
         }
 
         Self(list, PhantomData)
+    }
+
+    /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
+    fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
+        let size = count * size_of::<T>();
+        if size == 0 || size > BESIDE || align_of::<T>() > align_of::<Header>() {
+            return Self::new(elements.collect());
+        }
+        let own = size_of::<Object<Elements<T>>>();
+        // SAFETY: the alignment is a power of two, and the size is small.
+        let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(own + size, align_of::<Header>()) };
+        // SAFETY: the layout holds the object at least.
+        let Some(object) = NonNull::new(unsafe { std::alloc::alloc(layout) }) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        // SAFETY: the memory goes on for the elements from here.
+        let start = unsafe { object.add(own) }.cast::<T>();
+        let (mut length, mut leads) = (0, false);
+        for element in elements.take(count) {
+            leads |= T::COUNTS && element.leads();
+            // SAFETY: there is a place for each of `count` elements.
+            unsafe { start.add(length).write(element) };
+            length += 1;
+        }
+        let table = if T::COUNTS && !leads { Object::<Elements<T>>::GREEN } else { Object::<Elements<T>>::TABLE };
+        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let object = object.cast::<Object<Elements<T>>>();
+        // The object is freed by the size of a list with its elements elsewhere, which the allocator asks nothing of: it
+        // knows each block's own.
+        // SAFETY: the memory is the object's, and nothing else names it.
+        unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
+
+        Self(Reference(object.cast()), PhantomData)
     }
 
     /// Has the collector look at the list from now on, as it holds what leads to others.
@@ -1288,7 +1486,7 @@ impl<T: Element> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::new(self.to_vec())));
+            drop(std::mem::replace(self, Self::beside(self.len(), self.iter().cloned())));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
@@ -1346,7 +1544,7 @@ impl<T: Element> Deref for List<T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> List<i64> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    List::beside(count, unsafe { std::slice::from_raw_parts(values, count) }.iter().copied())
 }
 
 /// The `List<bool>` of the `count` values at `values`.
@@ -1357,7 +1555,7 @@ pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> L
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> List<bool> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    List::beside(count, unsafe { std::slice::from_raw_parts(values, count) }.iter().copied())
 }
 
 /// The `List` of the `count` objects at `values`, whose holder it becomes.
@@ -1370,7 +1568,7 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
     // SAFETY: the caller's contract above.
     let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
-    List::new(values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })).collect())
+    List::beside(count, values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })))
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.
@@ -1417,7 +1615,7 @@ pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> 
     // SAFETY: the caller's contract above.
     let values = unsafe { std::slice::from_raw_parts(values, count) };
 
-    List::new(values.iter().map(|&value| Held(value)).collect())
+    List::beside(count, values.iter().map(|&value| Held(value)))
 }
 
 /// The `List` of the values of `left`, then of `right`, which holds each one too.
@@ -1769,7 +1967,7 @@ impl Entry {
             Key::Text(text) => {
                 self.mark == ((hash as u32) | TEXT_KEY)
                     && (self.word == text.0.0.as_ptr() as u64
-                        || matches!(&*self.key(), Key::Text(held) if **held == **text))
+                        || matches!(&*self.key(), Key::Text(held) if held.same(text)))
             }
             Key::Object(object) => {
                 self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
@@ -1819,6 +2017,8 @@ struct Entries {
     mixed: bool,
     /// Whether every bit of a hash picks its chain, as [`chain_of`] says.
     mixes: bool,
+    /// The place of the key looked up last, which is mostly the next one written.
+    recent: AtomicU32,
     /// The key PHP's `$array[] =` takes next.
     next: i64,
     /// The place in `listed` PHP's internal pointer stands at or before, or all of them once it passed the last.
@@ -1897,7 +2097,11 @@ impl Entries {
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
-        let (found, steps) = self.look(hash, &key);
+        let recent = self.recent.load(Ordering::Relaxed) as usize;
+        let (found, steps) = match self.listed.get(recent) {
+            Some(entry) if !entry.is_gone() && entry.is(hash, &key) => (Some(recent), 0),
+            _ => self.look(hash, &key),
+        };
         if let Some(place) = found {
             if crate::mixed::written_through(self.listed[place].value, value) {
                 return false;
@@ -2032,6 +2236,7 @@ impl Clone for Entries {
             counted: self.counted,
             mixed: self.mixed,
             mixes: self.mixes,
+            recent: AtomicU32::new(0),
             next: self.next,
         }
     }
@@ -2521,6 +2726,7 @@ impl Keyed {
             counted,
             mixed: false,
             mixes: false,
+            recent: AtomicU32::new(0),
             next: i64::MIN,
             cursor: 0,
         }))
@@ -2614,6 +2820,7 @@ impl Keyed {
     pub fn find(&self, key: &Key) -> Option<&Slot> {
         let entries = self.entries();
         let place = entries.place(Entries::hash(key), key)?;
+        entries.recent.store(place as u32, Ordering::Relaxed);
 
         Some(&entries.listed[place].value)
     }
@@ -2868,6 +3075,20 @@ pub unsafe extern "C" fn sharp_table_new_any_keyed(
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
     table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// [`sharp_table_find`] of a key that is a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
+    table.find(&ManuallyDrop::new(Key::Word(key))).map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// [`sharp_table_find`] of a key that is a `string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
+    let key = ManuallyDrop::new(Key::Text(ManuallyDrop::into_inner(key)));
+
+    table.find(&key).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.

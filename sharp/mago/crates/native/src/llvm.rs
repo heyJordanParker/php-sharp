@@ -611,6 +611,7 @@ fn emit<'context>(
         closing: false,
         raises: RefCell::default(),
         again: None,
+        looked_up: None,
     };
     writer(exception.make).write_exception_maker()?;
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
@@ -1317,6 +1318,9 @@ struct Tables<'context> {
     new_any_keyed: FunctionValue<'context>,
     any_keys: FunctionValue<'context>,
     find: FunctionValue<'context>,
+    /// `find` of a key that is a number, or a `string`.
+    find_word: FunctionValue<'context>,
+    find_text: FunctionValue<'context>,
     put: FunctionValue<'context>,
     remove: FunctionValue<'context>,
     clear: FunctionValue<'context>,
@@ -1344,6 +1348,8 @@ impl<'context> Tables<'context> {
             ),
             any_keys: declare("sharp_table_any_keys", object.fn_type(&[pointer], false)),
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
+            find_word: declare("sharp_table_find_word", object.fn_type(&[pointer, integer], false)),
+            find_text: declare("sharp_table_find_text", object.fn_type(&[pointer, integer], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
@@ -1936,9 +1942,15 @@ struct Writer<'context, 'program, 'body> {
     closing: bool,
     /// The blocks that let go of what the function holds as it throws, which the throws that hold the same share.
     raises: RefCell<Vec<Raise<'context>>>,
+    /// The table whose value at a key is being worked out from the old one, and where the slot of that is kept.
+    looked_up: Option<(&'body Place, PointerValue<'context>)>,
     /// The function being written, and the one a call of it runs in its place.
     again: Option<(usize, FunctionValue<'context>)>,
 }
+
+/// The [`key_kind`] of a key that is a number, and of a `string`.
+const WORD_KEY: u64 = 0;
+const TEXT_KEY: u64 = 1;
 
 /// How many more times a small function that calls itself is written.
 const AGAIN: usize = 2;
@@ -3127,9 +3139,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         table: BasicValueEnum<'context>,
         (word, text): (IntValue<'context>, IntValue<'context>),
     ) -> Result<PointerValue<'context>, Failure> {
-        let arguments = [table.into(), word.into(), text.into()];
+        let tables = &self.runtime.tables;
+        let found = match text.get_zero_extended_constant() {
+            Some(WORD_KEY) => self.called(tables.find_word, &[table.into(), word.into()])?,
+            Some(TEXT_KEY) => self.called(tables.find_text, &[table.into(), word.into()])?,
+            _ => self.called(tables.find, &[table.into(), word.into(), text.into()])?,
+        };
 
-        Ok(self.called(self.runtime.tables.find, &arguments)?.into_pointer_value())
+        Ok(found.into_pointer_value())
     }
 
     fn lookup(
@@ -3139,7 +3156,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         value: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        let of = table;
         let (slot, table, lent) = self.keyed(table, key, kind)?;
+        if let Some((place, looked_up)) = self.looked_up
+            && borrow::reads(of, place)
+        {
+            self.builder.build_store(looked_up, slot)?;
+        }
         let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
         let before = self.current()?;
@@ -3182,6 +3205,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(value) = value
+            && borrow::updates(place, key, value, kind)
+        {
+            return self.update(place, key, value, kind);
+        }
         let after: Vec<&Expression> = std::iter::once(key).chain(value).collect();
         let (object, slot) = self.place(place, &after)?;
         let mark = self.kept.len();
@@ -3218,6 +3246,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(value.unwrap_or(new))
+    }
+
+    /// `table[key] = value` for a number worked out from what the table holds at the key. The one lookup that reads it
+    /// finds where it goes too, except for a new key and for a table another holder reads.
+    fn update(
+        &mut self,
+        table: &'body Place,
+        key: &'body Expression,
+        value: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, held_in) = self.place(table, &[key, value])?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let looked_up = self.array(pointer.into(), &[pointer.const_null().into()])?;
+        let outer = self.looked_up.replace((table, looked_up));
+        let value = self.value(value);
+        self.looked_up = outer;
+        let value = value?;
+        let slot = self.builder.build_load(pointer, looked_up, "")?.into_pointer_value();
+        let (found, places) = (self.block("found"), self.block("places"));
+        let (puts, after) = (self.block("puts"), self.block("after"));
+        self.builder.build_conditional_branch(self.builder.build_is_not_null(slot, "")?, found, puts)?;
+        self.builder.position_at_end(found);
+        let held = self.builder.build_load(pointer, held_in, "")?.into_pointer_value();
+        self.expect(self.held_alone(held)?, places, puts)?;
+        self.builder.position_at_end(places);
+        self.builder.build_store(slot, self.slot_type().const_zero())?;
+        self.builder.build_store(slot, value)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(puts);
+        let key = self.value(key)?;
+        let held = self.array(self.slot_type(), &[self.slot_type().const_zero()])?;
+        self.builder.build_store(held, value)?;
+        let (word, text) = self.word(key, kind)?;
+        let moved = self.give_slot(held_in)?;
+        self.called(self.runtime.tables.put, &[moved.into(), word.into(), text.into(), held.into()])?;
+        self.take_slot(held_in, moved)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        self.kept.truncate(mark);
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(value)
     }
 
     /// Moves the local to the first entry at the place it holds or after it, and gives whether there is one.

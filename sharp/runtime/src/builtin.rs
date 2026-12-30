@@ -660,12 +660,12 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
-        Text::new(string::substr(&text, from, None).to_vec())
+        text.part(string::substr(&text, from, None))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
-        Text::new(string::substr(&text, from, Some(length)).to_vec())
+        text.part(string::substr(&text, from, Some(length)))
     }
 
     #[unsafe(no_mangle)]
@@ -932,11 +932,23 @@ mod text {
     pub extern "C" fn sharp_text_next_part(place: &mut i64, text: Taken, delimiter: Taken) -> Text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
         let found = match **delimiter {
-            [byte] => memchr::memchr(byte, rest),
+            [byte] => near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest)),
             _ => memchr::memmem::find(rest, &delimiter),
         };
 
         cut(place, rest, found.map(|at| (at, delimiter.len())))
+    }
+
+    /// Where the byte is, when it is one of the first 8. The parts of a text are mostly short, and a search of a long
+    /// one takes longer to start.
+    #[inline]
+    fn near(byte: u8, rest: &[u8]) -> Option<Option<usize>> {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+
+        let first = u64::from_le_bytes(*rest.first_chunk()?) ^ (ONES * u64::from(byte));
+        let found = first.wrapping_sub(ONES) & !first & (ONES << 7);
+
+        (found != 0).then(|| Some(found.trailing_zeros() as usize / 8))
     }
 
     /// The line of the text from `place`, and moves the place past where it ends, or below 0 at the end.
@@ -957,7 +969,7 @@ mod text {
         };
         *place += (at + length) as i64;
 
-        Text::copied(&rest[..at])
+        Text::cut(rest, at)
     }
 
     #[unsafe(no_mangle)]
@@ -1527,5 +1539,9 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
+    if crate::value::Chars::utf8(&*bytes).is_some() {
+        return Text::clone(&bytes);
+    }
+
     Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
 }

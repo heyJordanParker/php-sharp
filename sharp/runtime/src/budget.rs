@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use crate::allocator::Allocator;
+use crate::allocator::is_mapped;
 
 unsafe extern "C" {
     fn mi_malloc(size: usize) -> *mut c_void;
@@ -77,33 +78,56 @@ fn signed(size: usize) -> isize {
     isize::try_from(size).unwrap_or(isize::MAX)
 }
 
+/// The bytes of the block, which the allocator knows best: a list's object may be freed by less than its size.
+fn held(memory: *mut u8, layout: Layout) -> isize {
+    if memory.is_null() {
+        return 0;
+    }
+    if is_mapped(layout) {
+        return signed(layout.size());
+    }
+
+    // SAFETY: mimalloc gave every block that is no mapping.
+    signed(unsafe { mi_usable_size(memory.cast()) })
+}
+
 /// The allocator, counting what it holds.
 pub(crate) struct Counted;
 
 // SAFETY: each call is the allocator's own, and counting touches no memory it gave.
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { Allocator.alloc(layout) }
+        let memory = unsafe { Allocator.alloc(layout) };
+        count(held(memory, layout));
+
+        memory
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { Allocator.alloc_zeroed(layout) }
+        let memory = unsafe { Allocator.alloc_zeroed(layout) };
+        count(held(memory, layout));
+
+        memory
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
-        count(-signed(layout.size()));
+        count(-held(memory, layout));
         // SAFETY: the caller's contract.
         unsafe { Allocator.dealloc(memory, layout) }
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count(signed(size) - signed(layout.size()));
+        let before = held(memory, layout);
         // SAFETY: the caller's contract.
-        unsafe { Allocator.realloc(memory, layout, size) }
+        let moved = unsafe { Allocator.realloc(memory, layout, size) };
+        if !moved.is_null() {
+            // SAFETY: the caller gives a size that is one of a layout with this alignment.
+            count(held(moved, unsafe { Layout::from_size_align_unchecked(size, layout.align()) }) - before);
+        }
+
+        moved
     }
 }
 

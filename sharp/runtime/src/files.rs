@@ -6,6 +6,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::io::Read as _;
 use std::io::Write as _;
 use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt as _;
@@ -20,6 +21,8 @@ use crate::value::Text;
 
 enum Answer {
     Value(Vec<u8>),
+    /// A value with the mark of one before it already, so a large one is not copied to put it there.
+    Marked(Vec<u8>),
     Missing,
 }
 
@@ -28,6 +31,7 @@ enum Answer {
 pub extern "C" fn sharp_files_call(request: ManuallyDrop<Text>) -> Text {
     let answer = match call(&request) {
         Ok(Answer::Value(result)) => [b"+".as_slice(), &result].concat(),
+        Ok(Answer::Marked(result)) => result,
         Ok(Answer::Missing) => b"-".to_vec(),
         Err(reason) => format!("!{reason}").into_bytes(),
     };
@@ -63,7 +67,13 @@ fn call(payload: &[u8]) -> Result<Answer, String> {
 
     match operation {
         b"read" => match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => fs::read(&path).map(Answer::Value).map_err(|error| error.to_string()),
+            Ok(metadata) if metadata.is_file() => {
+                let mut result = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default() + 2);
+                result.push(b'+');
+                let read = fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut result));
+
+                read.map(|_| Answer::Marked(result)).map_err(|error| error.to_string())
+            }
             _ => Ok(Answer::Missing),
         },
         b"write" | b"append" => {

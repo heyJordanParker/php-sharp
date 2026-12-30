@@ -9301,7 +9301,17 @@ impl<'program, 'check> Front<'program, 'check> {
                         return self.refuse(expression, "A collection other than a `List`");
                     };
                     if kinds.iter().all(|&kind| kind == first) {
-                        return Ok(first);
+                        // A `string?` is of the type of a `string`, and a `List` of them holds each as a `T?`.
+                        let null = array.elements.iter().any(|element| {
+                            matches!(element, ArrayElement::Value(value) if self.may_be_null(body, value.value))
+                        });
+
+                        return Ok(match first {
+                            Type::Text | Type::Object if null => {
+                                Concrete::Nullable(Box::new(Concrete::Value(first))).slot()
+                            }
+                            _ => first,
+                        });
                     }
                     // Items of one value type, of which some may be null, are held as `T?`s.
                     let held = [Type::Int, Type::Float, Type::Bool, Type::Text]
