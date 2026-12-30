@@ -2821,10 +2821,13 @@ name = "mago-tables"
 version = "0.0.0"
 dependencies = [
  "mago-allocator",
+ "mago-codex",
  "mago-database",
  "mago-names",
+ "mago-prelude",
  "mago-span",
  "mago-syntax",
+ "mago-word",
  "mimalloc",
  "workspace-hack",
 ]
