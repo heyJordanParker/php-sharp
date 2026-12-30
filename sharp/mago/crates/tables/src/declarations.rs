@@ -548,7 +548,7 @@ fn variable(tables: &mut Tables, of: At) -> Name {
     }
 }
 
-fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
+fn parameters(tables: &mut Tables, list: At) -> Box<[Parameter]> {
     let mut all = Vec::new();
     let mut rows = Vec::new();
     rows.extend(children(tables, list));
@@ -561,7 +561,7 @@ fn parameters(tables: &mut Tables, list: At) -> Vec<Parameter> {
         });
     }
 
-    all
+    all.into()
 }
 
 fn modifier(tables: &Tables, at: At, member: &mut Member) {
