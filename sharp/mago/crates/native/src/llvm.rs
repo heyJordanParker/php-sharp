@@ -3100,19 +3100,85 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         name: &[u8],
         message: PointerValue<'context>,
     ) -> Result<PointerValue<'context>, Failure> {
-        let layout = *self.exception;
-        let object = self.memory(layout.object)?;
-        self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
-        let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
-        self.builder.build_store(table, layout.table)?;
-        if self.declared.iter().any(|class| class.numbered) {
-            self.number(layout.object, object)?;
-        }
-        self.describe(object, tag, name)?;
-        let slot = self.message_slot(object)?;
-        self.builder.build_store(slot, message)?;
+        let integer = self.context.i64_type();
+        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let [name, name_length] = self.text(name);
+        let [file, file_length] = self.text(file.as_bytes());
+        // What the source says of the exception is one constant, so code that throws is short.
+        let parts = [
+            integer.const_int(tag, false).into(),
+            name.into_pointer_value().into(),
+            name_length.into_int_value().into(),
+            file.into_pointer_value().into(),
+            file_length.into_int_value().into(),
+            integer.const_int(u64::from(line), false).into(),
+        ];
+        let source = self.context.const_struct(&parts, false);
+        let held = self.module.add_global(source.get_type(), None, "thrown");
+        held.set_initializer(&source);
+        held.set_constant(true);
+        held.set_linkage(Linkage::Private);
+        let make = self.exception_maker(source.get_type())?;
 
-        Ok(object)
+        Ok(self.called(make, &[held.as_pointer_value().into(), message.into()])?.into_pointer_value())
+    }
+
+    /// The function that makes an exception of what `source`, the constant of [`Self::exception_of`], says of it and its
+    /// message. No code that runs on throws, so the function stands apart from it.
+    fn exception_maker(&self, source: StructType<'context>) -> Result<FunctionValue<'context>, Failure> {
+        const NAME: &str = "exception.new";
+        if let Some(made) = self.module.get_function(NAME) {
+            return Ok(made);
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
+        let make = self.module.add_function(NAME, signature, Some(Linkage::Internal));
+        for attribute in ["cold", "noinline"] {
+            let kind = Attribute::get_named_enum_kind_id(attribute);
+            make.add_attribute(AttributeLoc::Function, self.context.create_enum_attribute(kind, 0));
+        }
+        let builder = self.context.create_builder();
+        builder.position_at_end(self.context.append_basic_block(make, "entry"));
+        let missing = || Failure::new("an exception takes its source and its message");
+        let given = make.get_nth_param(0).ok_or_else(missing)?.into_pointer_value();
+        let message = make.get_nth_param(1).ok_or_else(missing)?;
+        let layout = self.exception.object;
+        let size = layout.size_of().ok_or(Failure::new("an exception has no size"))?;
+        let object = builder.build_call(self.runtime.allocate, &[size.into()], "")?.try_as_basic_value();
+        let object = object.unwrap_basic().into_pointer_value();
+        builder.build_store(object, layout.const_zero())?;
+        builder.build_store(object, integer.const_int(1, false))?;
+        let write = |field: u32, part: Option<u32>, value: BasicValueEnum<'context>| {
+            let slot = builder.build_struct_gep(layout, object, field, "")?;
+            let slot = match part {
+                Some(part) => builder.build_struct_gep(layouts::text(self.context), slot, part, "")?,
+                None => slot,
+            };
+            builder.build_store(slot, value)
+        };
+        write(1, None, self.exception.table.into())?;
+        if self.declared.iter().any(|class| class.numbered) {
+            let number = builder.build_call(self.counting.take, &[], "")?.try_as_basic_value().unwrap_basic();
+            write(NUMBER, None, number)?;
+        }
+        write(ExceptionLayout::MESSAGE, None, message)?;
+        let places = [
+            (ExceptionLayout::KIND, None),
+            (ExceptionLayout::NAME, Some(0)),
+            (ExceptionLayout::NAME, Some(1)),
+            (ExceptionLayout::FILE, Some(0)),
+            (ExceptionLayout::FILE, Some(1)),
+            (ExceptionLayout::LINE, None),
+        ];
+        for (index, (field, part)) in (0..).zip(places) {
+            let from = builder.build_struct_gep(source, given, index, "")?;
+            let kind = source.get_field_type_at_index(index).ok_or_else(missing)?;
+            write(field, part, builder.build_load(kind, from, "")?)?;
+        }
+        builder.build_return(Some(&object))?;
+
+        Ok(make)
     }
 
     /// The slot of an exception object that holds its message.
