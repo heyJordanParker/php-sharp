@@ -56,8 +56,7 @@ impl Checker<'_> {
         if declared.kind == NodeKind::Enum {
             return self.child(declared.at, NodeKind::EnumBackingTypeHint).is_some();
         }
-        let held: [&[u8]; 4] =
-            [b"Sharp\\Instant", b"Sharp\\Date", b"Sharp\\Decimal", b"Sharp\\Encoding\\JsonValue"];
+        let held: [&[u8]; 4] = [b"Sharp\\Instant", b"Sharp\\Date", b"Sharp\\Decimal", b"Sharp\\Encoding\\JsonValue"];
 
         held.contains(&self.text(declared.name))
     }

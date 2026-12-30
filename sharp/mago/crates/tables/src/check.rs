@@ -2,6 +2,7 @@
 //!
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
+mod entity;
 mod mcp;
 mod php;
 mod query;
@@ -2102,6 +2103,7 @@ impl Checker<'_> {
             self.learn(returned, wanted, &mut given);
         }
         self.given(member, arguments, &mut given, at);
+        self.data_call(member, &given, at);
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
