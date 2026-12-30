@@ -29,12 +29,15 @@ public struct TimeOfDay : string
     public static int operator <=>(TimeOfDay a, TimeOfDay b) => a.nanosecondOfDay <=> b.nanosecondOfDay;
 
     public string toString() =>
-        `${global.sprintf(
-            "%02d:%02d:%02d",
-            this.hour,
-            this.minute,
-            this.second,
-        )}${Duration.fractionOf(this.nanosecond)}`;
+        TimeOfDay.written((this.hour * 60 + this.minute) * 60 + this.second, this.nanosecond);
+
+    internal static string written(int seconds, int nanosecond) =>
+        Date.padded(seconds / 3600, 2)
+            + ":"
+            + Date.padded(seconds % 3600 / 60, 2)
+            + ":"
+            + Date.padded(seconds % 60, 2)
+            + Duration.fractionOf(nanosecond);
 
     public static Result<TimeOfDay, ParseError> parse(string text) =>
         TimeOfDay.read(text) is TimeOfDay value
@@ -43,19 +46,22 @@ public struct TimeOfDay : string
                 "": `\`TimeOfDay.parse\` reads an ISO-8601 time of day, such as "21:30:00", and "${text}" is not.`,
             ]));
 
-    private static TimeOfDay? read(string text)
+    private static TimeOfDay? read(string text) =>
+        TimeOfDay.secondsIn(text) is int seconds
+            ? new TimeOfDay(seconds / 3600, seconds % 3600 / 60, seconds % 60, Duration.fractionIn(text))
+            : null;
+
+    private static int? secondsIn(string text)
     {
         Map<int|string, string> found = [:];
-        if (global.preg_match("/\\A([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\\.([0-9]{1,9}))?)?\\z/", text, found) != 1) {
+        if (global.preg_match("/\\A([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\\.[0-9]{1,9})?)?\\z/", text, found) != 1) {
             return null;
         }
         const hour = Int.parse(found[1] ?? "").unwrap();
         const minute = Int.parse(found[2] ?? "").unwrap();
         const second = (found[3] ?? "") == "" ? 0 : Int.parse(found[3] ?? "").unwrap();
 
-        return hour <= 23 && minute <= 59 && second <= 59
-            ? new TimeOfDay(hour, minute, second, Duration.fractionNanoseconds(found[4] ?? ""))
-            : null;
+        return hour <= 23 && minute <= 59 && second <= 59 ? (hour * 60 + minute) * 60 + second : null;
     }
 
     private int nanosecondOfDay => ((this.hour * 60 + this.minute) * 60 + this.second) * 1_000_000_000

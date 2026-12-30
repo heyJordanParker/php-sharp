@@ -1538,9 +1538,14 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
-    /// The elements there is room for, and 0 where they lie in the memory of the list's own object, right after it.
-    capacity: usize,
+    /// The elements there is room for from the start on, and 0 where they lie in the memory of the list's own object.
+    /// Where elements went from the front, it is negative, and holds how many went beside the room: see [`Elements::room`].
+    capacity: isize,
 }
+
+/// The bit of a capacity from which on it holds how many elements went from the front, and the most it holds.
+const BEFORE: u32 = 40;
+const MOST_BEFORE: usize = (1 << (isize::BITS - 1 - BEFORE)) - 1;
 
 /// The most bytes of elements a list's own object holds.
 const BESIDE: usize = 1024;
@@ -1563,20 +1568,70 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: elements.capacity() }
+        Self { start, length: elements.len(), capacity: elements.capacity().cast_signed().max(0) }
+    }
+
+    /// How many elements went from the front, whose places lie before the start, and how many there is room for from
+    /// the start on.
+    #[inline]
+    fn room(&self) -> (usize, usize) {
+        let held = self.capacity.cast_unsigned();
+        if self.capacity >= 0 {
+            return (0, held);
+        }
+
+        ((held >> BEFORE) & MOST_BEFORE, held & ((1 << BEFORE) - 1))
+    }
+
+    /// Says how many elements went from the front, and how many there is room for from the start on.
+    fn set_room(&mut self, gone: usize, room: usize) {
+        self.capacity =
+            if gone == 0 { room.cast_signed() } else { isize::MIN | ((gone << BEFORE) | room).cast_signed() };
     }
 
     /// The elements there is room for.
     pub(crate) fn capacity(&self) -> usize {
-        self.capacity
+        self.room().1
+    }
+
+    /// Takes the first element out, whose place stays free before the others until they move back to it.
+    fn remove_first(&mut self) -> T {
+        let (gone, room) = self.room();
+        // SAFETY: the list has a first element.
+        let removed = unsafe { self.start.read() };
+        // SAFETY: the next element is one of the list's too, or the end.
+        self.start = unsafe { self.start.add(1) };
+        self.length -= 1;
+        if !self.are_beside_with(self.length + 1) {
+            self.set_room(gone + 1, room - 1);
+            if self.length == 0 || gone + 1 == MOST_BEFORE {
+                self.move_back();
+            }
+        }
+
+        removed
+    }
+
+    /// Moves the elements back to where their room starts.
+    fn move_back(&mut self) {
+        let (gone, room) = self.room();
+        if gone > 0 {
+            // SAFETY: the places before the start are the list's.
+            let first = unsafe { self.start.sub(gone) };
+            // SAFETY: the elements move inside their room.
+            unsafe { first.copy_from(self.start, self.length) };
+            self.start = first;
+            self.set_room(0, gone + room);
+        }
     }
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
         self.move_out(self.length);
+        self.move_back();
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
-        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity()) };
         let given = change(&mut held);
         std::mem::forget(std::mem::replace(self, Self::new(held)));
 
@@ -1585,7 +1640,11 @@ impl<T> Elements<T> {
 
     /// Whether the elements lie in the memory of the list's own object.
     fn are_beside(&self) -> bool {
-        size_of::<T>() > 0 && self.capacity == 0 && self.length > 0
+        self.are_beside_with(self.length)
+    }
+
+    fn are_beside_with(&self, length: usize) -> bool {
+        size_of::<T>() > 0 && self.capacity == 0 && length > 0
     }
 
     /// Moves elements that lie beside the object to a `Vec`'s memory, with room for `room` of them.
@@ -1603,7 +1662,7 @@ impl<T> Elements<T> {
     /// Adds `element` at the end.
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.length >= self.capacity {
+        if self.length.cast_signed() >= self.capacity {
             self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
@@ -1617,8 +1676,39 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        self.move_out(self.length * 2);
-        self.change(|held| held.reserve(1));
+        let (gone, room) = self.room();
+        if gone > 0 && self.length < room {
+            return;
+        }
+        // Half the room went from the front, so as many elements were taken as move now.
+        if gone > self.length {
+            self.move_back();
+            return;
+        }
+        if self.are_beside() || size_of::<T>() == 0 {
+            self.move_out(self.length * 2);
+            return;
+        }
+        self.move_back();
+        let room = gone + room;
+        let more = (room * 2).max(4);
+        let bytes = |count: usize| {
+            let Ok(layout) = std::alloc::Layout::array::<T>(count) else {
+                panic!("no memory holds a list of {count} elements")
+            };
+
+            layout
+        };
+        let memory = if room == 0 {
+            // SAFETY: the size is not zero.
+            unsafe { std::alloc::alloc(bytes(more)) }
+        } else {
+            // SAFETY: the room is a `Vec`'s of so many elements, whose memory came from the allocator.
+            unsafe { std::alloc::realloc(self.start.as_ptr().cast(), bytes(room), bytes(more).size()) }
+        };
+        let Some(memory) = NonNull::new(memory) else { std::alloc::handle_alloc_error(bytes(more)) };
+        self.start = memory.cast();
+        self.set_room(0, more);
     }
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
@@ -1730,8 +1820,13 @@ impl<T> Drop for Elements<T> {
             unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.start.as_ptr(), self.length)) };
             return;
         }
+        // SAFETY: the elements are the list's.
+        unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.start.as_ptr(), self.length)) };
+        let (gone, room) = self.room();
+        // SAFETY: the room starts before the elements that went.
+        let first = unsafe { self.start.sub(gone) };
         // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+        drop(unsafe { Vec::from_raw_parts(first.as_ptr(), 0, gone + room) });
     }
 }
 
@@ -1919,6 +2014,9 @@ impl<T: Element> List<T> {
     {
         let elements = self.own();
         assert!(index < elements.length, "a list has the element that goes");
+        if index == 0 {
+            return elements.remove_first();
+        }
         let later = elements.length - index - 1;
         // SAFETY: the element is one of the list's.
         let place = unsafe { elements.start.add(index) };
@@ -1990,7 +2088,7 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
 /// The functions that make a `List` ahead of the elements code adds to it one by one, and that give back the room it has
 /// too much of. Room nothing was written to takes no memory where the system gives it page by page.
 macro_rules! rooms {
-    ($($room:ident $most:ident $fit:ident $element:ty;)*) => { $(
+    ($($room:ident $most:ident $counted:ident $fit:ident $element:ty;)*) => { $(
         /// A `List` of no element with room for `count` of them.
         #[unsafe(no_mangle)]
         pub extern "C" fn $room(count: usize) -> List<$element> {
@@ -2003,10 +2101,18 @@ macro_rules! rooms {
             List::new(if count >= MANY { Vec::with_capacity(count) } else { Vec::new() })
         }
 
+        /// A `List` of no element, before a loop that counts `from` up to `to` and adds `times` elements in each turn.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $counted(to: i64, from: i64, times: i64) -> List<$element> {
+            let count = to.saturating_sub(from).clamp(0, MOST_COUNTED).saturating_mul(times);
+
+            List::new(Vec::with_capacity(usize::try_from(count).unwrap_or(0)))
+        }
+
         #[unsafe(no_mangle)]
         pub extern "C" fn $fit(list: &mut List<$element>) {
             let elements = list.own();
-            if elements.capacity >= MANY && elements.capacity / 2 > elements.length {
+            if elements.capacity() >= MANY && elements.capacity() / 2 > elements.length {
                 elements.change(Vec::shrink_to_fit);
             }
         }
@@ -2016,11 +2122,15 @@ macro_rules! rooms {
 /// How many elements a `List` has room for ahead of knowing how many it takes.
 const MANY: usize = 1024;
 
+/// The most turns of a loop a list has room for ahead: a loop that counts further may well end before its bound.
+const MOST_COUNTED: i64 = 1 << 24;
+
 rooms! {
-    sharp_list_room_words sharp_list_most_words sharp_list_fit_words i64;
-    sharp_list_room_bytes sharp_list_most_bytes sharp_list_fit_bytes bool;
-    sharp_list_room_references sharp_list_most_references sharp_list_fit_references Reference;
-    sharp_list_room_mixed sharp_list_most_mixed sharp_list_fit_mixed Held;
+    sharp_list_room_words sharp_list_most_words sharp_list_counted_words sharp_list_fit_words i64;
+    sharp_list_room_bytes sharp_list_most_bytes sharp_list_counted_bytes sharp_list_fit_bytes bool;
+    sharp_list_room_references sharp_list_most_references sharp_list_counted_references
+        sharp_list_fit_references Reference;
+    sharp_list_room_mixed sharp_list_most_mixed sharp_list_counted_mixed sharp_list_fit_mixed Held;
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.

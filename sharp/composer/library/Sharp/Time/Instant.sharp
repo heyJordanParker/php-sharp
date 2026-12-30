@@ -40,22 +40,19 @@ public struct Instant : string
 
     public DateTime inZone(TimeZone zone) => new DateTime(this, zone);
 
-    public string toString()
-    {
-        const seconds = this.epochSeconds.mod(86400);
-        const time =
-            Date.padded(seconds / 3600, 2)
-                + ":"
-                + Date.padded(seconds.mod(3600) / 60, 2)
-                + ":"
-                + Date.padded(seconds.mod(60), 2);
+    public string toString() => Instant.text(this.epochSeconds, this.nanosecond, "T", "Z");
 
-        return Date.ofEpochDay(this.epochSeconds.floorDiv(86400)).toString()
-        + "T"
-        + time
-        + Duration.fractionOf(this.nanosecond)
-        + "Z";
-    }
+    // A clock's day and time, with a text between them and one after. No `Date` holds a day past the year 9999.
+    internal static string text(int seconds, int nanosecond, string between, string after) =>
+        seconds < -62_167_219_200 || seconds > 253_402_300_799
+            ? Date.ofEpochDay(seconds.floorDiv(86400)).toString()
+            : Instant.written(seconds, nanosecond, between, after);
+
+    private static string written(int seconds, int nanosecond, string between, string after) =>
+        Date.ofEpochDay(seconds.floorDiv(86400)).toString()
+            + between
+            + TimeOfDay.written(seconds.mod(86400), nanosecond)
+            + after;
 
     public string toHttpDate()
     {
@@ -82,11 +79,14 @@ public struct Instant : string
                 "": `\`Instant.parse\` reads ISO-8601 with an offset, such as "2026-10-22T18:30:00Z", and "${text}" is not.`,
             ]));
 
-    private static Instant? read(string text)
+    private static Instant? read(string text) =>
+        Instant.secondsIn(text) is int seconds ? new Instant(seconds, Duration.fractionIn(text)) : null;
+
+    private static int? secondsIn(string text)
     {
         Map<int|string, string> found = [:];
         const pattern =
-            "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.([0-9]{1,9}))?(?:Z|[+-](?:0[0-9]|1[0-8]):[0-5][0-9])\\z/";
+            "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\\.[0-9]{1,9})?(?:Z|[+-](?:0[0-9]|1[0-8]):[0-5][0-9])\\z/";
         if (global.preg_match(pattern, text, found) != 1 || Date.parse(found[1] ?? "").ok() is not Date date) {
             return null;
         }
@@ -95,10 +95,7 @@ public struct Instant : string
                 + Int.parse(found[3] ?? "").unwrap() * 60
                 + Int.parse(found[4] ?? "").unwrap();
 
-        return new Instant(
-            date.epochDay * 86400 + seconds - Instant.offsetSeconds(text),
-            Duration.fractionNanoseconds(found[5] ?? ""),
-        );
+        return date.epochDay * 86400 + seconds - Instant.offsetSeconds(text);
     }
 
     internal static int offsetSeconds(string text)

@@ -9,6 +9,7 @@ use sharp_runtime::value::sharp_list_extend_mixed;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 
 #[test]
@@ -104,4 +105,31 @@ fn a_list_that_others_hold_is_copied_before_it_grows() {
     assert_eq!((&*list[0], &*grown[0]), (b"d".as_slice(), b"a".as_slice()));
     assert_eq!((list.len(), held.len()), (3, 1));
     assert_eq!((list.holders(), held.holders(), held[0].holders()), (1, 1, 2));
+}
+
+/// A list whose first elements go keeps the others as they were, whatever it is given in between.
+#[test]
+fn a_list_gives_its_first_elements() {
+    let written = |value: usize| value.to_string().into_bytes();
+    for (added, taken) in [(1, 1), (3, 2), (2, 3), (7, 5), (100, 99)] {
+        let mut list = List::new(Vec::new());
+        let mut expected = VecDeque::new();
+        for turn in 0..400 {
+            for next in turn * added..(turn + 1) * added {
+                list.add(Text::copied(&written(next)));
+                expected.push_back(written(next));
+            }
+            let copy = list.clone();
+            for _ in 0..taken.min(expected.len()) {
+                assert_eq!(Some(list.remove(0).to_vec()), expected.pop_front());
+            }
+            if turn % 50 == 0 && expected.len() > 2 {
+                list.insert(1, Text::copied(&written(turn)));
+                expected.insert(1, written(turn));
+                assert_eq!(Some(list.remove(2).to_vec()), expected.remove(2));
+            }
+            assert_eq!(list.iter().map(|held| held.to_vec()).collect::<VecDeque<_>>(), expected);
+            drop(copy);
+        }
+    }
 }

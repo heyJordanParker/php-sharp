@@ -91,6 +91,7 @@ mod loops;
 mod made;
 mod parse;
 mod ready;
+mod rooms;
 mod sources;
 mod trace;
 mod web;
@@ -396,7 +397,7 @@ fn emit<'context>(
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
     let program = &lasting::with_lasting(known::with_copies(&ready::with_ready(&letters::with_letters(
-        grouped::with_grouped(sources::with_sources(program.clone())),
+        rooms::with_rooms(grouped::with_grouped(sources::with_sources(program.clone()))),
     ))));
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
@@ -3716,7 +3717,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
         let room = self.builder.build_load(integer, room, "")?;
         self.tag(room, Memory::Room)?;
-        let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, room.into_int_value(), "")?;
+        // The runtime alone knows the room of a list whose room is negative.
+        let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room.into_int_value(), "")?;
         let fits = match place {
             Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6477,6 +6477,450 @@ ddaf35a193617abacc417349ae204131
 true false YWJj
 OUTPUT
 echo "The native program's digests came as expected."
+}
+
+# Moments are read and written as ISO 8601 has them, and a text of another form is none.
+moments_as_text() {
+cd "$project"
+"$sharp" new console momentsastext-app
+cd momentsastext-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Time.Date;
+import Sharp.Time.DateTime;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+import Sharp.Time.TimeOfDay;
+import Sharp.Time.TimeZone;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void say(string text)
+    {
+        this.console.writeLine(text);
+    }
+
+    public ExitCode main()
+    {
+        const zones = [new TimeZone("UTC"), new TimeZone("Europe/Sofia"), new TimeZone("America/St_Johns"), new TimeZone("-07:30")];
+        for (const second of [0, -1, 951782399, 951782400, 1700000000, 253402300799, -62167219200, -62135596801, 4107542400]) {
+            for (const nanosecond of [0, 5, 250000000, 1500, 999999999, 120000]) {
+                const instant = new Instant(second, nanosecond);
+                this.say(instant.toString());
+                const read = Instant.parse(instant.toString()).unwrap();
+                if (read != instant) {
+                    this.say(`read ${read.epochSeconds} ${read.nanosecond}`);
+                }
+                if (second > -62135596801 && second < 253402300799) {
+                    for (const zone of zones) {
+                        const at = instant.inZone(zone);
+                        this.say(`${at.toString()} ${at.toSqlString()} ${at.timeOfDay.toString()}`);
+                        if (DateTime.parse(at.toString()).unwrap() != at) {
+                            this.say("read as another");
+                        }
+                    }
+                }
+            }
+        }
+        const texts = [
+            "2026-10-22T18:30:00Z", "2026-10-22T18:30:00.5Z", "2026-10-22T18:30:00.123456789+03:00", "2026-10-22T18:30:00-18:59",
+            "2026-10-22T18:30:00+19:00", "2026-10-22T18:30:00.Z", "2026-10-22T18:30:00.1234567890Z", "2026-10-22T24:30:00Z",
+            "2026-10-22T18:60:00Z", "2026-10-22T18:30:60Z", "2026-02-29T18:30:00Z", "2024-02-29T18:30:00Z", "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z", "2026-10-22 18:30:00Z", "2026-10-22T18:30Z", "2026-10-22T18:30:00", "2026-10-22T18:30:00z",
+            "2026-10-22T18:30:00+0300", "", "T", "2026-10-22", "2026-10-22T", "2026-10-22T18:30:00Z ", "02026-10-22T18:30:00Z",
+            "2026-10-22T18:30:00", "2026-10-22 18:30:00", "2026-10-22 18:30", "2026-10-22 18:30.5", "2026-10-22 18:30:09.25",
+            "2026-10-22 25:30", "2026-10-22_18:30", "18:30", "18:30:01", "18:30:01.000001", "8:30", "18:30:", "18:30:1", "24:00",
+            "23:59:59.999999999", "18:30:01.", "18:61", "ä8:30", "2026-10-22T18:3ä:00Z",
+        ];
+        for (const text of texts) {
+            const instant = Instant.parse(text).ok();
+            const local = DateTime.parseLocal(text, zones[1]).ok();
+            const time = TimeOfDay.parse(text).ok();
+            this.say(`${text}: ${instant?.toString() ?? "-"} ${instant?.epochSeconds ?? -1} ${local?.toString() ?? "-"} ${time?.toString() ?? "-"} ${Date.parse(text).ok()?.toString() ?? "-"}`);
+        }
+        this.say(Duration.parse("PT1H30M0.25S").unwrap().toString());
+        try {
+            this.say(new Instant(253402300800).toString());
+        } catch (ArgumentException e) {
+            this.say(e.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/momentsastext" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/momentsastext" > momentsastext.out
+diff - momentsastext.out <<'OUTPUT'
+1970-01-01T00:00:00Z
+1970-01-01T00:00:00+00:00[UTC] 1970-01-01 00:00:00 00:00:00
+1970-01-01T02:00:00+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00
+1969-12-31T20:30:00-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00
+1969-12-31T16:30:00-07:30[-07:30] 1969-12-31 16:30:00 16:30:00
+1970-01-01T00:00:00.000000005Z
+1970-01-01T00:00:00.000000005+00:00[UTC] 1970-01-01 00:00:00 00:00:00.000000005
+1970-01-01T02:00:00.000000005+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00.000000005
+1969-12-31T20:30:00.000000005-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00.000000005
+1969-12-31T16:30:00.000000005-07:30[-07:30] 1969-12-31 16:30:00 16:30:00.000000005
+1970-01-01T00:00:00.250Z
+1970-01-01T00:00:00.250+00:00[UTC] 1970-01-01 00:00:00 00:00:00.250
+1970-01-01T02:00:00.250+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00.250
+1969-12-31T20:30:00.250-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00.250
+1969-12-31T16:30:00.250-07:30[-07:30] 1969-12-31 16:30:00 16:30:00.250
+1970-01-01T00:00:00.000001500Z
+1970-01-01T00:00:00.000001500+00:00[UTC] 1970-01-01 00:00:00 00:00:00.000001500
+1970-01-01T02:00:00.000001500+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00.000001500
+1969-12-31T20:30:00.000001500-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00.000001500
+1969-12-31T16:30:00.000001500-07:30[-07:30] 1969-12-31 16:30:00 16:30:00.000001500
+1970-01-01T00:00:00.999999999Z
+1970-01-01T00:00:00.999999999+00:00[UTC] 1970-01-01 00:00:00 00:00:00.999999999
+1970-01-01T02:00:00.999999999+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00.999999999
+1969-12-31T20:30:00.999999999-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00.999999999
+1969-12-31T16:30:00.999999999-07:30[-07:30] 1969-12-31 16:30:00 16:30:00.999999999
+1970-01-01T00:00:00.000120Z
+1970-01-01T00:00:00.000120+00:00[UTC] 1970-01-01 00:00:00 00:00:00.000120
+1970-01-01T02:00:00.000120+02:00[Europe/Sofia] 1970-01-01 02:00:00 02:00:00.000120
+1969-12-31T20:30:00.000120-03:30[America/St_Johns] 1969-12-31 20:30:00 20:30:00.000120
+1969-12-31T16:30:00.000120-07:30[-07:30] 1969-12-31 16:30:00 16:30:00.000120
+1969-12-31T23:59:59Z
+1969-12-31T23:59:59+00:00[UTC] 1969-12-31 23:59:59 23:59:59
+1970-01-01T01:59:59+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59
+1969-12-31T20:29:59-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59
+1969-12-31T16:29:59-07:30[-07:30] 1969-12-31 16:29:59 16:29:59
+1969-12-31T23:59:59.000000005Z
+1969-12-31T23:59:59.000000005+00:00[UTC] 1969-12-31 23:59:59 23:59:59.000000005
+1970-01-01T01:59:59.000000005+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59.000000005
+1969-12-31T20:29:59.000000005-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59.000000005
+1969-12-31T16:29:59.000000005-07:30[-07:30] 1969-12-31 16:29:59 16:29:59.000000005
+1969-12-31T23:59:59.250Z
+1969-12-31T23:59:59.250+00:00[UTC] 1969-12-31 23:59:59 23:59:59.250
+1970-01-01T01:59:59.250+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59.250
+1969-12-31T20:29:59.250-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59.250
+1969-12-31T16:29:59.250-07:30[-07:30] 1969-12-31 16:29:59 16:29:59.250
+1969-12-31T23:59:59.000001500Z
+1969-12-31T23:59:59.000001500+00:00[UTC] 1969-12-31 23:59:59 23:59:59.000001500
+1970-01-01T01:59:59.000001500+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59.000001500
+1969-12-31T20:29:59.000001500-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59.000001500
+1969-12-31T16:29:59.000001500-07:30[-07:30] 1969-12-31 16:29:59 16:29:59.000001500
+1969-12-31T23:59:59.999999999Z
+1969-12-31T23:59:59.999999999+00:00[UTC] 1969-12-31 23:59:59 23:59:59.999999999
+1970-01-01T01:59:59.999999999+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59.999999999
+1969-12-31T20:29:59.999999999-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59.999999999
+1969-12-31T16:29:59.999999999-07:30[-07:30] 1969-12-31 16:29:59 16:29:59.999999999
+1969-12-31T23:59:59.000120Z
+1969-12-31T23:59:59.000120+00:00[UTC] 1969-12-31 23:59:59 23:59:59.000120
+1970-01-01T01:59:59.000120+02:00[Europe/Sofia] 1970-01-01 01:59:59 01:59:59.000120
+1969-12-31T20:29:59.000120-03:30[America/St_Johns] 1969-12-31 20:29:59 20:29:59.000120
+1969-12-31T16:29:59.000120-07:30[-07:30] 1969-12-31 16:29:59 16:29:59.000120
+2000-02-28T23:59:59Z
+2000-02-28T23:59:59+00:00[UTC] 2000-02-28 23:59:59 23:59:59
+2000-02-29T01:59:59+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59
+2000-02-28T20:29:59-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59
+2000-02-28T16:29:59-07:30[-07:30] 2000-02-28 16:29:59 16:29:59
+2000-02-28T23:59:59.000000005Z
+2000-02-28T23:59:59.000000005+00:00[UTC] 2000-02-28 23:59:59 23:59:59.000000005
+2000-02-29T01:59:59.000000005+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59.000000005
+2000-02-28T20:29:59.000000005-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59.000000005
+2000-02-28T16:29:59.000000005-07:30[-07:30] 2000-02-28 16:29:59 16:29:59.000000005
+2000-02-28T23:59:59.250Z
+2000-02-28T23:59:59.250+00:00[UTC] 2000-02-28 23:59:59 23:59:59.250
+2000-02-29T01:59:59.250+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59.250
+2000-02-28T20:29:59.250-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59.250
+2000-02-28T16:29:59.250-07:30[-07:30] 2000-02-28 16:29:59 16:29:59.250
+2000-02-28T23:59:59.000001500Z
+2000-02-28T23:59:59.000001500+00:00[UTC] 2000-02-28 23:59:59 23:59:59.000001500
+2000-02-29T01:59:59.000001500+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59.000001500
+2000-02-28T20:29:59.000001500-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59.000001500
+2000-02-28T16:29:59.000001500-07:30[-07:30] 2000-02-28 16:29:59 16:29:59.000001500
+2000-02-28T23:59:59.999999999Z
+2000-02-28T23:59:59.999999999+00:00[UTC] 2000-02-28 23:59:59 23:59:59.999999999
+2000-02-29T01:59:59.999999999+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59.999999999
+2000-02-28T20:29:59.999999999-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59.999999999
+2000-02-28T16:29:59.999999999-07:30[-07:30] 2000-02-28 16:29:59 16:29:59.999999999
+2000-02-28T23:59:59.000120Z
+2000-02-28T23:59:59.000120+00:00[UTC] 2000-02-28 23:59:59 23:59:59.000120
+2000-02-29T01:59:59.000120+02:00[Europe/Sofia] 2000-02-29 01:59:59 01:59:59.000120
+2000-02-28T20:29:59.000120-03:30[America/St_Johns] 2000-02-28 20:29:59 20:29:59.000120
+2000-02-28T16:29:59.000120-07:30[-07:30] 2000-02-28 16:29:59 16:29:59.000120
+2000-02-29T00:00:00Z
+2000-02-29T00:00:00+00:00[UTC] 2000-02-29 00:00:00 00:00:00
+2000-02-29T02:00:00+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00
+2000-02-28T20:30:00-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00
+2000-02-28T16:30:00-07:30[-07:30] 2000-02-28 16:30:00 16:30:00
+2000-02-29T00:00:00.000000005Z
+2000-02-29T00:00:00.000000005+00:00[UTC] 2000-02-29 00:00:00 00:00:00.000000005
+2000-02-29T02:00:00.000000005+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00.000000005
+2000-02-28T20:30:00.000000005-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00.000000005
+2000-02-28T16:30:00.000000005-07:30[-07:30] 2000-02-28 16:30:00 16:30:00.000000005
+2000-02-29T00:00:00.250Z
+2000-02-29T00:00:00.250+00:00[UTC] 2000-02-29 00:00:00 00:00:00.250
+2000-02-29T02:00:00.250+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00.250
+2000-02-28T20:30:00.250-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00.250
+2000-02-28T16:30:00.250-07:30[-07:30] 2000-02-28 16:30:00 16:30:00.250
+2000-02-29T00:00:00.000001500Z
+2000-02-29T00:00:00.000001500+00:00[UTC] 2000-02-29 00:00:00 00:00:00.000001500
+2000-02-29T02:00:00.000001500+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00.000001500
+2000-02-28T20:30:00.000001500-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00.000001500
+2000-02-28T16:30:00.000001500-07:30[-07:30] 2000-02-28 16:30:00 16:30:00.000001500
+2000-02-29T00:00:00.999999999Z
+2000-02-29T00:00:00.999999999+00:00[UTC] 2000-02-29 00:00:00 00:00:00.999999999
+2000-02-29T02:00:00.999999999+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00.999999999
+2000-02-28T20:30:00.999999999-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00.999999999
+2000-02-28T16:30:00.999999999-07:30[-07:30] 2000-02-28 16:30:00 16:30:00.999999999
+2000-02-29T00:00:00.000120Z
+2000-02-29T00:00:00.000120+00:00[UTC] 2000-02-29 00:00:00 00:00:00.000120
+2000-02-29T02:00:00.000120+02:00[Europe/Sofia] 2000-02-29 02:00:00 02:00:00.000120
+2000-02-28T20:30:00.000120-03:30[America/St_Johns] 2000-02-28 20:30:00 20:30:00.000120
+2000-02-28T16:30:00.000120-07:30[-07:30] 2000-02-28 16:30:00 16:30:00.000120
+2023-11-14T22:13:20Z
+2023-11-14T22:13:20+00:00[UTC] 2023-11-14 22:13:20 22:13:20
+2023-11-15T00:13:20+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20
+2023-11-14T18:43:20-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20
+2023-11-14T14:43:20-07:30[-07:30] 2023-11-14 14:43:20 14:43:20
+2023-11-14T22:13:20.000000005Z
+2023-11-14T22:13:20.000000005+00:00[UTC] 2023-11-14 22:13:20 22:13:20.000000005
+2023-11-15T00:13:20.000000005+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20.000000005
+2023-11-14T18:43:20.000000005-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20.000000005
+2023-11-14T14:43:20.000000005-07:30[-07:30] 2023-11-14 14:43:20 14:43:20.000000005
+2023-11-14T22:13:20.250Z
+2023-11-14T22:13:20.250+00:00[UTC] 2023-11-14 22:13:20 22:13:20.250
+2023-11-15T00:13:20.250+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20.250
+2023-11-14T18:43:20.250-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20.250
+2023-11-14T14:43:20.250-07:30[-07:30] 2023-11-14 14:43:20 14:43:20.250
+2023-11-14T22:13:20.000001500Z
+2023-11-14T22:13:20.000001500+00:00[UTC] 2023-11-14 22:13:20 22:13:20.000001500
+2023-11-15T00:13:20.000001500+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20.000001500
+2023-11-14T18:43:20.000001500-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20.000001500
+2023-11-14T14:43:20.000001500-07:30[-07:30] 2023-11-14 14:43:20 14:43:20.000001500
+2023-11-14T22:13:20.999999999Z
+2023-11-14T22:13:20.999999999+00:00[UTC] 2023-11-14 22:13:20 22:13:20.999999999
+2023-11-15T00:13:20.999999999+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20.999999999
+2023-11-14T18:43:20.999999999-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20.999999999
+2023-11-14T14:43:20.999999999-07:30[-07:30] 2023-11-14 14:43:20 14:43:20.999999999
+2023-11-14T22:13:20.000120Z
+2023-11-14T22:13:20.000120+00:00[UTC] 2023-11-14 22:13:20 22:13:20.000120
+2023-11-15T00:13:20.000120+02:00[Europe/Sofia] 2023-11-15 00:13:20 00:13:20.000120
+2023-11-14T18:43:20.000120-03:30[America/St_Johns] 2023-11-14 18:43:20 18:43:20.000120
+2023-11-14T14:43:20.000120-07:30[-07:30] 2023-11-14 14:43:20 14:43:20.000120
+9999-12-31T23:59:59Z
+9999-12-31T23:59:59.000000005Z
+9999-12-31T23:59:59.250Z
+9999-12-31T23:59:59.000001500Z
+9999-12-31T23:59:59.999999999Z
+9999-12-31T23:59:59.000120Z
+0000-01-01T00:00:00Z
+0000-01-01T00:00:00.000000005Z
+0000-01-01T00:00:00.250Z
+0000-01-01T00:00:00.000001500Z
+0000-01-01T00:00:00.999999999Z
+0000-01-01T00:00:00.000120Z
+0000-12-31T23:59:59Z
+0000-12-31T23:59:59.000000005Z
+0000-12-31T23:59:59.250Z
+0000-12-31T23:59:59.000001500Z
+0000-12-31T23:59:59.999999999Z
+0000-12-31T23:59:59.000120Z
+2100-03-01T00:00:00Z
+2100-03-01T00:00:00+00:00[UTC] 2100-03-01 00:00:00 00:00:00
+2100-03-01T02:00:00+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00
+2100-02-28T20:30:00-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00
+2100-02-28T16:30:00-07:30[-07:30] 2100-02-28 16:30:00 16:30:00
+2100-03-01T00:00:00.000000005Z
+2100-03-01T00:00:00.000000005+00:00[UTC] 2100-03-01 00:00:00 00:00:00.000000005
+2100-03-01T02:00:00.000000005+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00.000000005
+2100-02-28T20:30:00.000000005-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00.000000005
+2100-02-28T16:30:00.000000005-07:30[-07:30] 2100-02-28 16:30:00 16:30:00.000000005
+2100-03-01T00:00:00.250Z
+2100-03-01T00:00:00.250+00:00[UTC] 2100-03-01 00:00:00 00:00:00.250
+2100-03-01T02:00:00.250+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00.250
+2100-02-28T20:30:00.250-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00.250
+2100-02-28T16:30:00.250-07:30[-07:30] 2100-02-28 16:30:00 16:30:00.250
+2100-03-01T00:00:00.000001500Z
+2100-03-01T00:00:00.000001500+00:00[UTC] 2100-03-01 00:00:00 00:00:00.000001500
+2100-03-01T02:00:00.000001500+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00.000001500
+2100-02-28T20:30:00.000001500-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00.000001500
+2100-02-28T16:30:00.000001500-07:30[-07:30] 2100-02-28 16:30:00 16:30:00.000001500
+2100-03-01T00:00:00.999999999Z
+2100-03-01T00:00:00.999999999+00:00[UTC] 2100-03-01 00:00:00 00:00:00.999999999
+2100-03-01T02:00:00.999999999+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00.999999999
+2100-02-28T20:30:00.999999999-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00.999999999
+2100-02-28T16:30:00.999999999-07:30[-07:30] 2100-02-28 16:30:00 16:30:00.999999999
+2100-03-01T00:00:00.000120Z
+2100-03-01T00:00:00.000120+00:00[UTC] 2100-03-01 00:00:00 00:00:00.000120
+2100-03-01T02:00:00.000120+02:00[Europe/Sofia] 2100-03-01 02:00:00 02:00:00.000120
+2100-02-28T20:30:00.000120-03:30[America/St_Johns] 2100-02-28 20:30:00 20:30:00.000120
+2100-02-28T16:30:00.000120-07:30[-07:30] 2100-02-28 16:30:00 16:30:00.000120
+2026-10-22T18:30:00Z: 2026-10-22T18:30:00Z 1792693800 - - -
+2026-10-22T18:30:00.5Z: 2026-10-22T18:30:00.500Z 1792693800 - - -
+2026-10-22T18:30:00.123456789+03:00: 2026-10-22T15:30:00.123456789Z 1792683000 - - -
+2026-10-22T18:30:00-18:59: 2026-10-23T13:29:00Z 1792762140 - - -
+2026-10-22T18:30:00+19:00: - -1 - - -
+2026-10-22T18:30:00.Z: - -1 - - -
+2026-10-22T18:30:00.1234567890Z: - -1 - - -
+2026-10-22T24:30:00Z: - -1 - - -
+2026-10-22T18:60:00Z: - -1 - - -
+2026-10-22T18:30:60Z: - -1 - - -
+2026-02-29T18:30:00Z: - -1 - - -
+2024-02-29T18:30:00Z: 2024-02-29T18:30:00Z 1709231400 - - -
+2026-13-01T00:00:00Z: - -1 - - -
+2026-00-01T00:00:00Z: - -1 - - -
+2026-10-22 18:30:00Z: - -1 - - -
+2026-10-22T18:30Z: - -1 - - -
+2026-10-22T18:30:00: - -1 2026-10-22T18:30:00+03:00[Europe/Sofia] - -
+2026-10-22T18:30:00z: - -1 - - -
+2026-10-22T18:30:00+0300: - -1 - - -
+: - -1 - - -
+T: - -1 - - -
+2026-10-22: - -1 - - 2026-10-22
+2026-10-22T: - -1 - - -
+2026-10-22T18:30:00Z : - -1 - - -
+02026-10-22T18:30:00Z: - -1 - - -
+2026-10-22T18:30:00: - -1 2026-10-22T18:30:00+03:00[Europe/Sofia] - -
+2026-10-22 18:30:00: - -1 2026-10-22T18:30:00+03:00[Europe/Sofia] - -
+2026-10-22 18:30: - -1 2026-10-22T18:30:00+03:00[Europe/Sofia] - -
+2026-10-22 18:30.5: - -1 - - -
+2026-10-22 18:30:09.25: - -1 2026-10-22T18:30:09.250+03:00[Europe/Sofia] - -
+2026-10-22 25:30: - -1 - - -
+2026-10-22_18:30: - -1 - - -
+18:30: - -1 - 18:30:00 -
+18:30:01: - -1 - 18:30:01 -
+18:30:01.000001: - -1 - 18:30:01.000001 -
+8:30: - -1 - - -
+18:30:: - -1 - - -
+18:30:1: - -1 - - -
+24:00: - -1 - - -
+23:59:59.999999999: - -1 - 23:59:59.999999999 -
+18:30:01.: - -1 - - -
+18:61: - -1 - - -
+ä8:30: - -1 - - -
+2026-10-22T18:3ä:00Z: - -1 - - -
+PT1H30M0.250S
+`Date` takes a year from 0 to 9999, which its text holds, and 10000 is not one.
+OUTPUT
+echo "The native program's moments came as expected."
+}
+
+# A `List` a loop fills, and one whose first elements go, hold what a `List` holds.
+filled_lists() {
+cd "$project"
+"$sharp" new console filledlists-app
+cd filledlists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> named(List<int> numbers)
+    {
+        List<string> found = [];
+        const extra = numbers.count() + 1;
+        for (const number of numbers) {
+            found.add(`n${number}`);
+            found.add(`m${number + extra}`);
+        }
+
+        return found;
+    }
+
+    private static List<int> until(int bound, int most)
+    {
+        List<int> found = [];
+        for (let i = 0; i < bound; i++) {
+            if (i > most) {
+                throw new ArgumentException(`past ${found.count()}`);
+            }
+            found.add(i * i);
+        }
+
+        return found;
+    }
+
+    private static int kept(int bound)
+    {
+        List<int> found = [7];
+        try {
+            found = [];
+            const first = Commands.until(bound, 3).count();
+            for (let i = 0; i < first; i++) {
+                found.add(i);
+            }
+        } catch (ArgumentException e) {
+            return found.count() * 100;
+        }
+
+        return found.count();
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(Commands.named([1, 2, 3]).join(" "));
+        this.console.writeLine(`${Commands.until(0, 1).count()} ${Commands.until(-5, 1).count()} ${Commands.until(5, 9).map((n) => `${n}`).join(",")}`);
+        try {
+            Commands.until(9_000_000_000_000_000_000, 5);
+        } catch (ArgumentException e) {
+            this.console.writeLine(e.getMessage());
+        }
+        this.console.writeLine(`${Commands.kept(3)} ${Commands.kept(9)}`);
+        List<List<int>> rows = [];
+        for (let y = 0; y < 3; y++) {
+            List<int> row = [];
+            for (let x = y; x < 4; x++) {
+                row.add(x);
+            }
+            rows.add(row);
+        }
+        this.console.writeLine(rows.map((row) => row.map((n) => `${n}`).join("")).join(" "));
+        List<string> waiting = [];
+        let taken = "";
+        for (let i = 0; i < 40; i++) {
+            waiting.add(`${i}`);
+            waiting.add(`${i}!`);
+            if (i % 3 != 0) {
+                taken += waiting.removeFirst();
+            }
+            if (i == 20) {
+                const copy = waiting;
+                while (waiting.count() > 2) {
+                    taken += waiting.removeFirst();
+                }
+                this.console.writeLine(`${copy.count()} ${copy[0]} ${waiting.join(" ")}`);
+            }
+        }
+        while (waiting.isNotEmpty()) {
+            taken += waiting.removeFirst();
+        }
+        this.console.writeLine(taken);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/filledlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/filledlists" > filledlists.out
+diff - filledlists.out <<'OUTPUT'
+n1 m5 n2 m6 n3 m7
+0 0 0,1,4,9,16
+past 6
+3 0
+0123 123 23
+28 7 20 20!
+00!11!22!33!44!55!66!77!88!99!1010!1111!1212!1313!1414!1515!1616!1717!1818!1919!2020!2121!2222!2323!2424!2525!2626!2727!2828!2929!3030!3131!3232!3333!3434!3535!3636!3737!3838!3939!
+OUTPUT
+echo "The native program's lists held what they were given."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.

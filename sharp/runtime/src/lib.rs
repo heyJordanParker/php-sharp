@@ -57,6 +57,7 @@ pub mod math;
 pub mod mbstring;
 pub mod memory;
 pub mod mixed;
+pub mod moment;
 pub mod mt;
 pub mod names;
 pub mod network;

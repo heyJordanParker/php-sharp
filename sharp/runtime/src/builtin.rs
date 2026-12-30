@@ -193,28 +193,6 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
 }
 
-/// The eight digits of a day as ISO 8601 writes it, such as `2026-10-22`, or null for a text of another form.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_date_digits(text: ManuallyDrop<Text>) -> MaybeInt {
-    let found = match text[..] {
-        [a, b, c, d, b'-', e, f, b'-', g, h] => [a, b, c, d, e, f, g, h]
-            .iter()
-            .try_fold(0, |whole, byte| byte.is_ascii_digit().then(|| whole * 10 + i64::from(byte - b'0'))),
-        _ => None,
-    };
-
-    MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
-}
-
-/// The day of a year that is written already, as ISO 8601 writes it.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_date_joined(year: ManuallyDrop<Text>, month: i64, day: i64) -> Text {
-    let digits = |value: i64| [value / 10, value].map(|digit| b'0' + digit.rem_euclid(10) as u8);
-    let ([a, b], [c, d]) = (digits(month), digits(day));
-
-    Text::of_parts([&year[..], &[b'-', a, b, b'-', c, d]].into_iter())
-}
-
 /// Whether the text has characters and each is of the class, as a pattern writes it: 1 or 0, or null for a text that
 /// is not UTF-8.
 #[unsafe(no_mangle)]

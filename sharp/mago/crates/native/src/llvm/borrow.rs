@@ -323,7 +323,7 @@ pub(super) fn makes_list(expression: &Expression) -> bool {
     match without_site(expression) {
         Expression::List(..) => true,
         Expression::Runtime(symbol, ..) => {
-            symbol.starts_with("sharp_list_room_") || symbol.starts_with("sharp_list_most_")
+            ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_"].iter().any(|made| symbol.starts_with(made))
         }
         _ => false,
     }
@@ -629,7 +629,7 @@ const WRITES_BY_NAME: [&str; 9] = [
 ];
 
 /// What the functions of sharp/runtime start with that work on texts and numbers, and run no code of the program's.
-const ONLY_READS: [&str; 26] = [
+const ONLY_READS: [&str; 27] = [
     "sharp_letter_",
     "sharp_mb_",
     "sharp_int",
@@ -655,6 +655,7 @@ const ONLY_READS: [&str; 26] = [
     "sharp_list_reversed_",
     "sharp_list_room_",
     "sharp_list_most_",
+    "sharp_list_counted_",
     "sharp_text_",
 ];
 

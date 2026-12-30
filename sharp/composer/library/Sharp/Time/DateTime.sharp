@@ -44,9 +44,19 @@ public struct DateTime : string
 
     public string toString() => `${this.toOffsetString()}[${this.zone.name}]`;
 
-    public string toOffsetString() => `${this.localText()}${this.offsetText()}`;
+    public string toOffsetString()
+    {
+        const offset = this.offset;
 
-    public string toSqlString() => this.clockText(" ");
+        return Instant.text(
+            this.instant.epochSeconds + offset.seconds,
+            this.nanosecond,
+            "T",
+            DateTime.offsetText(offset.minutes),
+        );
+    }
+
+    public string toSqlString() => Instant.text(this.localSeconds, 0, " ", "");
 
     public static Result<DateTime, ParseError> parseLocal(string text, TimeZone zone) =>
         DateTime.readLocal(text, zone) is DateTime value
@@ -55,24 +65,26 @@ public struct DateTime : string
                 "": `\`DateTime.parseLocal\` reads a date and a time of day, such as "2026-10-22 21:30:00", and "${text}" is not.`,
             ]));
 
-    private static DateTime? readLocal(string text, TimeZone zone)
+    private static DateTime? readLocal(string text, TimeZone zone) =>
+        DateTime.secondsIn(text) is int seconds
+            ? new DateTime(new Instant(zone.instantAt(seconds).epochSeconds, Duration.fractionIn(text)), zone)
+            : null;
+
+    private static int? secondsIn(string text)
     {
         Map<int|string, string> found = [:];
         const pattern =
-            "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\\.([0-9]{1,9}))?)?\\z/";
+            "/\\A([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\\.[0-9]{1,9})?)?\\z/";
         if (global.preg_match(pattern, text, found) != 1 || Date.parse(found[1] ?? "").ok() is not Date date) {
             return null;
         }
         const hour = Int.parse(found[2] ?? "").unwrap();
         const minute = Int.parse(found[3] ?? "").unwrap();
         const second = (found[4] ?? "") == "" ? 0 : Int.parse(found[4] ?? "").unwrap();
-        if (hour > 23 || minute > 59 || second > 59) {
-            return null;
-        }
-        const nanosecond = Duration.fractionNanoseconds(found[5] ?? "");
-        const at = zone.instantAt(date.epochDay * 86400 + hour * 3600 + minute * 60 + second);
 
-        return new DateTime(new Instant(at.epochSeconds, nanosecond), zone);
+        return hour > 23 || minute > 59 || second > 59
+            ? null
+            : date.epochDay * 86400 + hour * 3600 + minute * 60 + second;
     }
 
     public static Result<DateTime, ParseError> parse(string text) =>
@@ -104,23 +116,13 @@ public struct DateTime : string
         return exact.offset.seconds - written == short ? exact : null;
     }
 
-    internal string localText() => `${this.clockText("T")}${Duration.fractionOf(this.nanosecond)}`;
+    internal string localText() => Instant.text(this.localSeconds, this.nanosecond, "T", "");
 
-    private string clockText(string between)
-    {
-        const seconds = this.localSeconds;
-        const time =
-            global.sprintf("%02d:%02d:%02d", seconds.mod(86400) / 3600, seconds.mod(3600) / 60, seconds.mod(60));
-
-        return `${Date.ofEpochDay(seconds.floorDiv(86400)).toString()}${between}${time}`;
-    }
-
-    private string offsetText()
-    {
-        const minutes = this.offset.minutes;
-
-        return global.sprintf("%s%02d:%02d", minutes < 0 ? "-" : "+", minutes.abs() / 60, minutes.abs() % 60);
-    }
+    private static string offsetText(int minutes) =>
+        (minutes < 0 ? "-" : "+")
+            + Date.padded(minutes.abs() / 60, 2)
+            + ":"
+            + Date.padded(minutes.abs() % 60, 2);
 
     private int localSeconds => this.instant.epochSeconds + this.offset.seconds;
 }
