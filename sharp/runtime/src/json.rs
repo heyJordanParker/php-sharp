@@ -8,9 +8,13 @@ use crate::value::no_object_key;
 use crate::value::push_int;
 use std::borrow::Borrow;
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::rc::Rc;
+
+use foldhash::fast::RandomState;
 
 use crate::any::boxed;
 use crate::classes::date_time;
@@ -115,6 +119,7 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
         seal: None,
         open: Vec::new(),
         keys: Vec::new(),
+        last: None,
     };
     encoder.value(value)?;
 
@@ -135,6 +140,7 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
         seal: None,
         open: Vec::new(),
         keys: Vec::new(),
+        last: None,
     };
     encoder.value(value)?;
 
@@ -159,6 +165,7 @@ pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
         seal: None,
         open: Vec::new(),
         keys: Vec::new(),
+        last: None,
     };
 
     encoder.stored(value)
@@ -227,6 +234,7 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
         seal: None,
         open: Vec::new(),
         keys: Vec::new(),
+        last: None,
     };
     encoder.canonical(value);
 
@@ -439,6 +447,30 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
 /// The keys of a class's fields as they are written, each with what follows it.
 type Keys = Rc<[Box<[u8]>]>;
 
+/// The fields of a class whose objects are written field by field with nothing left out.
+type Members = Rc<[PlainMember]>;
+
+thread_local! {
+    /// The fields of each class the thread wrote an object of, by the flags they were written with. A class's description
+    /// is a constant of the program.
+    static MEMBERS: RefCell<HashMap<(*const Described, u32), Option<Members>, RandomState>> = RefCell::default();
+}
+
+struct PlainMember {
+    /// What stands before the value: the `{` or the `,`, and the key with its `:`.
+    before: Box<[u8]>,
+    offset: usize,
+    kind: MemberKind,
+}
+
+#[derive(Clone, Copy)]
+enum MemberKind {
+    Int,
+    Float,
+    Text,
+    Other(&'static [u8]),
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -452,6 +484,8 @@ struct Encoder {
     open: Vec<Reference>,
     /// Each class an object of was written, with its fields' keys as they are written.
     keys: Vec<(*const Described, Keys)>,
+    /// The class an object of was written last, with its fields where they are all plain.
+    last: Option<(*const Described, Option<Members>)>,
 }
 
 impl Encoder {
@@ -708,8 +742,86 @@ impl Encoder {
         Ok(keys)
     }
 
+    /// The fields of the class, where each is written as it lies and nothing is written beside them.
+    fn plain_members(&mut self, class: &'static Described) -> Result<Option<Members>, JsonError> {
+        if self.indent > 0 {
+            return Ok(None);
+        }
+        if let Some((last, members)) = &self.last
+            && ptr::eq(*last, class)
+        {
+            return Ok(members.clone());
+        }
+        let known = MEMBERS.with_borrow(|known| known.get(&(ptr::from_ref(class), self.flags)).cloned());
+        let members = match known {
+            Some(members) => members,
+            None => self.members_of(class)?,
+        };
+        self.last = Some((class, members.clone()));
+
+        Ok(members)
+    }
+
+    /// Works out what [`Self::plain_members`] gives, and keeps it for the thread.
+    fn members_of(&mut self, class: &'static Described) -> Result<Option<Members>, JsonError> {
+        // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let is_plain = class.writes.is_none() && class.value == 0 && class.tag_key.get().is_empty();
+        let are_plain =
+            |field: &DescribedField| field.read.is_none() && field.omits_null == 0 && field.path.length == 0;
+        let members = if is_plain && !fields.is_empty() && fields.iter().all(are_plain) {
+            let keys = self.keys_of(class, fields)?;
+            let members = fields.iter().zip(&*keys).enumerate().map(|(at, (field, key))| PlainMember {
+                before: [if at == 0 { b"{" } else { b"," }, &**key].concat().into(),
+                offset: field.offset,
+                kind: match field.shape.get() {
+                    b"i" => MemberKind::Int,
+                    b"f" => MemberKind::Float,
+                    b"s" => MemberKind::Text,
+                    shape => MemberKind::Other(shape),
+                },
+            });
+
+            Some(members.collect())
+        } else {
+            None
+        };
+        MEMBERS.with_borrow_mut(|known| known.insert((ptr::from_ref(class), self.flags), members.clone()));
+
+        Ok(members)
+    }
+
+    /// Writes the fields of the object, whose class has these.
+    #[expect(clippy::cast_ptr_alignment, reason = "the shape says that a value of the type is there")]
+    fn plain_object(&mut self, object: &Reference, members: &[PlainMember]) -> Result<(), JsonError> {
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.level += 1;
+        for member in members {
+            put(&mut self.out, &member.before);
+            // SAFETY: the offset is of a slot the object has, which holds a value of the field's shape.
+            unsafe {
+                let at = object.object().cast::<u8>().add(member.offset);
+                match member.kind {
+                    MemberKind::Int => self.int(at.cast::<i64>().read()),
+                    MemberKind::Float => self.float(at.cast::<f64>().read())?,
+                    MemberKind::Text => self.string(&at.cast::<ManuallyDrop<Text>>().read())?,
+                    MemberKind::Other(shape) => self.shaped(at, shape)?,
+                }
+            }
+        }
+        self.level -= 1;
+        self.out.push(b'}');
+
+        Ok(())
+    }
+
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
         let Some(class) = object.described() else { return self.declared(object) };
+        if let Some(members) = self.plain_members(class)? {
+            return self.plain_object(object, &members);
+        }
         // A thread of a run reads the description whose functions count atomically.
         let class = if parallel::running() {
             // SAFETY: compiled code writes `shared` as a description of the same class, which is a constant.
@@ -800,6 +912,7 @@ impl Encoder {
             seal,
             open: Vec::new(),
             keys: Vec::new(),
+            last: None,
         };
         stored.value(value)?;
         let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
