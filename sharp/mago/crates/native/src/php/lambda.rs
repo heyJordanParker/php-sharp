@@ -423,9 +423,9 @@ impl Front<'_> {
     ) -> Result<Value, Unsupported> {
         let from = body.back.len();
         self.enclosing.calling = true;
-        let called = self.value_of(body, callee, Type::Mixed);
+        let closure = self.value_of(body, callee, Type::Mixed);
         self.enclosing.calling = false;
-        let mut passed = vec![called?];
+        let mut passed = vec![closure?];
         for (at, argument) in arguments.iter().enumerate() {
             if !references.get(at).is_some_and(|referenced| *referenced) {
                 passed.push(self.value_of(body, argument, Type::Mixed)?);
