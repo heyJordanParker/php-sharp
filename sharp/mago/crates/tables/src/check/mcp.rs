@@ -66,8 +66,10 @@ impl Checker<'_> {
                 continue;
             };
             let owner = &self.declarations.members[member as usize];
-            let (class, at) = (owner.class, owner.at);
+            let (class, declared) = (owner.class, owner.at);
             let parameters: Vec<Option<At>> = owner.parameters.iter().map(|parameter| parameter.hint).collect();
+            // A mistake of a tool is reported at its name.
+            let at = self.child(declared, NodeKind::LocalIdentifier).unwrap_or(declared);
             let allowed = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.');
             if tool.is_empty() || tool.len() > 128 || !tool.iter().all(allowed) {
                 self.found("invalid-attribute-target", at);
