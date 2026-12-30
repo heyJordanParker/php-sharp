@@ -482,9 +482,7 @@ pub fn plain_raw(declared: &[Declared], names: &[Vec<u8>]) -> Vec<super::Special
             continue;
         };
         let instance = Instance { class: template.key.clone(), arguments };
-        if !template.type_parameters.is_empty() {
-            found.push(super::Specialization(super::Use::Class(instance.clone())));
-        }
+        found.push(super::Specialization(super::Use::Class(instance.clone())));
         for method in template.methods.iter().filter(|method| !method.type_parameters.is_empty()) {
             if let Some(bounds) = raw_bounds(&method.bounds) {
                 let used = super::Use::Method(instance.clone(), method.name.clone(), bounds);
