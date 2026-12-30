@@ -34,3 +34,11 @@ public class Entry
 public class Routed
 {
 }
+
+public class Documented
+{
+}
+
+public class Written // expect: unused-class
+{
+}

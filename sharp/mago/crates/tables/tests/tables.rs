@@ -33,9 +33,8 @@ impl Planted {
 }
 
 impl Plain for Planted {
-    fn project_words(&self) -> mago_hash::HashSet<Vec<u8>> {
-        // What a plain PHP file of the planted project names.
-        std::iter::once(b"routed".to_vec()).collect()
+    fn project_files(&self) -> Vec<File> {
+        self.names().iter().filter(|name| name.starts_with("project.")).filter_map(|name| self.read(name)).collect()
     }
 
     fn class(&self, full: &[u8]) -> Option<File> {

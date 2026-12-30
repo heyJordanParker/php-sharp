@@ -9,6 +9,7 @@ use crate::Place;
 use crate::declarations::At;
 
 use super::Checker;
+use super::plain_uses;
 
 /// The code that uses a class or a member from outside every class.
 const NOWHERE: u32 = 0;
@@ -52,7 +53,7 @@ impl Checker<'_> {
                 unused.push(class);
             }
         }
-        self.written_in_plain_code(&mut unused);
+        self.drop_named_in_plain_code(&mut unused);
         for class in unused {
             let at = self.declarations.classes[class as usize].at;
             let named = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
@@ -179,17 +180,16 @@ impl Checker<'_> {
         })
     }
 
-    /// Drops each of `classes` whose name the project's plain PHP writes, which may be its use.
-    fn written_in_plain_code(&self, classes: &mut Vec<u32>) {
+    /// Drops each of `classes` the project's plain PHP names.
+    fn drop_named_in_plain_code(&self, classes: &mut Vec<u32>) {
         if classes.is_empty() {
             return;
         }
-        let words = self.plain.project_words();
+        let plain = plain_uses::read(&self.plain.project_files());
         classes.retain(|&class| {
             let name = self.text(self.declarations.classes[class as usize].name);
-            let short = name.rsplit(|&byte| byte == b'\\').next().unwrap_or(name);
 
-            !words.contains(&short.to_ascii_lowercase())
+            !plain.classes.contains_key(&name.to_ascii_lowercase())
         });
     }
 }

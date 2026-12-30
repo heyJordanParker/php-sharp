@@ -14,6 +14,7 @@ mod mcp;
 mod owned;
 mod parallel;
 mod php;
+mod plain_uses;
 mod query;
 mod ranges;
 mod readonly;

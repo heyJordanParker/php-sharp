@@ -160,20 +160,14 @@ impl Plain for Packages {
         self.0.iter().flat_map(|autoload| autoload.folders_of(namespace)).collect()
     }
 
-    fn project_words(&self) -> mago_hash::HashSet<Vec<u8>> {
+    fn project_files(&self) -> Vec<File> {
         let mut found = Vec::new();
         for folder in ["app", "tests"] {
-            // A folder a project doesn't have writes no name.
+            // A folder a project doesn't have holds no file.
             let _ = find(&self.1.join(folder), "php", &mut found);
         }
-        let mut words = mago_hash::HashSet::default();
-        for path in &found {
-            let contents = std::fs::read(path).unwrap_or_default();
-            let written = contents.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
-            words.extend(written.map(<[u8]>::to_ascii_lowercase));
-        }
 
-        words
+        found.iter().filter_map(|path| read(path)).collect()
     }
 }
 
