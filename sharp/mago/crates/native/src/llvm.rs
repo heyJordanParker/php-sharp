@@ -48,6 +48,7 @@ use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use self::entries::Key;
+use crate::choices;
 use crate::flat;
 use crate::fuse;
 use crate::given;
@@ -195,6 +196,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     fuse::fuse(&mut program);
     given::give(&mut program);
     paused::unpause(&mut program);
+    choices::branch(&mut program);
     take::take(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
