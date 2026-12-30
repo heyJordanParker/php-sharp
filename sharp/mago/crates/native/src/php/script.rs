@@ -323,6 +323,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         by_name: super::named::Named::default(),
         names,
         newlines,
+        texts: Vec::new(),
         used: Vec::new(),
         called: Vec::new(),
         bound: top,

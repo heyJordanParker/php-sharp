@@ -38,6 +38,10 @@ folders = {"src", "tests"}
 for part in ("autoload", "autoload-dev"):
     for named in declared.get(part, {}).get("psr-4", {}).values():
         folders.update(folder.rstrip("/") for folder in ([named] if isinstance(named, str) else named))
+# A test may read a file that stands beside them.
+for name in os.listdir(package):
+    if os.path.isfile(os.path.join(package, name)):
+        shutil.copy(os.path.join(package, name), "vendor/under/test/" + name)
 for folder in folders:
     if os.path.isdir(os.path.join(package, folder)):
         shutil.copytree(os.path.join(package, folder), "vendor/under/test/" + folder, dirs_exist_ok=True)
