@@ -32,7 +32,7 @@ fn of_a_package(full: &[u8]) -> Option<&[u8]> {
 }
 
 impl<'program> Front<'program> {
-    fn name_written(&self, name: &Identifier<'program>) -> Option<&'program [u8]> {
+    pub(super) fn name_written(&self, name: &Identifier<'program>) -> Option<&'program [u8]> {
         let unit = self.classes.get(self.text)?.unit;
 
         Some(full_name(self.names.get(unit)?, name))

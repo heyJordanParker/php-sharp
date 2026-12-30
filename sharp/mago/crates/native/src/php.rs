@@ -1370,6 +1370,7 @@ impl<'program> Front<'program> {
         for lambda in &self.lambdas {
             if let Some(class) = classes.get_mut(lambda.class.0) {
                 class.name.clone_from(&lambda.name);
+                class.value.clone_from(&lambda.text);
             }
             // The table of names finds a compiled class's methods by the class their functions name.
             let invoke = lambda.invoke.0.checked_sub(self.first).and_then(|place| functions.get_mut(place));

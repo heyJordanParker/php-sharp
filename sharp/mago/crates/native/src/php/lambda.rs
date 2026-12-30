@@ -7,6 +7,9 @@ use std::sync::atomic::Ordering;
 
 use mago_hash::HashMap;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameterList;
+use mago_syntax::cst::FunctionLikeReturnTypeHint;
+use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
 
 use super::Body;
@@ -41,6 +44,8 @@ pub(super) struct Lambda {
     pub body: Option<mir::FunctionId>,
     pub name: Vec<u8>,
     pub taken: Vec<mir::Taken>,
+    /// The text of the closure's function type, which its declared types write.
+    pub text: Option<Vec<u8>>,
 }
 
 /// The name of the next closure's class. A text's closures are numbered as the program runs, and those of the compiled
@@ -74,6 +79,49 @@ fn closure_yields(expression: &Expression<'_>) -> bool {
 }
 
 impl Front<'_> {
+    /// The type PHP# writes for a declared type, with `Any?` where none is declared, or none for a type it has no text
+    /// for.
+    fn hint_text(&self, hint: Option<&Hint<'_>>) -> Option<Vec<u8>> {
+        let Some(hint) = hint else {
+            return Some(b"Any?".to_vec());
+        };
+
+        Some(match hint {
+            Hint::Parenthesized(inner) => return self.hint_text(Some(inner.hint)),
+            Hint::Integer(_) => b"int".to_vec(),
+            Hint::Float(_) => b"float".to_vec(),
+            Hint::Bool(_) => b"bool".to_vec(),
+            Hint::String(_) => b"string".to_vec(),
+            Hint::Mixed(_) => b"Any?".to_vec(),
+            Hint::Void(_) => b"void".to_vec(),
+            Hint::Nullable(inner) => {
+                let held = self.hint_text(Some(inner.hint))?;
+                if held.ends_with(b"?") { held } else { [held.as_slice(), b"?"].concat() }
+            }
+            Hint::Identifier(name) => {
+                let full = self.name_written(name)?;
+
+                full.strip_prefix(b"\\").unwrap_or(full).to_vec()
+            }
+            _ => return None,
+        })
+    }
+
+    /// The text of the function type a closure's declared types write, as `Function<int(string)>`.
+    fn function_text(
+        &self,
+        parameters: &FunctionLikeParameterList<'_>,
+        returned: &Option<FunctionLikeReturnTypeHint<'_>>,
+    ) -> Option<Vec<u8>> {
+        let mut taken = Vec::new();
+        for parameter in parameters.parameters.iter() {
+            taken.push(self.hint_text(parameter.hint.as_ref())?);
+        }
+        let gives = self.hint_text(returned.as_ref().map(|returned| &returned.hint))?;
+
+        Some([b"Function<".as_slice(), &gives, b"(", &taken.join(&b", "[..]), b")>"].concat())
+    }
+
     /// The object a closure or an arrow function written in a text is.
     pub(super) fn lambda_value(&mut self, body: &Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
         let (parameters, hint, fixed) = match expression {
@@ -222,7 +270,8 @@ impl Front<'_> {
             let hidden = [super::YIELDS, &name, b"\x03", INVOKE].concat();
             self.function_of(place, &hidden)
         });
-        self.lambdas.push(Lambda { class, invoke, body, name: name.clone(), taken: defaults });
+        let text = self.function_text(parameters, hint);
+        self.lambdas.push(Lambda { class, invoke, body, name: name.clone(), taken: defaults, text });
         if !self.script {
             (self.runs_text, self.raises) = (true, true);
         }
