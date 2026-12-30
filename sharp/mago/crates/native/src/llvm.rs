@@ -267,6 +267,22 @@ fn steady(expression: &Expression) -> bool {
     }
 }
 
+/// The list whose length the expression adds a small number to, and that number. No list is so long that it overflows.
+fn near_count(expression: &Expression) -> Option<(&Expression, i64)> {
+    let Expression::Binary(operator, Type::Int, count, by) = borrow::without_site(expression) else {
+        return None;
+    };
+    let (Expression::Count(list), Expression::Int(by @ 0..=0xffff)) = (borrow::without_site(count), by.as_ref()) else {
+        return None;
+    };
+
+    match operator {
+        Binary::Add => Some((list, *by)),
+        Binary::Subtract => Some((list, -by)),
+        _ => None,
+    }
+}
+
 /// Whether a value is the numbers of an object, which only those are packed for.
 fn is_numbers(value: BasicValueEnum<'_>) -> bool {
     matches!(value, BasicValueEnum::StructValue(held) if held.get_type().is_packed())
@@ -3995,7 +4011,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &self,
         symbol: &str,
         slot: PointerValue<'context>,
-        alone: bool,
+        (alone, is_last): (bool, bool),
         index: IntValue<'context>,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
@@ -4005,7 +4021,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
         let (start, length) = self.elements(list)?;
         let rest = self.builder.build_int_sub(length, integer.const_int(1, false), "")?;
-        let is_last = self.builder.build_int_compare(IntPredicate::EQ, index, rest, "")?;
+        let is_last = if is_last {
+            self.context.bool_type().const_all_ones()
+        } else {
+            self.builder.build_int_compare(IntPredicate::EQ, index, rest, "")?
+        };
         let (ends, shortens) = (self.block("ends"), self.block("shortens"));
         let (calls, after) = (self.block("calls"), self.block("after"));
         let first = if index.is_const() && index.get_zero_extended_constant() == Some(0) {
@@ -5023,7 +5043,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
-                    Type::Int if self.proven.is_exact(expression) => {
+                    Type::Int if self.proven.is_exact(expression) || near_count(expression).is_some() => {
                         let (lhs, rhs) = (lhs.into_int_value(), rhs.into_int_value());
                         match operator {
                             Binary::Add => self.builder.build_int_nsw_add(lhs, rhs, "")?,
@@ -5270,7 +5290,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 };
                 self.next_letter(place, text)?
             }
-            Expression::Mutate(symbol, place, arguments, returns) => {
+            Expression::Mutate(symbol, place, given, returns) => {
+                let arguments = given;
                 let (object, slot, arguments) = match place.as_ref() {
                     // What the method takes is worked out before the slot, which a change of the outer `List` moves.
                     Place::Element(outer, index) => {
@@ -5300,8 +5321,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let removed = {
                         let alone = matches!(place.as_ref(), Place::Local(local)
                             if self.alone.contains(&loops::Held::Local(*local)));
+                        let is_last = given.first().and_then(near_count).is_some_and(|(list, more)| {
+                            more == -1 && borrow::reads(list, place)
+                        });
 
-                        self.remove_at(symbol, slot, alone, index.into_int_value(), *returns)?
+                        self.remove_at(symbol, slot, (alone, is_last), index.into_int_value(), *returns)?
                     };
                     if let Some(object) = object {
                         self.release(object)?;
