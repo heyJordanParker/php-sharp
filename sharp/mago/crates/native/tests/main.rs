@@ -3315,6 +3315,42 @@ class Kept extends Base
 }
 
 #[test]
+fn a_package_s_unary_plus_gives_the_number_of_its_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    public static function number(string $text): int|float
+    {
+        return +$text;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = $out . (self::number('1' . $i) + 1) . ',' . self::number('2.5') . ',' . +$i . ';';
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(2)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "11,2.5,0;12,2.5,1;\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let shared = b"<?php
 
