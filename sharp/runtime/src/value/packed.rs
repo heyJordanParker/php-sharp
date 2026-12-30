@@ -585,6 +585,21 @@ pub extern "C" fn sharp_packed_values(table: ManuallyDrop<Packed>, size: usize) 
     List::new(values.map(u64::cast_signed).collect::<Vec<_>>()).0
 }
 
+/// The `List` of the values, each the fields of an object, of which `leads` says whether one can lead to an object that
+/// is in a cycle.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_packed_values_of_fields(table: ManuallyDrop<Packed>, leads: bool) -> Reference {
+    let entries = table.entries();
+    let (key, size) = (entries.shape.key as usize, entries.shape.value as usize);
+    let mut words = Vec::with_capacity(entries.length * size);
+    for entry in entries.each() {
+        // SAFETY: each entry of a `Map` holds its value after its key.
+        words.extend_from_slice(unsafe { std::slice::from_raw_parts(entry.add(HEAD + key), size) });
+    }
+
+    FieldList::holding(words, entries.shape.value, entries.shape.counted >> key, leads).into_reference()
+}
+
 /// The `List` of the objects the words refer to, each held once more.
 fn listed(words: Vec<u64>) -> Reference {
     let held = words.into_iter().filter_map(object).map(|object| {

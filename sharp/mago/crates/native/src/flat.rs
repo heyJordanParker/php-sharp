@@ -41,6 +41,9 @@ const WORDS: usize = 8;
 /// The most counted references among them, since each holder of the fields counts every one.
 const COUNTED: u32 = 3;
 
+/// The most counted references among the fields of a value that lies in a table, which each read of it counts.
+const COUNTED_IN_A_TABLE: u32 = 1;
+
 /// The runtime's functions on a `List` of references that it has for one of fields too.
 const LISTS: [(&str, &str); 12] = [
     ("sharp_list_reversed_references", "sharp_list_reversed_fields"),
@@ -501,6 +504,15 @@ impl Flattens {
         }
         let value = self.known[table].table.as_ref().and_then(|held| held.value);
         value.filter(|_| kind.is_none_or(is_followed))
+    }
+
+    /// The node of the values, one of which a read gives as a `T?` of the type.
+    fn value_or_null(&mut self, table: Option<Node>, kind: &mut Type) -> Option<Node> {
+        let value = self.value(table, Some(*kind));
+        self.may_be_null(value);
+        self.write(value, kind);
+
+        value
     }
 
     /// What the entries of the table are, where only the program's own code reads them.
@@ -1079,7 +1091,7 @@ impl Flattens {
                 self.moves(given, keys);
                 self.packs(table, kind);
 
-                self.value(table, Some(*value))
+                self.value_or_null(table, value)
             }
             Expression::Has(table, key, kind) => {
                 let table = self.expression(table);
@@ -1119,7 +1131,7 @@ impl Flattens {
                 self.moves(given, keys);
                 self.packs(table, kind);
 
-                self.value(table, Some(*value))
+                self.value_or_null(table, value)
             }
             Expression::Take(place, index, None, value) => {
                 let list = self.place(place);
@@ -1160,8 +1172,10 @@ impl Flattens {
                 let table = self.expression(table);
                 self.expression(place);
                 *pack = self.pack(table);
+                let value = self.value(table, Some(*kind));
+                self.write(value, kind);
 
-                self.value(table, Some(*kind))
+                value
             }
             Expression::Keys(table, kind, pack) => {
                 let table = self.expression(table);
@@ -1618,8 +1632,17 @@ impl Flattens {
             }
             key => (key, None, false),
         };
-        let value = table.is_map.then_some(table.values);
-        let leads = leads || value == Some(Element::Counted) && !table.texts;
+        let flat = table.value.filter(|_| table.values == Element::Counted).and_then(|value| {
+            let flat = flats[self.class_of(value)?]?;
+
+            Some(if self.is_nullable(value) { flat.or_null() } else { flat })
+        });
+        let value = table.is_map.then(|| flat.map_or(table.values, Element::Flat));
+        let leads = leads
+            || match value {
+                Some(Element::Flat(flat)) => flat.leads(),
+                value => value == Some(Element::Counted) && !table.texts,
+            };
 
         Some(Pack { key: Box::leak(Box::new(key)), value, keyed, leads })
     }
@@ -1638,9 +1661,10 @@ impl Flattens {
             for (node, pack) in &packs {
                 // What the runtime's own table holds are objects, so the rest is worked out again.
                 settled &= pack.is_some() || std::mem::replace(&mut self.known[*node].pinned, true);
-                // A value is held by one reference, whether or not the code reads it.
                 let value = self.known[*node].table.and_then(|table| table.value);
-                if let Some(value) = value.filter(|&value| self.class_of(value).is_some()) {
+                let costs =
+                    |class: usize| flats[class].is_none_or(|flat| flat.words().1.count_ones() > COUNTED_IN_A_TABLE);
+                if let Some(value) = value.filter(|&value| self.class_of(value).is_some_and(costs)) {
                     self.know(value).pinned = true;
                     settled = false;
                 }

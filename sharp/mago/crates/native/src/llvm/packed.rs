@@ -39,13 +39,14 @@ fn key_words(pack: Pack) -> (usize, u32) {
     }
 }
 
-/// The words of a value, and whether it is a counted reference.
-fn value_words(pack: Pack) -> (usize, bool) {
+/// The words of a value, with a bit for each that is a counted reference.
+fn value_words(pack: Pack) -> (usize, u32) {
     match pack.value {
-        None => (0, false),
-        Some(Element::Maybe) => (2, false),
-        Some(Element::Counted) => (1, true),
-        Some(_) => (1, false),
+        None => (0, 0),
+        Some(Element::Maybe) => (2, 0),
+        Some(Element::Counted) => (1, 1),
+        Some(Element::Flat(flat)) => flat.words(),
+        Some(_) => (1, 0),
     }
 }
 
@@ -282,16 +283,16 @@ impl<'context> Writer<'context, '_, '_> {
         let added = self.called(add, &[table.into(), key.hash.into()])?.into_pointer_value();
         self.store_element(self.within_entry(added, key.pack, true)?, held)?;
         if let Some(value) = value {
-            self.builder.build_store(self.within_entry(added, key.pack, false)?, value)?;
+            self.store_element(self.within_entry(added, key.pack, false)?, value)?;
         }
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(writes);
         if let Some(value) = value {
             let place = self.within_entry(entry, key.pack, false)?;
-            if value_words(key.pack).1 {
+            if value_words(key.pack).1 != 0 {
                 self.store(place, value)?;
             } else {
-                self.builder.build_store(place, value)?;
+                self.store_element(place, value)?;
             }
         }
         self.release(held)?;
@@ -339,6 +340,13 @@ impl<'context> Writer<'context, '_, '_> {
             let leads = matches!(pack.key, Type::Struct(flat) if flat.leads());
 
             return self.called(list, &[table.into(), truth.const_int(leads.into(), false).into()]);
+        }
+        if let Some(Element::Flat(flat)) = pack.value {
+            let truth = self.context.bool_type();
+            let takes = [pointer.into(), truth.into()];
+            let list = self.packed_function("sharp_packed_values_of_fields", Some(pointer.into()), &takes);
+
+            return self.called(list, &[table.into(), truth.const_int(flat.leads().into(), false).into()]);
         }
         let integer = self.context.i64_type();
         let list = self.packed_function("sharp_packed_values", Some(pointer.into()), &[pointer.into(), integer.into()]);

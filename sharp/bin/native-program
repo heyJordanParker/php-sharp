@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5131,6 +5131,359 @@ item 0 item 1 item 2 item 0 item 1 item 2 item 3
 item 0 item 1 item 2 item 0 item 2 
 OUTPUT
 echo "The native program's loops read each element as expected."
+}
+
+map_of_structs() {
+# Maps whose values are small structs
+cd "$project"
+"$sharp" new console map-of-structs-app
+cd map-of-structs-app
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal struct Bag
+{
+    internal Bag(
+        internal List<int> items { get; init; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Map<string, Money> sums(int count)
+    {
+        Map<string, Money> sums = [:];
+        for (let index = 0; index < count; index++) {
+            const key = `key ${index % 37}`;
+            sums[key] = (sums.get(key) ?? new Money(0, `cur ${index % 37 % 3}`)).plus(new Money(index, "none"));
+        }
+
+        return sums;
+    }
+
+    private string key(int index) => `key ${index}`;
+
+    private string shown(Money? money) => money == null ? "none" : `${money.cents} ${money.currency}`;
+
+    public void main()
+    {
+        const sums = this.sums(1000);
+        this.console.writeLine(this.shown(sums.get(this.key(5))));
+        this.console.writeLine(this.shown(sums.get(this.key(99))));
+        let other = sums;
+        other[this.key(5)] = new Money(-1, "changed");
+        other.remove(this.key(6));
+        this.console.writeLine(`${this.shown(sums.get(this.key(5)))} ${this.shown(other.get(this.key(5)))}`);
+        this.console.writeLine(`${sums.count()} ${other.count()} ${other.has(this.key(6))}`);
+        this.console.writeLine(`${other.values().sumOf((Money money) => money.cents)}`);
+        let total = 0;
+        for (const [key, money] of other) {
+            total += money.cents * key.length();
+        }
+        this.console.writeLine(`${total}`);
+        this.console.writeLine(other.values().sortedBy((Money money) => money.cents).slice(0, 3).map((Money money) =>
+            `${money.cents} ${money.currency}`).join(", "));
+
+        Map<int, Point> points = [:];
+        for (let index = 0; index < 100; index++) {
+            points[index * 7 % 50] = new Point((float) index, (float) index / 2.0, index % 3 == 0);
+        }
+        this.console.writeLine(`${points.count()} ${points.get(7)?.x ?? -1.0} ${points.get(70)?.x ?? -1.0}`);
+        this.console.writeLine(`${points.values().filter((Point point) => point.isSet).count()}`);
+
+        Map<int, Bag> bags = [:];
+        for (let index = 0; index < 60; index++) {
+            const bag = bags.get(index % 4) ?? new Bag([]);
+            bags[index % 4] = bag with { items: [...bag.items, index] };
+        }
+        for (const [key, bag] of bags) {
+            this.console.writeLine(`${key}: ${bag.items.count()} ${bag.items.last()}`);
+        }
+
+        Map<string, Two> twos = [:];
+        for (let index = 0; index < 20; index++) {
+            twos[`${index % 6}`] = new Two(`a${index}`, `b${index}`);
+        }
+        this.console.writeLine(twos.values().map((Two two) => two.first + two.second).join(" "));
+
+        Map<string, Decimal> prices = [:];
+        for (let index = 0; index < 50; index++) {
+            const key = `p${index % 5}`;
+            prices[key] = (prices.get(key) ?? Decimal.of(0)) + Decimal.parse(`${index}.25`).unwrap();
+        }
+        for (const [key, price] of prices) {
+            this.console.writeLine(`${key} ${price}`);
+        }
+        const best = prices.toList().sortedBy(([string, Decimal] entry) => entry[1]).last();
+        this.console.writeLine(`${best[0]} ${best[1]}`);
+        Map<string, Decimal> literal = [this.key(1): Decimal.of(3), this.key(2): Decimal.of(4)];
+        this.console.writeLine(`${literal.count()} ${literal.get(this.key(1)) ?? Decimal.of(0)}`);
+    }
+}
+SHARP
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal struct Money
+{
+    internal Money(
+        internal int cents { get; init; },
+        internal string currency { get; },
+    ) {}
+
+    internal Money plus(Money other) => this with { cents: this.cents + other.cents };
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    internal Point(
+        internal float x { get; },
+        internal float y { get; },
+        internal bool isSet { get; },
+    ) {}
+}
+SHARP
+cat > app/Two.sharp <<'SHARP'
+namespace App;
+
+internal struct Two
+{
+    internal Two(
+        internal string first { get; },
+        internal string second { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/map-of-structs" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/map-of-structs" > map-of-structs.out
+diff - map-of-structs.out <<'OUTPUT'
+13122 cur 2
+none
+13122 cur 2 -1 changed
+37 36 false
+473228
+2733556
+-1 changed, 13014 cur 1, 13041 cur 2
+50 51 -1
+17
+0: 15 56
+1: 15 57
+2: 15 58
+3: 15 59
+a18b18 a19b19 a14b14 a15b15 a16b16 a17b17
+p0 227.50
+p1 237.50
+p2 247.50
+p3 257.50
+p4 267.50
+p4 267.50
+2 3
+OUTPUT
+echo "a map holds a small struct"
+}
+
+map_of_shared_structs() {
+# Maps whose values are enums, keys, and structs that lead to cycles
+cd "$project"
+"$sharp" new console map-of-shared-structs-app
+cd map-of-shared-structs-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string said(Shape shape) => match (shape) {
+        Shape.Circle(float radius) => `circle ${radius}`,
+        Shape.Named(string name) => `named ${name}`,
+        Shape.Empty => "empty",
+    };
+
+    private Edge failing(int number)
+    {
+        if (number == 3) {
+            throw new InvalidOperationException("three");
+        }
+
+        return new Edge(new Node(number), number);
+    }
+
+    public void main()
+    {
+        Map<int, Shape> shapes = [:];
+        for (let index = 0; index < 30; index++) {
+            shapes[index % 9] = index % 3 == 0
+                ? Shape.Circle((float) index)
+                : (index % 3 == 1 ? Shape.Named(`n${index}`) : Shape.Empty);
+        }
+        this.console.writeLine(shapes.values().map((Shape shape) => this.said(shape)).join(", "));
+        this.console.writeLine(shapes.get(70) is Shape shape ? this.said(shape) : "no shape");
+        this.console.writeLine(`${shapes.filter((Shape shape) => shape is Shape.Named(string name)).count()}`);
+
+        const store = new Store();
+        for (let index = 0; index < 5; index++) {
+            const node = new Node(index);
+            node.link(node);
+            store.put(index, new Edge(node, index * 10));
+        }
+        const before = store.all();
+        store.heavier(7);
+        this.console.writeLine(before.values().map((Edge edge) => `${edge.weight}`).join(" "));
+        this.console.writeLine(store.all().values().map((Edge edge) => `${edge.weight} ${edge.to.links.count()}`).join(" "));
+        this.console.writeLine(`${store.kept(2, new Node(9)).weight} ${store.kept(8, new Node(9)).weight}`);
+        this.console.writeLine(`${store.edge(8)?.to.number ?? -1} ${store.edge(11)?.to.number ?? -1}`);
+        const first = store.all().firstOrNull((Edge edge) => edge.weight > 20);
+        this.console.writeLine(`${first?.weight ?? -1}`);
+        const byWeight = store.all().associateBy((Edge edge) => edge.weight);
+        this.console.writeLine(`${byWeight.count()} ${byWeight.get(37)?.to.number ?? -1}`);
+        const groups = store.all().groupBy((Edge edge) => edge.weight % 2);
+        for (const [rest, edges] of groups) {
+            this.console.writeLine(`${rest}: ${edges.count()} ${edges[0].to.number}`);
+        }
+        for (let index = 0; index < 20; index++) {
+            store.join(new Id(index), new Id(index + 1));
+        }
+        this.console.writeLine(`${store.root(new Id(4)).value}`);
+        Map<int, Edge> written = [:];
+        try {
+            for (let index = 0; index < 5; index++) {
+                written[index % 2] = this.failing(index);
+            }
+        } catch (InvalidOperationException) {
+            this.console.writeLine(`three ${written.count()} ${written.get(0)?.weight ?? -1}`);
+        }
+        const both = [written.get(0), written.get(1), written.get(2)];
+        this.console.writeLine(both.map((Edge? edge) => edge == null ? "-" : `${edge.to.number}`).join(" "));
+    }
+}
+SHARP
+cat > app/Edge.sharp <<'SHARP'
+namespace App;
+
+internal struct Edge
+{
+    internal Edge(
+        internal Node to { get; },
+        internal int weight { get; init; },
+    ) {}
+}
+SHARP
+cat > app/Id.sharp <<'SHARP'
+namespace App;
+
+internal struct Id
+{
+    internal Id(
+        internal int value { get; },
+    ) {}
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal class Node
+{
+    internal List<Node> links { get; private set; } = [];
+
+    internal Node(
+        internal int number { get; },
+    ) {}
+
+    internal void link(Node other)
+    {
+        this.links.add(other);
+    }
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal enum Shape
+{
+    case Circle(float radius);
+    case Named(string name);
+    case Empty;
+}
+SHARP
+cat > app/Store.sharp <<'SHARP'
+namespace App;
+
+internal class Store
+{
+    private Map<int, Edge> edges = [:];
+
+    private Map<Id, Id> parents = [:];
+
+    internal void put(int key, Edge edge)
+    {
+        this.edges[key] = edge;
+    }
+
+    internal Edge? edge(int key) => this.edges.get(key);
+
+    internal Edge kept(int key, Node node) => this.edges.getOrPut(key, () => new Edge(node, key * 100));
+
+    internal Map<int, Edge> all() => this.edges;
+
+    internal void heavier(int by)
+    {
+        for (const [key, edge] of this.edges) {
+            this.edges[key] = edge with { weight: edge.weight + by };
+        }
+    }
+
+    internal void join(Id child, Id parent)
+    {
+        this.parents[child] = parent;
+    }
+
+    internal Id root(Id id)
+    {
+        let at = id;
+        while (this.parents.get(at) is Id parent) {
+            at = parent;
+        }
+
+        return at;
+    }
+}
+SHARP
+"$sharp" debug native "$project/map-of-shared-structs" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/map-of-shared-structs" > map-of-shared-structs.out
+diff - map-of-shared-structs.out <<'OUTPUT'
+circle 27, named n28, empty, circle 21, named n22, empty, circle 24, named n25, empty
+no shape
+3
+0 10 20 30 40
+7 1 17 1 27 1 37 1 47 1
+27 800
+9 -1
+27
+6 3
+1: 5 0
+0: 1 9
+20
+three 2 2
+2 1 -
+OUTPUT
+echo "a map holds an enum and a struct of an object"
 }
 
 text_parse() {

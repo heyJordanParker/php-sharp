@@ -190,20 +190,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             (self.block("found"), self.block("takes"), self.block("counts"), self.block("after"));
         self.builder.build_conditional_branch(missing, after, found)?;
         self.builder.position_at_end(found);
-        let value = self.builder.build_load(pointer, slot, "")?;
+        let held = value_type(self.context, of);
+        let value = self.load_element(held, slot)?;
         let integer = self.context.i64_type();
         let holders = self.builder.build_load(integer, table.into_pointer_value(), "")?.into_int_value();
         self.builder.build_conditional_branch(self.is_alone(holders)?, alone, counts)?;
         self.builder.position_at_end(alone);
-        self.builder.build_store(slot, pointer.const_null())?;
+        self.store_element(slot, held.const_zero())?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(counts);
         self.retain(value)?;
         let counted = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
-        let taken = self.builder.build_phi(pointer, "")?;
-        taken.add_incoming(&[(&pointer.const_null(), before), (&value, alone), (&value, counted)]);
+        let taken = self.builder.build_phi(held, "")?;
+        taken.add_incoming(&[(&held.const_zero(), before), (&value, alone), (&value, counted)]);
         if let Some(object) = object {
             self.release(object)?;
         }

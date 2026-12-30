@@ -3433,9 +3433,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (found, after) = (self.block("found"), self.block("after"));
         self.builder.build_conditional_branch(missing, after, found)?;
         self.builder.position_at_end(found);
-        let mut read = self.builder.build_load(held, slot, "")?;
+        let mut read = self.load_element(held, slot)?;
         self.retain(read)?;
-        if !read.is_pointer_value() && !value.is_maybe() && value != Type::Mixed {
+        // The fields of an object say themselves whether there is one.
+        let says = value.is_maybe() || matches!(value, Type::Mixed | Type::Struct(_));
+        if !read.is_pointer_value() && !says {
             read = self.some(read)?;
         }
         let found_end = self.current()?;
