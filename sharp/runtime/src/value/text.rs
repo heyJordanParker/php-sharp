@@ -35,6 +35,7 @@ use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
+use crate::string::are_same;
 
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
@@ -564,10 +565,20 @@ impl Text {
         }
         // A view holds all of this text, so it is one of most of it alone.
         if part.len() <= SHORT || part.len() < self.len() / 4 {
-            return Self::new_of(part);
+            return Self::new_of(part).plain_as(self.bytes().known());
         }
 
         self.view_of(part)
+    }
+
+    /// The text, some bytes of one whose word was `whole`: its characters are one byte each where all of that one's are.
+    #[inline(always)]
+    fn plain_as(self, whole: u64) -> Self {
+        if whole & ASCII != 0 && self.bytes().known() & ASCII == 0 {
+            self.bytes().keep(UTF8_ASCII);
+        }
+
+        self
     }
 
     /// A text of one-byte characters with each letter in the case: this one where they all are.
@@ -675,17 +686,20 @@ impl Text {
     #[must_use]
     pub fn cut(&self, byte: u8) -> Vec<Self> {
         let bytes: &[u8] = self;
+        // Each part is asked for its characters, and the whole says once what each is.
+        self.has_one_byte_each();
+        let known = self.bytes().known();
         if bytes.len() <= u64::BITS as usize {
             let mut places = places_of(bytes, byte);
             let mut parts = Vec::with_capacity(places.count_ones() as usize + 1);
             let mut start = 0;
             while places != 0 {
                 let end = places.trailing_zeros() as usize;
-                parts.push(Self::of(&bytes[start..end]));
+                parts.push(Self::of(&bytes[start..end]).plain_as(known));
                 start = end + 1;
                 places &= places - 1;
             }
-            parts.push(Self::of(&bytes[start..]));
+            parts.push(Self::of(&bytes[start..]).plain_as(known));
 
             return parts;
         }
@@ -696,7 +710,7 @@ impl Text {
         let mut start = 0;
         loop {
             let end = find_byte(bytes, start, byte);
-            parts.push(Self::new_of(&bytes[start..end]));
+            parts.push(Self::new_of(&bytes[start..end]).plain_as(known));
             if end == bytes.len() {
                 return parts;
             }
@@ -715,7 +729,7 @@ impl Text {
         unsafe {
             Self::written(length, |mut to| {
                 let mut put = |bytes: &[u8]| {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+                    copy(bytes.as_ptr(), to, bytes.len());
                     to = to.add(bytes.len());
                 };
                 put(first);
@@ -787,6 +801,12 @@ impl Text {
         if known != 0 {
             return known;
         }
+
+        self.hash_now()
+    }
+
+    #[inline(never)]
+    fn hash_now(&self) -> u64 {
         let hash = self.hashed() >> HASH;
         self.bytes().keep(hash << HASH);
 
@@ -815,6 +835,14 @@ impl Text {
         folded(folded(low ^ first, high ^ second) ^ bytes.len() as u64, *third)
     }
 
+    /// The first eight bytes as one number, which orders two texts as their first bytes do. A shorter text has zeros after
+    /// its bytes.
+    pub(crate) fn first_bytes(&self) -> u64 {
+        let bytes: &[u8] = self;
+
+        padded(&bytes[..bytes.len().min(8)]).swap_bytes()
+    }
+
     /// Whether the object ends in its bytes.
     #[inline(always)]
     fn is_whole(&self) -> bool {
@@ -841,7 +869,7 @@ impl Text {
     #[inline(never)]
     fn same_for(&self, other: &Self) -> bool {
         if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
-            return **self == **other;
+            return are_same(self, other);
         }
         let (one, other) = (self.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
 

@@ -69,6 +69,25 @@ pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
     find(text, needle).is_some()
 }
 
+/// Whether two texts of one length are the same, with no call for as few bytes as most have.
+#[inline(always)]
+pub(crate) fn are_same(one: &[u8], other: &[u8]) -> bool {
+    /// Whether the first and the last bytes are the same as two `Part`s, which meet or overlap.
+    #[inline(always)]
+    fn ends<const SIZE: usize>(one: &[u8], other: &[u8]) -> bool {
+        one.first_chunk::<SIZE>() == other.first_chunk() && one.last_chunk::<SIZE>() == other.last_chunk()
+    }
+
+    match one.len() {
+        0 => true,
+        1 => one[0] == other[0],
+        2..=3 => ends::<2>(one, other),
+        4..=7 => ends::<4>(one, other),
+        8..=16 => ends::<8>(one, other),
+        _ => one == other,
+    }
+}
+
 /// How many places that start as `needle` does a search tries before it takes a linear one.
 const TRIES: usize = 64;
 
@@ -94,7 +113,7 @@ pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
 #[must_use]
 #[inline]
 pub fn str_starts_with(text: &[u8], prefix: &[u8]) -> bool {
-    text.starts_with(prefix)
+    text.get(..prefix.len()).is_some_and(|start| are_same(start, prefix))
 }
 
 /// PHP's `rtrim`: `text` without the bytes of `characters` at its end, or without whitespace and NUL when `characters`
@@ -162,7 +181,9 @@ fn cut_end(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
 #[must_use]
 #[inline]
 pub fn str_ends_with(text: &[u8], suffix: &[u8]) -> bool {
-    text.ends_with(suffix)
+    let start = text.len().checked_sub(suffix.len());
+
+    start.is_some_and(|start| are_same(&text[start..], suffix))
 }
 
 /// PHP's `ord`: the first byte, or 0 for an empty text.

@@ -1536,6 +1536,19 @@ fn order_by<K>(keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Orderin
     order.into_iter().map(|(_, at)| at).collect()
 }
 
+/// The place of each key in the order of the keys, which are texts. Equal keys keep their order.
+///
+/// Most texts differ in their first bytes, which are compared as one number beside each key, with no look at the text.
+fn order_of_texts(keys: &[Text], descending: bool) -> Vec<usize> {
+    let mut order: Vec<(u64, usize)> = keys.iter().map(Text::first_bytes).zip(0..).collect();
+    let compare = |(one, left): &(u64, usize), (other, right): &(u64, usize)| {
+        one.cmp(other).then_with(|| texts(&keys[*left], &keys[*right]))
+    };
+    order.sort_by(|left, right| if descending { compare(right, left) } else { compare(left, right) });
+
+    order.into_iter().map(|(_, at)| at).collect()
+}
+
 /// The place of each key in the order of the keys, which are numbers. Equal keys keep their order.
 fn order_of<K>(keys: &[K], descending: bool) -> Vec<usize>
 where
@@ -1572,7 +1585,7 @@ list_sorted! {
         sharp_list_sorted_references_by_floats List<Reference>
         sharp_list_sorted_mixed_by_floats List<Held>
         sharp_list_sorted_fields_by_floats FieldList;
-    Text, |keys, descending| order_by(keys, descending, texts) =>
+    Text, order_of_texts =>
         sharp_list_sorted_words_by_texts List<i64>
         sharp_list_sorted_bytes_by_texts List<bool>
         sharp_list_sorted_references_by_texts List<Reference>
