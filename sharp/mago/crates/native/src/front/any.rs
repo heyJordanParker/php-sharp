@@ -725,17 +725,14 @@ impl Tables {
             mir::Expression::Text(named),
         ]);
         let failure = mir::Expression::Exception(mir::Exception::Type, Box::new(message));
-        let thrown = mir::Expression::Throw(Box::new(failure), kind);
         let read = mir::Expression::Local(mir::Local(1));
-        let given = mir::Expression::Conditional(Box::new(test), Box::new(read), Box::new(thrown));
+        let body = vec![mir::Statement::If {
+            condition: test,
+            then: vec![mir::Statement::Return(Some(read))],
+            otherwise: vec![mir::Statement::Throw(failure)],
+        }];
 
-        Some(self.written(
-            "collection",
-            1,
-            vec![Type::Mixed, kind, problems],
-            kind,
-            vec![mir::Statement::Return(Some(given))],
-        ))
+        Some(self.written("collection", 1, vec![Type::Mixed, kind, problems], kind, body))
     }
 }
 
