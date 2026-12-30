@@ -35,7 +35,7 @@ Add three parallel, multi-target commands under `sharp/compiler/explore/` backed
 
 1. **`sharp graph <symbol...> [--depth N] [--no-entry] [--no-tests]`:** Prints a compact (~800-token) compiler-resolved map of incoming routes/callers, downstream imports/DI/calls (default depth 3), Event->Listener/Job edges, and related test files, followed by the complete entry file(s) inline by default.
 2. **`sharp read <target...>`:** Resolves N class names, FQNs, or file paths in parallel and prints complete, line-numbered, untruncated files (deduplicated, never sliced). Ambiguous short names list all matching FQNs.
-3. **`sharp search <pattern...> [--read] [--files-only] [--include-tests]`:** Runs N regex/literal patterns concurrently (respecting `.gitignore`, skipping `vendor/`). With `--read` (or when <= 10 unique files match), appends deduplicated complete enclosing files below the hit list.
+3. **`sharp search <pattern...> [--read] [--files-only] [--include-tests]`:** Runs N regex/literal patterns concurrently (respecting `.gitignore`, skipping `vendor/`). With `--read`, appends deduplicated complete enclosing `.sharp` files below the hit list.
 
 ## Ways
 
@@ -224,3 +224,4 @@ Owned by `sharp/compiler/explore/` and wired into the CLI dispatcher.
 ## Revisions
 
 - 1: First revision.
+- 2: Drop the implicit `<= 10` auto-read threshold on `sharp search`; enclosing `.sharp` files are appended only when `--read` is passed.
