@@ -409,7 +409,7 @@ public class Gauge
     {
         get
         {
-            this.seen.add(1); // expect: getter-writes-this
+            this.seen[0] = 1; // expect: getter-writes-this
             return 1;
         }
     }

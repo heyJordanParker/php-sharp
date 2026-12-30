@@ -35,7 +35,7 @@ pub(super) const OWN: u32 = 1 << 31;
 const ON_GIVEN: u32 = 1 << 29;
 const TAKES_THIS: u32 = 1 << 28;
 const TAKES_GIVEN: u32 = 1 << 27;
-const TAKES_OTHER: u32 = 1 << 26;
+pub(super) const TAKES_OTHER: u32 = 1 << 26;
 const FLAGS: u32 = THIS | OWN | ON_GIVEN | TAKES_THIS | TAKES_GIVEN | TAKES_OTHER;
 
 /// The member an entry calls, and the flags on the call.
@@ -242,7 +242,7 @@ impl Checker<'_> {
         let called = self.tables.names.intern(called);
         if let Some((member, _)) = self.find(of, called) {
             let start = self.effects.made.len();
-            self.ran(at, false, member, start);
+            self.ran(at, false, member | TAKES_OTHER, start);
         }
     }
 

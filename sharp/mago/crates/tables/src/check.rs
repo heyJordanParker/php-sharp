@@ -2070,7 +2070,8 @@ impl Checker<'_> {
                         let Some((member, given)) = self.find(left, called) else {
                             return self.unknown("a class's operator");
                         };
-                        self.effects.made.push(member);
+                        let start = self.effects.made.len();
+                        self.ran(at, false, member | effects::TAKES_OTHER, start);
                         let value = self.value_of(member);
 
                         self.apply(value, &given)
@@ -2409,7 +2410,7 @@ impl Checker<'_> {
             }
             value = self.types.make(Shape::Function, 0, &all);
             // A method taken as a value may run wherever it goes, so its effects count here.
-            self.effects.made.push(member);
+            self.effects.made.push(member | effects::TAKES_OTHER);
         }
         let value = self.apply(value, &given);
         if !named && sort == Sort::Property && self.kind(before) == NodeKind::ConstantAccess {
