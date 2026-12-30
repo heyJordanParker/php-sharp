@@ -170,7 +170,7 @@ public class Built
     public void note() => new Printer().print("");
 }
 
-public struct Stamp(int at)
+public struct Stamp
 {
     public void show(Printer printer) => printer.print(""); // expect: incompatible-effects
 }
@@ -188,4 +188,6 @@ public class Reader
     {
         this.found = type.attributes<Noted>().count();
     }
+
+    public int read => this.found;
 }
