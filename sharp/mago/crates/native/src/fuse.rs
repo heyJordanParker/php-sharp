@@ -1048,9 +1048,21 @@ fn joined(gives: &Function, reads: &Function) -> Option<Function> {
         rename(statements, &second);
     }
     let (index, held) = (second(index), second(held));
+    let only_joined = is_only_joined(&turn, held) && !reads_local(&after, held);
     instead_of_adding(&mut each, first(made), &mut |value| {
-        let mut written = vec![Statement::Set(held, value)];
-        written.extend(turn.iter().cloned());
+        let is_part = matches!(&value, Expression::Runtime("sharp_text_part", ..));
+        let mut written = Vec::with_capacity(turn.len() + 2);
+        // The bytes of a part of a text are copied from where they are into the text they are joined to.
+        if only_joined && is_part {
+            let mut turn = turn.clone();
+            for statement in &mut turn {
+                parts(statement, &mut |child| put_for(child, &Expression::Local(held), &value));
+            }
+            written.append(&mut turn);
+        } else {
+            written.push(Statement::Set(held, value));
+            written.extend(turn.iter().cloned());
+        }
         written.push(Statement::Set(index, next(index)));
 
         written
@@ -1071,6 +1083,29 @@ fn joined(gives: &Function, reads: &Function) -> Option<Function> {
         yields: None,
         body: one.into_iter().chain(other).chain([around]).chain(after).collect(),
     })
+}
+
+/// Whether each read of the local is one that joins its text to others.
+fn is_only_joined(statements: &[Statement], local: Local) -> bool {
+    let (mut reads, mut joins) = (0, 0);
+    each_in(statements, &mut |node| match node {
+        Node::Expression(Expression::Local(read)) => reads += usize::from(*read == local),
+        Node::Expression(Expression::Join(joined)) => {
+            joins += joined.iter().filter(|part| **part == Expression::Local(local)).count();
+        }
+        _ => {}
+    });
+
+    reads == joins
+}
+
+fn reads_local(statements: &[Statement], local: Local) -> bool {
+    let mut reads = false;
+    each_in(statements, &mut |node| {
+        reads |= matches!(node, Node::Expression(Expression::Local(read)) if *read == local);
+    });
+
+    reads
 }
 
 /// Puts the one expression in the place of the other, wherever it stands.
