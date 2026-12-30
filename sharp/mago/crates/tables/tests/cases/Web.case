@@ -564,3 +564,22 @@ public class Charged
 
     public Function<int(int)> last() => this.rates[0];
 }
+
+public class Desked
+{
+    private int beds = 2;
+
+    public void count(int guests) when guests {} // expect: invalid-condition
+
+    public void book(int guests) when guests <= this.beds {} // expect: invalid-condition
+}
+
+public abstract class Paying
+{
+    public abstract void pay(int cents) when cents > 0;
+}
+
+public class Cash : Paying
+{
+    public override void pay(int cents) when cents > 1 {} // expect: invalid-condition
+}
