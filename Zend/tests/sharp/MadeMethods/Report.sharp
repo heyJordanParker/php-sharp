@@ -1,5 +1,6 @@
 namespace MadeMethods;
 
+import App.Delegates.Lineage;
 import App.Order;
 import Calls.Repository;
 import Demo.Import;
@@ -8,8 +9,6 @@ import Sharp.Method;
 // Each check runs a generic method that reflection made with its type arguments, or refuses to make or run one.
 public class Report
 {
-    private static Method named(Class<Object> type, string name) => type.methods().first(method => method.name == name);
-
     // The approved program: `make`'s type parameter and its bound, and an invoker of `make` made with `InputElement`.
     internal static List<Any?> approved()
     {
@@ -42,7 +41,7 @@ public class Report
     // with an argument outside the bound.
     public static List<string> refusals()
     {
-        const forward = Report.named(typeof(Repository), "forward");
+        const forward = Lineage.method(typeof(Repository), "forward");
         List<string> messages = [];
         try {
             forward.createInvoker<Function<Any?(List<Any?>)>>();

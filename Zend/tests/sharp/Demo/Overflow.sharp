@@ -166,17 +166,14 @@ public class Overflow
         return x + 1 + half;
     }
 
-    public static int selfAddOne(int a)
+    public static int addOne(int a, bool oneFirst)
     {
         let x = a;
-        x = x + 1;
-        return x;
-    }
-
-    public static int oneAddSelf(int a)
-    {
-        let x = a;
-        x = 1 + x;
+        if (oneFirst) {
+            x = 1 + x;
+        } else {
+            x = x + 1;
+        }
         return x;
     }
 
