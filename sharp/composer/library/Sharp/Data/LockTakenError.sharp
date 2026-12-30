@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-public class LockTakenError : InvalidOperationException
-{
-    public LockTakenError(
-        public string name { get; },
-    ) : super(`The lock "${name}" is held by another run.`) {}
-}
