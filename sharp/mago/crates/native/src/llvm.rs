@@ -73,6 +73,7 @@ use crate::mir::Unset;
 
 use memory::Memory;
 
+mod alone;
 mod any;
 mod bitcode;
 mod borrow;
@@ -92,6 +93,7 @@ mod memory;
 mod parse;
 mod sorted;
 mod stacked;
+mod steady;
 mod texts;
 mod trace;
 mod web;
@@ -215,6 +217,23 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
             context.struct_type(&[context.struct_type(&fields, false).into()], false).into()
         }
     }
+}
+
+/// A write of a field: the object, its class, the field's index and the value.
+type FieldWrite<'body> = (&'body Expression, ClassId, usize, &'body Expression);
+
+/// The write of a field that the statement is, and where it is written.
+fn written_field(expression: &Expression) -> Option<(Option<&Site>, FieldWrite<'_>)> {
+    let (mut inner, mut found) = (expression, None);
+    while let Expression::At(site, value) = inner {
+        found = Some(site);
+        inner = value;
+    }
+    let Expression::SetField(object, class, index, value) = inner else {
+        return None;
+    };
+
+    Some((found, (object, *class, *index, value)))
 }
 
 /// Whether working the expression out changes no local and runs none of the program's code.
@@ -418,6 +437,7 @@ fn emit<'context>(
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
+    let kills = steady::Kills::of(program, &written_fields);
     let handed = ends::taken(program);
     let reads = !program.classes.iter().any(|class| class.destructs);
     let traces = trace::Traces::new(module);
@@ -425,6 +445,7 @@ fn emit<'context>(
         traces.declare(context, *value, function);
     }
     let direct = direct::Direct::of(program);
+    let lists = alone::Alone::of(program);
     let writer = |value| Writer {
         copies: &copies,
         shared: false,
@@ -444,6 +465,8 @@ fn emit<'context>(
         locals: Vec::new(),
         types: &[],
         owned: Vec::new(),
+        lists: &lists,
+        alone: mago_hash::HashSet::default(),
         found: None,
         kinds: Vec::new(),
         scopes: Vec::new(),
@@ -467,9 +490,11 @@ fn emit<'context>(
     };
     let matters = closes || ends::end_matters(program);
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id]);
+        let lender =
+            borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id], &kills);
         let ends = ends::ends(function, &lender, matters);
-        let written = Writer { id, lender: Some(lender), ends, ..writer(*value) };
+        let alone = lists.locals(function);
+        let written = Writer { id, lender: Some(lender), ends, alone, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
         written.write(function)?;
@@ -758,12 +783,26 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender =
-                borrow::Lender::new(function, constructors.contains(&id), true, &written_fields[id], &handed[id]);
+            let lender = borrow::Lender::new(
+                function,
+                constructors.contains(&id),
+                true,
+                &written_fields[id],
+                &handed[id],
+                &kills,
+            );
             let ends = ends::ends(function, &lender, matters);
             let lender = Some(lender);
-            let writer =
-                Writer { shared: true, lender, ends, id, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            let alone = lists.locals(function);
+            let writer = Writer {
+                shared: true,
+                lender,
+                ends,
+                alone,
+                id,
+                counting: &atomic,
+                ..writer(copies.function(FunctionId(id)))
+            };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -1751,6 +1790,9 @@ struct Writer<'context, 'program, 'body> {
     types: &'body [Type],
     /// The lists of the loops around the statement being written that have one holder on every turn.
     owned: Vec<Local>,
+    /// The fields that hold a list alone, and the locals of the function that do.
+    lists: &'program alone::Alone,
+    alone: mago_hash::HashSet<Local>,
     /// The slot of the key that the write being written looks for.
     found: Option<entries::Found<'context, 'body>>,
     /// The type of the value each local holds.
@@ -1943,13 +1985,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         let mut goes_on = true;
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
             // Past a statement that leaves, only a `goto` to a label reaches what follows.
             if !goes_on && !matches!(statement, Statement::Label(_)) {
                 continue;
             }
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
-            goes_on = self.statement(statement)?;
+            goes_on = match statements.get(index + 1).and_then(|next| self.taken_from(statement, next)) {
+                Some((local, object, class, index)) => {
+                    self.take_field(local, object, class, index)?;
+                    true
+                }
+                None => self.statement(statement)?,
+            };
             self.mark = outer;
             if goes_on && let Some(ended) = self.ends.after.get(&std::ptr::from_ref(statement)) {
                 for local in ended {
@@ -1965,6 +2013,53 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(goes_on)
+    }
+
+    /// The field the statement reads into a local of its own, where the next one writes the same field: the local, the
+    /// object, its class and the field's index.
+    fn taken_from(
+        &self,
+        statement: &'body Statement,
+        next: &'body Statement,
+    ) -> Option<(Local, &'body Expression, ClassId, usize)> {
+        let (Statement::Set(local, value), Statement::Evaluate(write)) = (statement, next) else {
+            return None;
+        };
+        let mut value = value;
+        while let Expression::At(_, inner) = value {
+            value = inner;
+        }
+        let Expression::Field(object, class, index) = value else {
+            return None;
+        };
+        let (_, (written, of, at, given)) = written_field(write)?;
+        let one = matches!(&**object, Expression::Local(read) if read != local) && **object == *written;
+        let counted = self.classes[class.0].fields[*index].is_counted() && self.classes[class.0].late.is_empty();
+        let lent = self.lender.as_ref().is_none_or(|lender| lender.local(*local));
+
+        // Nothing sees the field between the two.
+        (one && (*class, *index) == (of, at)
+            && counted
+            && !lent
+            && matches!(given, Expression::Local(_) | Expression::Null(_)))
+        .then_some((*local, object, *class, *index))
+    }
+
+    /// Gives the local what the field holds, with its holder, so nothing is counted.
+    fn take_field(
+        &mut self,
+        local: Local,
+        object: &'body Expression,
+        class: ClassId,
+        index: usize,
+    ) -> Result<(), Failure> {
+        let (object, lent, slot, kind) = self.field(object, class, index)?;
+        let memory = Memory::Field(index, kind);
+        let value = memory.read(self.context, self.builder.build_load(kind, slot, "")?)?;
+        memory.tag(self.context, self.builder.build_store(slot, kind.const_zero())?)?;
+        self.store(self.locals[local.0], value)?;
+
+        self.let_go(object, lent)
     }
 
     /// Writes what follows as the line's code.
@@ -2011,22 +2106,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 return Ok(false);
             }
-            Statement::Set(local, value) => {
-                if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
-                    let (value, _) = self.lend(value)?;
-                    self.builder.build_store(self.locals[local.0], value)?;
-                } else if !self.append_text(*local, value)? {
-                    let value = self.value(value)?;
-                    self.store(self.locals[local.0], value)?;
-                }
-            }
+            Statement::Set(local, value) => self.set(*local, value)?,
             Statement::Evaluate(expression) if let Some((site, local, value)) = self.assigned(expression) => {
                 let outer = self.site;
                 self.site = site;
-                if !self.append_text(local, value)? {
-                    let value = self.value(value)?;
-                    self.store(self.locals[local.0], value)?;
-                }
+                self.set(local, value)?;
+                self.site = outer;
+            }
+            Statement::Evaluate(expression) if let Some((site, write)) = written_field(expression) => {
+                let outer = self.site;
+                self.site = site.or(outer);
+                self.set_field(write, false)?;
                 self.site = outer;
             }
             Statement::Evaluate(expression) => {
@@ -2476,7 +2566,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return None;
         };
 
-        (!self.lender.as_ref().is_some_and(|lender| lender.local(*local))).then_some((site, *local, value))
+        Some((site, *local, value))
+    }
+
+    /// Gives the local the value, which nothing else reads from here.
+    fn set(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
+        if self.lender.as_ref().is_some_and(|lender| lender.local(local)) {
+            let value = self.lend_to(local, value)?;
+            self.builder.build_store(self.locals[local.0], value)?;
+        } else if !self.append_text(local, value)? {
+            let value = self.value(value)?;
+            self.store(self.locals[local.0], value)?;
+        }
+
+        Ok(())
     }
 
     /// Where the bytes of the `string` `object` start, as a number, and how many there are.
@@ -2665,19 +2768,38 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(held.into())
     }
 
-    /// Whether a `T?` is null: no object, or a value that is not there. Releases the object.
+    /// Writes a field and gives the value, of which `read` says whether anything reads it from here.
+    fn set_field(
+        &mut self,
+        (object, class, index, value): FieldWrite<'body>,
+        read: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, lent, slot, _) = self.field(object, class, index)?;
+        let mark = self.kept.len();
+        if !lent {
+            self.keep(object);
+        }
+        let value = self.value(value)?;
+        self.kept.truncate(mark);
+        if read {
+            self.retain(value)?;
+        }
+        self.store_as(Memory::Field(index, value.get_type()), slot, value)?;
+        self.flag_write(object.into_pointer_value(), class, index)?;
+        self.let_go(object, lent)?;
+
+        Ok(value)
+    }
+
+    /// Whether a `T?` is null: no object, or a value that is not there.
     fn missing(&self, value: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
         if let BasicValueEnum::PointerValue(object) = value {
-            let missing = self.builder.build_is_null(object, "")?;
-            self.release(value)?;
-            return Ok(missing);
+            return Ok(self.builder.build_is_null(object, "")?);
         }
         if is_mixed(value) {
             // The tag of null is 0.
             let [_, tag] = self.words(value)?;
-            let missing = self.builder.build_int_compare(IntPredicate::EQ, tag, tag.get_type().const_zero(), "")?;
-            self.release(value)?;
-            return Ok(missing);
+            return Ok(self.builder.build_int_compare(IntPredicate::EQ, tag, tag.get_type().const_zero(), "")?);
         }
         let there = self.builder.build_extract_value(value.into_struct_value(), 1, "")?.into_int_value();
 
@@ -3372,8 +3494,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::ThrownIs(tags, exception) => self.thrown_is(tags, exception)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
             Expression::IsNull(value) => {
-                let value = self.value(value)?;
-                self.missing(value)?.into()
+                let (value, lent) = self.glance(value)?;
+                let missing = self.missing(value)?;
+                self.let_go(value, lent)?;
+                missing.into()
             }
             Expression::Count(list) => {
                 let (list, lent) = self.glance(list)?;
@@ -3396,7 +3520,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Assign(local, value) => {
                 if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
-                    let (value, _) = self.lend(value)?;
+                    let value = self.lend_to(*local, value)?;
                     self.builder.build_store(self.locals[local.0], value)?;
                     self.retain(value)?;
                     value
@@ -3579,18 +3703,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held.as_basic_value()
             }
             Expression::SetField(object, class, index, value) => {
-                let (object, lent, slot, _) = self.field(object, *class, *index)?;
-                let mark = self.kept.len();
-                if !lent {
-                    self.keep(object);
-                }
-                let value = self.value(value)?;
-                self.kept.truncate(mark);
-                self.retain(value)?;
-                self.store_as(Memory::Field(*index, value.get_type()), slot, value)?;
-                self.flag_write(object.into_pointer_value(), *class, *index)?;
-                self.let_go(object, lent)?;
-                value
+                self.set_field((object, *class, *index, value), true)?
             }
             Expression::Unary(unary, operand) => {
                 let operand = self.value(operand)?;
@@ -3852,7 +3965,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let (index, other) = (index.into_int_value(), arguments.get(1).copied());
                     let value = match other {
                         Some(other) if *symbol == flat::INSERT => self.insert_fields(slot, index, other)?,
-                        _ => self.take_out(slot, index, value_type(self.context, *kind), other)?,
+                        _ => self.take_out(place, slot, index, value_type(self.context, *kind), other)?,
                     };
                     if let Some(object) = object {
                         self.release(object)?;
@@ -3913,7 +4026,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = match expression {
             Expression::Local(local) => self.load(local.0)?,
             Expression::Assign(local, value) => {
-                let (value, _) = self.lend(value)?;
+                let value = self.lend_to(*local, value)?;
                 self.builder.build_store(self.locals[local.0], value)?;
                 value
             }
@@ -3968,6 +4081,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
 
         Ok((value, true))
+    }
+
+    /// What a local that is lent its values is given.
+    fn lend_to(&mut self, local: Local, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let steady = self.lender.as_ref().is_some_and(|lender| lender.is_steady(local));
+
+        Ok(if steady { self.glance(value)? } else { self.lend(value)? }.0)
     }
 
     /// Releases a value that [`Self::lend`] gave, unless another holder keeps it.

@@ -11,7 +11,6 @@ use super::Memory;
 use super::Writer;
 use super::value_type;
 use crate::mir::Expression;
-use crate::mir::Type;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The value of the expression and whether another holder keeps it, for code that is done with it before it runs
@@ -48,6 +47,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.site = outer;
                 return value;
             }
+            Expression::Conditional(condition, then, otherwise) => {
+                let condition = self.condition(condition)?;
+                let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
+                self.builder.build_conditional_branch(condition, yes, no)?;
+                let mut held = Vec::with_capacity(2);
+                for (block, expression) in [(yes, then), (no, otherwise)] {
+                    self.builder.position_at_end(block);
+                    let (value, _) = self.glance(expression)?;
+                    held.push((value, self.current()?));
+                    self.builder.build_unconditional_branch(after)?;
+                }
+                self.builder.position_at_end(after);
+                let phi = self.builder.build_phi(held[0].0.get_type(), "")?;
+                for (value, block) in &held {
+                    phi.add_incoming(&[(value, *block)]);
+                }
+                phi.as_basic_value()
+            }
             _ => self.value(expression)?,
         };
 
@@ -81,11 +98,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         match expression {
             // The last read of a local takes the holder it is.
             Expression::Local(_) => !self.ends.moves.contains(&std::ptr::from_ref(expression)),
-            Expression::Text(_) | Expression::Null(_) => true,
+            Expression::Text(_) | Expression::Null(_) | Expression::Statics(_) => true,
             Expression::Field(value, ..) | Expression::Part(value, _) | Expression::At(_, value) => {
                 self.is_at_hand(value)
             }
             Expression::Index(list, index, _) => self.is_at_hand(list) && self.is_quiet(index),
+            Expression::Conditional(condition, one, other) => {
+                self.is_quiet(condition) && self.is_at_hand(one) && self.is_at_hand(other)
+            }
             _ => false,
         }
     }
@@ -94,8 +114,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     pub(super) fn is_quiet(&self, expression: &Expression) -> bool {
         match expression {
             Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) => true,
-            Expression::At(_, value) | Expression::Unary(_, value) => self.is_quiet(value),
-            Expression::Binary(_, Type::Int | Type::Float | Type::Bool, one, other) => {
+            Expression::At(_, value) | Expression::Unary(_, value) | Expression::IsNull(value) => self.is_quiet(value),
+            Expression::Binary(_, _, one, other) | Expression::And(one, other) | Expression::Or(one, other) => {
                 self.is_quiet(one) && self.is_quiet(other)
             }
             Expression::Count(value) | Expression::TextLength(value) => self.is_at_hand(value),

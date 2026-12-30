@@ -10377,6 +10377,13 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     return Ok(self.narrowed(body, expression, kind, held));
                 }
+                // Nothing reads the local that keeps the object, but for the write itself.
+                let target = match target {
+                    Target::Field(mir::Expression::Assign(_, object), class, index) if operator.is_none() => {
+                        Target::Field(*object, class, index)
+                    }
+                    target => target,
+                };
                 let value = match operator {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
                     Some(operator) => {
@@ -11548,6 +11555,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(written);
                 }
                 let (object, class, index, kind) = self.field(body, access)?;
+                // `this` is one object throughout.
+                if body.this.as_ref().is_some_and(|(this, _)| object == mir::Expression::Local(*this)) {
+                    let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+
+                    return Ok((Target::Field(object, class, index), kind, read));
+                }
                 // A write that reads the field first works out the object once, and keeps it in a local of its own.
                 let kept = body.temporary(Type::Object);
                 let read = mir::Expression::Field(Box::new(mir::Expression::Local(kept)), class, index);

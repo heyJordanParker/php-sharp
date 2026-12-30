@@ -62,7 +62,7 @@ impl Direct {
             slots: slots.into_iter().filter_map(|(slot, method)| Some((slot, method?))).collect(),
             locals: HashMap::default(),
             fields: is_known(program).then(HashMap::default),
-            kin: kin(program),
+            kin: kin(program, &|kind| matches!(kind, Type::Function(_))),
         };
         // Code outside the program's own calls gives these functions what they take.
         let named = program.classes.iter().flat_map(|class| {
@@ -210,7 +210,7 @@ fn join(place: Entry<'_, (usize, usize), Held>, held: Held) -> bool {
 }
 
 /// Whether the program's own code is all that writes the fields of its objects.
-fn is_known(program: &Program) -> bool {
+pub(super) fn is_known(program: &Program) -> bool {
     let mut known = !program.classes.iter().any(|class| class.numbered);
     for function in &program.functions {
         each_in(&function.body, &mut |node| {
@@ -223,12 +223,12 @@ fn is_known(program: &Program) -> bool {
     known
 }
 
-/// The classes above and below each, itself among them.
-fn kin(program: &Program) -> Vec<Vec<usize>> {
+/// The classes above and below each that has a field `of` a type, itself among them.
+pub(super) fn kin(program: &Program, of: &dyn Fn(Type) -> bool) -> Vec<Vec<usize>> {
     let related = |one: &Class, other: &Class| {
         one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
     };
-    let holds = |class: &Class| class.fields.iter().any(|kind| matches!(kind, Type::Function(_)));
+    let holds = |class: &Class| class.fields.iter().any(|kind| of(*kind));
 
     program
         .classes

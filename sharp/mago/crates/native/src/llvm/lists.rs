@@ -207,6 +207,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// reads that becomes its holder, and the list the holder of `other`.
     pub(super) fn take_out(
         &mut self,
+        place: &Place,
         slot: PointerValue<'context>,
         index: IntValue<'context>,
         kind: BasicTypeEnum<'context>,
@@ -214,7 +215,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let held = held_as(kind.const_zero());
-        let list = self.changing(slot, held, false, false)?;
+        let list = self.changing(slot, held, false, self.is_owned(place))?;
         let (start, length) = self.elements(list)?;
         // SAFETY: the index is one the list has.
         let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
@@ -392,9 +393,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_int_compare(IntPredicate::ULT, others, holder, "")?)
     }
 
-    /// Whether the loop around the statement took care that the list has one holder.
+    /// Whether the list has one holder, always or as the loop around the statement took care of.
     fn is_owned(&self, place: &Place) -> bool {
-        matches!(place, Place::Local(local) if self.owned.contains(local))
+        matches!(place, Place::Local(local) if self.owned.contains(local)) || self.lists.holds(place, &self.alone)
     }
 
     /// The list in the slot, once it has one holder, and `room` for one more element. `owned` says it has one holder.

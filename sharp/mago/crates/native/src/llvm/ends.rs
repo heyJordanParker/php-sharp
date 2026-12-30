@@ -174,10 +174,26 @@ pub(super) fn ends(function: &Function, lender: &Lender<'_>, matters: bool) -> E
     if !known {
         return Ends::default();
     }
-    let mut lives = Lives { owned, from, loops: Vec::new(), held: Set::default(), found: Ends::default() };
+    let mut lives = Lives { owned, from, loops: Vec::new(), held: Set::default(), found: Ends::default(), later: None };
     lives.block(&function.body, Set::default());
 
     lives.found
+}
+
+/// The locals that are read after each statement of the function.
+pub(super) fn reads_after(function: &Function) -> HashMap<*const Statement, Vec<Local>> {
+    let count = function.locals.len();
+    let mut lives = Lives {
+        owned: vec![false; count],
+        from: vec![Vec::new(); count],
+        loops: Vec::new(),
+        held: Set::default(),
+        found: Ends::default(),
+        later: Some(HashMap::default()),
+    };
+    lives.block(&function.body, Set::default());
+
+    lives.later.unwrap_or_default()
 }
 
 /// The locals that are read later.
@@ -253,6 +269,8 @@ struct Lives {
     /// What a `catch` or a `finally` around the statement reads.
     held: Set,
     found: Ends,
+    /// What is read after each statement, where that is what is asked for.
+    later: Option<HashMap<*const Statement, Vec<Local>>>,
 }
 
 impl Lives {
@@ -271,6 +289,8 @@ impl Lives {
             Node::Expression(Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _)) => {
                 self.reads(local.0, live);
             }
+            // What is let go of has to be there when the local is written again, and what is counted by nobody has not.
+            Node::Expression(Expression::Assign(..)) if self.later.is_some() => {}
             node => changed_by(node, &mut |local| self.reads(local.0, live)),
         }
     }
@@ -325,6 +345,9 @@ impl Lives {
         }
         let last = matches!(statement, Statement::Return(_) | Statement::Throw(_));
         let after = if last { self.held.clone() } else { live.clone() };
+        if let Some(later) = &mut self.later {
+            later.insert(std::ptr::from_ref(statement), after.all().map(Local).collect());
+        }
         let ended = named.all().filter(|&local| self.owned[local] && !after.has(local));
         // A loop is walked again with more that is read later, so the last walk says what holds.
         self.found.after.insert(std::ptr::from_ref(statement), ended.map(Local).collect());

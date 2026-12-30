@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 use mago_hash::HashSet;
 
 use super::stacked::stacked;
+use super::steady::Kills;
+use super::steady::steady;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -45,6 +47,8 @@ pub(super) struct Lender<'program> {
     constructs: bool,
     /// Each list literal that stands on the function's stack, which nothing has to let go of.
     stacked: HashSet<*const Expression>,
+    /// The locals that [`super::steady`] found. What is read from one is lent for a statement alone.
+    steady: HashSet<Local>,
 }
 
 /// The loops a place in a function is in, the outermost first.
@@ -71,6 +75,7 @@ impl<'program> Lender<'program> {
         reads: bool,
         written: &'program Written,
         taken: &[bool],
+        kills: &Kills,
     ) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
@@ -78,14 +83,20 @@ impl<'program> Lender<'program> {
         let locals = (0..function.locals.len()).map(|local| lends && lent(local)).collect();
         let uses = if lends && reads { uses(function) } else { vec![Use::default(); function.locals.len()] };
         let stacked = if lends && reads { stacked(function) } else { HashSet::default() };
-        let mut lender = Self { locals, uses, written, reads: lends && reads, constructs, stacked };
+        let mut lender =
+            Self { locals, uses, written, reads: lends && reads, constructs, stacked, steady: HashSet::default() };
         if !lends {
             return lender;
+        }
+        if reads {
+            let lent: Vec<bool> = taken.iter().map(|taken| !taken).collect();
+            lender.steady = steady(function, &lent, kills);
         }
         // A local that some statement gives a value it holds itself is not lent, nor is one that takes it from there.
         loop {
             let mut owned = Vec::new();
             each_in(&function.body, &mut |node| lender.owns(node, function.parameters, &mut owned));
+            owned.retain(|local| !lender.steady.contains(local));
             if !owned.iter().any(|local: &Local| std::mem::replace(&mut lender.locals[local.0], false)) {
                 return lender;
             }
@@ -94,6 +105,11 @@ impl<'program> Lender<'program> {
 
     pub(super) fn local(&self, local: Local) -> bool {
         self.locals[local.0]
+    }
+
+    /// Whether the local holds what [`super::steady`] says it can hold with no count.
+    pub(super) fn is_steady(&self, local: Local) -> bool {
+        self.steady.contains(&local)
     }
 
     /// Whether the expression is a list literal that stands on the function's stack.
@@ -111,7 +127,8 @@ impl<'program> Lender<'program> {
         self.keeps(expression, &|local| {
             let from = &self.uses[local.0];
             // A lent local holds what the loops around it can't take away, as each value it was given was checked so.
-            let steady = self.local(local) || self.reads && from.sets <= 1 && !from.changes && !from.nested;
+            let steady = !self.is_steady(local)
+                && (self.local(local) || self.reads && from.sets <= 1 && !from.changes && !from.nested);
 
             steady && (!self.reads || self.within(local, to))
         })
@@ -381,6 +398,11 @@ fn uses(function: &Function) -> Vec<Use> {
     uses
 }
 
+/// Whether the runtime's function works on texts and lists alone, and so runs none of the program's code.
+pub(super) fn is_plain(symbol: &str) -> bool {
+    ["sharp_text_", "sharp_list_"].iter().any(|start| symbol.starts_with(start))
+}
+
 /// The local a change of the place changes, or none for a place in a field.
 fn local_of(place: &Place) -> Option<Local> {
     match place {
@@ -447,6 +469,11 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     None
                 }
                 // The runtime runs the program's code by name, and a paused body runs beside this one.
+                Node::Expression(Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..))
+                    if is_plain(symbol) =>
+                {
+                    None
+                }
                 Node::Expression(
                     Expression::Named(..)
                     | Expression::Runtime(..)
