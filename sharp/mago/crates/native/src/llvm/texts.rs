@@ -46,11 +46,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for part in parts {
             flatten(part, &mut leaves);
         }
+        if let [first @ Expression::Local(local), more @ ..] = leaves.as_slice()
+            && !more.is_empty()
+            && self.ends.moves.contains(&std::ptr::from_ref(*first))
+        {
+            return self.join_onto(*local, more);
+        }
         let parts = self.parts(&leaves)?;
         let joined = self.called(self.runtime.join, &[parts.array.into(), parts.count])?;
         for value in parts.owned {
             self.release(value)?;
         }
+
+        Ok(joined)
+    }
+
+    /// The text of the local, which nothing reads after this, with the parts after it. It grows where it is, where it
+    /// has room.
+    fn join_onto(&mut self, local: Local, more: &[&'body Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let parts = self.parts(more)?;
+        let text = self.load(local.0)?;
+        self.builder.build_store(self.locals[local.0], self.kinds[local.0].const_zero())?;
+        let (pointer, count) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
+        let signature = pointer.fn_type(&[pointer.into(), pointer.into(), count.into()], false);
+        let onto = self.runtime_function("sharp_text_join_onto", signature);
+        let joined = self.called(onto, &[text.into(), parts.array.into(), parts.count])?;
+        self.grew(Grown(parts))?;
 
         Ok(joined)
     }

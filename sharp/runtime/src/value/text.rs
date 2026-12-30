@@ -305,6 +305,19 @@ impl Text {
         }
     }
 
+    /// The text of the first `length` bytes of the word, from its lowest on.
+    ///
+    /// # Safety
+    ///
+    /// `length` is from 1 to 8, and the bytes after them are zeros.
+    pub(crate) unsafe fn of_word(word: u64, length: usize) -> Self {
+        // SAFETY: a text of so few bytes has room for a whole word.
+        let write = |room: *mut u8| unsafe { room.cast::<[u8; 8]>().write(word.to_le_bytes()) };
+
+        // SAFETY: it writes every byte, and zeros after them.
+        unsafe { Self::written(length, write) }
+    }
+
     /// A text of `length` bytes, which `write` writes.
     ///
     /// # Safety
@@ -770,6 +783,32 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Part, count: usize) -> Te
 
     // SAFETY: the parts take as many bytes as this counted.
     unsafe { Text::written(length, |room| write_parts(parts, room)) }
+}
+
+/// `text`, whose holder this takes, and then each of `count` parts at `parts`, which are no parts of it. It is taken to
+/// grow no more after this, so only one that has a buffer already grows where it is.
+///
+/// # Safety
+///
+/// As [`sharp_text_join`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, count: usize) -> Text {
+    if std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+        // SAFETY: the caller's contract above.
+        return unsafe { sharp_text_append(text, parts, count) };
+    }
+    // SAFETY: the caller's contract above.
+    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
+    let length = text.len();
+    let more: usize = parts.iter().map(|part| length_of(*part)).sum();
+
+    // SAFETY: the text and the parts take as many bytes as this counted.
+    unsafe {
+        Text::written(length + more, |room| {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), room, length);
+            write_parts(parts, room.add(length));
+        })
+    }
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`.

@@ -9,6 +9,7 @@ use sharp_runtime::value::sharp_text_append;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
+use sharp_runtime::value::sharp_text_join_onto;
 use sharp_runtime::value::sharp_text_lines;
 use std::mem::ManuallyDrop;
 
@@ -58,6 +59,29 @@ fn a_text_grows_in_place_until_somebody_else_holds_it() {
     // SAFETY: as above, and the text holds the bytes.
     let twice = unsafe { sharp_text_append(text, own.as_ptr(), own.len()) };
     assert_eq!(&*twice, [&*expected, &*expected].concat());
+}
+
+#[test]
+fn parts_after_a_text_leave_its_other_holders_what_they_hold() {
+    let part = |bytes: &'static [u8]| [bytes.as_ptr() as u64, bytes.len() as u64];
+    for length in [3, 5000] {
+        let start = vec![b'a'; length];
+        let mut text = Text::of(b"");
+        // SAFETY: the parts are the bytes of the slices, which outlive the call.
+        let grown = [[start.as_ptr() as u64, start.len() as u64], part(b"b")];
+        text = unsafe { sharp_text_append(text, grown.as_ptr(), 2) };
+        let kept = text.clone();
+        let more = [part(b"c"), part(b"d")];
+        // SAFETY: as above.
+        let joined = unsafe { sharp_text_join_onto(text, more.as_ptr(), 2) };
+        assert_eq!(kept.len(), length + 1);
+        assert_eq!(joined.len(), length + 3);
+        assert!(joined.starts_with(&kept) && joined.ends_with(b"bcd"));
+        drop(kept);
+        // SAFETY: as above.
+        let last = unsafe { sharp_text_join_onto(joined, more.as_ptr(), 1) };
+        assert!(last.len() == length + 4 && last.ends_with(b"bcdc"));
+    }
 }
 
 #[test]
