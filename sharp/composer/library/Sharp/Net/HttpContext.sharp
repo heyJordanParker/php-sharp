@@ -11,6 +11,9 @@ public final class HttpContext
         internal set;
     } = null;
 
+    /// The token `Antiforgery.tokens` gave this request, which each later form of the page holds too.
+    internal string? antiforgeryToken { get; set; } = null;
+
     public HttpContext(HttpRequest request, HttpResponseWriter response)
     {
         this.request = request;
