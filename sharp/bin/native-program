@@ -2448,6 +2448,61 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "The native web program queried PostgreSQL for 64 requests at once."
+# The requests of every thread share a `singleton` database, and each thread takes a connection of its own for it.
+cd "$project"
+"$sharp" new web pooled-app
+cd pooled-app
+rm -r app/Home tests
+cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    singleton Database = new SystemPostgresDatabase("$settings", "$user", "$password");
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        const connection = await this.database.scalar("SELECT pg_backend_pid()");
+        const committed = await this.database.transaction(
+            () => this.database.scalar("SELECT pg_backend_pid()"));
+        const asked = connection as int ?? 0;
+        context.response.write(`${committed as int == asked} ${asked}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/pooled" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo pooled-address
+"$project/pooled" --listen 127.0.0.1:0 > pooled-address &
+local server=$! address
+read -r -t 30 _ _ _ address < pooled-address
+# Each answer is written by one call, so those of 64 clients never mix.
+seq 2000 | xargs -P 64 -I{} bash -c 'printf "%s\n" "$(curl --silent --show-error --max-time 20 \
+  --write-out " %{http_code}" "$0")"' "$address" > answers
+kill "$server"
+wait "$server"
+local answered connections
+answered="$(grep -c '^true [0-9]* 200$' answers || true)"
+connections="$(awk '{print $2}' answers | sort -u | wc -l)"
+if ((answered != 2000 || connections < 2)); then
+  echo "The native web program with a singleton database answered $answered of 2000 on $connections connections:" >&2
+  grep -v '^true [0-9]* 200$' answers | sort | uniq -c | sort -rn | head -5 >&2
+  exit 1
+fi
+echo "The native web program answered 2000 requests from one singleton database."
 }
 
 cycles() {

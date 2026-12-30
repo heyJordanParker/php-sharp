@@ -18,7 +18,8 @@ extern Internal.databaseScalar uses any;
 
 internal class DriverConnection
 {
-    private int? opened = null;
+    private PerThread<int> opened = new PerThread<int>();
+    private PerThread<DatabaseTurn> turns = new PerThread<DatabaseTurn>();
 
     public DriverConnection(
         private string driver,
@@ -29,10 +30,23 @@ internal class DriverConnection
 
     public void close()
     {
-        if (this.opened is int id) {
+        if (this.opened.get() is int id) {
             Internal.databaseClose(id);
-            this.opened = null;
+            this.opened.remove();
         }
+        this.turns.remove();
+    }
+
+    // Each thread has a connection of its own, so its statements take turns with each other alone.
+    public DatabaseTurn turn()
+    {
+        if (this.turns.get() is DatabaseTurn turn) {
+            return turn;
+        }
+        const turn = new DatabaseTurn();
+        this.turns.set(turn);
+
+        return turn;
     }
 
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
@@ -78,7 +92,7 @@ internal class DriverConnection
 
     private async int connected()
     {
-        if (this.opened is int id) {
+        if (this.opened.get() is int id) {
             return id;
         }
         const call = Internal.databaseOpen(this.driver, this.settings, this.user ?? "", this.password ?? "");
@@ -89,7 +103,7 @@ internal class DriverConnection
             throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
         }
         const id = Internal.databaseOpened(call);
-        this.opened = id;
+        this.opened.set(id);
 
         return id;
     }

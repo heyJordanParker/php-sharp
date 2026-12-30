@@ -1,0 +1,23 @@
+namespace Sharp.Data;
+
+import Sharp.Internal;
+
+extern Internal.databaseThread uses none;
+
+/// A value of its own for each thread of an app, as .NET's `ThreadLocal<T>` holds one.
+internal synchronized class PerThread<T>
+{
+    private Map<int, T> held = [:];
+
+    public T? get() => this.held.get(Internal.databaseThread());
+
+    public void set(T value)
+    {
+        this.held[Internal.databaseThread()] = value;
+    }
+
+    public void remove()
+    {
+        this.held.remove(Internal.databaseThread());
+    }
+}

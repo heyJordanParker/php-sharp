@@ -1232,6 +1232,11 @@ function responseFinish(): void {}
 function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
 
 /**
+ * The number of the calling thread, which no other thread of the process has.
+ */
+function databaseThread(): int {}
+
+/**
  * @param list<mixed> $parameters
  */
 function databaseQuery(int $connection, string $sql, array $parameters): int {}
