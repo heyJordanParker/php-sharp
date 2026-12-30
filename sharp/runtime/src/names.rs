@@ -3174,7 +3174,8 @@ pub fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &
         }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
             Some(at) => of_class(&name[..at], &name[at + 2..], arguments),
-            None => invoke_function(name, arguments),
+            // One of PHP's own that asks which class calls it, as `array_map` does, is told of this one.
+            None => calling_from(from, called, || invoke_function(name, arguments)),
         },
         Mixed::Array(pair) => {
             let holder = pair.get(&Key::Word(0))?;
