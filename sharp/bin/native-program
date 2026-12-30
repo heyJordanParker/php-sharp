@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -1721,9 +1721,11 @@ namespace App;
 import Sharp.Net.HttpContext;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
+import Sharp.WeakMap;
 
 public class Web
 {
+    private static Node? kept = null;
     private static int visits = 0;
     private static List<string> seen = [];
     private static List<int> rates = [];
@@ -1742,8 +1744,44 @@ public class Web
         await this.clock.sleep(Duration.ofMilliseconds(100));
         Web.visits += 1;
         Web.seen.add("after");
-        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}, fills ${Web.fills}`);
+        const WeakMap<Node, bool> watched = new WeakMap();
+        this.letGo(watched, false);
+        this.letGo(watched, true);
+        // Enough cycles that the collector runs on its own.
+        for (int made = 0; made < 20000; made++) {
+            this.churn();
+        }
+        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}, fills ${Web.fills}, ` +
+            `cycles left ${watched.count()}`);
     }
+
+    // A cycle that was app state is left alone, since another thread may still read it.
+    private void letGo(WeakMap<Node, bool> watched, bool shared)
+    {
+        const node = new Node();
+        node.next = node;
+        watched.set(node, shared);
+        if (shared) {
+            Web.kept = node;
+            if (Web.kept != null) {
+                Web.kept = null;
+            }
+        }
+    }
+
+    private void churn()
+    {
+        const node = new Node();
+        node.next = node;
+    }
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal synchronized class Node
+{
+    public Node? next { get; set; } = null;
 }
 SHARP
 "$sharp" debug native "$project/counted" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -1763,12 +1801,80 @@ done
 "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-last
 kill "$server"
 wait "$server"
-if [[ $(<counted-first) != "visits 2, seen 2, fills 1" ||
-  $(<counted-last) != "visits 132, seen 132, fills 1" ]]; then
+if [[ $(<counted-first) != "visits 2, seen 2, fills 1, cycles left 1" ||
+  $(<counted-last) != "visits 132, seen 132, fills 1, cycles left 1" ]]; then
   echo "The native web program's statics counted: $(<counted-first), then $(<counted-last)" >&2
   exit 1
 fi
 echo "The native web program kept one app's statics for every request."
+}
+
+lazy_properties() {
+# Requests that first read a shared object's `lazy` property at the same time compute it once.
+cd "$project"
+"$sharp" new web lazy-app
+cd lazy-app
+rm -r app/Home tests
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    private static Shelf shelf = new Shelf();
+
+    public void main(HttpContext context)
+    {
+        const total = Web.shelf.total;
+        context.response.write(`total ${total}, computed ${Shelf.computed}`);
+    }
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf
+{
+    internal static int computed { get; set; } = 0;
+
+    internal lazy int total => Shelf.count();
+
+    // Slow enough that the other requests read the property before it is computed.
+    private static int count()
+    {
+        Shelf.computed++;
+        int sum = 0;
+        for (int at = 0; at < 100000000; at++) {
+            sum = (sum + at) % 1000003;
+        }
+
+        return sum;
+    }
+}
+SHARP
+"$sharp" debug native "$project/shelves" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo shelves-address
+"$project/shelves" --listen 127.0.0.1:0 > shelves-address &
+local server=$! address request
+read -r -t 30 _ _ _ address < shelves-address
+local curls=()
+for ((request = 0; request < 8; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "shelf-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+for ((request = 0; request < 8; request++)); do
+  if [[ $(<"shelf-$request") != *"computed 1" || $(<"shelf-$request") != "$(<shelf-0)" ]]; then
+    echo "The native web program computed a lazy property more than once: $(<"shelf-$request")" >&2
+    exit 1
+  fi
+done
+echo "The native web program computed a shared object's lazy property once."
 }
 
 access() {
