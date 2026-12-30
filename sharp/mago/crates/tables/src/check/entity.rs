@@ -45,7 +45,7 @@ impl Checker<'_> {
         if column && ![INT, TEXT, FLOAT, BOOL].contains(&bare) && !class.is_some_and(|class| self.is_column(class)) {
             self.found("invalid-template-parameter", at);
         }
-        if filter && !class.is_some_and(|class| self.declarations.classes[class as usize].kind == NodeKind::Enum) {
+        if filter && class.is_none_or(|class| self.declarations.classes[class as usize].kind != NodeKind::Enum) {
             self.found("invalid-template-parameter", at);
         }
     }
@@ -233,9 +233,9 @@ impl Checker<'_> {
         let column = self.string_of(written).or_else(|| {
             let end = self.tables.files[written.file as usize][written.row as usize].end;
             let last = (written.row..end)
+                .rev()
                 .map(|row| self.name(At { file: written.file, row }))
-                .filter(|&name| name != 0)
-                .last()?;
+                .find(|&name| name != 0)?;
             let text = self.text(last);
             let part = text.rsplit(|&byte| byte == b'.' || byte == b'\\').next().unwrap_or(text);
 
