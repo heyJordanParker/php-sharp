@@ -2565,7 +2565,12 @@ impl Checker<'_> {
                 parameter = wanted;
                 self.query_lambda(member, value, wanted);
             }
-            let got = self.value(value, wanted);
+            let mut got = self.value(value, wanted);
+            // A class value never changes, so `Class.of` reads a readonly object and gives a writable class.
+            let owner = self.declarations.members[member as usize].class;
+            if self.text(self.declarations.classes[owner as usize].name) == b"Sharp\\Class" {
+                got = self.thaw(got);
+            }
             let written = match self.text(self.name(value)) {
                 b"true" if self.kind(value) == NodeKind::Literal => TRUE,
                 b"false" if self.kind(value) == NodeKind::Literal => FALSE,
