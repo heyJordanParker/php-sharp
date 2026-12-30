@@ -1601,7 +1601,10 @@ function native_script(array $file): array
 {
     $statements = preg_replace('~^<\?php\s*~', '', $file['contents'], 1);
     $statements = preg_replace('~^namespace App;\s*~m', '', $statements, 1);
-    $entry = "<?php\n\nnamespace App;\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$statements\n    }\n}\n";
+    // An import stands above the class, not inside its method.
+    preg_match_all('~^use [^;]+;\s*$~m', $statements, $imports);
+    $statements = preg_replace('~^use [^;]+;\s*$~m', '', $statements);
+    $entry = "<?php\n\nnamespace App;\n\n" . implode("\n", $imports[0]) . "\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$statements\n    }\n}\n";
     $commands = "namespace App; import Sharp.IO.Console; import App.Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
 
     return [
