@@ -328,7 +328,7 @@ namespace Symfony\Component\Cache;
 use Psr\SimpleCache\CacheInterface;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 
-/** Holds each value as its serialized text, as the adapter's own default does, until its time to live is over. */
+/** Holds each value itself, as the adapter does when it stores no text, until its time to live is over. */
 final class Psr16Cache implements CacheInterface
 {
     private array $held = [];
@@ -339,12 +339,12 @@ final class Psr16Cache implements CacheInterface
 
     public function get(string $key, mixed $default = null): mixed
     {
-        return $this->has($key) ? unserialize($this->held[$key][0]) : $default;
+        return $this->has($key) ? $this->held[$key][0] : $default;
     }
 
     public function set(string $key, mixed $value, null|int|\DateInterval $ttl = null): bool
     {
-        $this->held[$key] = [serialize($value), is_int($ttl) ? time() + $ttl : null];
+        $this->held[$key] = [$value, is_int($ttl) ? time() + $ttl : null];
 
         return true;
     }
