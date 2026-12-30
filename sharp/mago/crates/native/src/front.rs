@@ -7681,6 +7681,11 @@ impl<'program, 'check> Front<'program, 'check> {
             };
             statements.insert(0, ahead);
         }
+        if owner == b"Url" && method.name == b"places" && self.checked.file().is_standard_library {
+            let places =
+                mir::Expression::Runtime("sharp_url_places", Type::Int, vec![mir::Expression::Local(mir::Local(0))]);
+            statements = vec![mir::Statement::Return(Some(places))];
+        }
         if let Some(kinds) = kinds {
             let found = body.temporary(Type::Int);
             let number = |value| Box::new(mir::Expression::Int(value));

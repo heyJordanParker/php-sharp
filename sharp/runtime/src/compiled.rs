@@ -771,7 +771,7 @@ pub fn float_of(value: &Mixed) -> f64 {
 /// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
-    let mut held: Vec<Vec<u8>> = Vec::new();
+    let mut held: Vec<Text> = Vec::new();
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
     for (name, value) in values.strings() {
@@ -784,7 +784,7 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
             return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
         }
-        held.push(name.to_vec());
+        held.push(name);
     }
 
     Text::new(Vec::new())
@@ -936,7 +936,7 @@ pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
 pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
     let mut table = Array::new();
     for (name, value) in values.strings() {
-        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
+        table.insert(Key::Text(name.in_case(false)), Mixed::String(value));
     }
     let [word, tag] = Mixed::Array(table).into_slot();
 
@@ -954,7 +954,7 @@ pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Tex
     let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
         return None;
     };
-    match table.get(&Key::Text(Text::new(name.to_ascii_lowercase()))) {
+    match table.get(&Key::Text(name.in_case(false))) {
         Some(Mixed::String(value)) => Some(value),
         _ => None,
     }

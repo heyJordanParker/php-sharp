@@ -1,16 +1,20 @@
+use std::borrow::Cow;
+
+use sharp_runtime::filter;
 use sharp_runtime::url::PHP_QUERY_RFC1738;
 use sharp_runtime::url::PHP_QUERY_RFC3986;
 use sharp_runtime::url::Url;
 use sharp_runtime::url::http_build_query;
 use sharp_runtime::url::parse_str;
 use sharp_runtime::url::parse_url;
+use sharp_runtime::url::places;
 use sharp_runtime::url::rawurldecode;
 use sharp_runtime::url::rawurlencode;
 use sharp_runtime::url::urldecode;
 use sharp_runtime::url::urlencode;
 
-fn text(value: &str) -> Option<Vec<u8>> {
-    Some(value.as_bytes().to_vec())
+fn text(value: &str) -> Option<Cow<'_, [u8]>> {
+    Some(Cow::Borrowed(value.as_bytes()))
 }
 
 #[test]
@@ -40,14 +44,49 @@ fn parse_url_answers_each_part() {
 }
 
 #[test]
+fn places_are_those_of_the_parts() {
+    let hosts = ["localhost", "example.com", "a-b.c", "1.2.3.4", "-a.b", "a..b", "", "a_b", "[::1]", "jo@b.c", "a.b."];
+    let ports = ["", ":80", ":0", ":65535", ":65536", ":123456", ":", ":8a", ":080"];
+    let paths = ["", "/", "/a/b", "/a:b@c", "/a b", "/\u{e9}"];
+    let ends = ["", "?", "?a=/b?c", "#", "#x?y#z", "?a#b", "?:80/#/"];
+    let mut found = 0;
+    for (host, port) in hosts.iter().flat_map(|host| ports.map(|port| (host, port))) {
+        for (path, end) in paths.iter().flat_map(|path| ends.map(|end| (path, end))) {
+            for scheme in ["http", "https", "HTTP", "httpx"] {
+                let url = format!("{scheme}://{host}{port}{path}{end}");
+                let Some(places) = places(url.as_bytes()) else { continue };
+                let place = |at: u32, bits: u32| usize::try_from(places >> at & ((1 << bits) - 1)).expect("a place");
+                let (scheme, host, port) = (place(0, 5), place(5, 12), place(17, 17));
+                let (path, query) = (place(37, 12), place(49, 12));
+                let part = |from: usize, to: usize| text(&url[from..to]);
+                let path_start = host + place(34, 3);
+                let expected = Url {
+                    scheme: part(0, scheme),
+                    host: part(scheme + 3, host),
+                    port: port.checked_sub(1).map(|port| u16::try_from(port).expect("a port")),
+                    path: (path_start < path).then(|| part(path_start, path)).flatten(),
+                    query: (path < query).then(|| part(path + 1, query)).flatten(),
+                    fragment: (query < url.len()).then(|| part(query + 1, url.len())).flatten(),
+                    ..Url::default()
+                };
+                assert_eq!(parse_url(url.as_bytes()), Some(expected), "{url}");
+                assert!(filter::url(url.as_bytes()), "{url}");
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 1000, "{found}");
+}
+
+#[test]
 fn parse_url_reads_high_bytes_as_the_c_library_does() {
     // Apple's C.UTF-8 counts 0x80 a control character and 0xC3 a letter.
     let apple = cfg!(target_vendor = "apple");
     let query = parse_url(b"?\x80").and_then(|parts| parts.query);
     let scheme = parse_url(b"\xC3:x").and_then(|parts| parts.scheme);
 
-    assert_eq!(query, Some(if apple { b"_".to_vec() } else { vec![0x80] }));
-    assert_eq!(scheme, apple.then(|| vec![0xC3]));
+    assert_eq!(query.as_deref(), Some(if apple { &b"_"[..] } else { &[0x80] }));
+    assert_eq!(scheme.as_deref(), apple.then_some(&[0xC3][..]));
 }
 
 #[test]

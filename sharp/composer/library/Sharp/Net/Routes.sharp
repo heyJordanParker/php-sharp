@@ -25,7 +25,7 @@ public final class Routes
     public Routes(HttpContext context)
     {
         this.context = context;
-        this.requestPath = Url.parse(context.request.url).ok()?.path ?? "";
+        this.requestPath = context.request.address?.path ?? "";
         this.requestSegments = this.requestPath.split("/");
     }
 
@@ -211,7 +211,7 @@ public final class Routes
     private Map<int|string, Any?> withRequestValues(Map<int|string, Any?> path)
     {
         Map<int|string, Any?> values = path;
-        for (const [name, value] of Url.parse(this.context.request.url).ok()?.queryValues() ?? [:]) {
+        for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
             if (!values.has(name)) {
                 values[name] = value;
             }
@@ -250,12 +250,12 @@ public final class Routes
     {
         const method = this.context.request.method;
         if (
-            this.json()
-            || this.bearer()
-            || !(method == HttpMethod.Post
+            !(method == HttpMethod.Post
                 || method == HttpMethod.Put
                 || method == HttpMethod.Patch
                 || method == HttpMethod.Delete)
+            || this.json()
+            || this.bearer()
         ) {
             return false;
         }

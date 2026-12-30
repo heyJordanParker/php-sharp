@@ -1138,13 +1138,17 @@ function readField(?object $receiver, string $class, string $field): mixed {}
 
 /**
  * The calls a native web program's `SystemHttpResponseFeature` makes, which only sharp/runtime/web answers.
- * `requestHeaders` gives each header as `name:value` and a line break.
  */
 function requestMethod(): string {}
 
 function requestUrl(): string {}
 
-function requestHeaders(): string {}
+/**
+ * Each header of the request by its name in lower case.
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function requestHeaders(): \Sharp\Map {}
 
 function requestBody(): string {}
 

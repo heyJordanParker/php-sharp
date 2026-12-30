@@ -47,13 +47,6 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
 
     public static HttpContext context(HttpResponseFeature feature)
     {
-        Map<string, string> headers = [:];
-        for (const line of Internal.requestHeaders().split("\n")) {
-            const colon = line.indexOf(":");
-            if (colon != null) {
-                headers[line.substring(0, colon)] = line.substring(colon + 1);
-            }
-        }
         List<FormFile> files = [];
         for (let at = 0; at < Internal.requestFileCount(); at++) {
             files.add(
@@ -71,7 +64,7 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
             new HttpRequest(
                 HttpMethod.from(Internal.requestMethod()),
                 Internal.requestUrl(),
-                headers: headers,
+                headers: Internal.requestHeaders(),
                 body: body == "" ? null : body.toBytes(),
                 form: Internal.requestForm(),
                 files: files,

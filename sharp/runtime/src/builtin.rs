@@ -903,6 +903,11 @@ mod text {
 
     /// PHP's `parse_url`: the array of the URL's parts, or `false` for one it can't read.
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_url_places(url: Taken) -> i64 {
+        crate::url::places(&url).unwrap_or(-1)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_parse_url(url: Taken) -> Words {
         Words::new(library::parsed_url(&url))
     }
