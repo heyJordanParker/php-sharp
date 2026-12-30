@@ -281,6 +281,31 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 gives for the same code: a write to a literal array leaves the literal as it was written.
+#[test]
+fn an_array_literal_is_as_written_each_time_it_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+class Posting
+{
+    public static function run(int $turns): int
+    {
+        $told = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            $held = ['7' => 'b', 'a' => [1, 2]];
+            $held[] = 'c';
+            $told = $told * 100 + count($held['a']) * 10 + count($held) + ($held[8] === 'c' ? 1 : 0);
+        }
+
+        return $told;
+    }
+}
+";
+
+    assert_eq!(interpreted(&[("Posting.php", source)], b"Posting", b"run", 2)?, "2424\n");
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
