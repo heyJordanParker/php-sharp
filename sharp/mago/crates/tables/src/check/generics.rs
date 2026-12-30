@@ -96,12 +96,9 @@ impl Checker<'_> {
         (0..count as u32).any(|number| {
             let key = owner | number;
 
-            // A type parameter is one by its key, readonly or not, and one bound to itself is bound to nothing.
-            !fixed.iter().any(|&(parameter, to)| {
-                let names =
-                    |of: TypeId| self.types.shape(of) == Shape::Parameter && self.types.all[of as usize].key == key;
-
-                names(parameter) && !names(to)
+            // A type parameter is one by its key, readonly or not.
+            !fixed.iter().any(|&(parameter, _)| {
+                self.types.shape(parameter) == Shape::Parameter && self.types.all[parameter as usize].key == key
             })
         })
     }
@@ -110,7 +107,17 @@ impl Checker<'_> {
     pub(super) fn unfixed_of_class(&mut self, class: u32, given: &Given, wanted: TypeId, at: At) {
         let count = self.required_parameters(class);
         let instance = self.instance(class);
-        if self.unfixed(OF_CLASS | (class << 8), count, given, instance, wanted) {
+        let owner = OF_CLASS | (class << 8);
+        // The type arguments `new` writes fix their parameters.
+        let written = self.child(at, NodeKind::TypeArgumentList).map_or(0, |list| self.parts(list).len());
+        // A class name alone gives each parameter itself, which fixes nothing.
+        let learned: Given = given
+            .iter()
+            .enumerate()
+            .filter(|&(number, &(parameter, to))| number < written || parameter != to)
+            .map(|(_, &one)| one)
+            .collect();
+        if self.unfixed(owner, count, &learned, instance, wanted) {
             self.found_once("missing-template-parameter", at);
         }
     }
@@ -119,7 +126,8 @@ impl Checker<'_> {
     /// `made` names them and goes where `wanted` is.
     pub(super) fn unfixed_of_member(&mut self, member: u32, given: &Given, made: TypeId, wanted: TypeId, at: At) {
         let count = self.declarations.members[member as usize].type_parameters().len();
-        if self.unfixed(member << 8, count, given, made, wanted) {
+        let written = self.child(at, NodeKind::TypeArgumentList).map_or(0, |list| self.parts(list).len());
+        if written < count && self.unfixed(member << 8, count, given, made, wanted) {
             self.found_once("missing-template-parameter", at);
         }
     }
@@ -132,6 +140,9 @@ impl Checker<'_> {
         let of = self.static_target(before)?;
         let class = (self.types.shape(of) == Shape::Class).then(|| self.types.all[of as usize].key)?;
 
-        (!self.declarations.classes[class as usize].parameters.is_empty()).then_some(class)
+        // Plain PHP keeps one set of static members for all of a class's type arguments.
+        let ours = !self.outside.contains_key(&class);
+
+        (ours && !self.declarations.classes[class as usize].parameters.is_empty()).then_some(class)
     }
 }
