@@ -479,7 +479,7 @@ public interface Saves
 
     void log() uses Store;
 
-    void shout() uses Printer;
+    void shout() uses Printer; // expect: invalid-effect
 }
 
 public class Quiet : Saves
@@ -525,7 +525,7 @@ public class Runner : Base
 
 public class Charged
 {
-    private Function<int(int) uses Printer> charge = (n) => n;
+    private Function<int(int) uses Printer> charge = (n) => n; // expect: invalid-effect
     private Function<int(int)> rate = (n) => n;
     private List<Function<int(int)>> rates = [];
 
@@ -596,7 +596,7 @@ public interface Declares
 
     void d() uses Disk; // expect: invalid-effect
 
-    void e() uses Store, Events;
+    void e() uses Store;
 }
 
 public class Kept

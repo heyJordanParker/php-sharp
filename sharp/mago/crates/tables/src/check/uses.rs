@@ -57,12 +57,14 @@ impl Checker<'_> {
 
     /// Whether `called` names an abstract effect class, or `Events`, the effect of `emit`.
     fn is_effect(&mut self, called: crate::Name, at: At) -> bool {
-        self.class_named(called, at).is_some_and(|class| {
+        let named = self.class_named(called, at).or_else(|| self.standard_effect(called));
+
+        named.is_some_and(|class| {
             self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Events" || self.declares_effect(class)
         })
     }
 
-    fn declares_effect(&mut self, class: u32) -> bool {
+    pub(super) fn declares_effect(&mut self, class: u32) -> bool {
         let at = self.declarations.classes[class as usize].at;
 
         self.is_effect_class(class) && self.modified(at, b"abstract")

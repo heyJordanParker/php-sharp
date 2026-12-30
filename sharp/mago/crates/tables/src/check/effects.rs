@@ -293,7 +293,22 @@ impl Checker<'_> {
 
     /// The effect written `called` at `at`: its class, and else one nothing allows.
     pub(super) fn effect_named(&mut self, called: Name, at: At) -> u32 {
-        self.class_named(called, at).unwrap_or(u32::MAX)
+        self.class_named(called, at).or_else(|| self.standard_effect(called)).unwrap_or(u32::MAX)
+    }
+
+    /// The effect of the standard library called `called`, which a file names without importing it from whichever of
+    /// its namespaces holds it, spec section 29.
+    pub(super) fn standard_effect(&mut self, called: Name) -> Option<u32> {
+        let short = self.text(called).to_vec();
+        let found = (1..self.declarations.classes.len() as u32).find(|&class| {
+            let full = self.text(self.declarations.classes[class as usize].name);
+
+            full.starts_with(b"Sharp\\")
+                && full.rsplit(|&byte| byte == b'\\').next() == Some(short.as_slice())
+                && self.declares_effect(class)
+        });
+
+        found
     }
 
     /// The effects the `uses` of `member` lists.
