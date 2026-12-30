@@ -74,7 +74,11 @@ impl Checker<'_> {
                 let of = self.type_at(before);
                 let of = self.types.without(of, crate::types::NULL);
                 let called = self.name(after);
-                self.find(of, called).map_or(crate::types::ANY, |(member, given)| {
+                // The walk already recorded this use.
+                let uses = self.uses.len();
+                let found = self.find(of, called);
+                self.uses.truncate(uses);
+                found.map_or(crate::types::ANY, |(member, given)| {
                     let value = self.value_of(member);
 
                     self.apply(value, &given)
