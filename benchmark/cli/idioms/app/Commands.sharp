@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+        private Clock clock,
+        private Console console,
+    ) {}
+
+    private void measured(string name, Function<int()> work)
+    {
+        const wanted = this.environment.arguments().getOrNull(1);
+        if (wanted is string only && only != name) {
+            return;
+        }
+        const start = this.clock.timestamp();
+        const result = work();
+        const spent = this.clock.timestamp() - start;
+        this.console.writeLine(`${name} ${result} ${spent / 1000}`);
+    }
+
+    public void main()
+    {
+        const places = new Places();
+        this.measured("queue", () => places.queue());
+        this.measured("grid", () => places.grid());
+        this.measured("paths", () => places.paths());
+        this.measured("permutations", () => places.permutations());
+        this.measured("sets", () => places.sets());
+        this.measured("accounts", () => places.accounts());
+        this.measured("counts", () => places.counts());
+        this.measured("merged", () => places.merged());
+        this.measured("quick", () => places.splitting());
+        const words = new Words();
+        this.measured("report", () => words.report());
+        this.measured("reversed", () => words.reversed());
+        this.measured("titles", () => words.titles());
+        this.measured("tree", () => words.tree());
+        this.measured("sorted", () => words.sorted());
+        this.measured("query", () => words.query());
+        this.measured("palindromes", () => words.palindromes());
+    }
+}

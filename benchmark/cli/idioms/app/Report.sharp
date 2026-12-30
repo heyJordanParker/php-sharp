@@ -1,0 +1,17 @@
+namespace App;
+
+internal class Report
+{
+    private string text = "";
+
+    private int lines = 0;
+
+    internal void line(string line)
+    {
+        this.text += line;
+        this.text += "\n";
+        this.lines++;
+    }
+
+    internal int size() => this.text.length() + this.lines;
+}
