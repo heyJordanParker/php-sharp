@@ -92,12 +92,8 @@ impl ShowCommand {
     /// # Errors
     ///
     /// Returns the error of loading or analyzing the project.
-    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        configuration.include_every_use()?;
-        let orchestrator = whole_workspace(&configuration, color_choice, false)?;
-        let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
-        server.keep_restored_analysis();
-        server.analyze_changed()?;
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let server = analyzed(configuration, color_choice)?;
 
         let name = self.name.strip_prefix("Sharp.").filter(|name| built_in(name).is_some()).unwrap_or(&self.name);
         let (mut shown, subject) = if BUILT_IN_TYPES.contains(&name) {
@@ -184,6 +180,22 @@ impl ShowCommand {
             }
         }
     }
+}
+
+/// The analysis of the project and of every place that uses it, as the last compile left it, brought up to date in
+/// memory with the files that changed since.
+///
+/// # Errors
+///
+/// Returns the error of loading or analyzing the project.
+pub(crate) fn analyzed(mut configuration: Configuration, color_choice: ColorChoice) -> Result<Server, Error> {
+    configuration.include_every_use()?;
+    let orchestrator = whole_workspace(&configuration, color_choice, false)?;
+    let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
+    server.keep_restored_analysis();
+    server.analyze_changed()?;
+
+    Ok(server)
 }
 
 /// Each declaration `name` is the full name of or an ending of, in order of their full names.
