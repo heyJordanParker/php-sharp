@@ -6524,6 +6524,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 !scope.iter().any(|parameter| parameter == name.value()) && self.checked.names().resolve(name).is_some()
             }
             Hint::Union(union) => self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope),
+            Hint::Intersection(both) => self.writes_classes(both.left, scope) && self.writes_classes(both.right, scope),
+            Hint::Parenthesized(inner) => self.writes_classes(inner.hint, scope),
             _ => false,
         }
     }
@@ -7159,6 +7161,8 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Union(union) if self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope) => {
                 Written::Value(Type::Object)
             }
+            // An intersection of classes is the one object that is each of them.
+            Hint::Intersection(_) if self.writes_classes(hint, scope) => Written::Value(Type::Object),
             // A union with a built-in type holds a value of any type, which its tests tell apart.
             Hint::Union(union) if self.writes_any(union.left, scope) && self.writes_any(union.right, scope) => {
                 Written::Value(Type::Mixed)
