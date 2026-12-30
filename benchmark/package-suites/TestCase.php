@@ -29,7 +29,11 @@ final class Expectation
 {
     public string $method = '';
     public array $with = [];
+    /** The arguments of each call in turn. */
+    public array $consecutive = [];
     public mixed $returns = null;
+    /** What each call returns in turn. */
+    public array $returnsInTurn = [];
     public int $calls = 0;
 
     public function __construct(public readonly int $expected)
@@ -50,9 +54,23 @@ final class Expectation
         return $this;
     }
 
+    public function withConsecutive(array ...$consecutive): self
+    {
+        $this->consecutive = $consecutive;
+
+        return $this;
+    }
+
     public function willReturn(mixed $returns): self
     {
         $this->returns = $returns;
+
+        return $this;
+    }
+
+    public function willReturnOnConsecutiveCalls(mixed ...$returns): self
+    {
+        $this->returnsInTurn = $returns;
 
         return $this;
     }
@@ -88,14 +106,14 @@ trait Mocked
             if ($expectation->method !== $method) {
                 continue;
             }
-            $expectation->calls++;
-            foreach ($expectation->with as $place => $constraint) {
-                if ($constraint->value != $arguments[$place]) {
+            $turn = $expectation->calls++;
+            foreach ($expectation->consecutive[$turn] ?? $expectation->with as $place => $wanted) {
+                if (($wanted instanceof EqualTo ? $wanted->value : $wanted) != $arguments[$place]) {
                     throw new AssertionFailedError('argument ' . $place . ' of ' . $method . '() is another one');
                 }
             }
 
-            return $expectation->returns;
+            return $expectation->returnsInTurn === [] ? $expectation->returns : $expectation->returnsInTurn[$turn];
         }
         throw new AssertionFailedError($method . '() was not expected');
     }
@@ -113,92 +131,8 @@ final class MockBuilder
     }
 }
 
-abstract class TestCase
+abstract class Assert
 {
-    private ?string $expected = null;
-    private ?string $expectedMessage = null;
-    private ?int $expectedCode = null;
-    private array $mocks = [];
-
-    protected function setUp(): void
-    {
-    }
-
-    protected function tearDown(): void
-    {
-    }
-
-    public function before(): void
-    {
-        $this->setUp();
-    }
-
-    public function after(): void
-    {
-        foreach ($this->mocks as $mock) {
-            $mock->verify();
-        }
-        $this->tearDown();
-    }
-
-    /** The test returned, which is a failure where it expected to throw. */
-    public function returned(): void
-    {
-        if ($this->expected !== null || $this->expectedMessage !== null) {
-            self::fail('nothing was thrown');
-        }
-    }
-
-    /** Whether the test expected to throw this. */
-    public function threw(\Throwable $error): bool
-    {
-        if ($this->expected === null && $this->expectedMessage === null || $error instanceof AssertionFailedError) {
-            return false;
-        }
-
-        return ($this->expected === null || $error instanceof $this->expected)
-            && ($this->expectedMessage === null || str_contains($error->getMessage(), $this->expectedMessage))
-            && ($this->expectedCode === null || $error->getCode() === $this->expectedCode);
-    }
-
-    public function expectException(string $class): void
-    {
-        $this->expected = $class;
-    }
-
-    public function expectExceptionMessage(string $message): void
-    {
-        $this->expectedMessage = $message;
-    }
-
-    public function expectExceptionCode(int $code): void
-    {
-        $this->expectedCode = $code;
-    }
-
-    public function createMock(string $class): object
-    {
-        $mock = \Harness\Mocks::make($class);
-        $this->mocks[] = $mock;
-
-        return $mock;
-    }
-
-    public function getMockBuilder(string $class): MockBuilder
-    {
-        return new MockBuilder($this, $class);
-    }
-
-    public function exactly(int $count): Times
-    {
-        return new Times($count);
-    }
-
-    public function equalTo(mixed $value): EqualTo
-    {
-        return new EqualTo($value);
-    }
-
     public static function fail(string $message = ''): void
     {
         throw new AssertionFailedError($message);
@@ -289,5 +223,131 @@ abstract class TestCase
         if (empty($value)) {
             self::fail('empty: ' . $message);
         }
+    }
+
+    public static function assertStringContainsString(string $needle, string $haystack, string $message = ''): void
+    {
+        if (!str_contains($haystack, $needle)) {
+            self::fail('not in the string: ' . $message);
+        }
+    }
+
+    public static function assertIsArray($value, string $message = ''): void
+    {
+        if (!is_array($value)) {
+            self::fail('not an array: ' . $message);
+        }
+    }
+
+    public static function assertEqualsWithDelta($expected, $actual, float $delta, string $message = ''): void
+    {
+        $number = static fn ($value) => $value instanceof \DateTimeInterface ? $value->getTimestamp() : $value;
+        if (abs($number($expected) - $number($actual)) > $delta) {
+            self::fail('further apart than ' . $delta . ': ' . $message);
+        }
+    }
+}
+
+abstract class TestCase extends Assert
+{
+    private ?string $expected = null;
+    private ?string $expectedMessage = null;
+    private ?int $expectedCode = null;
+    private ?string $expectedPattern = null;
+    private array $mocks = [];
+
+    protected function setUp(): void
+    {
+    }
+
+    protected function tearDown(): void
+    {
+    }
+
+    public function before(): void
+    {
+        $this->setUp();
+    }
+
+    public function after(): void
+    {
+        foreach ($this->mocks as $mock) {
+            $mock->verify();
+        }
+        $this->tearDown();
+    }
+
+    /** The test returned, which is a failure where it expected to throw. */
+    public function returned(): void
+    {
+        if ($this->expectsThrow()) {
+            self::fail('nothing was thrown');
+        }
+    }
+
+    /** Whether the test expected to throw this. */
+    public function threw(\Throwable $error): bool
+    {
+        if (!$this->expectsThrow() || $error instanceof AssertionFailedError) {
+            return false;
+        }
+
+        return ($this->expected === null || $error instanceof $this->expected)
+            && ($this->expectedMessage === null || str_contains($error->getMessage(), $this->expectedMessage))
+            && ($this->expectedPattern === null || preg_match($this->expectedPattern, $error->getMessage()) === 1)
+            && ($this->expectedCode === null || $error->getCode() === $this->expectedCode);
+    }
+
+    private function expectsThrow(): bool
+    {
+        return $this->expected !== null || $this->expectedMessage !== null || $this->expectedPattern !== null;
+    }
+
+    public function expectException(string $class): void
+    {
+        $this->expected = $class;
+    }
+
+    public function expectExceptionMessage(string $message): void
+    {
+        $this->expectedMessage = $message;
+    }
+
+    public function expectExceptionMessageMatches(string $pattern): void
+    {
+        $this->expectedPattern = $pattern;
+    }
+
+    public function expectExceptionCode(int $code): void
+    {
+        $this->expectedCode = $code;
+    }
+
+    public function createMock(string $class): object
+    {
+        $mock = \Harness\Mocks::make($class);
+        $this->mocks[] = $mock;
+
+        return $mock;
+    }
+
+    public function getMockBuilder(string $class): MockBuilder
+    {
+        return new MockBuilder($this, $class);
+    }
+
+    public static function once(): Times
+    {
+        return new Times(1);
+    }
+
+    public static function exactly(int $count): Times
+    {
+        return new Times($count);
+    }
+
+    public function equalTo(mixed $value): EqualTo
+    {
+        return new EqualTo($value);
     }
 }
