@@ -89,8 +89,8 @@ use mago_syntax::parser::parse_file;
 use mago_syntax::walker::MutWalker;
 use mago_syntax::walker::walk_program_mut;
 
-use crate::commands::compile::objects;
 use crate::commands::compile::last_run;
+use crate::commands::compile::objects;
 use crate::commands::compile::stored_analysis;
 use crate::commands::stdin_input::resolve_stdin_override;
 use crate::config::Configuration;
