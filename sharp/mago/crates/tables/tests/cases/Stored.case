@@ -45,5 +45,14 @@ public class Creator
         ProtectedCookie.protect(open); // expect: invalid-struct
         ProtectedCookie.protect(secret);
         const made = new Post() { parent: new Post() }; // expect: missing-required-property
+        const typed = new Sized() { count: "two" }; // expect: invalid-property-assignment-value
+        const absent = new Sized() { width: 2 }; // expect: non-existent-property
+        const hidden = new Sized() { secret: 2 }; // expect: invalid-property-write
     }
+}
+
+public class Sized
+{
+    public int count { get; set; }
+    private int secret { get; set; }
 }

@@ -2236,6 +2236,8 @@ impl Checker<'_> {
         let Some(class) = class else {
             self.loose(arguments);
 
+            self.initializer(at, ANY, &Given::new());
+
             return self.unknown("a construction of an undeclared class");
         };
         let mut given = Given::new();
@@ -2253,6 +2255,7 @@ impl Checker<'_> {
             Some((constructor, _)) => self.given(constructor, arguments, &mut given, at),
             None => self.loose(arguments),
         }
+        self.initializer(at, instance, &given);
         self.required_properties(class, at);
 
         self.apply(instance, &given)

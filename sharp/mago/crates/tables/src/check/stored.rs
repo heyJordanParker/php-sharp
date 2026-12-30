@@ -7,10 +7,12 @@ use mago_syntax::cst::NodeKind;
 use crate::Name;
 use crate::declarations::At;
 use crate::declarations::Sort;
+use crate::types::ANY;
 use crate::types::Shape;
 use crate::types::TypeId;
 
 use super::Checker;
+use super::Given;
 
 impl Checker<'_> {
     /// Whether a direct modifier of the row `at` is `word`.
@@ -161,6 +163,36 @@ impl Checker<'_> {
         }
 
         all
+    }
+
+    /// The values the object initializer of `at` sets on an `instance`, each checked against its property.
+    pub(super) fn initializer(&mut self, at: At, instance: TypeId, given: &Given) {
+        let Some(initializer) = self.child(at, NodeKind::ObjectInitializer) else {
+            return;
+        };
+        for written in self.parts(initializer) {
+            let &[named, value] = self.parts(written).as_slice() else {
+                continue;
+            };
+            let called = self.name(named);
+            let Some((member, own)) = self.find(instance, called) else {
+                if self.types.shape(instance) == Shape::Class && !self.open(self.types.all[instance as usize].key) {
+                    self.found("non-existent-property", written);
+                }
+                self.value(value, ANY);
+                continue;
+            };
+            let owner = self.declarations.members[member as usize].class;
+            if self.declarations.members[member as usize].private && !self.shares(owner) {
+                self.found("invalid-property-write", written);
+            }
+            let held = self.value_of(member);
+            let held = self.apply(held, &own);
+            let wanted = self.apply(held, given);
+            let got = self.value(value, wanted);
+            let code = "invalid-property-assignment-value";
+            self.take(got, wanted, value, code, code);
+        }
     }
 
     /// Refuses a creation of `class` at `at` that leaves out a property it must set.
