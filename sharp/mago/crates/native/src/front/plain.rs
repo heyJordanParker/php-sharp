@@ -622,21 +622,19 @@ impl Tables {
             };
             let name = format!("$arg{at}").into_bytes();
             let written = method.parameters.get(at)?.with(&arguments)?;
-            let convert = self.collection_taken(&written);
+            let shown = type_text(&self.templates, &self.interfaces, &written).unwrap_or_default();
+            let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            let told = format!(
+                "{}::{}(): Argument #{} must be of type {}, \0 given",
+                lossy(&template.name).replace('.', "\\"),
+                lossy(&method.name),
+                at + 1,
+                lossy(&shown),
+            )
+            .into_bytes();
+            let convert = self.collection_taken(&written, &told);
             let object = match &written {
-                Concrete::Object(wanted) => {
-                    let shown = type_text(&self.templates, &self.interfaces, &written)?;
-                    let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-                    let told = format!(
-                        "{}::{}(): Argument #{} must be of type {}, \0 given",
-                        lossy(&template.name).replace('.', "\\"),
-                        lossy(&method.name),
-                        at + 1,
-                        lossy(&shown),
-                    )
-                    .into_bytes();
-                    Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told })
-                }
+                Concrete::Object(wanted) => Some(mir::ClassCheck { classes: self.accepted(wanted), name: shown, told }),
                 _ => None,
             };
             let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);

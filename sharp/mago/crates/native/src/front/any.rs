@@ -711,30 +711,33 @@ fn collection_test(
 
 impl Tables {
     /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values
-    /// `found` names, which throws `TypeError` where the value does not fit. None for a type no shape reads.
-    pub(super) fn collection_taken(&self, found: &Concrete) -> Option<mir::FunctionId> {
+    /// `found` names, which throws the `TypeError` `told` says where the value does not fit. None for a type no shape
+    /// reads.
+    pub(super) fn collection_taken(&self, found: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
         if !is_built_in(found) {
             return None;
         }
         let kind = found.kind();
         let problems = Type::Table { text: true, values: mir::Element::Counted };
         let test = collection_test(found, mir::Expression::Local(mir::Local(0)), mir::Local(1), mir::Local(2))?;
-        let named = type_text(&self.templates, &self.interfaces, found)?;
-        let message = mir::Expression::Join(vec![
-            mir::Expression::Text(b"A value of the wrong type crossed in: it must be a ".to_vec()),
-            mir::Expression::Text(named),
-        ]);
-        let failure = mir::Expression::Exception(mir::Exception::Type, Box::new(message));
-        let read = mir::Expression::Local(mir::Local(1));
+        // No array is a `null`, so PHP's own check of the value throws the `TypeError`, as it does for a class.
+        let refused =
+            mir::Expression::Checked(NULL, Box::new(mir::Expression::Local(mir::Local(0))), Vec::new(), told.to_vec());
         let body = vec![mir::Statement::If {
             condition: test,
-            then: vec![mir::Statement::Return(Some(read))],
-            otherwise: vec![mir::Statement::Throw(failure)],
+            then: vec![mir::Statement::Return(Some(mir::Expression::Local(mir::Local(1))))],
+            otherwise: vec![
+                mir::Statement::Evaluate(refused),
+                mir::Statement::Return(Some(mir::Expression::Null(kind))),
+            ],
         }];
 
         Some(self.written("collection", 1, vec![Type::Mixed, kind, problems], kind, body))
     }
 }
+
+/// The mask of PHP's check that takes only `null`.
+const NULL: u64 = 1;
 
 /// Whether every value of `held` is one of `wanted`, for the types a class value of a collection holds.
 fn within(held: &Concrete, wanted: &Concrete) -> bool {
