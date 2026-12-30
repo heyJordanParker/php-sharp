@@ -3535,11 +3535,27 @@ impl<'program> Front<'program> {
             self.array_place(body, access.array)?
         };
         let key = self.value_of(body, access.index, Type::Mixed)?;
-        self.offsets(&[b"offsetunset"]);
-        let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
-        written.push(mir::Statement::Evaluate(unset));
+        written.push(self.entry_removed(body, place, key));
 
         Ok(())
+    }
+
+    /// `unset` of the entry of the key in what the place holds. A place of an `array` holds no value of any type, so it
+    /// is removed from as the array it is.
+    fn entry_removed(&mut self, body: &Body, place: mir::Place, key: mir::Expression) -> mir::Statement {
+        let held = match &place {
+            mir::Place::Local(local) => body.locals.get(local.0).copied(),
+            mir::Place::Field(_, class, index) => Some(self.used[class.0].properties[*index].kind.0),
+            _ => None,
+        };
+        let symbol = if held == Some(Type::Array) {
+            "sharp_array_unset"
+        } else {
+            self.offsets(&[b"offsetunset"]);
+            "sharp_offset_unset"
+        };
+
+        mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), vec![key], None))
     }
 
     /// `$text[$at] = $byte`, which gives the variable another `string`. None where the variable holds no `string`.
