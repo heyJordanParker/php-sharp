@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7652,6 +7652,167 @@ mapEach 50 200
 lines 250 1000
 OUTPUT
 echo "A native build changes what a method is given where its caller is done with it, and else a copy."
+}
+
+changed_fields() {
+# What a field holds that code reads, changes and writes back, in a native build.
+cd "$project"
+"$sharp" new console changed-fields-app
+cd changed-fields-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const journal = new Journal();
+        journal.add("one");
+        const lines = journal.lines;
+        const counts = journal.counts;
+        journal.add("two");
+        journal.add("one");
+        this.console.writeLine(`${lines.count()} ${counts.count()} ${journal.shown()}`);
+        for (const line of journal.lines) {
+            journal.add(`${line}s`);
+        }
+        this.console.writeLine(journal.shown());
+        for (const line of ["short", "longer"]) {
+            try {
+                journal.addChecked(line);
+            } catch (InvalidOperationException problem) {
+                this.console.writeLine(problem.getMessage());
+            }
+            this.console.writeLine(`${journal.lines.count()}`);
+        }
+        this.console.writeLine(`${journal.addSeen("x")} ${journal.lines.count()}`);
+        const other = new Journal();
+        journal.addTo(other, "y");
+        journal.addTo(journal, "z");
+        other.add("w");
+        this.console.writeLine(`${journal.lines.count()} ${other.lines.count()} ${journal.lines.last()} ${other.lines.last()}`);
+        for (let at = 0; at < 6; at++) {
+            journal.day(`day ${at % 2}`, at);
+        }
+        this.console.writeLine(`${journal.dayBefore("day 0", 3)}, ${journal.dayBefore("day 5", 4)}`);
+        try {
+            journal.dayBefore("day 1", 0);
+        } catch (DivideByZeroException problem) {
+            this.console.writeLine(journal.dayBefore("day 1", 1));
+        }
+    }
+}
+SHARP
+cat > app/Journal.sharp <<'SHARP'
+namespace App;
+
+internal class Journal
+{
+    internal List<string> lines { get; private set; } = [];
+
+    internal Map<string, int> counts { get; private set; } = [:];
+
+    private Map<string, List<int>> days = [:];
+
+    private string text = "";
+
+    internal Journal? before { get; private set; } = null;
+
+    private string checked(string line)
+    {
+        if (line.length() > 5) {
+            throw new InvalidOperationException(`${line} is long`);
+        }
+
+        return line;
+    }
+
+    internal void add(string line)
+    {
+        let lines = this.lines;
+        lines.add(line);
+        this.lines = lines;
+        let counts = this.counts;
+        counts[line] = (counts[line] ?? 0) + 1;
+        this.counts = counts;
+        let text = this.text;
+        text += line;
+        this.text = text;
+    }
+
+    internal void addChecked(string line)
+    {
+        let lines = this.lines;
+        lines.add("first");
+        lines.add(this.checked(line));
+        this.lines = lines;
+    }
+
+    internal int addSeen(string line)
+    {
+        let lines = this.lines;
+        lines.add(line);
+        const seen = this.lines.count();
+        this.lines = lines;
+
+        return seen;
+    }
+
+    internal void addTo(Journal other, string line)
+    {
+        let lines = this.lines;
+        lines.add(line);
+        other.lines = lines;
+        this.lines = lines;
+    }
+
+    internal void day(string day, int number)
+    {
+        let numbers = this.days.getOrPut(day, () => [0]);
+        numbers.add(number);
+        this.days[day] = numbers;
+    }
+
+    internal string dayBefore(string day, int number)
+    {
+        let numbers = this.days.getOrPut(day, () => []);
+        numbers.add(100 / number);
+        const held = this.days.get(day) ?? [];
+        this.days[day] = numbers;
+
+        return `${held.count()} then ${numbers.count()}`;
+    }
+
+    internal string shown() =>
+        `${this.lines.join(" ")} | ${this.counts.keys().map((string line) => `${line}${this.counts[line] ?? 0}`).join(" ")} | ${this.text}`;
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/changed-fields" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/changed-fields" > changed-fields.out
+diff - changed-fields.out <<'OUTPUT'
+1 1 one two one | one2 two1 | onetwoone
+one two one ones twos ones | one2 two1 ones2 twos1 | onetwooneonestwosones
+8
+longer is long
+8
+8 9
+11 11 z w
+4 then 5, 0 then 1
+4 then 5
+OUTPUT
+echo "A native build changes what a field holds in place where nothing else can see it."
 }
 
 text_parse() {

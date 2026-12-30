@@ -67,10 +67,7 @@ impl Taker<'_> {
     fn block(&mut self, statements: &mut Vec<Statement>, caught: bool) {
         let mut at = 0;
         while at < statements.len() {
-            if let Statement::Set(local, value) = &statements[at]
-                && let Some(found) = read(value, &self.uses)
-            {
-                let local = *local;
+            if let Some((local, found)) = found_in(&statements[at], &self.uses, self.locals) {
                 self.reach(statements, at, local, &found, caught);
             }
             let caught = caught || matches!(&statements[at], Statement::Try { .. });
@@ -88,7 +85,7 @@ impl Taker<'_> {
         // The program's code can write a field that the key is read from, too.
         let is_own = matches!(read.place, Place::Local(_)) && !names.reads_field;
         let (before, after) = statements.split_at_mut(at + 1);
-        let Some(Statement::Set(_, value)) = before.last_mut() else {
+        let Some(reads) = before.last_mut() else {
             return;
         };
         let Some(back) = written_back(after, local, read, &names) else {
@@ -97,32 +94,33 @@ impl Taker<'_> {
                 && is_there(condition, local)
                 && let Some(back) = written_back(then, local, read, &names)
             {
-                if back > 0 && (is_own && !caught || !may_throw(&then[..back], self.calm, is_own)) {
-                    put(value, read);
+                if read.key.is_some() && back > 0 && (is_own && !caught || !may_throw(&then[..back], self.calm, is_own))
+                {
+                    put_in(reads, read);
                 } else {
-                    self.release(then, back, value, local, read, is_own);
+                    self.release(then, back, reads, local, read, is_own);
                 }
             }
 
             return;
         };
-        if back > 0 && (is_own && !caught || !may_throw(&after[..back], self.calm, is_own)) {
-            return put(value, read);
+        if read.key.is_some() && back > 0 && (is_own && !caught || !may_throw(&after[..back], self.calm, is_own)) {
+            return put_in(reads, read);
         }
         let mut rest = statements.split_off(at + 1);
-        if let Some(Statement::Set(_, value)) = statements.last_mut() {
-            self.release(&mut rest, back, value, local, read, is_own);
+        if let Some(reads) = statements.last_mut() {
+            self.release(&mut rest, back, reads, local, read, is_own);
         }
         statements.append(&mut rest);
     }
 
-    /// Has the place let go of what `value` read into the local, right before the first of the statements up to `back`
+    /// Has the place let go of what `reads` read into the local, right before the first of the statements up to `back`
     /// that changes it, where nothing from there on can throw.
     fn release(
         &mut self,
         statements: &mut Vec<Statement>,
         back: usize,
-        value: &mut Expression,
+        reads: &mut Statement,
         local: Local,
         read: &Read,
         is_own: bool,
@@ -134,7 +132,9 @@ impl Taker<'_> {
             return;
         }
         statements.splice(..back, until);
-        if let (Some(held), Expression::Conditional(_, _, given)) = (read.held, bare_mut(value)) {
+        if let (Some(held), Statement::Set(_, value)) = (read.held, reads)
+            && let Expression::Conditional(_, _, given) = bare_mut(value)
+        {
             **given = Expression::Replace(held, Box::new(Expression::Null(read.of)));
         }
     }
@@ -167,7 +167,15 @@ impl Taker<'_> {
         if may_throw(&statements[first..=first], self.calm, is_own) {
             return false;
         }
-        let taken = Expression::Take(Box::new(read.place.clone()), Box::new(read.key.clone()), read.kind, read.of);
+        let taken = match (&read.key, &read.place) {
+            (Some(key), place) => Expression::Take(Box::new(place.clone()), Box::new(key.clone()), read.kind, read.of),
+            (None, Place::Field(object, class, index)) => {
+                let nothing = Expression::Null(read.of);
+
+                Expression::SetField(Box::new(object.clone()), *class, *index, Box::new(nothing))
+            }
+            _ => return false,
+        };
         before.push(Statement::Evaluate(taken));
         statements.splice(first..first, before);
 
@@ -227,15 +235,70 @@ fn changes_in(expression: &Expression, local: Local) -> bool {
     changes
 }
 
-/// A read of an entry or an element, by the place that holds what it is in.
+/// A read of an entry or an element, by the place that holds what it is in, or of all that a field holds.
 struct Read {
     place: Place,
-    key: Expression,
+    /// What is read of the place, or none where all of it is.
+    key: Option<Expression>,
     /// The type of the key of a table, and none for an index of a list.
     kind: Option<Type>,
     of: Type,
     /// The local that holds what was read while null is given another value.
     held: Option<Local>,
+}
+
+/// The read that the statement gives a local, and that local.
+fn found_in(statement: &Statement, uses: &[usize], locals: &[Type]) -> Option<(Local, Read)> {
+    match statement {
+        Statement::Set(local, value) => {
+            Some((*local, read(value, uses).or_else(|| read_whole(value, locals[local.0]))?))
+        }
+        Statement::If { condition, then, otherwise } => read_or_put(condition, then, otherwise),
+        _ => None,
+    }
+}
+
+/// The read of all that a field holds, which is of the type.
+fn read_whole(value: &Expression, of: Type) -> Option<Read> {
+    let Expression::Field(object, class, index) = bare(value) else {
+        return None;
+    };
+    let Expression::Local(object) = bare(object) else {
+        return None;
+    };
+    let place = Place::Field(Expression::Local(*object), *class, *index);
+
+    is_copied(of).then_some(Read { place, key: None, kind: None, of, held: None })
+}
+
+/// Whether code that changes a value of the type copies it for another holder.
+const fn is_copied(of: Type) -> bool {
+    matches!(of, Type::List(_) | Type::Table { .. } | Type::Text)
+}
+
+/// The read of an entry that `map.getOrPut(key, () => [])` makes where there is none.
+fn read_or_put(condition: &Expression, then: &[Statement], otherwise: &[Statement]) -> Option<(Local, Read)> {
+    let Expression::Has(_, key, _) = bare(condition) else {
+        return None;
+    };
+    let ([Statement::Set(local, value)], [Statement::Set(other, made)]) = (then, otherwise) else {
+        return None;
+    };
+    let Expression::Then(_, again) = bare(made) else {
+        return None;
+    };
+    let mut found = read(value, &[])?;
+    let asked = match bare(key) {
+        Expression::Assign(kept, key) if found.key == Some(Expression::Local(*kept)) => key,
+        key if Some(stripped(key)) == found.key => key,
+        _ => return None,
+    };
+    if local != other || stripped(value) != stripped(again) || !is_plain(asked) {
+        return None;
+    }
+    found.key = Some(stripped(asked));
+
+    Some((*local, found))
 }
 
 /// The read that gives the value, or that gives it where the place has one.
@@ -248,7 +311,7 @@ fn read(value: &Expression, uses: &[usize]) -> Option<Read> {
             let Expression::Assign(held, found) = bare(assigned) else {
                 return None;
             };
-            if *bare(given) != Expression::Local(*held) || uses[held.0] != 2 {
+            if *bare(given) != Expression::Local(*held) || uses.get(held.0) != Some(&2) {
                 return None;
             }
 
@@ -269,9 +332,8 @@ fn read(value: &Expression, uses: &[usize]) -> Option<Read> {
         },
         _ => return None,
     };
-    let copies = matches!(of, Type::List(_) | Type::Table { .. } | Type::Text);
 
-    (copies && is_plain(key)).then(|| Read { place, key: stripped(key), kind, of, held })
+    (is_copied(of) && is_plain(key)).then(|| Read { place, key: Some(stripped(key)), kind, of, held })
 }
 
 /// What the key of a read is worked out from.
@@ -282,11 +344,15 @@ struct Names {
 
 fn names_of(local: Local, read: &Read) -> Option<Names> {
     let mut names = Names { locals: vec![], reads_field: false };
-    each(&read.key, &mut |node| match node {
-        Node::Expression(Expression::Local(name)) => names.locals.push(*name),
-        Node::Expression(Expression::Field(..)) => names.reads_field = true,
-        _ => {}
-    });
+    if let Some(key) = &read.key {
+        each(key, &mut |node| match node {
+            Node::Expression(Expression::Local(name)) => names.locals.push(*name),
+            Node::Expression(Expression::Field(..)) => names.reads_field = true,
+            _ => {}
+        });
+    } else if let Place::Field(Expression::Local(object), ..) = &read.place {
+        names.locals.push(*object);
+    }
 
     (!names.locals.contains(&local) && read.place != Place::Local(local)).then_some(names)
 }
@@ -361,6 +427,11 @@ fn writes_back(statement: &Statement, local: Local, read: &Read) -> bool {
     let Statement::Evaluate(write) = statement else {
         return false;
     };
+    let Some(asked) = &read.key else {
+        return matches!(bare(write), Expression::SetField(object, class, index, value)
+            if Place::Field(stripped(object), *class, *index) == read.place
+                && *bare(value) == Expression::Local(local));
+    };
     let (place, key, value, kind) = match bare(write) {
         Expression::Put(place, key, Some(value), kind) => (place, key, value, Some(*kind)),
         Expression::SetElement(place, index, value) => (place, index, value, None),
@@ -377,7 +448,7 @@ fn writes_back(statement: &Statement, local: Local, read: &Read) -> bool {
         key => stripped(key),
     };
 
-    held == read.place && kind == read.kind && key == read.key && *bare(value) == Expression::Local(local)
+    held == read.place && kind == read.kind && key == *asked && *bare(value) == Expression::Local(local)
 }
 
 /// Whether the statements can throw, or run code that can look at a field.
@@ -441,6 +512,20 @@ pub(crate) fn is_plain(key: &Expression) -> bool {
         Expression::Binary(_, _, one, other) => is_plain(one) && is_plain(other),
         Expression::Join(parts) => parts.iter().all(is_plain),
         _ => false,
+    }
+}
+
+/// Puts the take in the place of each read of the statement.
+fn put_in(statement: &mut Statement, read: &Read) {
+    match statement {
+        Statement::Set(_, value) => match bare_mut(value) {
+            Expression::Then(_, value) => put(value, read),
+            value => put(value, read),
+        },
+        Statement::If { then, otherwise, .. } => {
+            then.iter_mut().chain(otherwise).for_each(|statement| put_in(statement, read));
+        }
+        _ => {}
     }
 }
 
