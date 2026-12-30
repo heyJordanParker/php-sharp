@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> numbers = [];
+        for (let i = 0; i < 3000; i++) {
+            numbers.add(i * 31 % 256);
+        }
+        let text = numbers.toBytes().toString();
+        let sum = 0;
+        for (let round = 0; round < 300; round++) {
+            const bytes = Base64.decode(text).unwrap();
+            for (const value of bytes.toList()) {
+                sum = (sum * 31 + value) % 1000003;
+            }
+            const hex = Hex.encode(bytes);
+            sum += hex.length();
+            text = Hex.decode(hex).unwrap().toString();
+        }
+        this.console.writeLine(`${sum} ${text.length()}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private const List<string> NAMES = ["north", "south", "east", "west", "centre"];
+
+    public ExitCode main()
+    {
+        let text = "";
+        for (let i = 0; i < 40000; i++) {
+            text += `${i},${Commands.NAMES[i % 5]},${i * 7 % 1000}.${i % 90 + 10},${i % 3 == 0 ? "yes" : "no"}\n`;
+        }
+        const totals = new Map<string, float>();
+        let kept = 0;
+        for (const line of text.split("\n")) {
+            if (line.isEmpty()) {
+                continue;
+            }
+            const cells = line.split(",");
+            if (cells[3].startsWith("y")) {
+                kept++;
+            }
+            totals[cells[1]] = (totals[cells[1]] ?? 0.0) + Float.parse(cells[2]).unwrap();
+        }
+        for (const name of totals.keys().sortedBy((name) => name)) {
+            this.console.writeLine(`${name.padEnd(8)}${(totals[name] ?? 0.0).format(2).padStart(14)}`);
+        }
+        this.console.writeLine(`${kept}`);
+
+        return ExitCode.success;
+    }
+}

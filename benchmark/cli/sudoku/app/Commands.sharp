@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const puzzle = "530070000600195000098000060800060003400803001700020006060000280000419005000080079";
+        const hard = "000000907000420180000705026100904000050000040000507009920108000034059000507000000";
+        let sum = 0;
+        for (let round = 0; round < 240; round++) {
+            const board = new Board((round < 200 ? puzzle : hard).codePoints().map((digit) => digit - 48));
+            board.solve(0);
+            sum += board.cells[round % 81];
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

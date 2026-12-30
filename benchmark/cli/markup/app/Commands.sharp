@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Text.Html;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> rows = [];
+        for (let i = 0; i < 60000; i++) {
+            const name = `Item <${i % 100}> & "more"`;
+            const price = (i % 5000) / 100.0;
+            rows.add(`<tr class="${i % 2 == 0 ? "even" : "odd"}"><td>${Html.escape(name)}</td><td>${price.format(2)}</td></tr>`);
+        }
+        const page = `<table>${rows.join("")}</table>`;
+        this.console.writeLine(`${page.length()} ${page.contains("&lt;99&gt;")}`);
+
+        return ExitCode.success;
+    }
+}

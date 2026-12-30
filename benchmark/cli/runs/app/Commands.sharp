@@ -1,0 +1,66 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string pack(string text)
+    {
+        let packed = "";
+        let last = "";
+        let count = 0;
+        for (const letter of text.characters()) {
+            if (letter == last) {
+                count++;
+                continue;
+            }
+            if (count > 0) {
+                packed += `${count}${last}`;
+            }
+            last = letter;
+            count = 1;
+        }
+
+        return packed + `${count}${last}`;
+    }
+
+    private static string unpack(string packed)
+    {
+        let text = "";
+        let count = 0;
+        for (const letter of packed.characters()) {
+            if (letter.isDigit()) {
+                count = count * 10 + Int.parse(letter).unwrap();
+            } else {
+                text += letter.repeat(count);
+                count = 0;
+            }
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        let text = "";
+        let x = 3;
+        for (let i = 0; i < 20000; i++) {
+            x = x * 48271 % 2147483647;
+            text += (97 + x % 5).toCharacter().repeat(x % 7 + 1);
+        }
+        let sum = 0;
+        for (let round = 0; round < 10; round++) {
+            const packed = Commands.pack(text);
+            const back = Commands.unpack(packed);
+            sum += packed.length() + back.length() + (back == text ? 1 : 0);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

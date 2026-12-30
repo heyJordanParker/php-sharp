@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const count = 200;
+        const room = 10000;
+        List<int> weights = [];
+        List<int> values = [];
+        for (let i = 0; i < count; i++) {
+            weights.add(i * 37 % 91 + 10);
+            values.add(i * 53 % 97 + 5);
+        }
+        List<int> best = [];
+        for (let i = 0; i <= room; i++) {
+            best.add(0);
+        }
+        for (let round = 0; round < 10; round++) {
+            for (let i = 0; i < count; i++) {
+                const weight = weights[i];
+                const value = values[i];
+                for (let at = room; at >= weight; at--) {
+                    best[at] = Math.max(best[at], best[at - weight] + value);
+                }
+            }
+        }
+        this.console.writeLine(`${best[room]}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,46 @@
+namespace App;
+
+internal final class Board
+{
+    internal Board(
+        internal List<int> cells { get; private set; },
+    ) {}
+
+    private bool fits(int at, int digit)
+    {
+        const row = at / 9;
+        const column = at % 9;
+        for (let i = 0; i < 9; i++) {
+            if (this.cells[row * 9 + i] == digit || this.cells[i * 9 + column] == digit) {
+                return false;
+            }
+            if (this.cells[(row / 3 * 3 + i / 3) * 9 + column / 3 * 3 + i % 3] == digit) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal bool solve(int from)
+    {
+        let at = from;
+        while (at < 81 && this.cells[at] != 0) {
+            at++;
+        }
+        if (at == 81) {
+            return true;
+        }
+        for (let digit = 1; digit <= 9; digit++) {
+            if (this.fits(at, digit)) {
+                this.cells[at] = digit;
+                if (this.solve(at + 1)) {
+                    return true;
+                }
+            }
+        }
+        this.cells[at] = 0;
+
+        return false;
+    }
+}

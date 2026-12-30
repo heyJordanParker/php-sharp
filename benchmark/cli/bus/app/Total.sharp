@@ -1,0 +1,11 @@
+namespace App;
+
+internal final class Total : Handler
+{
+    internal Map<string, int> sums { get; private set; } = [:];
+
+    public void handle(string name, int amount)
+    {
+        this.sums[name] = (this.sums[name] ?? 0) + amount;
+    }
+}

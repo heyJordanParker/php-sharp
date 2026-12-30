@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const total = new Total();
+        const journal = new Journal();
+        List<Handler> handlers = [total, journal];
+        List<string> names = ["opened", "paid", "sent", "closed"];
+        let x = 1;
+        for (let i = 0; i < 1000000; i++) {
+            x = x * 48271 % 2147483647;
+            for (const handler of handlers) {
+                handler.handle(names[x % 4], x % 1000);
+            }
+        }
+        for (const name of names) {
+            this.console.writeLine(`${name} ${total.sums[name] ?? 0}`);
+        }
+        this.console.writeLine(`${journal.lines.count()}`);
+
+        return ExitCode.success;
+    }
+}

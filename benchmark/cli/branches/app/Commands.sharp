@@ -1,0 +1,77 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Leaf insert(Leaf? root, int key)
+    {
+        if (root == null) {
+            return new Leaf(key);
+        }
+        Leaf at = root;
+        while (at.key != key) {
+            const next = key < at.key ? at.left : at.right;
+            if (next == null) {
+                if (key < at.key) {
+                    at.left = new Leaf(key);
+                } else {
+                    at.right = new Leaf(key);
+                }
+                break;
+            }
+            at = next;
+        }
+
+        return root;
+    }
+
+    private static bool has(Leaf? root, int key)
+    {
+        Leaf? at = root;
+        while (at != null) {
+            if (at.key == key) {
+                return true;
+            }
+            at = key < at.key ? at.left : at.right;
+        }
+
+        return false;
+    }
+
+    private static int depth(Leaf? leaf)
+    {
+        if (leaf == null) {
+            return 0;
+        }
+        const left = Commands.depth(leaf.left);
+        const right = Commands.depth(leaf.right);
+
+        return 1 + (left > right ? left : right);
+    }
+
+    public ExitCode main()
+    {
+        Leaf? root = null;
+        let x = 1;
+        for (let i = 0; i < 100000; i++) {
+            x = x * 48271 % 2147483647;
+            root = Commands.insert(root, x % 1000000);
+        }
+        let found = 0;
+        for (let i = 0; i < 300000; i++) {
+            x = x * 48271 % 2147483647;
+            if (Commands.has(root, x % 1000000)) {
+                found++;
+            }
+        }
+        this.console.writeLine(`${found} ${Commands.depth(root)}`);
+
+        return ExitCode.success;
+    }
+}

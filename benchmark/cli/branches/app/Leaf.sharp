@@ -1,0 +1,12 @@
+namespace App;
+
+internal final class Leaf
+{
+    internal Leaf(
+        internal int key { get; },
+    ) {}
+
+    internal Leaf? left { get; set; } = null;
+
+    internal Leaf? right { get; set; } = null;
+}

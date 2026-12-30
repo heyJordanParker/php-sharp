@@ -1,0 +1,39 @@
+namespace App;
+
+internal final class Branch
+{
+    internal Map<string, Branch> next { get; set; } = [:];
+
+    internal int words { get; private set; } = 0;
+
+    internal bool ends { get; private set; } = false;
+
+    internal void add(string word)
+    {
+        Branch at = this;
+        for (const letter of word.characters()) {
+            let next = at.next.get(letter);
+            if (next == null) {
+                next = new Branch();
+                at.next[letter] = next;
+            }
+            at = next;
+            at.words++;
+        }
+        at.ends = true;
+    }
+
+    internal int startingWith(string start)
+    {
+        Branch at = this;
+        for (const letter of start.characters()) {
+            const next = at.next.get(letter);
+            if (next == null) {
+                return 0;
+            }
+            at = next;
+        }
+
+        return at.words;
+    }
+}

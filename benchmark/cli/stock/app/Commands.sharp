@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Item> items = [];
+        for (let i = 0; i < 100000; i++) {
+            items.add(new Item(i, `kind-${i % 50}`, (i * 37 % 1000) / 10.0, i * 13 % 100));
+        }
+        for (let round = 0; round < 5; round++) {
+            const dear = items.filter((item) => item.price > 20.0 + round).sortedBy((item) => item.price);
+            const kinds = dear.groupBy((item) => item.kind);
+            for (const [kind, found] of kinds) {
+                if (kind.endsWith("7")) {
+                    this.console.writeLine(
+                        `${kind} ${found.count()} ${found.sumOf((item) => item.price * item.amount).round()} ${found[0].id}`,
+                    );
+                }
+            }
+        }
+
+        return ExitCode.success;
+    }
+}

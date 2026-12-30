@@ -1,0 +1,13 @@
+namespace App;
+
+internal final class Journal : Handler
+{
+    internal List<string> lines { get; private set; } = [];
+
+    public void handle(string name, int amount)
+    {
+        if (amount > 990) {
+            this.lines.add(`${name}: ${amount}`);
+        }
+    }
+}

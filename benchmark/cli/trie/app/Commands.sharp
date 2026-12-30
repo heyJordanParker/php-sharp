@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string word(int seed)
+    {
+        let word = "";
+        let left = seed;
+        for (let i = 0; i < 6; i++) {
+            word += (97 + left % 12).toCharacter();
+            left = left / 12;
+        }
+
+        return word;
+    }
+
+    public ExitCode main()
+    {
+        const root = new Branch();
+        let x = 1;
+        for (let i = 0; i < 30000; i++) {
+            x = x * 48271 % 2147483647;
+            root.add(Commands.word(x));
+        }
+        let found = 0;
+        for (let i = 0; i < 100000; i++) {
+            x = x * 48271 % 2147483647;
+            found += root.startingWith(Commands.word(x).substring(0, 3));
+        }
+        this.console.writeLine(`${found}`);
+
+        return ExitCode.success;
+    }
+}

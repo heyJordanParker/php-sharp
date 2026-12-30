@@ -1,0 +1,6 @@
+namespace App;
+
+internal interface Handler
+{
+    void handle(string name, int amount);
+}
