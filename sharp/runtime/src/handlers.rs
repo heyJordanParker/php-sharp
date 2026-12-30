@@ -308,7 +308,10 @@ pub extern "C" fn sharp_shutdown() {
     while let Some(held) = console::ob_get_clean() {
         console::write(|output| output.write_all(&held));
     }
-    // With standard output closed, there is nothing to tell it.
-    let _ = std::io::stdout().flush();
+    // A request's output is its response, so only a console program has some there. With standard output closed, there is
+    // nothing to tell it.
+    if !crate::ending::serving() {
+        let _ = std::io::stdout().flush();
+    }
     SHUTTING.set(false);
 }

@@ -1532,8 +1532,40 @@ async fn read_by(
     transport: &Transport,
     buffer: &mut Vec<u8>,
     deadline: tokio::time::Instant,
+    timer: &mut Timer,
 ) -> std::io::Result<Option<usize>> {
-    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
+    let mut reading = std::pin::pin!(read_more(transport, buffer));
+
+    std::future::poll_fn(|context| match reading.as_mut().poll(context) {
+        Poll::Ready(read) => Poll::Ready(read.map(Some)),
+        Poll::Pending => timer.poll(deadline, context).map(|()| Ok(None)),
+    })
+    .await
+}
+
+/// A connection's one timer. Most deadlines only move later, so it stays set for an earlier one, and is set again as
+/// that one passes: a request then takes none of the timers' lock.
+struct Timer(Pin<Box<tokio::time::Sleep>>);
+
+impl Timer {
+    fn new(deadline: tokio::time::Instant) -> Self {
+        Self(Box::pin(tokio::time::sleep_until(deadline)))
+    }
+
+    /// Whether `deadline` passed. The task wakes once it does.
+    fn poll(&mut self, deadline: tokio::time::Instant, context: &mut Context<'_>) -> Poll<()> {
+        if self.0.deadline() > deadline {
+            self.0.as_mut().reset(deadline);
+        }
+        while self.0.as_mut().poll(context).is_ready() {
+            if self.0.deadline() >= deadline {
+                return Poll::Ready(());
+            }
+            self.0.as_mut().reset(deadline);
+        }
+
+        Poll::Pending
+    }
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
@@ -2011,15 +2043,17 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
+    let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
+    // One wait for the connection's life, since each new one takes the lock that every worker's connections share.
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            let mut closing = std::pin::pin!(generation.closing.notified());
-            closing.as_mut().enable();
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
             let read = std::future::poll_fn(|context| {
                 while closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
@@ -2056,7 +2090,7 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline).await? {
+            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2080,7 +2114,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -2099,7 +2133,7 @@ async fn connection(
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2125,7 +2159,7 @@ async fn connection(
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2613,10 +2647,19 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     }
 }
 
+/// Grows the process's table of descriptors to hold a thousand. The kernel grows it in steps, and each step of a process
+/// with threads waits milliseconds for every processor, which the workers' loops would each start behind.
+fn make_room_for_descriptors() {
+    // SAFETY: a copy of standard error at a number no descriptor has, closed at once. Where the limit is lower or
+    // standard error is closed, it makes none, and close refuses it.
+    unsafe { libc::close(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 1000)) };
+}
+
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
 /// caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
+    make_room_for_descriptors();
     let signals = replace::signals();
     // SAFETY: the set is initialized.
     let blocked = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut()) };
