@@ -1648,7 +1648,7 @@ impl Tables {
     /// # Errors
     ///
     /// Returns a message when a declaration names a type that is no class of the program, or when [`PROGRAM`]
-    /// declares no `main` method that takes nothing and gives an `int` or nothing.
+    /// declares no `main` method that takes nothing and gives an `ExitCode`, an `int` or nothing.
     pub fn new(
         declared: Vec<Declared>,
         used: &BTreeSet<Specialization>,
@@ -1908,7 +1908,8 @@ impl Tables {
                     if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && (taken.parameters.is_empty() || entry == web::ENTRY)
-                        && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
+                        && (matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
+                            || gives_exit_code(method.returns.as_ref()))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static));
                     }
@@ -2212,6 +2213,9 @@ impl Tables {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                     None => start_of(call, returns),
                 };
+                if gives.unwrap_or(returns) == Some(Type::Object) {
+                    exit_with_code(&mut start, &classes)?;
+                }
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
@@ -2370,7 +2374,7 @@ impl Tables {
             }
         }
         let Some(start) = start else {
-            return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
+            return Err(format!("{entry} declares no `main` method that gives an `ExitCode`, an `int` or nothing."));
         };
         let start = if entry == web::ENTRY { mir::Function { name: web::START.to_vec(), ..start } } else { start };
 
@@ -3950,6 +3954,35 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     start.body = body;
 
     Ok(start)
+}
+
+/// The class whose `code` a program ends with, when its `main` gives one.
+const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
+
+fn gives_exit_code(returns: Option<&Written>) -> bool {
+    let exits = |concrete: &Concrete| matches!(concrete, Concrete::Object(held) if held.class == EXIT_CODE);
+
+    match returns.and_then(|returns| returns.with(&[])) {
+        Some(Concrete::Async(Some(awaited))) => exits(&awaited),
+        Some(returned) => exits(&returned),
+        None => false,
+    }
+}
+
+/// Has `start`, which returns the `ExitCode` of the program's `main`, return its `code`.
+fn exit_with_code(start: &mut mir::Function, classes: &HashMap<Instance, Arc<ClassInfo>>) -> Result<(), String> {
+    let instance = Instance { class: EXIT_CODE.to_vec(), arguments: Vec::new() };
+    let class = classes.get(&instance).and_then(|class| Some((class.id, class.fields.get(b"code".as_slice())?.0)));
+    let (class, code) = class.ok_or_else(|| "The standard library has no `ExitCode`.".to_owned())?;
+    for statement in &mut start.body {
+        if let mir::Statement::Return(Some(given)) = statement {
+            let made = std::mem::replace(given, mir::Expression::Int(0));
+            *given = mir::Expression::Field(Box::new(made), class, code);
+        }
+    }
+    start.returns = Some(Type::Int);
+
+    Ok(())
 }
 
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {

@@ -31,7 +31,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
 
-    mago_native::llvm::write_object(program, &object)?;
+    mago_native::llvm::write_object(program, &runtime, &object)?;
     mago_native::link::link(&object, &runtime, &[], &system, &executable)?;
 
     // The locale of C, so no program answers by the locale of the machine that tests it.

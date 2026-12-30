@@ -1,0 +1,12 @@
+namespace App;
+
+internal struct Order
+{
+    public Order(
+        internal int id { get; },
+        internal string customer { get; },
+        internal float total { get; },
+        internal bool paid { get; },
+        internal List<int> items { get; },
+    ) {}
+}

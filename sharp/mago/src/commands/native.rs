@@ -71,6 +71,26 @@ pub struct NativeCommand {
     pub tests: bool,
 }
 
+/// `sharp debug native-runtime`, which a build of the runtime runs once.
+#[derive(Parser, Debug)]
+pub struct NativeRuntimeCommand {
+    /// The runtime's bitcode, as rustc writes it.
+    pub bitcode: PathBuf,
+
+    /// The object to write, which holds all of the runtime's Rust.
+    pub object: PathBuf,
+
+    /// The bitcode to write, which holds what programs inline.
+    pub inlined: PathBuf,
+}
+
+impl NativeRuntimeCommand {
+    pub fn execute(self) -> ExitCode {
+        mago_native::llvm::split(&self.bitcode, &self.object, &self.inlined)
+            .map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS)
+    }
+}
+
 impl NativeCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         // The tests are sources of the test program alone, as they are of `sharp test` alone.
@@ -208,9 +228,9 @@ impl NativeCommand {
         };
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
+            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &self.runtime, &object)
         } else {
-            mago_native::llvm::write_object(&program, &object)
+            mago_native::llvm::write_object(&program, &self.runtime, &object)
         };
         let linked = written
             .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));

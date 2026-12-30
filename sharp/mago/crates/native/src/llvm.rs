@@ -69,6 +69,7 @@ use crate::mir::Unary;
 use crate::mir::Unset;
 
 mod any;
+mod bitcode;
 mod borrow;
 mod coroutine;
 mod cycles;
@@ -81,6 +82,7 @@ mod parse;
 mod trace;
 mod web;
 
+pub use bitcode::split;
 pub use layouts::Measured;
 pub use layouts::measured;
 
@@ -105,13 +107,15 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
-/// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
+/// Writes `program` to `object`, whose `main` calls the program's and returns its exit code.
+///
+/// It is optimized with what it calls of the `runtime` archive it links, where the archive has its bitcode beside it.
 ///
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
-    write(program, None, object)
+pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<(), String> {
+    write(program, None, runtime, object)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -119,8 +123,8 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
-    write(program, Some(settings), object)
+pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<(), String> {
+    write(program, Some(settings), runtime, object)
 }
 
 /// The machine the executable runs on, and its target triple.
@@ -143,7 +147,7 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
+fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -151,12 +155,13 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
 
+    bitcode::take(&module, runtime)?;
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
     let passes = PassBuilderOptions::create();
-    module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
+    module.run_passes("default<O3>", &machine, passes).map_err(|message| message.to_string())?;
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;

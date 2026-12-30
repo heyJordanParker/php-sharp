@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Point> points = [];
+        for (let index = 0; index < 1000000; index++) {
+            points.add(new Point((float) (index % 1000), (float) (index / 1000)));
+        }
+        for (let turn = 0; turn < 20; turn++) {
+            points = points.map(point => point.moved(0.5, -0.25));
+        }
+        const near = points.filter(point => point.squared() < 250000.0);
+        this.console.writeLine(`${near.count()} ${(int) near.sumOf(point => point.x)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,76 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void advance(List<Body> bodies, float step)
+    {
+        const count = bodies.count();
+        for (let i = 0; i < count; i++) {
+            const one = bodies[i];
+            for (let j = i + 1; j < count; j++) {
+                const other = bodies[j];
+                const dx = one.x - other.x;
+                const dy = one.y - other.y;
+                const dz = one.z - other.z;
+                const square = dx * dx + dy * dy + dz * dz;
+                const pull = step / (square * Math.sqrt(square));
+                one.vx -= dx * other.mass * pull;
+                one.vy -= dy * other.mass * pull;
+                one.vz -= dz * other.mass * pull;
+                other.vx += dx * one.mass * pull;
+                other.vy += dy * one.mass * pull;
+                other.vz += dz * one.mass * pull;
+            }
+        }
+        for (const body of bodies) {
+            body.x += step * body.vx;
+            body.y += step * body.vy;
+            body.z += step * body.vz;
+        }
+    }
+
+    private float energy(List<Body> bodies)
+    {
+        let energy = 0.0;
+        const count = bodies.count();
+        for (let i = 0; i < count; i++) {
+            const one = bodies[i];
+            energy += 0.5 * one.mass * (one.vx * one.vx + one.vy * one.vy + one.vz * one.vz);
+            for (let j = i + 1; j < count; j++) {
+                const other = bodies[j];
+                const dx = one.x - other.x;
+                const dy = one.y - other.y;
+                const dz = one.z - other.z;
+                energy -= one.mass * other.mass / Math.sqrt(dx * dx + dy * dy + dz * dz);
+            }
+        }
+
+        return energy;
+    }
+
+    public ExitCode main()
+    {
+        const bodies = [
+            new Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 39.47841760435743),
+            new Body(4.84143144246472, -1.16032004402743, -0.10362204447112, 0.60632639299583, 2.81198684491626, -0.02521836165988, 0.03769367487039),
+            new Body(8.34336671824458, 4.1247985641243, -0.40352341711432, -1.01077434617879, 1.8256623712304, 0.00841576137658, 0.01128632613196),
+            new Body(12.8943695621391, -15.1111514016986, -0.2233075788927, 1.08279100644154, 0.86871301816961, -0.0108326374014, 0.00172372405706),
+            new Body(15.3796971148509, -25.9193146099879, 0.17925877295037, 0.97909073224389, 0.59469899864767, -0.03475595554508, 0.00203368686992),
+        ];
+        this.console.writeLine(`${(int) (this.energy(bodies) * 1000000000.0)}`);
+        for (let step = 0; step < 2000000; step++) {
+            this.advance(bodies, 0.01);
+        }
+        this.console.writeLine(`${(int) (this.energy(bodies) * 1000000000.0)}`);
+
+        return ExitCode.success;
+    }
+}

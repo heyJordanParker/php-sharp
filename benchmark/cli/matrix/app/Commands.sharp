@@ -1,0 +1,57 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<List<float>> filled(int size, float seed)
+    {
+        List<List<float>> rows = [];
+        for (let row = 0; row < size; row++) {
+            List<float> cells = [];
+            for (let column = 0; column < size; column++) {
+                cells.add(seed * (float) (row - column) * (float) (row + column));
+            }
+            rows.add(cells);
+        }
+
+        return rows;
+    }
+
+    private List<List<float>> product(List<List<float>> left, List<List<float>> right)
+    {
+        const size = left.count();
+        List<List<float>> rows = [];
+        for (const row of left) {
+            List<float> cells = [];
+            for (let column = 0; column < size; column++) {
+                cells.add(0.0);
+            }
+            for (let middle = 0; middle < size; middle++) {
+                const by = row[middle];
+                const other = right[middle];
+                for (let column = 0; column < size; column++) {
+                    cells[column] += by * other[column];
+                }
+            }
+            rows.add(cells);
+        }
+
+        return rows;
+    }
+
+    public ExitCode main()
+    {
+        const size = 700;
+        const seed = 1.0 / (float) size / (float) size;
+        const found = this.product(this.filled(size, seed), this.filled(size, seed));
+        this.console.writeLine(`${(int) (found[size / 2][size / 2] * 1000000.0)}`);
+
+        return ExitCode.success;
+    }
+}

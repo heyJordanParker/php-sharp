@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Body
+{
+    public Body(
+        internal float x { get; set; },
+        internal float y { get; set; },
+        internal float z { get; set; },
+        internal float vx { get; set; },
+        internal float vy { get; set; },
+        internal float vz { get; set; },
+        internal float mass { get; },
+    ) {}
+}

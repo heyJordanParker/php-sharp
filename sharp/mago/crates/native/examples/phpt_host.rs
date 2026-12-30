@@ -41,10 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let object = written.with_extension("o");
-    mago_native::llvm::write_object(&program, &object)?;
+    let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
+    mago_native::llvm::write_object(&program, &archive, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
-    let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
     // A test's file runs as text, so the program can't know which functions it names, and links each library there is.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
     mago_native::link::link(&object, &archive, &libraries, &system, &written)?;

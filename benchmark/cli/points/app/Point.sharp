@@ -1,0 +1,13 @@
+namespace App;
+
+internal struct Point
+{
+    public Point(
+        internal float x { get; },
+        internal float y { get; },
+    ) {}
+
+    internal Point moved(float dx, float dy) => new Point(this.x + dx, this.y + dy);
+
+    internal float squared() => this.x * this.x + this.y * this.y;
+}

@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const counts = new Map<int, int>();
+        let seed = 7;
+        for (let index = 0; index < 5000000; index++) {
+            seed = seed * 16807 % 2147483647;
+            const key = seed % 500000;
+            counts[key] = (counts[key] ?? 0) + 1;
+        }
+        let most = 0;
+        for (const [key, count] of counts) {
+            if (count > most) {
+                most = count;
+            }
+        }
+        this.console.writeLine(`${counts.count()} ${most}`);
+
+        return ExitCode.success;
+    }
+}

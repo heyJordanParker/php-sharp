@@ -321,6 +321,11 @@ pub enum DebugSubcommand {
     #[cfg(feature = "native")]
     #[command(name = "native")]
     Native(crate::commands::native::NativeCommand),
+
+    /// Split the bitcode of a native runtime into its object and what programs inline of it.
+    #[cfg(feature = "native")]
+    #[command(name = "native-runtime")]
+    NativeRuntime(crate::commands::native::NativeRuntimeCommand),
 }
 
 /// What `sharp new` creates.

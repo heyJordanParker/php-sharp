@@ -1,0 +1,28 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const deepest = 18;
+        const kept = Node.ofDepth(deepest);
+        for (let depth = 4; depth <= deepest; depth += 4) {
+            const trees = 1 << (deepest - depth + 4);
+            let nodes = 0;
+            for (let tree = 0; tree < trees; tree++) {
+                nodes += Node.ofDepth(depth).count();
+            }
+            this.console.writeLine(`${trees} trees of depth ${depth} hold ${nodes}`);
+        }
+        this.console.writeLine(`kept ${kept.count()}`);
+
+        return ExitCode.success;
+    }
+}
