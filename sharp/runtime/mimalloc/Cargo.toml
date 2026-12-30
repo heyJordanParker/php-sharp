@@ -1,7 +1,9 @@
 # libmimalloc-sys 0.1.49 with its mimalloc 2 alone. `mi_page_extend_free` of c_src/mimalloc/v2/src/page.c differs: a
 # page's free list goes on to the end of a page of the system, where upstream's goes 4 KiB on from wherever it is and so
 # touches a second one. Each size of memory a thread first asks for then takes one page of it, not two. build.rs sets
-# `MI_NO_GETENV`, so no program looks for `MIMALLOC_` variables as it starts.
+# `MI_NO_GETENV`, so no program looks for `MIMALLOC_` variables as it starts. In stats.c, a
+# thread counts nothing of its own, and in init.c its record says so, which took each one two pages. In page.c, small
+# sizes take their first blocks from the first page of the next power of two (`mi_find_shared_page`).
 [package]
 name = "libmimalloc-sys"
 version = "0.1.49"

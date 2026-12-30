@@ -36,20 +36,12 @@ static void mi_stat_update(mi_stat_count_t* stat, int64_t amount) {
       mi_atomic_addi64_relaxed(&stat->total,amount);
     }
   }
-  else {
-    // add thread local
-    stat->current += amount;
-    if (stat->current > stat->peak) { stat->peak = stat->current; }
-    if (amount > 0) { stat->total += amount; }
-  }
+  // PHP#: a thread counts nothing of its own, as nothing reads that, and its counts would take two pages of memory.
 }
 
 void _mi_stat_counter_increase(mi_stat_counter_t* stat, size_t amount) {
   if (mi_is_in_main(stat)) {
     mi_atomic_addi64_relaxed( &stat->total, (int64_t)amount );
-  }
-  else {
-    stat->total += amount;
   }
 }
 
@@ -69,11 +61,6 @@ static void mi_stat_adjust(mi_stat_count_t* stat, int64_t amount) {
     // adjust atomically
     mi_atomic_addi64_relaxed(&stat->current, amount);
     mi_atomic_addi64_relaxed(&stat->total,amount);
-  }
-  else {
-    // adjust local
-    stat->current += amount;
-    stat->total += amount;
   }
 }
 

@@ -675,6 +675,10 @@ static bool mi_page_extend_free(mi_heap_t* heap, mi_page_t* page, mi_tld_t* tld)
 
   // calculate the extend count
   const size_t bsize = mi_page_block_size(page);
+  // PHP#: past its first OS page, a page serves its own size alone
+  if (page->capacity > 0 && page->capacity <= MI_MAX_EXTEND_SIZE / bsize) {
+    mi_heap_unshare(heap, page, bsize);
+  }
   size_t extend = page->reserved - page->capacity;
   mi_assert_internal(extend > 0);
 
@@ -892,8 +896,33 @@ static mi_page_t* mi_page_queue_find_free_ex(mi_heap_t* heap, mi_page_queue_t* p
 
 
 // Find a page with free blocks of `size`.
+// PHP#: in a thread other than the first, the sizes up to a power of two take their first blocks from the first OS page
+// of that size. Most such threads need a few blocks of many sizes, and each size would else take a page for them.
+static mi_page_t* mi_find_shared_page(mi_heap_t* heap, size_t size) {
+  size_t shared = 32;
+  while (shared < size) { shared *= 2; }
+  mi_page_queue_t* pq = mi_page_queue(heap, shared);
+  mi_page_t* page = pq->first;
+  if (page == NULL) {
+    page = mi_page_queue_find_free_ex(heap, pq, true);
+    if (page == NULL) return NULL;
+  }
+  else {
+    if (page->next != NULL || page->capacity > MI_MAX_EXTEND_SIZE / shared) return NULL;
+    _mi_page_free_collect(page, false);
+    if (!mi_page_immediate_available(page)) return NULL;
+    page->retire_expire = 0;
+  }
+  heap->pages_free_direct[_mi_wsize_from_size(size)] = page;
+  return page;
+}
+
 static inline mi_page_t* mi_find_free_page(mi_heap_t* heap, size_t size) {
   mi_page_queue_t* pq = mi_page_queue(heap, size);
+  if (pq->first == NULL && size <= MI_SMALL_SIZE_MAX && heap != &_mi_heap_main) {
+    mi_page_t* shared = mi_find_shared_page(heap, size);
+    if (shared != NULL) return shared;
+  }
 
   // check the first page: we even do this with candidate search or otherwise we re-search every time
   mi_page_t* page = pq->first;

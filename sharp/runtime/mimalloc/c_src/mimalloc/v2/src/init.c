@@ -308,8 +308,8 @@ void mi_subproc_add_current_thread(mi_subproc_id_t subproc_id) {
 // note: in x64 in release build `sizeof(mi_thread_data_t)` is under 4KiB (= OS page size).
 typedef struct mi_thread_data_s {
   mi_heap_t  heap;   // must come first due to cast in `_mi_heap_done`
+  mi_memid_t memid;  // PHP#: before the counts at the end of `tld`, which a thread leaves alone, so its page stays unused
   mi_tld_t   tld;
-  mi_memid_t memid;  // must come last due to zero'ing
 } mi_thread_data_t;
 
 
@@ -330,7 +330,8 @@ static mi_thread_data_t* mi_thread_data_zalloc(void) {
       // found cached allocation, try use it
       td = mi_atomic_exchange_ptr_acq_rel(mi_thread_data_t, &td_cache[i], NULL);
       if (td != NULL) {
-        _mi_memzero(td, offsetof(mi_thread_data_t,memid));
+        _mi_memzero(&td->heap, sizeof(td->heap));
+        _mi_memzero(&td->tld, offsetof(mi_tld_t,stats));
         return td;
       }
     }
@@ -406,7 +407,7 @@ static bool _mi_thread_heap_init(void) {
 
 // initialize thread local data
 void _mi_tld_init(mi_tld_t* tld, mi_heap_t* bheap) {
-  _mi_memcpy_aligned(tld, &tld_empty, sizeof(mi_tld_t));
+  _mi_memcpy(tld, &tld_empty, offsetof(mi_tld_t,stats));  // PHP#: a thread's counts are 0 and stay so
   tld->heap_backing = bheap;
   tld->heaps = NULL;
   tld->segments.subproc = &mi_subproc_default;

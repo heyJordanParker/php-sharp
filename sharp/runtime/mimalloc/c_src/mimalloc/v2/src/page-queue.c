@@ -178,6 +178,16 @@ static mi_page_queue_t* mi_page_queue_of(const mi_page_t* page) {
 // size without having to compute the bin. This means when the
 // current free page queue is updated for a small bin, we need to update a
 // range of entries in `_mi_page_small_free`.
+// PHP#: has each smaller size that takes its blocks from the page of blocks of `size` look for a page again.
+static void mi_heap_unshare(mi_heap_t* heap, const mi_page_t* page, size_t size) {
+  if (page == &_mi_page_empty || size > MI_SMALL_SIZE_MAX) return;
+  mi_page_t** const pages_free = heap->pages_free_direct;
+  const size_t bin = mi_bin(size);
+  for (size_t sz = _mi_wsize_from_size(size); sz > 0; sz--) {
+    if (pages_free[sz-1] == page && mi_bin((sz-1)*MI_INTPTR_SIZE) != bin) { pages_free[sz-1] = (mi_page_t*)&_mi_page_empty; }
+  }
+}
+
 static inline void mi_heap_queue_first_update(mi_heap_t* heap, const mi_page_queue_t* pq) {
   mi_assert_internal(mi_heap_contains_queue(heap,pq));
   const size_t size = pq->block_size;
@@ -207,6 +217,9 @@ static inline void mi_heap_queue_first_update(mi_heap_t* heap, const mi_page_que
     start = 1 + _mi_wsize_from_size(prev->block_size);
     if (start > idx) start = idx;
   }
+
+  // PHP#: smaller sizes that took their blocks from the page that was first look for one again
+  mi_heap_unshare(heap, pages_free[idx], size);
 
   // set size range to the right page
   mi_assert(start <= idx);

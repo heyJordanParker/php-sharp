@@ -3,6 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // PHP#: the source lies in this repository, so a change of it builds it again.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=c_src");
+
     let mut build = cc::Build::new();
 
     let version = if env::var("CARGO_FEATURE_V2").is_ok() {
