@@ -4,6 +4,7 @@
 use mago_syntax::cst::NodeKind;
 
 use crate::declarations::At;
+use crate::types::ANY;
 use crate::types::NULL;
 use crate::types::Shape;
 use crate::types::TypeId;
@@ -48,18 +49,28 @@ impl Checker<'_> {
         };
         let called = self.name(named);
         let short = self.short_name(called);
-        let count = match self.text(short) {
-            b"List" | b"Set" => 1,
-            b"Map" => 2,
+        let (required, count) = match self.text(short) {
+            b"List" | b"Set" => (1, 1),
+            b"Map" => (2, 2),
             _ => match self.class_named(called, named) {
-                Some(class) => self.declarations.classes[class as usize].parameters.len(),
+                Some(class) => {
+                    (self.required_parameters(class), self.declarations.classes[class as usize].parameters.len())
+                }
                 None => return,
             },
         };
-        if given < count {
+        if given < required {
             self.found("missing-template-parameter", at);
         } else if given > count && count > 0 {
             self.found("excess-template-parameter", at);
+        }
+    }
+
+    /// How many type parameters of `class` have no default, which plain PHP alone gives one.
+    fn required_parameters(&self, class: u32) -> usize {
+        match self.outside.get(&class).and_then(|&written| self.prelude.get_class_like(written)) {
+            Some(found) => found.template_types.values().take_while(|template| template.default.is_none()).count(),
+            None => self.declarations.classes[class as usize].parameters.len(),
         }
     }
 
@@ -71,7 +82,11 @@ impl Checker<'_> {
         }
         let mut fixed = given.clone();
         let wanted = self.types.without(wanted, NULL);
-        if !self.types.all[wanted as usize].arguments.is_empty() {
+        if self.types.shape(made) == Shape::Parameter {
+            if wanted != ANY {
+                self.learn(made, wanted, &mut fixed);
+            }
+        } else if !self.types.all[wanted as usize].arguments.is_empty() {
             if self.types.shape(wanted) != self.types.shape(made) {
                 return false;
             }
@@ -79,15 +94,21 @@ impl Checker<'_> {
         }
 
         (0..count as u32).any(|number| {
-            let parameter = self.types.make(Shape::Parameter, owner | number, &[]);
+            let key = owner | number;
 
-            !fixed.iter().any(|one| one.0 == parameter)
+            // A type parameter is one by its key, readonly or not, and one bound to itself is bound to nothing.
+            !fixed.iter().any(|&(parameter, to)| {
+                let names =
+                    |of: TypeId| self.types.shape(of) == Shape::Parameter && self.types.all[of as usize].key == key;
+
+                names(parameter) && !names(to)
+            })
         })
     }
 
     /// Refuses `at`, a `new`, a call or a value of `class` that leaves a type parameter of the class unfixed.
     pub(super) fn unfixed_of_class(&mut self, class: u32, given: &Given, wanted: TypeId, at: At) {
-        let count = self.declarations.classes[class as usize].parameters.len();
+        let count = self.required_parameters(class);
         let instance = self.instance(class);
         if self.unfixed(OF_CLASS | (class << 8), count, given, instance, wanted) {
             self.found_once("missing-template-parameter", at);

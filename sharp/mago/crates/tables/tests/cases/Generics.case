@@ -22,7 +22,7 @@ public class Root<T>
 {
 }
 
-public class Heir : Root // expect: missing-template-parameter
+public class Scion : Root // expect: missing-template-parameter
 {
 }
 
@@ -55,7 +55,7 @@ public class Packer
         const Function<int()> named = this.make;
         const written = this.make<int>();
     }
-    private bool pattern(Any one) => one is Crate; // expect: missing-template-parameter
+    private bool pattern(Any one) => one is Crate; // expect: missing-template-parameter, unused-method
     public void named(Choice<int> choice)
     {
         const of = typeof(Crate);
