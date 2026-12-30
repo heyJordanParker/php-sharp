@@ -266,7 +266,7 @@ fn graph_lists_the_listen_methods_of_a_reached_event() {
     let shown = stdout(&sharp(project.path(), &["graph", "Checkout", "--no-entry"]));
 
     assert!(shown.contains("Events: OrderPaid -> Receipts.send, Shipping.ship\n"), "{shown}");
-    assert!(shown.contains("Receipts, Shipping\n"), "{shown}");
+    assert!(shown.contains("Receipts, Shipping, Listen\n"), "{shown}");
 }
 
 #[test]
