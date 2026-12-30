@@ -48,7 +48,7 @@ impl Checker<'_> {
     }
 
     /// The local at the root of an index write's target.
-    pub(super) fn indexed(&mut self, mut at: At) -> Option<usize> {
+    pub(super) fn index_root(&mut self, mut at: At) -> Option<usize> {
         let mut through = false;
         while matches!(self.kind(at), mago_syntax::cst::NodeKind::ArrayAccess | mago_syntax::cst::NodeKind::ArrayAppend)
         {

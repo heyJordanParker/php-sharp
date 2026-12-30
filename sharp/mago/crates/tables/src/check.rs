@@ -1645,7 +1645,7 @@ impl Checker<'_> {
             return ANY;
         };
         let operator = self.text(self.name(operator)).to_vec();
-        let indexed = self.indexed(target).map(|local| (local, self.was_read(local)));
+        let indexed = self.index_root(target).map(|local| (local, self.was_read(local)));
         let (wanted, local) = match self.read(target) {
             Some(local) => (self.locals[local].declared, Some(local)),
             None => {
@@ -1986,7 +1986,6 @@ impl Checker<'_> {
 
             return self.unknown("a property of another type");
         };
-        let owner = self.declarations.members[member as usize].class;
         let sort = self.declarations.members[member as usize].sort;
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
@@ -2117,7 +2116,7 @@ impl Checker<'_> {
         }
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let alone = self.alone == Some(at);
-        let receiver = self.indexed(before).or_else(|| self.read(before)).map(|local| (local, self.was_read(local)));
+        let receiver = self.index_root(before).or_else(|| self.read(before)).map(|local| (local, self.was_read(local)));
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);

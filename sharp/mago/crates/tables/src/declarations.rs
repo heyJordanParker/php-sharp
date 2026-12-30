@@ -140,6 +140,7 @@ impl Declarations {
         let mut declarations = Declarations::default();
         // The first class holds what no class does: the functions.
         declarations.classes.push(Class {
+            internal: false,
             name: 0,
             at: At::default(),
             kind: NodeKind::Program,
