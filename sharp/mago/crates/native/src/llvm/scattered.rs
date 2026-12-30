@@ -404,6 +404,7 @@ impl Scattered {
                 Node::Expression(Expression::Field(object, ..)) => {
                     matches!(self.source(object), Some(Source::Call(_)))
                 }
+                Node::Expression(value) => opened(value).is_some(),
                 _ => false,
             };
         });
@@ -696,7 +697,11 @@ impl Change for Apart<'_> {
                 _ => None,
             },
             Expression::Call(called, given) => Some(self.call(*called, std::mem::take(given), false)),
-            _ => None,
+            _ => opened(found)
+                .filter(|made| matches!(self.scattered.source(made), Some(Source::Call(_))))
+                .cloned()
+                .and_then(|made| self.typed(&made))
+                .map(|(numbers, _)| numbers),
         };
         let Some(read) = read else {
             return false;
@@ -705,6 +710,22 @@ impl Change for Apart<'_> {
 
         true
     }
+}
+
+/// The call that gives the object whose numbers the expression reads one by one, and nothing else of it.
+fn opened(value: &Expression) -> Option<&Expression> {
+    let Expression::Then(first, second) = value else {
+        return None;
+    };
+    let (Expression::Assign(object, made), Expression::Numbers(_, values)) = (first.as_ref(), second.as_ref()) else {
+        return None;
+    };
+    let reads = |(at, value): (usize, &Expression)| {
+        matches!(without_site(value), Expression::Field(held, _, field)
+            if *field == at && *without_site(held) == Expression::Local(*object))
+    };
+
+    (matches!(without_site(made), Expression::Call(..)) && values.iter().enumerate().all(reads)).then_some(made)
 }
 
 /// The number at the place of those the local holds.

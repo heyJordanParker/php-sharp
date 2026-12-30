@@ -72,12 +72,49 @@ pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
 /// How many places that start as `needle` does a search tries before it takes a linear one.
 const TRIES: usize = 64;
 
+/// The most bytes of a text that is searched at each of its places.
+const SHORT: usize = 32;
+
+/// Where `needle`, of at most a word, first starts in a text that is not shorter. A word of the text at a time says at
+/// which of its bytes the first one of the needle is, and the needle is compared with the word that starts there.
+fn find_in_short(text: &[u8], needle: &[u8]) -> Option<usize> {
+    const LOW: u64 = u64::MAX / 255 * 0x7F;
+
+    let mask = u64::MAX >> (64 - 8 * needle.len());
+    let wanted = crate::value::word_of(needle, 0);
+    let first = u64::MAX / 255 * (wanted & 0xFF);
+    let last = text.len() - needle.len();
+    let mut next = crate::value::word_of(text, 0);
+    for from in (0..=last).step_by(8) {
+        let word = next;
+        next = crate::value::word_of(text, from + 8);
+        let other = word ^ first;
+        // The high bit of each byte that is 0 in `other`, and of no other one.
+        let mut starts = !(((other & LOW) + LOW) | other | LOW);
+        while starts != 0 {
+            let at = starts.trailing_zeros() & !7;
+            if from + at as usize / 8 > last {
+                return None;
+            }
+            if ((word >> at) | (next << 1 << (63 - at))) & mask == wanted {
+                return Some(from + at as usize / 8);
+            }
+            starts &= starts - 1;
+        }
+    }
+
+    None
+}
+
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
 pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {
         return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
     };
     let starts = text.len().checked_sub(needle.len())? + 1;
+    if text.len() <= SHORT && needle.len() <= 8 {
+        return find_in_short(text, needle);
+    }
     for (tried, at) in memchr_iter(first, &text[..starts]).enumerate() {
         if text[at + needle.len() - 1] == last && &text[at..at + needle.len()] == needle {
             return Some(at);

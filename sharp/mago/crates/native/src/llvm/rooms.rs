@@ -59,7 +59,7 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
     let Statement::Loop { condition, body, step, test_first: true } = &statements[at] else {
         return at;
     };
-    let Some((counter, bound)) = counted(condition, step, tries) else {
+    let Some(Counted { from, to, ends }) = counted(condition, step, tries) else {
         return at;
     };
     if leaves(body) {
@@ -98,7 +98,8 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
                 _ => None,
             });
             let more = i64::try_from(first.len() + after.sum::<usize>()).unwrap_or(0);
-            let given = vec![bound.clone(), Expression::Local(counter), Expression::Int(times), Expression::Int(more)];
+            let more = if ends { more + times } else { more };
+            let given = vec![to.clone(), from.clone(), Expression::Int(times), Expression::Int(more)];
             let mut set = vec![Statement::Set(list, Expression::Runtime(symbol, Type::List(*element), given))];
             set.extend(first.iter().map(|value| Statement::Append(Place::Local(list), value.clone())));
             moved.push((made, set));
@@ -154,16 +155,26 @@ fn names(expression: &Expression, local: Local) -> bool {
     named
 }
 
-/// The local a loop counts up by one, and the bound it stays below.
-fn counted<'loops>(
-    condition: &'loops Expression,
-    step: &[Statement],
-    tries: bool,
-) -> Option<(Local, &'loops Expression)> {
-    let Expression::Binary(Binary::Less, Type::Int, counter, bound) = without_site(condition) else {
+/// A loop that counts a local by one, with one turn for each number from one to the other.
+struct Counted<'loops> {
+    from: &'loops Expression,
+    to: &'loops Expression,
+    /// Whether there is a turn for the last number too.
+    ends: bool,
+}
+
+fn counted<'loops>(condition: &'loops Expression, step: &[Statement], tries: bool) -> Option<Counted<'loops>> {
+    let Expression::Binary(operator, Type::Int, counter, bound) = without_site(condition) else {
         return None;
     };
-    let Expression::Local(counter) = without_site(counter) else {
+    let (goes, ends) = match operator {
+        Binary::Less => (Binary::Add, false),
+        Binary::LessOrEqual => (Binary::Add, true),
+        Binary::Greater => (Binary::Subtract, false),
+        Binary::GreaterOrEqual => (Binary::Subtract, true),
+        _ => return None,
+    };
+    let Expression::Local(local) = without_site(counter) else {
         return None;
     };
     let [Statement::Evaluate(step)] = step else {
@@ -172,12 +183,17 @@ fn counted<'loops>(
     let Expression::Assign(changed, value) = without_site(step) else {
         return None;
     };
-    let Expression::Binary(Binary::Add, Type::Int, from, by) = without_site(value) else {
+    let Expression::Binary(way, Type::Int, start, by) = without_site(value) else {
         return None;
     };
-    let ones = without_site(from) == &Expression::Local(*counter) && without_site(by) == &Expression::Int(1);
+    let ones = without_site(start) == &Expression::Local(*local) && without_site(by) == &Expression::Int(1);
+    let (from, to) = if goes == Binary::Add { (counter, bound) } else { (bound, counter) };
 
-    (changed == counter && ones && (is_quiet(bound) || (!tries && is_number(bound)))).then_some((*counter, bound))
+    (changed == local && *way == goes && ones && (is_quiet(bound) || (!tries && is_number(bound)))).then_some(Counted {
+        from,
+        to,
+        ends,
+    })
 }
 
 /// Whether working the expression out does nothing but to count, which may throw.

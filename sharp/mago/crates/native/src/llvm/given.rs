@@ -2,7 +2,8 @@
 //!
 //! `name.compareTo(other)` asks a function that also compares without regard to case, and a parameter says which. In
 //! the copy for `false` only the plain way is left, and a function that then only gives one of its parameters back is
-//! not called at all, so no code counts a holder of the text on the way.
+//! not called at all, so no code counts a holder of the text on the way. Nor is one that then only asks sharp/runtime
+//! whether a text holds another.
 
 use mago_hash::HashMap;
 
@@ -35,6 +36,9 @@ pub(super) fn with_given(mut program: Program) -> Program {
 
     program
 }
+
+/// What sharp/runtime answers about two texts, which the code that asks may answer where it stands.
+const ASKS: [&str; 3] = ["sharp_str_starts_with", "sharp_str_ends_with", "sharp_str_contains"];
 
 /// What a call gives each parameter that the source writes as `true` or `false`.
 type Known = Vec<Option<bool>>;
@@ -84,6 +88,21 @@ impl Calls<'_> {
         copy
     }
 
+    /// The function of sharp/runtime that the function gives all but the last of its parameters, and nothing else.
+    fn asks(&self, called: FunctionId) -> Option<(&'static str, Type, usize)> {
+        let mut statements =
+            self.functions[called.0].body.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
+        let (Some(Statement::Return(Some(value))), None) = (statements.next(), statements.next()) else {
+            return None;
+        };
+        let Expression::Runtime(symbol, kind, values) = without_site(value) else {
+            return None;
+        };
+        let passes = values.iter().enumerate().all(|(at, value)| *without_site(value) == Expression::Local(Local(at)));
+
+        (ASKS.contains(symbol) && passes).then_some((*symbol, *kind, values.len()))
+    }
+
     /// The parameter that is all the function gives back.
     fn gives(&self, called: FunctionId) -> Option<usize> {
         let function = &self.functions[called.0];
@@ -117,6 +136,11 @@ impl Change for Calls<'_> {
             && given.iter().enumerate().all(|(at, value)| at == place || is_quiet(value))
         {
             *found = given.swap_remove(place);
+        } else if let Some((symbol, kind, count)) = self.asks(*called)
+            && given.iter().skip(count).all(is_quiet)
+        {
+            given.truncate(count);
+            *found = Expression::Runtime(symbol, kind, std::mem::take(given));
         }
 
         true

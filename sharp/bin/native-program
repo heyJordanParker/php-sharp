@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys growing_texts taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys growing_texts short_texts taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10333,6 +10333,84 @@ diff - growingtexts.out <<'OUTPUT'
 start of a text that has more than a few words in it already, so that it growsone-2-é-? 87
 OUTPUT
 echo "a loop adds to a text it alone holds"
+}
+
+# What a text of one character is, what a text starts and ends with, and where a short one holds another.
+short_texts() {
+cd "$project"
+"$sharp" new console shorttexts-app
+cd shorttexts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private List<string> letters = [];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string? named(int at) => at == 3 ? null : ["", "a", "ab", "", "sixteen letters!", "seventeen letters", "é", "abc"][at];
+
+    private static string kind(string letter)
+    {
+        if (letter.isDigit()) {
+            return "d";
+        }
+        if (letter.isWhitespace()) {
+            return "s";
+        }
+        if (letter.isUppercase()) {
+            return "U";
+        }
+
+        return letter.isLetter() ? "l" : (letter.isLetterOrDigit() ? "x" : "-");
+    }
+
+    private string kinds() => this.letters.map(letter => Commands.kind(letter)).join("");
+
+    public ExitCode main()
+    {
+        for (let at = 0; at < 8; at++) {
+            const name = Commands.named(at);
+            const held = name ?? "none";
+            this.console.writeLine(`${at} ${name == null} ${held.startsWith("a")} ${held.startsWith("seventeen")} ${held.endsWith("b")} ${held.endsWith("letters!")} ${held.startsWith("sixteen letters!")} ${held.startsWith("")} ${held.startsWith("A", true)} ${held.contains("t")}`);
+        }
+        this.letters = ["1", "a", "Z", " ", "\t", "é", "É", "٣", "_", "", "ab", "12", "1a", "\u{7F}"];
+        this.console.writeLine(this.kinds());
+        const texts = ["", "a", "aab", "xaabaab", "eight by", "nine by n", "the end of a text of 30 bytes..", "the end of a text of 32 bytes ..", "a text of more than thirty-two bytes, by then", "ééa"];
+        let found = "";
+        for (const text of texts) {
+            for (const part of ["a", "ab", "by", "aab", "y n", "..", "then", "bytes ..", "éa", "x", "s ..", "32 bytes"]) {
+                found += `${text.indexOf(part) ?? -1}${text.contains(part) ? "+" : " "}`;
+            }
+            found += "/";
+        }
+        this.console.writeLine(found);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/shorttexts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/shorttexts" > shorttexts.out
+diff - shorttexts.out <<'OUTPUT'
+0 false false false false false false true false false
+1 false true false false false false true true false
+2 false true false true false false true true false
+3 true false false false false false true false false
+4 false false false false true true true false true
+5 false false true false false false true false true
+6 false false false false false false true false false
+7 false true false false false false true true false
+dlUsslUd--ldx-
+-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 /0+-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 /0+1+-1 0+-1 -1 -1 -1 -1 -1 -1 -1 /1+2+-1 1+-1 -1 -1 -1 -1 0+-1 -1 /-1 -1 6+-1 -1 -1 -1 -1 -1 -1 -1 -1 /-1 -1 5+-1 6+-1 -1 -1 -1 -1 -1 -1 /11+-1 24+-1 -1 29+-1 -1 -1 15+-1 -1 /11+-1 24+-1 -1 30+-1 24+-1 15+28+21+/0+-1 31+-1 -1 -1 41+-1 -1 4+-1 -1 /2+-1 -1 -1 -1 -1 -1 -1 1+-1 -1 -1 /
+OUTPUT
+echo "a short text is asked where it lies"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

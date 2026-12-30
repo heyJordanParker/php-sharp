@@ -719,7 +719,7 @@ pub(crate) const fn word_bytes(word: u64) -> [u8; WORD] {
 /// processor waits for a write that a later read covers only a part of.
 #[expect(clippy::little_endian_bytes, reason = "as in `word`")]
 #[inline]
-fn word_of(bytes: &[u8], from: usize) -> u64 {
+pub(crate) fn word_of(bytes: &[u8], from: usize) -> u64 {
     let rest = bytes.get(from..).unwrap_or_default();
     if let Some(whole) = rest.first_chunk() {
         return word(*whole);

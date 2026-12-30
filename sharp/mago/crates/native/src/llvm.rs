@@ -5155,6 +5155,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
+            Expression::Runtime(symbol @ (letters::BYTE | letters::FIRST_POINT), _, arguments) => {
+                let text = arguments.first().ok_or(Failure::new("no text has a first byte"))?;
+
+                self.first_byte(text, *symbol == letters::BYTE)?
+            }
+            Expression::Runtime(symbol @ ("sharp_str_starts_with" | "sharp_str_ends_with"), _, arguments)
+                if let [text, part] = arguments.as_slice()
+                    && let Some(bytes) = measured::few_bytes(part) =>
+            {
+                let is_start = *symbol == "sharp_str_starts_with";
+
+                self.holds_bytes(text, bytes, is_start)?.into()
+            }
             Expression::Runtime(letters::POINT, _, arguments) => {
                 let [letter] = arguments.as_slice() else {
                     return Err(Failure::new("the code point of other than one character"));

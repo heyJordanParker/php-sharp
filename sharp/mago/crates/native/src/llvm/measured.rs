@@ -35,6 +35,17 @@ pub(super) fn inline_text<'context>(context: &'context Context, module: &Module<
     })
 }
 
+/// The most bytes a text is compared with where it lies.
+const MOST_BYTES: usize = 16;
+
+/// The bytes the source writes, where they are few and some.
+pub(super) fn few_bytes(expression: &Expression) -> Option<&[u8]> {
+    match without_site(expression) {
+        Expression::Text(bytes) if (1..=MOST_BYTES).contains(&bytes.len()) => Some(bytes),
+        _ => None,
+    }
+}
+
 /// Whether the call is one of a text in UTF-8.
 pub(super) fn is_plain(arguments: &[Expression]) -> bool {
     matches!(arguments, [_, encoding]
@@ -121,6 +132,57 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let marks = self.builder.build_and(kept, ascii, "")?;
 
         Ok(self.builder.build_int_compare(IntPredicate::EQ, marks, ascii, "")?)
+    }
+
+    /// Whether the text starts, or ends, with the bytes, which the source writes. No call asks it.
+    pub(super) fn holds_bytes(
+        &mut self,
+        text: &'body Expression,
+        bytes: &[u8],
+        is_start: bool,
+    ) -> Result<IntValue<'context>, Failure> {
+        let (integer, byte) = (self.context.i64_type(), self.context.i8_type());
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let truth = self.context.bool_type();
+        let (text, lent) = self.lend_beside(text, &[], false)?;
+        let object = text.into_pointer_value();
+        let (compares, after) = (self.block("compares"), self.block("after"));
+        let [start, length] = self.held_text(object)?;
+        let (start, length) = (start.into_pointer_value(), length.into_int_value());
+        let count = integer.const_int(bytes.len() as u64, false);
+        let enough = self.builder.build_int_compare(IntPredicate::UGE, length, count, "")?;
+        let before = self.current()?;
+        self.builder.build_conditional_branch(enough, compares, after)?;
+        self.builder.position_at_end(compares);
+        let from = if is_start {
+            start
+        } else {
+            let at = self.builder.build_int_sub(length, count, "")?;
+            // SAFETY: the text is at least that long.
+            unsafe { self.builder.build_in_bounds_gep(byte, start, &[at], "")? }
+        };
+        let written = self.context.const_string(bytes, false);
+        let held = self.module.add_global(written.get_type(), None, "bytes");
+        held.set_initializer(&written);
+        held.set_constant(true);
+        held.set_unnamed_addr(true);
+        held.set_linkage(inkwell::module::Linkage::Private);
+        // LLVM writes the comparison of a few bytes, whose number it knows, as that of one word or two.
+        let compare = self.module.get_function("bcmp").unwrap_or_else(|| {
+            let signature = self.context.i32_type().fn_type(&[pointer.into(), pointer.into(), integer.into()], false);
+
+            self.module.add_function("bcmp", signature, None)
+        });
+        let order = self.called(compare, &[from.into(), held.as_pointer_value().into(), count.into()])?;
+        let order = order.into_int_value();
+        let same = self.builder.build_int_compare(IntPredicate::EQ, order, order.get_type().const_zero(), "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(truth, "")?;
+        phi.add_incoming(&[(&truth.const_zero(), before), (&same, compares)]);
+        self.let_go(text, lent)?;
+
+        Ok(phi.as_basic_value().into_int_value())
     }
 
     /// Eight bytes of 0.

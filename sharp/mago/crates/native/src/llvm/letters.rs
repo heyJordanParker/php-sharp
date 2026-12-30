@@ -45,6 +45,10 @@ const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
 const APPEND_CUT: &str = "sharp_text_append_cut";
+/// The byte of a text of one byte below 128, and below 0 for any other text.
+pub(super) const BYTE: &str = "sharp_letter_byte";
+/// The first code point of a text, or below 0 where it has none.
+pub(super) const FIRST_POINT: &str = "sharp_text_first_point";
 /// The number of the character that a text is.
 const OF_TEXT: &str = "sharp_letter_of";
 
@@ -72,6 +76,9 @@ pub(super) fn with_letters(mut program: Program) -> Program {
         walk::statements(&mut function.body, &mut Characters { known: &known, locals: &mut locals });
         function.locals = locals;
         hold(function, &known);
+        let mut locals = std::mem::take(&mut function.locals);
+        walk::statements(&mut function.body, &mut Classes { known: &known, locals: &mut locals });
+        function.locals = locals;
     }
 
     program
@@ -188,6 +195,53 @@ impl Change for Characters<'_> {
             Box::new(Expression::Call(called, vec![Expression::Local(point)])),
         );
         *found = after(point, values.swap_remove(0), short);
+
+        true
+    }
+}
+
+/// Asks what class a text of one ASCII character is of with no call.
+struct Classes<'program> {
+    known: &'program Known,
+    locals: &'program mut Vec<Type>,
+}
+
+impl Change for Classes<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        let point = Local(self.locals.len());
+        let Expression::Call(called, values) = found else {
+            return false;
+        };
+        let (Some(class), Some(text)) = (self.known.asks.get(&called.0), values.first_mut()) else {
+            return false;
+        };
+        let Some(is) = is_of(class, &Expression::Local(point)) else {
+            return false;
+        };
+        // The number of a letter was asked already.
+        if part(text).is_some() {
+            return false;
+        }
+        self.locals.push(Type::Int);
+        walk::expression(text, self);
+        let set = if let Expression::Local(_) = without_site(text) {
+            None
+        } else {
+            self.locals.push(Type::Text);
+            let held = Local(self.locals.len() - 1);
+            let value = std::mem::replace(text, Expression::Local(held));
+
+            Some(Expression::Assign(held, Box::new(value)))
+        };
+        let byte = Expression::Runtime(BYTE, Type::Int, vec![text.clone()]);
+        let short = compare(Binary::GreaterOrEqual, &Expression::Local(point), 0);
+        let call = std::mem::replace(found, Expression::Bool(false));
+        let either = Expression::Conditional(Box::new(short), Box::new(is), Box::new(call));
+        let asked = after(point, byte, either);
+        *found = match set {
+            Some(set) => Expression::Then(Box::new(set), Box::new(asked)),
+            None => asked,
+        };
 
         true
     }
@@ -418,7 +472,7 @@ fn point_of(found: &Expression, letters: &Letters) -> Option<Local> {
     let Expression::Assign(_, point) = &**point else {
         return None;
     };
-    let reads = matches!(&**point, Expression::Runtime("sharp_text_first_point", _, values)
+    let reads = matches!(&**point, Expression::Runtime(FIRST_POINT, _, values)
         if matches!(values.as_slice(), [value] if *without_site(value) == Expression::Local(*text)));
 
     letter(source, letters).filter(|_| reads)
@@ -756,6 +810,50 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(after);
         let phi = self.builder.build_phi(integer, "")?;
         phi.add_incoming(&[(&whole, one), (&read, more)]);
+        self.let_go(text, lent)?;
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// The first byte of the text, where that is one below 128 and, where it `is_one`, the only one. Any other text gives
+    /// what the runtime says, or a number below 0 where it `is_one`.
+    pub(super) fn first_byte(
+        &mut self,
+        text: &'body Expression,
+        is_one: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let byte = self.context.i8_type();
+        let (text, lent) = self.lend_beside(text, &[], false)?;
+        let [start, length] = self.held_text(text.into_pointer_value())?;
+        let one = integer.const_int(1, false);
+        let compare = if is_one { IntPredicate::EQ } else { IntPredicate::UGE };
+        let has = self.builder.build_int_compare(compare, length.into_int_value(), one, "")?;
+        let (from, reads, after) = (self.current()?, self.block("reads"), self.block("after"));
+        let other = if is_one { after } else { self.block("other") };
+        self.expect(has, reads, other)?;
+        self.builder.position_at_end(reads);
+        let first = self.builder.build_load(byte, start.into_pointer_value(), "")?.into_int_value();
+        // A byte from 128 on is a number below 0.
+        let first = self.builder.build_int_s_extend(first, integer, "")?;
+        let mut incoming = Vec::new();
+        if is_one {
+            self.builder.build_unconditional_branch(after)?;
+            incoming.extend([(first, reads), (integer.const_all_ones(), from)]);
+        } else {
+            let short = self.builder.build_int_compare(IntPredicate::SGE, first, integer.const_zero(), "")?;
+            self.expect(short, after, other)?;
+            self.builder.position_at_end(other);
+            let function = self.letter_function(FIRST_POINT, &[text], Some(Type::Int));
+            let read = self.called(function, &[text.into()])?.into_int_value();
+            self.builder.build_unconditional_branch(after)?;
+            incoming.extend([(first, reads), (read, other)]);
+        }
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(integer, "")?;
+        for (value, block) in incoming {
+            phi.add_incoming(&[(&value, block)]);
+        }
         self.let_go(text, lent)?;
 
         Ok(phi.as_basic_value())
