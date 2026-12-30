@@ -268,7 +268,9 @@ impl Checker<'_> {
         }
         // A class above itself stops here.
         self.effects.effect_classes.insert(class, false);
+        let counted = (self.report.unknown, self.report.why.clone());
         let found = self.written_effect(class);
+        (self.report.unknown, self.report.why) = counted;
         self.effects.effect_classes.insert(class, found);
 
         found
