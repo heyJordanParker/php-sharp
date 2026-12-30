@@ -1,6 +1,7 @@
 //! The code a declaration holds outside a body: an attribute's arguments, a module's bindings and a law's claim.
 
 use mago_syntax::cst::NodeKind;
+use mago_syntax::parser::OWED_LAW_NAMES;
 
 use crate::declarations::At;
 use crate::types::ANY;
@@ -106,6 +107,11 @@ impl Checker<'_> {
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
         self.hold_law();
+        let named = self.child(at, NodeKind::LocalIdentifier).map_or(0, |one| self.name(one));
+        if OWED_LAW_NAMES.iter().any(|owed| owed.as_bytes() == self.text(named)) {
+            let declared = self.declarations.classes[class as usize].at;
+            self.effects.owed = self.child(declared, NodeKind::LocalIdentifier);
+        }
         self.parameters_of(at);
         let mut stated: Vec<At> = self
             .parts(at)

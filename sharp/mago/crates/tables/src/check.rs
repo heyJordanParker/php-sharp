@@ -778,6 +778,7 @@ impl Checker<'_> {
         self.effects.routed = false;
         self.effects.pure = None;
         self.effects.building = false;
+        self.effects.owed = None;
         self.this = self.instance(class);
     }
 
@@ -1960,8 +1961,9 @@ impl Checker<'_> {
                 BOOL
             }
             b"==" | b"!=" => {
-                self.value(first, ANY);
+                let left = self.value(first, ANY);
                 self.value(second, ANY);
+                self.compared(at, left, b"==");
 
                 BOOL
             }
@@ -1981,6 +1983,9 @@ impl Checker<'_> {
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
                 let held = [left, right].map(|of| self.types.without(of, NULL));
                 let [first, second] = held.map(|of| self.types.shape(of) == Shape::Class);
+                if compares && first {
+                    self.compared(at, left, b"<=>");
+                }
                 if compares && first != second {
                     self.found("invalid-operand", at);
 

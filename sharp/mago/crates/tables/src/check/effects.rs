@@ -11,6 +11,9 @@ use mago_syntax::cst::NodeKind;
 
 use super::Checker;
 use crate::declarations::At;
+use crate::types::NULL;
+use crate::types::Shape;
+use crate::types::TypeId;
 
 /// The callee of a call that has an effect whatever method it reaches, as an `emit` and an `extern` line's `uses` say.
 pub(super) const EFFECT: u32 = u32::MAX;
@@ -40,6 +43,8 @@ pub(super) struct Effects {
     pub(super) pure: Option<(u32, bool)>,
     /// Whether the body being walked builds an object, which its writes of `this` are part of.
     pub(super) building: bool,
+    /// Where a law the class owes is refused, as no line of the file states it.
+    pub(super) owed: Option<At>,
     bodies: u32,
     /// The calls of such bodies, with what running each one calls.
     held: Vec<(u32, bool, At, Vec<u32>)>,
@@ -91,6 +96,7 @@ impl Checker<'_> {
         {
             let mut ran = self.effects.made[start..].to_vec();
             ran.push(callee);
+            let at = self.effects.owed.unwrap_or(at);
             self.effects.held.push((body, law, at, ran));
         }
         // The standard library builds the routes themselves.
@@ -167,6 +173,19 @@ impl Checker<'_> {
     pub(super) fn hold_law(&mut self) {
         self.effects.bodies += 1;
         self.effects.pure = Some((self.effects.bodies, true));
+    }
+
+    /// Records the call a comparison at `at` makes of the operator `called` that `of`'s class declares.
+    pub(super) fn compared(&mut self, at: At, of: TypeId, called: &[u8]) {
+        let of = self.types.without(of, NULL);
+        if self.types.shape(of) != Shape::Class {
+            return;
+        }
+        let called = self.tables.names.intern(called);
+        if let Some((member, _)) = self.find(of, called) {
+            let start = self.effects.made.len();
+            self.ran(at, false, member, start);
+        }
     }
 
     /// Records a write at `at` of what existed before the body.

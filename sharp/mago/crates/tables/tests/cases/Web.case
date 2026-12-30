@@ -208,3 +208,17 @@ public class Counted2
     law bumps() => this.bump(); // expect: impure-law
     law prints(Printer printer) => printer.print("") == null; // expect: impure-law
 }
+
+public class Weighed // expect: impure-law
+{
+    public int seen = 0;
+    public int grams = 0;
+
+    public static bool operator ==(Weighed a, Weighed b)
+    {
+        a.seen = a.seen + 1;
+        return a.grams == b.grams;
+    }
+
+    public int hash() => this.grams;
+}
