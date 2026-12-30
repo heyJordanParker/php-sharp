@@ -135,7 +135,7 @@ impl Checker<'_> {
     }
 
     /// The names `this.name = …` writes in the constructor of `class`.
-    fn assigned(&mut self, class: u32) -> Vec<Name> {
+    fn set_in_constructor(&mut self, class: u32) -> Vec<Name> {
         let short = self.short_name(self.declarations.classes[class as usize].name);
         let Some(&constructor) = self.declarations.classes[class as usize].members.get(&short) else {
             return Vec::new();
@@ -176,7 +176,7 @@ impl Checker<'_> {
         let mut classes = self.parents(class);
         classes.insert(0, class);
         for &one in &classes {
-            set.extend(self.assigned(one));
+            set.extend(self.set_in_constructor(one));
         }
         let missing = classes.iter().any(|&one| {
             self.properties_of(one).into_iter().any(|(name, member)| !set.contains(&name) && self.must_set(one, member))
