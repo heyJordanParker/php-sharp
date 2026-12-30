@@ -56,6 +56,9 @@ const GRAY: u32 = 1 << 30;
 const WHITE: u32 = 1 << 31;
 
 thread_local! {
+    /// The object that stands where a freed cycle held another. What a slot of it is moved to can outlive the cycle, so
+    /// it is never freed.
+    static NOTHING: &'static Header = Box::leak(Box::new(Header::lasting(&Table::NOTHING)));
     static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
     static COLLECTING: Cell<bool> = const { Cell::new(false) };
     static THRESHOLD: Cell<usize> = const { Cell::new(THRESHOLD_LEAST) };
@@ -389,10 +392,10 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
-    let nothing = Header::lasting(&Table::NOTHING);
+    let nothing = NOTHING.with(|nothing| *nothing);
     for &object in &garbage {
         // SAFETY: no object is freed yet, and only the collector reads its slots now.
-        unsafe { each_child(object, &mut |slot, _| slot.write(std::ptr::from_ref(&nothing).cast_mut())) };
+        unsafe { each_child(object, &mut |slot, _| slot.write(std::ptr::from_ref(nothing).cast_mut())) };
     }
     // SAFETY: no object is freed yet.
     let freed = garbage.iter().filter(|&&object| unsafe { value::counted_as_freed(object) }).count();

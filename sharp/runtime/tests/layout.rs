@@ -23,9 +23,9 @@ fn a_list_holds_its_values_in_a_row() {
     let array = Array::list([Mixed::Int(10), Mixed::Bool(true), Mixed::Int(30)]);
     let [object, _] = Mixed::Array(array).into_slot();
 
-    assert_eq!(byte(object, 16), 0);
-    assert_eq!(word(object, 32), 3);
-    let start = word(object, 24);
+    assert_eq!(byte(object, 8), 0);
+    assert_eq!(word(object, 24), 3);
+    let start = word(object, 16);
     assert_eq!((word(start, 0), word(start, 8)), (u64::from(INT), 10));
     assert_eq!((word(start, 16), byte(start, 24)), (u64::from(BOOL), 1));
     assert_eq!((word(start, 32), word(start, 40)), (u64::from(INT), 30));
@@ -40,15 +40,15 @@ fn a_table_holds_an_entry_of_32_bytes_for_each_key() {
     array.remove(&Key::Word(7));
     let [object, _] = Mixed::Array(array).into_slot();
 
-    assert_eq!(byte(object, 16), 1);
-    let table = word(object, 24);
-    assert_eq!(word(table, 16), 2, "the entries the table has");
-    assert_eq!(word(table, 32), 3, "the entries it holds, with those removed");
-    let start = word(table, 24);
+    assert_eq!(byte(object, 8), 1);
+    let table = word(object, 16);
+    assert_eq!(word(table, 8), 2, "the entries the table has");
+    assert_eq!(word(table, 24), 3, "the entries it holds, with those removed");
+    let start = word(table, 16);
     assert_eq!(word(start, 24) >> 32, 0xFFFF_FFFE, "a removed entry");
     assert_eq!((word(start, 32), word(start, 40)), (80, u64::from(INT)));
     assert_ne!(word(start, 56) & (1 << 31), 0, "a `string` key");
     let text = word(start, 48);
-    assert_eq!(word(text, 24), 4, "the length of the key's text");
+    assert_eq!(word(text, 16), 4, "the length of the key's text");
     assert_eq!((word(start, 64), word(start, 80), word(start, 88) & 0xFFFF_FFFF), (90, 9, 0));
 }

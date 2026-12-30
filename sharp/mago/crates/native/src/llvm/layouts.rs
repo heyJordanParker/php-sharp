@@ -93,10 +93,7 @@ const UNPLACED: &str = "sharp.unplaced";
 fn executable<'context>(context: &'context Context, module: &Module<'context>) -> PointerValue<'context> {
     const START: &str = "\u{1}__mh_execute_header";
 
-    module
-        .get_global(START)
-        .unwrap_or_else(|| module.add_global(context.i8_type(), None, START))
-        .as_pointer_value()
+    module.get_global(START).unwrap_or_else(|| module.add_global(context.i8_type(), None, START)).as_pointer_value()
 }
 
 /// What the header of an object holds for its table.
@@ -141,8 +138,11 @@ pub(super) fn table_at<'context>(
         }
         place => {
             let place = builder.build_int_z_extend(place.into_int_value(), context.i64_type(), "")?;
-            // SAFETY: the table is part of the executable.
-            unsafe { builder.build_gep(context.i8_type(), executable(context, module), &[place], "") }
+            // LLVM takes what is reached from a symbol to lie in it, so the address is worked out as a number.
+            let start = builder.build_ptr_to_int(executable(context, module), context.i64_type(), "")?;
+            let table = builder.build_int_add(start, place, "")?;
+
+            builder.build_int_to_ptr(table, context.ptr_type(AddressSpace::default()), "")
         }
     }
 }
@@ -293,15 +293,5 @@ pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let word = integer.into();
     let [count, table] = start(context);
 
-    vec![
-        count,
-        table,
-        word,
-        integer.into(),
-        text.into(),
-        pointer.into(),
-        text.into(),
-        integer.into(),
-        pointer.into(),
-    ]
+    vec![count, table, word, integer.into(), text.into(), pointer.into(), text.into(), integer.into(), pointer.into()]
 }

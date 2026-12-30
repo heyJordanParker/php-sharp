@@ -8,9 +8,9 @@ use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 
 use super::Failure;
-use super::layouts;
 use super::Writer;
 use super::borrow::without_site;
+use super::layouts;
 use super::trace::private;
 use super::value_type;
 use crate::mir::CaseValue;

@@ -43,10 +43,10 @@ use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
 
 use super::Failure;
-use super::layouts;
 use super::Scope;
 use super::Writer;
 use super::kind_word;
+use super::layouts;
 use super::value_type;
 use crate::mir::Exception;
 use crate::mir::Expression;

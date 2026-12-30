@@ -117,10 +117,7 @@ fn literal_list<'context>(
     let elements = constant(module, elements.get_type().into(), &elements, "family");
     let length = integer.const_int(texts.len() as u64, false);
     let [count, table] = layouts::constant_start(context, layouts::LASTS, literal);
-    let object = context.const_struct(
-        &[count, table, elements.into(), length.into(), length.into()],
-        false,
-    );
+    let object = context.const_struct(&[count, table, elements.into(), length.into(), length.into()], false);
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, "list");
     global.set_initializer(&object);
