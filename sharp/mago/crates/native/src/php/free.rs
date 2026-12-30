@@ -263,7 +263,8 @@ impl<'program> Front<'program> {
         for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
-        self.enclosing = Enclosing { class: Vec::new(), bound: false, written: [full, b"()".as_slice()].concat() };
+        let written = [full, b"()".as_slice()].concat();
+        self.enclosing = Enclosing { class: Vec::new(), bound: false, written, ..Enclosing::default() };
         self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
         self.declare_unsettled(&mut body, &mut statements);
         self.declare_named(&mut body, Node::Function(function), &mut statements);

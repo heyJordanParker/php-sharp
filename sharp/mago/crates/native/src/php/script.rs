@@ -1380,11 +1380,10 @@ impl<'program> Front<'program> {
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         for (position, parameter) in list.parameters.iter().enumerate() {
-            // A closure is called by value, and only a closure's call gathers the arguments of a variadic parameter,
-            // whose type no check reads yet.
+            // Only a closure's call gathers the arguments of a variadic parameter, whose type no check reads yet.
             let closure = of == CLOSURE_PARAMETERS;
             let gathers = parameter.ellipsis.is_some();
-            if (closure && parameter.ampersand.is_some()) || (gathers && (!closure || parameter.hint.is_some())) {
+            if gathers && (!closure || parameter.hint.is_some() || parameter.ampersand.is_some()) {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             if parameter.ampersand.is_some() {
@@ -1430,7 +1429,7 @@ impl<'program> Front<'program> {
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
         let written = [name, b"()".as_slice()].concat();
-        self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written };
+        self.enclosing = super::Enclosing { class: Vec::new(), bound: false, written, ..Default::default() };
         self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
         let mut written = function.body.statements.iter();

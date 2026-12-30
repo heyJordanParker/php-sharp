@@ -833,6 +833,8 @@ struct Enclosing {
     bound: bool,
     /// The method or function as `name()`, or the closure as its own name.
     written: Vec<u8>,
+    /// The variables that hold a closure written in the code, each with which of its parameters take a reference.
+    closures: HashMap<Vec<u8>, Vec<bool>>,
 }
 
 #[derive(Default)]
@@ -2980,7 +2982,7 @@ impl<'program> Front<'program> {
             (body.returns, body.checked) = (returns, None);
         }
         let written = [self.method_written(class, method).as_slice(), b"()"].concat();
-        self.enclosing = Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written };
+        self.enclosing = Enclosing { class: self.classes[class].full.to_vec(), bound: instance, written, ..Enclosing::default() };
         let this = instance.then(|| body.this());
         self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {
@@ -4325,6 +4327,11 @@ impl<'program> Front<'program> {
 
     /// A call, an assignment, an increment or a decrement, which a statement runs for what it does.
     fn effect(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
+        if let Expression::Assignment(assignment) = expression
+            && let Expression::Variable(Variable::Direct(variable)) = assignment.lhs
+        {
+            self.take_closure(variable.name, assignment.rhs);
+        }
         // None writes the value itself, and `Some(None)` is `.=`.
         let (target, operator, value) = match expression {
             Expression::Call(Call::Function(call)) => {
@@ -5644,6 +5651,12 @@ impl<'program> Front<'program> {
         }
         let Expression::Identifier(name) = call.function else {
             let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+            if let Expression::Variable(Variable::Direct(callee)) = call.function
+                && let Some(references) = self.enclosing.closures.get(callee.name).filter(|taken| taken.contains(&true))
+            {
+                return self.closure_call(body, call.function, &arguments, &references.clone());
+            }
+
             return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
