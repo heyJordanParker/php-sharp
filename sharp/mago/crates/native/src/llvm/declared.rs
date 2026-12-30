@@ -105,6 +105,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let at = function.name.windows(2).position(|pair| pair == b"::")?;
         let taken = &function.locals[..function.parameters];
         let gives = function.returns.iter().all(|kind| casts(*kind) || *kind == Type::Object);
+        if function.name.ends_with(b"::count") { eprintln!("DBG3 {:?} {:?} {:?} {} {:?}", String::from_utf8_lossy(&function.name), function.returns, function.locals, function.parameters, signatures.get(&place).map(|t| t.len())); }
         // PHP's own exceptions take another as `?Throwable`, which the trampoline checks.
         let thrown = function.name[at + 2..] == *MAKES && THROWN_BY_PHP.contains(&&function.name[..at]);
         if function.asynchronous || !gives {
