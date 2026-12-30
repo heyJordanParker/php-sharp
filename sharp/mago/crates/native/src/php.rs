@@ -4130,7 +4130,8 @@ impl<'program> Front<'program> {
         }
     }
 
-    /// The value of the expression whose entry is read, where the program knows no type of it, so it may be an object.
+    /// The value of the expression whose entry is read, where it may be an object, whose `offsetGet` answers, or a text,
+    /// whose entry is a byte of it.
     fn untyped(&mut self, body: &mut Body, held: &Expression<'_>) -> Result<Option<mir::Expression>, Unsupported> {
         if !self.asks_entries() {
             return Ok(None);
@@ -4138,7 +4139,7 @@ impl<'program> Front<'program> {
         let (value, kind) = self.value(body, held)?;
         let value = match kind {
             Type::Mixed => value,
-            Type::Object => boxed(kind, value),
+            Type::Object | Type::Text => boxed(kind, value),
             _ => return Ok(None),
         };
         self.offsets(&[b"offsetget", b"offsetexists"]);
