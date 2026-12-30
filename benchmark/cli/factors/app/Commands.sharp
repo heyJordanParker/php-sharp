@@ -1,0 +1,65 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private BigInteger factorial(int number)
+    {
+        let product = BigInteger.of(1);
+        for (let factor = 2; factor <= number; factor++) {
+            product = product * BigInteger.of(factor);
+        }
+
+        return product;
+    }
+
+    private BigInteger fibonacci(int number)
+    {
+        let before = BigInteger.of(0);
+        let current = BigInteger.of(1);
+        for (let index = 1; index < number; index++) {
+            const next = before + current;
+            before = current;
+            current = next;
+        }
+
+        return current;
+    }
+
+    private BigInteger power(BigInteger base, BigInteger exponent, BigInteger modulus)
+    {
+        const two = BigInteger.of(2);
+        const zero = BigInteger.of(0);
+        let result = BigInteger.of(1);
+        let square = base % modulus;
+        let left = exponent;
+        while (left > zero) {
+            if (left % two != zero) {
+                result = result * square % modulus;
+            }
+            square = square * square % modulus;
+            left = left / two;
+        }
+
+        return result;
+    }
+
+    public void main()
+    {
+        const factorial = this.factorial(1000).toString();
+        this.console.writeLine(`${factorial.length()} digits, ${factorial.substring(0, 20)}`);
+        const fibonacci = this.fibonacci(5000).toString();
+        this.console.writeLine(`${fibonacci.length()} digits, ${fibonacci.substring(0, 20)}`);
+        const prime = BigInteger.parse("170141183460469231731687303715884105727").unwrap();
+        let sum = BigInteger.of(0);
+        for (let index = 2; index < 12; index++) {
+            sum = sum + this.power(BigInteger.of(index), prime - BigInteger.of(1 + index), prime);
+        }
+        this.console.writeLine(sum.toString());
+    }
+}
