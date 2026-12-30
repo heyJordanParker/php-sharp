@@ -203,9 +203,7 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
         .into_iter()
-        .filter(|path| {
-            !path.starts_with("objects") && !path.starts_with("analysis-objects") && !path.starts_with("generations")
-        })
+        .filter(|path| !path.starts_with("objects") && !path.starts_with("runs") && !path.starts_with("generations"))
         .chain(
             generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
         )
