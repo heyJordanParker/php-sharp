@@ -109,6 +109,8 @@ struct Checker<'tables> {
     /// The built-ins, and each plain PHP class and function taken in so far.
     prelude: CodebaseMetadata,
     plain: &'tables dyn load::Plain,
+    /// The `extern` line that states the signature of each member, by its class and name in lowercase.
+    stated: mago_hash::HashMap<(Vec<u8>, Vec<u8>), At>,
     /// The plain PHP classes looked for.
     tried: mago_hash::HashSet<Vec<u8>>,
     functions_loaded: bool,
@@ -178,6 +180,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         plain,
         tried: mago_hash::HashSet::default(),
         functions_loaded: false,
+        stated: mago_hash::HashMap::default(),
         outside: HashMap::default(),
         tuples: Vec::new(),
         sites_open: Vec::new(),
@@ -213,6 +216,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
+    checker.stated_signatures();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }

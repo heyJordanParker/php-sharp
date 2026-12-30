@@ -1,12 +1,24 @@
 //! The `extern` lines, which state what plain PHP does, spec sections 23 and 29.
 
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::symbol::SymbolKind;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::union::TUnion;
 use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 use mago_word::word;
 
 use super::Checker;
+use super::php::Scope;
 use crate::declarations::At;
+use crate::declarations::Parameter;
+use crate::types::ANY;
+use crate::types::INT;
+use crate::types::NEVER;
+use crate::types::Shape;
+use crate::types::TEXT;
+use crate::types::TypeId;
 
 /// What one line declares, as written.
 struct Line {
@@ -19,7 +31,67 @@ struct Line {
     member: Vec<u8>,
 }
 
+fn is_closure(one: &TAtomic) -> bool {
+    matches!(one, TAtomic::Object(TObject::Named(object)) if object.name.as_bytes().eq_ignore_ascii_case(b"closure"))
+}
+
 impl Checker<'_> {
+    /// Keeps where each line that states a signature is.
+    pub(super) fn stated_signatures(&mut self) {
+        for file in 0..self.tables.files.len() as u32 {
+            for row in 0..self.tables.files[file as usize].len() as u32 {
+                let at = At { file, row };
+                if self.kind(at) != NodeKind::Extern || self.child(at, NodeKind::FunctionLikeParameterList).is_none() {
+                    continue;
+                }
+                let Some(line) = self.line(at) else {
+                    continue;
+                };
+                // The standard library names a built-in function through `global`, which is no namespace.
+                let full = if line.written.starts_with(b"global.") { Vec::new() } else { line.full };
+                self.stated.insert((full.to_ascii_lowercase(), line.member.to_ascii_lowercase()), at);
+            }
+        }
+    }
+
+    /// Gives the member `number` the signature a line states for `member` of `full`, in place of the one plain PHP
+    /// declares.
+    pub(super) fn state(&mut self, number: u32, class: u32, full: &[u8], member: &[u8]) {
+        if self.stated.is_empty() {
+            return;
+        }
+        let Some(&at) = self.stated.get(&(full.to_ascii_lowercase(), member.to_ascii_lowercase())) else {
+            return;
+        };
+        let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) else {
+            return;
+        };
+        let mut parameters = Vec::new();
+        for parameter in self.parts(list) {
+            let Some(variable) = self.child(parameter, NodeKind::DirectVariable) else {
+                continue;
+            };
+            let variadic = self.text(self.name(parameter)) == b"...";
+            let mut taken = self.child(parameter, NodeKind::Hint).map_or(ANY, |hint| self.hint(hint, class, number));
+            if variadic {
+                taken = self.types.make(Shape::List, 0, &[taken]);
+            }
+            parameters.push(Parameter {
+                name: self.name(variable),
+                hint: None,
+                default: self.child(parameter, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
+                variadic,
+                taken: Some(taken),
+            });
+        }
+        let value = self.child(at, NodeKind::Hint).map(|hint| self.hint(hint, class, number));
+        let found = &mut self.declarations.members[number as usize];
+        found.parameters = parameters.into();
+        if let Some(value) = value {
+            found.value = Some(value);
+        }
+    }
+
     /// Refuses each `extern` line that declares nothing, or what another line declares already.
     pub(super) fn extern_lines(&mut self) {
         let mut lines = Vec::new();
@@ -113,7 +185,12 @@ impl Checker<'_> {
             return;
         }
         let function = [line.full.as_slice(), b"\\", &line.member].concat();
-        if !line.member.is_empty() && self.plain_function(&function).is_some() {
+        if !line.member.is_empty()
+            && let Some(written) = self.plain_function(&function)
+        {
+            if let Some(native) = self.prelude.get_function(written).cloned() {
+                self.extern_signature(line.at, &native, 0);
+            }
             return;
         }
         // A namespace that holds something, whose function the line names.
@@ -142,7 +219,133 @@ impl Checker<'_> {
         let declaring = self.prelude.get_declaring_method_class(full, word(&line.member));
         if declaring.is_none_or(|declaring| !declaring.as_bytes().eq_ignore_ascii_case(own.as_bytes())) {
             self.found("non-existent-method", line.at);
+            return;
         }
+        let native = self.prelude.get_declaring_method(full, word(&line.member)).cloned();
+        let called = self.tables.names.intern(&line.full);
+        if let Some(native) = native
+            && let Some(number) = self.outside_class(called)
+        {
+            self.extern_signature(line.at, &native, number);
+        }
+    }
+
+    /// Refuses a stated signature that doesn't fit the native types of the declaration, spec section 23.
+    fn extern_signature(&mut self, at: At, native: &FunctionLikeMetadata, class: u32) {
+        let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) else {
+            return;
+        };
+        if let Some(written) = self.child(at, NodeKind::TypeParameterList) {
+            let written_names: Vec<Vec<u8>> = self
+                .parts(written)
+                .into_iter()
+                .filter(|&part| self.kind(part) == NodeKind::TypeParameter)
+                .filter_map(|part| self.child(part, NodeKind::LocalIdentifier))
+                .map(|name| self.text(self.name(name)).to_vec())
+                .collect();
+            let declared = &self.declarations.classes[class as usize].parameters;
+            if declared.len() != written_names.len()
+                || declared.iter().zip(&written_names).any(|(one, written)| self.text(one.0) != written.as_slice())
+            {
+                self.found("invalid-template-parameter", written);
+            }
+        }
+        let scope = Scope { class, member: u32::MAX };
+        let stated: Vec<At> = self.parts(list);
+        for (number, &parameter) in stated.iter().enumerate() {
+            let variadic = || native.parameters.last().filter(|last| last.flags.is_variadic());
+            let Some(declared) = native.parameters.get(number).or_else(variadic) else {
+                self.found("incompatible-parameter-count", parameter);
+                break;
+            };
+            let Some(hint) = self.child(parameter, NodeKind::Hint) else {
+                continue;
+            };
+            let taken = self.hint(hint, class, u32::MAX);
+            if let Some(default) = self.child(parameter, NodeKind::FunctionLikeParameterDefaultValue) {
+                for value in self.parts(default) {
+                    let got = self.value(value, taken);
+                    let code = "invalid-parameter-default-value";
+                    self.take(got, taken, value, code, code);
+                }
+            }
+            if let Some(of) = &declared.type_declaration_metadata {
+                let union = of.type_union.clone();
+                let wanted = self.union(&union, scope);
+                if !self.crosses(taken, wanted, &union) {
+                    self.found("incompatible-parameter-type", parameter);
+                }
+            }
+        }
+        if native.parameters.iter().skip(stated.len()).any(|one| !one.flags.has_default() && !one.flags.is_variadic()) {
+            self.found("incompatible-parameter-count", list);
+        }
+        if let Some(of) = &native.return_type_declaration_metadata
+            && let Some(hint) = self.child(at, NodeKind::Hint)
+        {
+            let union = of.type_union.clone();
+            let returned = self.union(&union, scope);
+            let stated = self.hint(hint, class, u32::MAX);
+            if !self.takes_back(stated, returned, &union) {
+                self.found("incompatible-return-type", hint);
+            }
+        }
+    }
+
+    /// Whether a value of the stated type `of` crosses to plain PHP's `wanted`: a backed case as its value, a `List`
+    /// or a `Map` as an array, a function value as a closure, and a `Bytes` as its string.
+    fn crosses(&mut self, of: TypeId, wanted: TypeId, native: &TUnion) -> bool {
+        let made = &self.types.all[of as usize];
+        if made.shape == Shape::Union {
+            let all = made.arguments.clone();
+
+            return all.iter().all(|&one| self.crosses(one, wanted, native));
+        }
+        let (shape, key) = (made.shape, made.key);
+        if self.fits(of, wanted) {
+            return true;
+        }
+        let has = |test: fn(&TAtomic) -> bool| native.types.iter().any(test);
+        match shape {
+            Shape::List | Shape::Map => has(TAtomic::is_array),
+            Shape::Function => has(TAtomic::is_callable) || has(is_closure),
+            Shape::Class => {
+                let class = &self.declarations.classes[key as usize];
+                let bytes = self.text(class.name) == b"Sharp\\Bytes";
+
+                (class.kind == NodeKind::Enum && (self.fits(INT, wanted) || self.fits(TEXT, wanted)))
+                    || (bytes && self.fits(TEXT, wanted))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the stated type `of` takes what plain PHP returns.
+    fn takes_back(&mut self, of: TypeId, returned: TypeId, native: &TUnion) -> bool {
+        let made = &self.types.all[returned as usize];
+        if made.shape == Shape::Union {
+            let all = made.arguments.clone();
+
+            return all.iter().all(|&one| self.takes_back(of, one, native));
+        }
+        if returned == NEVER || self.fits(returned, of) {
+            return true;
+        }
+        let stated = |shapes: &[Shape]| {
+            let made = &self.types.all[of as usize];
+            match made.shape {
+                Shape::Union => made.arguments.iter().any(|&one| shapes.contains(&self.types.shape(one))),
+                shape => shapes.contains(&shape),
+            }
+        };
+        let has = |test: fn(&TAtomic) -> bool| native.types.iter().any(test);
+        let bytes = returned == TEXT
+            && self.types.shape(of) == Shape::Class
+            && self.text(self.declarations.classes[self.types.all[of as usize].key as usize].name) == b"Sharp\\Bytes";
+
+        (has(TAtomic::is_array) && stated(&[Shape::List, Shape::Map]))
+            || (has(TAtomic::is_callable) && stated(&[Shape::Function]))
+            || bytes
     }
 
     /// The plain PHP function `full`, taking in Composer's files of functions when the built-ins lack it.

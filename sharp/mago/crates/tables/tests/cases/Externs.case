@@ -8,6 +8,23 @@ import Vendor.Pdf;
 
 public class Addressed {}
 
+public class Sender
+{
+    public string first(Mailer mailer) => mailer.names()[0];
+
+    public int second(Mailer mailer) => mailer.names()[0]; // expect: invalid-return-statement
+}
+
+extern List<string> Mailer.names() uses none;
+extern int Mailer.label() uses none; // expect: incompatible-return-type
+extern int Mailer.count() uses none;
+extern Mailer Mailer.queue(List<string> items, Function<void()>? done = null) uses none;
+extern void Mailer.tag(string id) uses none; // expect: incompatible-parameter-type
+extern void Mailer.deliver() uses none; // expect: incompatible-parameter-count
+extern void Mailer.ping(string to, string more) uses none; // expect: incompatible-parameter-count
+extern void Mailer.retry(int times = "no") uses none; // expect: invalid-parameter-default-value
+extern void Mailer<TKind>.clear() uses none; // expect: invalid-template-parameter
+
 extern Mailer uses none;
 extern Mailer.send uses none;
 extern Mailer.send uses any; // expect: duplicate-extern

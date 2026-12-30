@@ -43,9 +43,9 @@ use crate::types::VOID;
 
 /// Where the type parameters a type names are declared.
 #[derive(Clone, Copy)]
-struct Scope {
-    class: u32,
-    member: u32,
+pub(super) struct Scope {
+    pub(super) class: u32,
+    pub(super) member: u32,
 }
 
 /// A row no file holds.
@@ -133,7 +133,13 @@ impl Checker<'_> {
         let written = word(&text);
         let method = self.prelude.get_declaring_method(owner, written).cloned();
         let member = if let Some(method) = method {
-            self.outside_function(&method, class)
+            let number = self.outside_function(&method, class);
+            // A line states the signature of the method the class that declares it has.
+            if let Some(declaring) = self.prelude.get_declaring_method_class(owner, written) {
+                self.state(number, class, declaring.as_bytes(), &text);
+            }
+
+            number
         } else {
             let prelude = &self.prelude;
             let found = prelude.get_class_like(owner)?;
@@ -199,6 +205,10 @@ impl Checker<'_> {
         }
         let found = self.prelude.get_function(written)?.clone();
         let member = self.outside_function(&found, 0);
+        let full = self.tables.names.text(called).to_vec();
+        let split = full.iter().rposition(|&byte| byte == b'\\');
+        let (namespace, name) = split.map_or((&full[..0], &full[..]), |split| (&full[..split], &full[split + 1..]));
+        self.state(member, 0, namespace, name);
         self.declarations.functions.insert(called, member);
 
         Some(member)
@@ -290,7 +300,7 @@ impl Checker<'_> {
         Some(self.union(&value, Scope { class: 0, member: u32::MAX }))
     }
 
-    fn union(&mut self, of: &TUnion, scope: Scope) -> TypeId {
+    pub(super) fn union(&mut self, of: &TUnion, scope: Scope) -> TypeId {
         of.types.iter().fold(NEVER, |all, one| {
             let one = self.atom(one, scope);
             self.types.unite(all, one)
