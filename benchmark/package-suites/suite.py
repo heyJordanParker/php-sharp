@@ -6,18 +6,21 @@ import re
 import sys
 
 tests, out = sys.argv[1:3]
-calls = []
+# Each class of the tests folder by its short name: its full name, its parent's short name, and the tests it declares.
+declared_classes = {}
+run_classes = []
 for root, dirs, names in os.walk(tests):
     dirs.sort()
     for name in sorted(names):
-        if not name.endswith("Test.php"):
+        if not name.endswith(".php"):
             continue
         source = open(os.path.join(root, name), encoding="utf-8").read()
         namespace = re.search(r"^namespace\s+([\\\w]+)\s*;", source, re.M)
-        declared = re.search(r"^(?:final\s+)?class\s+(\w+)", source, re.M)
+        declared = re.search(r"^(?:(final|abstract)\s+)?class\s+(\w+)(?:\s+extends\s+([\\\w]+))?", source, re.M)
         if not declared:
             continue
-        class_name = "\\" + (namespace.group(1) + "\\" if namespace else "") + declared.group(1)
+        class_name = "\\" + (namespace.group(1) + "\\" if namespace else "") + declared.group(2)
+        methods = []
         read = 0
         for method in re.finditer(r"public\s+function\s+(test\w*)\s*\(([^)]*)\)", source):
             # What stands between the method before and this one, where its data provider is named.
@@ -25,7 +28,22 @@ for root, dirs, names in os.walk(tests):
             before = before[before.rfind("\n    }") + 1 :]
             provider = re.search(r"@dataProvider\s+(\w+)|DataProvider\(\s*'(\w+)'", before)
             read = method.end()
-            calls.append((class_name, method.group(1), method.group(2).count("$"), provider and provider[provider.lastindex]))
+            methods.append((method.group(1), provider and provider[provider.lastindex]))
+        parent = declared.group(3) and declared.group(3).rsplit("\\", 1)[-1]
+        declared_classes[declared.group(2)] = (class_name, parent, methods)
+        if name.endswith("Test.php") and declared.group(1) != "abstract":
+            run_classes.append(declared.group(2))
+
+calls = []
+for short in run_classes:
+    class_name, parent, methods = declared_classes[short]
+    have = {method for method, _ in methods}
+    # A test class runs the tests it inherits too.
+    while parent in declared_classes:
+        _, parent, inherited = declared_classes[parent]
+        methods = methods + [(method, provider) for method, provider in inherited if method not in have]
+        have.update(method for method, _ in inherited)
+    calls.extend((class_name, method, provider) for method, provider in methods)
 
 lines = [
     "<?php",
@@ -47,7 +65,7 @@ lines += [
     "        echo self::$passed, ' of ', self::$run, ' passed, ', self::$skipped, ' skipped', \"\\n\";",
     "    }",
 ]
-for number, (class_name, method, takes, provider) in enumerate(calls):
+for number, (class_name, method, provider) in enumerate(calls):
     label = (class_name[1:] + "::" + method).replace("\\", "\\\\")
     failed = "            echo '%s: ', get_class($error), ' ', $error->getMessage(), \"\\n\";" % label
     row = ""
