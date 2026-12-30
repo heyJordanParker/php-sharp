@@ -43,8 +43,12 @@ impl NativeProject {
 
     /// Compiles the project into its executable, as `sharp debug native` does.
     pub(crate) fn build(&self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        if let Some(folder) = self.executable.parent() {
-            std::fs::create_dir_all(folder)?;
+        if let Some(folder) = self.executable.parent()
+            && let Err(error) = std::fs::create_dir_all(folder)
+        {
+            eprintln!("error: sharp can't create {}: {error}.", folder.display());
+
+            return Ok(ExitCode::FAILURE);
         }
         let system = match self.system() {
             Ok(system) => system,
