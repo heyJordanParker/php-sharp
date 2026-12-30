@@ -51,6 +51,8 @@ impl Held {
         match expression {
             Expression::At(_, value) => Self::of(value),
             Expression::Local(local) => Some(Self::Local(*local)),
+            // Code that writes an element names its object first.
+            Expression::Assign(_, value) => Self::of(value),
             Expression::Field(object, class, index) => match Self::of(object)? {
                 Self::Local(local) => Some(Self::Field(local, *class, *index)),
                 Self::Field(..) => None,
@@ -58,14 +60,34 @@ impl Held {
             _ => None,
         }
     }
+
+    /// Where the list at the place stands.
+    fn at(place: &Place) -> Option<Self> {
+        match place {
+            Place::Local(local) => Some(Self::Local(*local)),
+            Place::Field(object, class, index) => match Self::of(object)? {
+                Self::Local(local) => Some(Self::Field(local, *class, *index)),
+                Self::Field(..) => None,
+            },
+            Place::Element(..) => None,
+        }
+    }
 }
 
 /// A list whose place and length stay the same for as long as the loop around the code runs.
 #[derive(Clone, Copy)]
 pub(super) struct Header<'context> {
-    list: Held,
+    pub(super) list: Held,
     pub(super) start: PointerValue<'context>,
     pub(super) length: IntValue<'context>,
+}
+
+/// The method a call in a loop runs, of an object that is the same in every turn.
+#[derive(Clone, Copy)]
+pub(super) struct Target<'context> {
+    object: Held,
+    slot: usize,
+    method: PointerValue<'context>,
 }
 
 /// What the code of a loop being written needs no check for. The parts of the source are told apart by their address.
@@ -93,6 +115,9 @@ struct Changes<'body> {
     written: Vec<Local>,
     /// What the locals hold that it gives one value in each turn, before all that reads them.
     named: Vec<(Local, &'body Expression)>,
+    /// The fields it writes, where it runs no code but its own, so each other field stays as it is. None where it may
+    /// run any.
+    fields: Option<Vec<(ClassId, usize)>>,
 }
 
 /// A local that a loop only steps towards the other side of its condition, so it stays between what the two are before
@@ -135,14 +160,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_conditional_branch(condition, first, after)?;
             self.builder.position_at_end(first);
         }
+        let aliases = self.aliases.len();
+        self.aliases.extend(self.aliases_in(turns));
+        let fields = self.fields_written(turns);
         for (local, element) in self.lists_to_own(turns) {
             self.hold_alone(self.locals[local.0], element)?;
-            self.alone.push(local);
+            self.alone.push(Held::Local(local));
         }
-        let changes = self.changes(turns);
+        for (list, element) in self.fields_to_own(turns, fields.as_deref()) {
+            self.own_field(list, element)?;
+            self.alone.push(list);
+        }
+        let changes = self.changes(turns, fields);
         for list in self.steady_lists(turns, &changes) {
             let header = self.header(list)?;
             self.headers.push(header);
+        }
+        let targets = self.targets.len();
+        for (object, slot) in self.steady_objects(turns, &changes) {
+            let method = self.method_ahead(object, slot)?;
+            self.targets.push(Target { object, slot, method });
         }
         if let Some(counted) = self.counting_loop(turns, &changes) {
             let mut exact = counted.steps.clone();
@@ -159,6 +196,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.run(turns, false, after)?;
         self.alone.truncate(alone);
         self.headers.truncate(headers);
+        self.targets.truncate(targets);
+        self.aliases.truncate(aliases);
         self.builder.position_at_end(after);
 
         Ok(())
@@ -187,9 +226,98 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// The method in the slot of the object, where the loop around the code reads it once.
+    pub(super) fn target(&self, object: &Expression, slot: usize) -> Option<PointerValue<'context>> {
+        if self.targets.is_empty() {
+            return None;
+        }
+        let object = self.stands_at(object)?;
+
+        self.targets.iter().find(|target| target.object == object && target.slot == slot).map(|target| target.method)
+    }
+
+    /// The objects the loop calls a method of that are the same in every turn, with the slot of the method.
+    fn steady_objects(&self, turns: Turns<'body>, changes: &Changes<'body>) -> Vec<(Held, usize)> {
+        let mut found: Vec<(Held, usize)> = Vec::new();
+        turns.each(&mut |node| {
+            let Node::Expression(Expression::Invoke(slot, _, arguments)) = node else {
+                return;
+            };
+            let Some(object) = arguments.first() else {
+                return;
+            };
+            if let Some(held) = self.stands_at(object)
+                && self.is_steady(held, object, changes)
+                && !found.contains(&(held, *slot))
+                && self.target(object, *slot).is_none()
+            {
+                found.push((held, *slot));
+            }
+        });
+
+        found
+    }
+
+    /// Reads the method in the slot of the object ahead of a loop, or null where the object is.
+    fn method_ahead(&self, held: Held, slot: usize) -> Result<PointerValue<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let object = self.read_held(held)?.into_pointer_value();
+        let (reads, goes_on) = (self.block("reads"), self.block("goes_on"));
+        let from = self.current()?;
+        let there = self.builder.build_is_not_null(object, "")?;
+        self.expect(there, reads, goes_on)?;
+        self.builder.position_at_end(reads);
+        let method = self.method(object, slot)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+        let phi = self.builder.build_phi(pointer, "")?;
+        phi.add_incoming(&[(&method, reads), (&pointer.const_null(), from)]);
+
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
+
+    /// Where the value stands, by the local that held its object before the loop.
+    fn stands_at(&self, expression: &Expression) -> Option<Held> {
+        Held::of(expression).map(|held| self.before(held))
+    }
+
+    /// Where the list at the place stands, by the local that held its object before the loop.
+    pub(super) fn held_at(&self, place: &Place) -> Option<Held> {
+        Held::at(place).map(|held| self.before(held))
+    }
+
+    fn before(&self, held: Held) -> Held {
+        let Held::Field(local, class, index) = held else {
+            return held;
+        };
+        let other = self.aliases.iter().find(|(alias, _)| *alias == local);
+
+        Held::Field(other.map_or(local, |(_, other)| *other), class, index)
+    }
+
+    /// The locals that hold in each turn what another one does that the loop never writes, with that one.
+    fn aliases_in(&self, turns: Turns<'body>) -> Vec<(Local, Local)> {
+        let (mut written, mut named) = (Vec::new(), Vec::new());
+        turns.each(&mut |node| {
+            borrow::each_written(node, &mut |local| written.push(local));
+            let (Node::Expression(Expression::Assign(local, value)), Some(lender)) = (node, &self.lender) else {
+                return;
+            };
+            if let Expression::Local(other) = borrow::without_site(value)
+                && lender.is_fixed(*local)
+                && lender.local(*local)
+            {
+                named.push((*local, *other));
+            }
+        });
+        named.retain(|(_, other)| !written.contains(other));
+
+        named
+    }
+
     /// The place and the length of the list, where the loop around the code reads them once.
     pub(super) fn known(&self, list: &Expression) -> Option<Header<'context>> {
-        let list = Held::of(list)?;
+        let list = self.stands_at(list)?;
 
         self.headers.iter().find(|header| header.list == list).copied()
     }
@@ -200,7 +328,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let lent = |local: Local| self.lender.as_ref().is_some_and(|lender| lender.local(local));
 
         lists
-            .filter(|local| !self.alone.contains(local) && !lent(*local))
+            .filter(|local| !self.alone.contains(&Held::Local(*local)) && !lent(*local))
             .filter_map(|local| match self.types[local.0] {
                 Type::List(element) => Some((local, element)),
                 _ => None,
@@ -208,8 +336,111 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .collect()
     }
 
-    fn changes(&self, turns: Turns<'body>) -> Changes<'body> {
-        let mut changes = Changes { written: Vec::new(), named: Vec::new() };
+    /// The fields the loop writes, or none where it may run code of another function, or let an object go. It changes
+    /// numbers alone then.
+    fn fields_written(&self, turns: Turns<'body>) -> Option<Vec<(ClassId, usize)>> {
+        let (mut written, mut other) = (Vec::new(), false);
+        let number = |local: &Local| !self.types[local.0].is_counted() && self.types[local.0] != Type::Mixed;
+        let list_of_numbers = |held: Held| matches!(self.type_at(held), Type::List(Element::Word | Element::Byte));
+        turns.each(&mut |node| {
+            let own = match node {
+                Node::Begin | Node::End => true,
+                Node::Statement(Statement::Set(local, _)) => number(local),
+                Node::Statement(statement) => matches!(
+                    statement,
+                    Statement::Line(_)
+                        | Statement::Evaluate(_)
+                        | Statement::If { .. }
+                        | Statement::Loop { .. }
+                        | Statement::Break(_)
+                        | Statement::Continue(_)
+                ),
+                Node::Expression(expression) => match expression {
+                    Expression::Int(_)
+                    | Expression::Float(_)
+                    | Expression::Bool(_)
+                    | Expression::Local(_)
+                    | Expression::At(..)
+                    | Expression::Unary(..)
+                    | Expression::And(..)
+                    | Expression::Or(..)
+                    | Expression::Conditional(..)
+                    | Expression::Then(..)
+                    | Expression::Field(..)
+                    | Expression::Count(_)
+                    | Expression::TextLength(_)
+                    | Expression::IntToFloat(_)
+                    | Expression::FloatToInt(_) => true,
+                    Expression::Assign(local, _) => {
+                        number(local) || self.aliases.iter().any(|(alias, _)| alias == local)
+                    }
+                    Expression::Replace(local, _) => number(local),
+                    Expression::Binary(_, kind, ..) | Expression::Index(_, _, kind) => {
+                        !kind.is_counted() && *kind != Type::Mixed
+                    }
+                    Expression::SetField(_, class, index, _) => {
+                        let kind = self.classes[class.0].fields[*index];
+                        written.push((*class, *index));
+                        !kind.is_counted() && kind != Type::Mixed
+                    }
+                    Expression::SetElement(place, ..) => self.held_at(place).is_some_and(list_of_numbers),
+                    _ => false,
+                },
+            };
+            other |= !own;
+        });
+
+        (!other).then_some(written)
+    }
+
+    /// Whether the two name the same field of an object, whose class may be one above or below the other's.
+    fn is_field(&self, one: (ClassId, usize), other: (ClassId, usize)) -> bool {
+        self.families[one.0.0] == self.families[other.0.0] && one.1 == other.1
+    }
+
+    /// The lists in fields that the loop writes, where it runs no other code that could come to hold one.
+    fn fields_to_own(&self, turns: Turns<'body>, written: Option<&[(ClassId, usize)]>) -> Vec<(Held, Element)> {
+        let Some(written) = written else {
+            return Vec::new();
+        };
+        let mut locals = Vec::new();
+        let mut found: Vec<(Held, Element)> = Vec::new();
+        turns.each(&mut |node| {
+            borrow::each_written(node, &mut |local| locals.push(local));
+            if let Node::Expression(Expression::SetElement(place, ..)) = node
+                && let Some(held @ Held::Field(_, class, index)) = self.held_at(place)
+                && let Type::List(element) = self.type_at(held)
+                && !self.alone.contains(&held)
+                && !found.iter().any(|(other, _)| *other == held)
+                && !self.classes[class.0].late.iter().any(|unset| unset.field == index)
+                && !written.iter().any(|field| self.is_field(*field, (class, index)))
+            {
+                found.push((held, element));
+            }
+        });
+        found.retain(|(held, _)| matches!(held, Held::Field(local, ..) if !locals.contains(local)));
+
+        found
+    }
+
+    /// Makes the field the only holder of the list in it, unless the object is null.
+    fn own_field(&self, held: Held, element: Element) -> Result<(), Failure> {
+        let Held::Field(local, class, index) = held else {
+            return Ok(());
+        };
+        let object = self.load(local.0)?.into_pointer_value();
+        let (owns, goes_on) = (self.block("owns"), self.block("goes_on"));
+        self.expect(self.builder.build_is_not_null(object, "")?, owns, goes_on)?;
+        self.builder.position_at_end(owns);
+        self.hold_alone(self.slot(object, class, index)?, element)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    fn changes(&self, turns: Turns<'body>, fields: Option<Vec<(ClassId, usize)>>) -> Changes<'body> {
+        let mut changes = Changes { written: Vec::new(), named: Vec::new(), fields };
         let mut names = |local: Local, value: &'body Expression| {
             if self.lender.as_ref().is_some_and(|lender| lender.is_fixed(local)) {
                 changes.named.push((local, value));
@@ -218,7 +449,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         turns.each(&mut |node| {
             match node {
                 Node::Expression(Expression::SetElement(place, ..))
-                    if matches!(place.as_ref(), Place::Local(local) if self.alone.contains(local)) =>
+                    if self.held_at(place).is_some_and(|held| self.alone.contains(&held)) =>
                 {
                     return;
                 }
@@ -239,7 +470,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Held::Field(local, class, index) => {
                 !changes.written.contains(&local)
                     && !self.classes[class.0].late.iter().any(|unset| unset.field == index)
-                    && self.lender.as_ref().is_some_and(|lender| lender.lends(expression))
+                    && (self.lender.as_ref().is_some_and(|lender| lender.lends(expression))
+                        || changes
+                            .fields
+                            .as_ref()
+                            .is_some_and(|written| !written.iter().any(|field| self.is_field(*field, (class, index)))))
             }
         }
     }
@@ -257,11 +492,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         turns.each(&mut |node| {
             let list = match node {
                 Node::Expression(Expression::Index(list, ..) | Expression::Count(list)) => {
-                    Held::of(list).filter(|held| self.is_steady(*held, list, changes))
+                    self.stands_at(list).filter(|held| self.is_steady(*held, list, changes))
                 }
-                Node::Expression(Expression::SetElement(place, ..)) => match place.as_ref() {
-                    Place::Local(local) => (!changes.written.contains(local)).then_some(Held::Local(*local)),
-                    _ => None,
+                Node::Expression(Expression::SetElement(place, ..)) => match self.held_at(place) {
+                    Some(Held::Local(local)) => (!changes.written.contains(&local)).then_some(Held::Local(local)),
+                    held => held.filter(|held| self.alone.contains(held)),
                 },
                 _ => None,
             };
@@ -342,11 +577,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mut find = |node: Node<'body>, moved: &[bool]| {
             size += 1;
             let (list, index) = match node {
-                Node::Expression(Expression::Index(list, index, _)) => (Held::of(list), index),
-                Node::Expression(Expression::SetElement(place, index, _)) => match place.as_ref() {
-                    Place::Local(local) => (Some(Held::Local(*local)), index),
-                    _ => return,
-                },
+                Node::Expression(Expression::Index(list, index, _)) => (self.stands_at(list), index),
+                Node::Expression(Expression::SetElement(place, index, _)) => (self.held_at(place), index),
                 // A loop inside this one takes most of the time, and is written twice itself.
                 Node::Statement(Statement::Loop { .. } | Statement::Try { .. }) => {
                     size += TWICE;
@@ -441,7 +673,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 None => (self.types[local.0] == Type::Int && !changes.written.contains(local)).then_some(false),
             },
             Expression::Field(..) => {
-                let held = Held::of(number)?;
+                let held = self.stands_at(number)?;
 
                 (self.type_at(held) == Type::Int && self.is_steady(held, number, changes)).then_some(false)
             }
@@ -533,7 +765,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 exact.push(std::ptr::from_ref(number));
                 value
             }
-            _ => match Held::of(number) {
+            _ => match self.stands_at(number) {
                 Some(held) => self.read_held(held)?.into_int_value(),
                 None => return Err(Failure::new("a loop counts by a value of another kind")),
             },

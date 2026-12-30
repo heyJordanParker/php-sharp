@@ -195,7 +195,7 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
         module.verify().map_err(|message| message.to_string())?;
     }
     let passes = PassBuilderOptions::create();
-    module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
+    module.run_passes("default<O3>", &machine, passes).map_err(|message| message.to_string())?;
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
@@ -594,7 +594,9 @@ fn emit<'context>(
         kinds: Vec::new(),
         types: &[],
         alone: Vec::new(),
+        aliases: Vec::new(),
         headers: Vec::new(),
+        targets: Vec::new(),
         proven: loops::Proven::default(),
         in_case: None,
         scopes: Vec::new(),
@@ -1914,9 +1916,13 @@ struct Writer<'context, 'program, 'body> {
     /// The type of each local, as the program says it.
     types: &'body [Type],
     /// The lists in locals that have no other holder for as long as the loop around the code runs.
-    alone: Vec<Local>,
+    alone: Vec<loops::Held>,
+    /// The locals that hold in each turn of the loops around the code what another one does.
+    aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.
     headers: Vec<loops::Header<'context>>,
+    /// The methods the loops around the code call that are the same in every turn.
+    targets: Vec<loops::Target<'context>>,
     /// The checks the code being written needs none of.
     proven: loops::Proven,
     /// What must hold for a sum being written to throw, where it is worked out in either case.
@@ -3493,6 +3499,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         })
     }
 
+    /// Writes the number at the index of a list in a field, which the loop around the code owns.
+    fn write_alone(
+        &mut self,
+        list: loops::Header<'context>,
+        object: &'body Expression,
+        source: &'body Expression,
+        value: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Expression::Assign(local, object) = borrow::without_site(object) {
+            self.set(*local, object)?;
+        }
+        let index = self.value(source)?.into_int_value();
+        let value = self.value(value)?;
+        if !self.proven.is_inside(source) {
+            self.within(index, list.length)?;
+        }
+        let (element, _) = self.element(value)?;
+        // SAFETY: the index is one the list has.
+        let place = unsafe { self.builder.build_in_bounds_gep(value.get_type(), list.start, &[index], "")? };
+        self.store_as(place, value, Memory::of_element(element))?;
+
+        Ok(value)
+    }
+
     fn set_element(
         &mut self,
         place: &'body Place,
@@ -3500,6 +3530,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
         gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(held @ loops::Held::Field(..)) = self.held_at(place)
+            && let Place::Field(object, ..) = place
+            && self.alone.contains(&held)
+            && let Some(header) = self.headers.iter().find(|header| header.list == held).copied()
+        {
+            return self.write_alone(header, object, index, value);
+        }
         let (object, slot) = self.place(place, &[index, value])?;
         let mark = self.kept.len();
         if let Some(object) = object {
@@ -3531,7 +3568,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (element, held) = self.element(value)?;
         self.lead(list, value)?;
         // A list no other holder reads is written where it is. The runtime copies any other first.
-        if matches!(place, Place::Local(local) if self.alone.contains(local)) {
+        if matches!(place, Place::Local(local) if self.alone.contains(&loops::Held::Local(*local))) {
             // SAFETY: the index is one the list has.
             let place = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
             self.store_as(place, value, Memory::of_element(element))?;
@@ -3579,7 +3616,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.tag(room, Memory::Room)?;
         let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, room.into_int_value(), "")?;
         let fits = match place {
-            Place::Local(local) if self.alone.contains(local) => has_room,
+            Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
         };
         let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
@@ -5805,17 +5842,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(object.into())
     }
 
-    fn invoke(
-        &mut self,
-        slot: usize,
-        returns: Option<Type>,
-        arguments: &'body [Expression],
-    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+    /// The method in the slot of the object's table.
+    fn method(&self, object: PointerValue<'context>, slot: usize) -> Result<PointerValue<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let mark = self.kept.len();
-        let values = self.passed(arguments)?;
-        let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
-        let table = self.table_of(object.into_pointer_value())?;
+        let table = self.table_of(object)?;
         // An object's table starts with `layouts::table`'s entries, so the slots start after them.
         let entries = layouts::table(self.context).count_fields();
         // The copies' methods come after all the program's.
@@ -5834,6 +5864,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             read.set_metadata(self.context.metadata_node(&[]), self.context.get_kind_id("invariant.load"))
                 .map_err(|_| Failure::new("a load takes no mark"))?;
         }
+
+        Ok(method)
+    }
+
+    fn invoke(
+        &mut self,
+        slot: usize,
+        returns: Option<Type>,
+        arguments: &'body [Expression],
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let mark = self.kept.len();
+        let values = self.passed(arguments)?;
+        let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
+        let method = match arguments.first().and_then(|object| self.target(object, slot)) {
+            Some(method) => method,
+            None => self.method(object.into_pointer_value(), slot)?,
+        };
         let parameters: Vec<BasicMetadataTypeEnum<'context>> =
             values.iter().map(|value| value.get_type().into()).collect();
         let signature = signature(self.context, returns, &parameters);
