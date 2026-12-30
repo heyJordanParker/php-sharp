@@ -724,10 +724,14 @@ mod text {
         ($($symbol:ident $function:ident $start:literal $end:literal,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
-                if characters.is_none() && text.has_one_byte_each() {
-                    let is_space = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r' | 0);
-                    let start = if $start { text.iter().position(|byte| !is_space(byte)) } else { Some(0) };
-                    let end = if $end { text.iter().rposition(|byte| !is_space(byte)) } else { text.len().checked_sub(1) };
+                let have_one_byte_each = |text: &Text| text.has_one_byte_each();
+                if text.has_one_byte_each() && characters.as_ref().is_none_or(have_one_byte_each) {
+                    let goes = |byte: &u8| match &*characters {
+                        Some(characters) => characters.contains(byte),
+                        None => matches!(byte, b' ' | b'\t'..=b'\r' | 0),
+                    };
+                    let start = if $start { text.iter().position(|byte| !goes(byte)) } else { Some(0) };
+                    let end = if $end { text.iter().rposition(|byte| !goes(byte)) } else { text.len().checked_sub(1) };
 
                     return match (start, end) {
                         (Some(start), Some(end)) => text.part(&text[start..=end]),
