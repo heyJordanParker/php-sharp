@@ -2013,7 +2013,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 for local in ended {
                     let slot = self.locals[local.0];
                     let nothing = self.kinds[local.0].const_zero();
-                    self.store(slot, nothing)?;
+                    self.store_local(*local, nothing)?;
                 }
             }
             if goes_on && self.closes && !self.closing {
@@ -2067,7 +2067,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let memory = Memory::Field(index, kind);
         let value = memory.read(self.context, self.builder.build_load(kind, slot, "")?)?;
         memory.tag(self.context, self.builder.build_store(slot, kind.const_zero())?)?;
-        self.store(self.locals[local.0], value)?;
+        self.store_local(local, value)?;
 
         self.let_go(object, lent)
     }
@@ -2495,7 +2495,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             self.builder.position_at_end(takes);
             match catch.local {
-                Some(local) => self.store(self.locals[local.0], exception.into())?,
+                Some(local) => self.store_local(local, exception.into())?,
                 None => self.release(exception.into())?,
             }
             // A throw in the `catch` runs the `finally`, and goes on out.
@@ -2590,7 +2590,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_store(self.locals[local.0], value)?;
         } else if !self.append_text(local, value)? {
             let value = self.value(value)?;
-            self.store(self.locals[local.0], value)?;
+            self.store_local(local, value)?;
         }
 
         Ok(())
@@ -3586,7 +3586,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 } else {
                     let value = self.value(value)?;
                     self.retain(value)?;
-                    self.store(self.locals[local.0], value)?;
+                    self.store_local(*local, value)?;
                     value
                 }
             }
@@ -4228,6 +4228,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &self,
         memory: Option<Memory<'context>>,
         slot: PointerValue<'context>,
+    /// [`Self::store`] in the slot of the local, whose type says what it can hold.
+    fn store_local(&self, local: Local, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let kind = self.types.get(local.0).copied().filter(|kind| kind.is_counted() && *kind != Type::Mixed);
+        let (Some(kind), true) = (kind, value.is_pointer_value()) else {
+            return self.store(self.locals[local.0], value);
+        };
+        let slot = self.locals[local.0];
+        let held = self.builder.build_load(value.get_type(), slot, "")?;
+        self.builder.build_store(slot, value)?;
+
+        self.release_as(kind, held)
+    }
+
         value: BasicValueEnum<'context>,
     ) -> Result<(), Failure> {
         let held = if is_mixed(value) || holds_references(value.get_type()) {
@@ -4891,12 +4904,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if key.is_some() || site.is_none() {
             let read = self.builder.build_load(mixed, key_out, "")?;
             match key {
-                Some(local) => self.store(self.locals[local.0], read)?,
+                Some(local) => self.store_local(local, read)?,
                 None => self.release(read)?,
             }
         }
         let read = self.builder.build_load(mixed, value_out, "")?;
-        self.store(self.locals[value.0], read)?;
+        self.store_local(value, read)?;
         self.scopes.push(Scope::Loop { next: test, after });
         let goes_on = self.statements(body)?;
         self.scopes.pop();

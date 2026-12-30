@@ -9,6 +9,7 @@
 //! first there.
 
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use crate::mir::Binary;
 use crate::mir::Catch;
@@ -52,9 +53,21 @@ pub(crate) fn fuse(program: &mut Program) {
         functions: std::mem::take(&mut program.functions),
         loops: HashMap::default(),
     };
+    let changing = fields_written(&chains.functions);
     for index in 0..chains.functions.len() {
         let mut body = std::mem::take(&mut chains.functions[index].body);
         chains.statements(&mut body);
+        let mut locals = std::mem::take(&mut chains.functions[index].locals);
+        let mut uses = vec![0; locals.len()];
+        each_in(&body, &mut |node| {
+            if let Node::Expression(Expression::Local(local)) = node {
+                uses[local.0] += 1;
+            }
+        });
+        if !chains.functions[index].asynchronous && chains.functions[index].yields.is_none() {
+            chains.loops_over(&mut body, &mut locals, &uses, &changing);
+        }
+        chains.functions[index].locals = locals;
         chains.functions[index].body = body;
     }
     program.classes = chains.classes;
@@ -159,6 +172,135 @@ impl Chains {
             fused
         };
         *expression = Expression::Call(called, taken.into_iter().chain(others).collect());
+    }
+
+    /// Runs the turns of each `for` over a list that a call makes where that call adds each element.
+    fn loops_over(
+        &mut self,
+        statements: &mut Vec<Statement>,
+        locals: &mut Vec<Type>,
+        uses: &[usize],
+        changing: &HashSet<(usize, usize)>,
+    ) {
+        for statement in statements.iter_mut() {
+            blocks(statement, &mut |statements| self.loops_over(statements, locals, uses, changing));
+        }
+        let mut at = 0;
+        while at + 2 < statements.len() {
+            if let Some(inlined) = self.loop_over(&statements[at..at + 3], locals, uses, changing) {
+                at += inlined.len();
+                let start = at - inlined.len();
+                statements.splice(start..start + 3, inlined);
+            } else {
+                at += 1;
+            }
+        }
+    }
+
+    /// `[list = made(…); index = 0; loop]` as the loop of the function that makes the list, with the turns inside it.
+    fn loop_over(
+        &mut self,
+        statements: &[Statement],
+        locals: &mut Vec<Type>,
+        uses: &[usize],
+        changing: &HashSet<(usize, usize)>,
+    ) -> Option<Vec<Statement>> {
+        let [Statement::Set(list, value), Statement::Set(index, Expression::Int(0)), turns] = statements else {
+            return None;
+        };
+        let Statement::Loop { condition, body, step, test_first: true } = turns else {
+            return None;
+        };
+        let mut value = value;
+        while let Expression::At(_, inner) = value {
+            value = inner;
+        }
+        let Expression::Call(gives, arguments) = value else {
+            return None;
+        };
+        let count = Expression::Count(Box::new(Expression::Local(*list)));
+        let below = Expression::Binary(Binary::Less, Type::Int, Box::new(Expression::Local(*index)), Box::new(count));
+        let (Statement::Set(held, Expression::Index(from, place, _)), turn) = body.split_first()? else {
+            return None;
+        };
+        // The list is read by its count and by its element, and the index by those and by its step.
+        let is_walk = *condition == below
+            && **from == Expression::Local(*list)
+            && **place == Expression::Local(*index)
+            && step.as_slice() == [Statement::Evaluate(Expression::Assign(*index, Box::new(next(*index))))]
+            && uses.get(list.0) == Some(&2)
+            && uses.get(index.0) == Some(&3);
+        let gives = &self.functions[gives.0];
+        if !is_walk || gives.asynchronous || gives.yields.is_some() || arguments.len() != gives.parameters {
+            return None;
+        }
+        let loops: Vec<usize> =
+            (0..gives.body.len()).filter(|&at| matches!(gives.body[at], Statement::Loop { .. })).collect();
+        let &[around] = loops.as_slice() else {
+            return None;
+        };
+        let made = made(gives, around)?;
+        let is_whole = gives.body.iter().all(is_plain)
+            && matches!(&gives.body[around], Statement::Loop { body, .. } if adds_last(body, made));
+        let gives = gives.clone();
+        if !is_whole || self.effect_with_reads(&gives, arguments, changing) != Effect::None {
+            return None;
+        }
+        let first = locals.len();
+        locals.extend(gives.locals.iter().copied());
+        let own = |local: Local| Local(first + local.0);
+        let mut written: Vec<Statement> =
+            arguments.iter().enumerate().map(|(at, value)| Statement::Set(own(Local(at)), value.clone())).collect();
+        let mut each = gives.body;
+        each.truncate(around + 1);
+        each.retain(|statement| !sets(statement, made));
+        rename(&mut each, &own);
+        if let Some(Statement::Loop { body, .. }) = each.last_mut() {
+            instead_of_adding(body, own(made), &mut |value| {
+                let mut written = vec![Statement::Set(*held, value)];
+                written.extend(turn.iter().cloned());
+
+                written
+            });
+        }
+        written.append(&mut each);
+
+        Some(written)
+    }
+
+    /// What the function does where it is called with the arguments. One that reads what the program changes can't have
+    /// other code run between its turns.
+    fn effect_with_reads(
+        &mut self,
+        function: &Function,
+        arguments: &[Expression],
+        changing: &HashSet<(usize, usize)>,
+    ) -> Effect {
+        let lambdas: Vec<Option<FunctionId>> = arguments.iter().map(|argument| self.lambda(argument)).collect();
+        let mut body = function.body.clone();
+        leave_safe_out(&mut body);
+        let effect = self.effect_of(&body, &lambdas, true);
+        let mut reads = false;
+        let mut pending: Vec<&[Statement]> = vec![&function.body];
+        let mut seen: Vec<usize> = Vec::new();
+        let mut called: Vec<usize> = lambdas.iter().flatten().map(|function| function.0).collect();
+        while let Some(body) = pending.pop() {
+            each_in(body, &mut |node| match node {
+                Node::Expression(Expression::Field(_, class, index)) => reads |= changing.contains(&(class.0, *index)),
+                Node::Expression(Expression::Call(function, _) | Expression::New(_, function, _)) => {
+                    called.push(function.0);
+                }
+                _ => {}
+            });
+            for function in std::mem::take(&mut called) {
+                if !seen.contains(&function) {
+                    seen.push(function);
+                    pending.push(&self.functions[function].body);
+                }
+            }
+        }
+
+        if reads { Effect::Other } else { effect }
     }
 
     fn add(&mut self, function: Function) -> FunctionId {
@@ -342,6 +484,191 @@ impl Chains {
         }
 
         found
+    }
+}
+
+/// The fields that code changes once their object is made.
+fn fields_written(functions: &[Function]) -> HashSet<(usize, usize)> {
+    let mut constructors = HashSet::default();
+    for function in functions {
+        each_in(&function.body, &mut |node| {
+            if let Node::Expression(Expression::New(_, constructor, _)) = node {
+                constructors.insert(constructor.0);
+            }
+        });
+    }
+    let mut written = HashSet::default();
+    for (index, function) in functions.iter().enumerate() {
+        let mut write = |object: &Expression, class: usize, field: usize| {
+            if !constructors.contains(&index) || *object != Expression::Local(LIST) {
+                written.insert((class, field));
+            }
+        };
+        each_in(&function.body, &mut |node| {
+            let mut place = match node {
+                Node::Expression(Expression::SetField(object, class, field, _)) => {
+                    write(object, class.0, *field);
+                    return;
+                }
+                Node::Expression(
+                    Expression::Mutate(_, place, ..)
+                    | Expression::Put(place, ..)
+                    | Expression::Remove(place, ..)
+                    | Expression::SetElement(place, ..),
+                ) => place.as_ref(),
+                Node::Statement(
+                    Statement::Clear(place, _)
+                    | Statement::Append(place, _)
+                    | Statement::ArraySet(place, ..)
+                    | Statement::ArrayPush(place, _)
+                    | Statement::ArrayIncrement(place, _),
+                ) => place,
+                _ => return,
+            };
+            while let Place::Element(outer, _) = place {
+                place = outer;
+            }
+            if let Place::Field(object, class, field) = place {
+                write(object, class.0, *field);
+            }
+        });
+    }
+
+    written
+}
+
+/// Leaves out what can't throw in the one loop of the body that counts up to how many elements lists have: the reads of
+/// those at the index, and the step to the next one.
+fn leave_safe_out(body: &mut [Statement]) {
+    for statement in body {
+        let Statement::Loop { condition, body, step, test_first: true } = statement else {
+            continue;
+        };
+        let mut below = Vec::new();
+        bounds(condition, &mut below);
+        let [(index, _), ..] = below.as_slice() else {
+            continue;
+        };
+        let index = *index;
+        let mut changed = false;
+        each_in(body, &mut |node| {
+            changed |= match node {
+                Node::Statement(Statement::Set(set, _))
+                | Node::Expression(
+                    Expression::Assign(set, _) | Expression::Replace(set, _) | Expression::Address(set),
+                ) => *set == index || below.iter().any(|(_, list)| list == set),
+                Node::Statement(Statement::Append(Place::Local(set), _)) => below.iter().any(|(_, list)| list == set),
+                Node::Statement(Statement::Loop { .. }) => true,
+                _ => false,
+            };
+        });
+        if changed || below.iter().any(|(other, _)| *other != index) {
+            continue;
+        }
+        for statement in body.iter_mut() {
+            parts(statement, &mut |child| leave_reads_out(child, index, &below));
+        }
+        let steps = |statement: &Statement| match statement {
+            Statement::Set(set, value) => *set == index && *value == next(index),
+            Statement::Evaluate(value) => {
+                let mut value = value;
+                while let Expression::At(_, inner) = value {
+                    value = inner;
+                }
+                *value == Expression::Assign(index, Box::new(next(index)))
+            }
+            _ => false,
+        };
+        step.retain(|statement| !steps(statement));
+    }
+}
+
+/// The index and the list of each `index < list.count()` that holds where the condition does.
+fn bounds(condition: &Expression, found: &mut Vec<(Local, Local)>) {
+    match condition {
+        Expression::At(_, condition) => bounds(condition, found),
+        Expression::And(one, other) => {
+            bounds(one, found);
+            bounds(other, found);
+        }
+        Expression::Binary(Binary::Less, Type::Int, index, count) => {
+            if let (Expression::Local(index), Expression::Count(list)) = (&**index, &**count)
+                && let Expression::Local(list) = **list
+            {
+                found.push((*index, list));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn leave_reads_out(child: Child<'_>, index: Local, below: &[(Local, Local)]) {
+    match child {
+        Child::Expression(expression) => {
+            if let Expression::Index(list, at, _) = expression
+                && let Expression::Local(list) = **list
+                && **at == Expression::Local(index)
+                && below.contains(&(index, list))
+            {
+                *expression = Expression::Local(list);
+                return;
+            }
+            children(expression, &mut |child| leave_reads_out(child, index, below));
+        }
+        Child::Statement(statement) => parts(statement, &mut |child| leave_reads_out(child, index, below)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                parts(statement, &mut |child| leave_reads_out(child, index, below));
+            }
+        }
+        Child::Place(_) => {}
+    }
+}
+
+/// Whether what a turn adds to the list is the last thing it does, so what goes on with the next turn ends it.
+fn adds_last(body: &[Statement], made: Local) -> bool {
+    let adds = |statements: &[Statement]| {
+        let mut adds = false;
+        each_in(statements, &mut |node| {
+            adds |= matches!(node, Node::Statement(Statement::Append(Place::Local(local), _)) if *local == made);
+        });
+
+        adds
+    };
+    let Some((last, others)) = body.split_last() else {
+        return false;
+    };
+
+    !adds(others)
+        && match last {
+            Statement::Append(..) => true,
+            Statement::If { then, otherwise, .. } => {
+                (!adds(then) || adds_last(then, made)) && (!adds(otherwise) || adds_last(otherwise, made))
+            }
+            _ => false,
+        }
+}
+
+/// Calls `found` on each run of statements that stands directly inside the statement.
+fn blocks(statement: &mut Statement, found: &mut dyn FnMut(&mut Vec<Statement>)) {
+    match statement {
+        Statement::If { then, otherwise, .. } => {
+            found(then);
+            found(otherwise);
+        }
+        Statement::Loop { body, step, .. } => {
+            found(body);
+            found(step);
+        }
+        Statement::ForEach { body, .. } => found(body),
+        Statement::Try { body, catches, finally } => {
+            found(body);
+            for caught in catches {
+                found(&mut caught.body);
+            }
+            found(finally);
+        }
+        _ => {}
     }
 }
 

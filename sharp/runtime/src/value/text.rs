@@ -454,6 +454,17 @@ impl Text {
             return false;
         }
         if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
+        if length.wrapping_sub(1) < 8 && self.is_whole() && other.is_whole() {
+            // SAFETY: each has a word of bytes, filled up with zeros.
+            return unsafe { *self.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
+        }
+
+        self.same_for(other)
+    }
+
+    /// [`Text::same`], for two texts of one length.
+    #[inline(never)]
+    fn same_for(&self, other: &Self) -> bool {
             return **self == **other;
         }
         let (one, other) = (self.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
@@ -757,6 +768,17 @@ pub extern "C" fn sharp_text_next_part(
         unsafe {
             let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
             write_words(bytes, object.add(1).cast());
+/// Where the character of `text` that starts at `start` ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
+    let mut end = start as usize + 1;
+    while text.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+        end += 1;
+    }
+
+    end as i64
+}
+
             (*object).body.length = bytes.len();
             *(*object).body.hash.get_mut() = 0;
         }
@@ -776,3 +798,35 @@ pub extern "C" fn sharp_text_part(text: ManuallyDrop<Text>, start: i64, end: i64
 
     if part.len() <= FEW { Text::of(&text[part]) } else { text.view(part) }
 }
+/// [`sharp_text_next_part`] of one character, which most often is one byte as the last one was.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_next_character(
+    text: ManuallyDrop<Text>,
+    start: i64,
+    end: i64,
+    last: ManuallyDrop<Option<Text>>,
+) -> Text {
+    if let Some(last) = &*last
+        && end - start == 1
+        && last.len() == 1
+        && last.is_whole()
+        && last.holders() == 1
+    {
+        // SAFETY: the part is inside the text, and the last one has one holder, which gives it up, and a word of room.
+        unsafe {
+            let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
+            object.add(1).cast::<u64>().write(u64::from(*text.bytes().start.as_ptr().add(start as usize)));
+            *(*object).body.hash.get_mut() = 0;
+        }
+
+        return last.clone();
+    }
+
+    next_character(text, start, end, last)
+}
+
+#[inline(never)]
+fn next_character(text: ManuallyDrop<Text>, start: i64, end: i64, last: ManuallyDrop<Option<Text>>) -> Text {
+    sharp_text_next_part(text, start, end, last)
+}
+
