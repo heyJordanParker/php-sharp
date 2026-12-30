@@ -168,15 +168,15 @@ impl Checker<'_> {
             return Vec::new();
         };
         let interface = self.declarations.classes[class as usize].kind == NodeKind::Interface;
-        let owed: Vec<Vec<u8>> = found
+        let names = &mut self.tables.names;
+
+        found
             .declaring_method_ids
             .keys()
             .filter_map(|&name| self.prelude.get_declaring_method(found.name, name))
             .filter(|method| interface || method.method_metadata.as_ref().is_some_and(|method| method.is_abstract))
-            .map(|method| method.original_name.as_bytes().to_vec())
-            .collect();
-
-        owed.into_iter().map(|name| self.tables.names.intern(&name)).collect()
+            .map(|method| names.intern(method.original_name.as_bytes()))
+            .collect()
     }
 
     /// Whether the prelude's class answers members it does not declare.
