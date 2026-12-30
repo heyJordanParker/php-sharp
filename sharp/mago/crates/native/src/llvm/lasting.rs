@@ -1,0 +1,102 @@
+//! Makes one object of a `List` whose elements the source writes, as Rust does of an array of constants: it lasts as
+//! long as the program, so code that only reads it makes nothing. Code that changes it copies it first, as it does any
+//! `List` with another holder.
+
+use mago_hash::HashSet;
+
+use super::borrow::without_site;
+use crate::mir::Element;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::Local;
+use crate::mir::Place;
+use crate::mir::Program;
+use crate::mir::Statement;
+use crate::walk;
+use crate::walk::Change;
+
+pub(super) fn with_lasting(mut program: Program) -> Program {
+    for function in &mut program.functions {
+        hold(function);
+    }
+
+    program
+}
+
+/// Whether each of the values is one the source writes.
+pub(super) fn is_written(element: Element, values: &[Expression]) -> bool {
+    values.iter().all(|value| match without_site(value) {
+        Expression::Int(_) | Expression::Float(_) => element == Element::Word,
+        Expression::Bool(_) => element == Element::Byte,
+        Expression::Text(_) => element == Element::Counted,
+        _ => false,
+    })
+}
+
+fn hold(function: &mut Function) {
+    let mut changed = Changed(HashSet::default());
+    walk::statements(&mut function.body, &mut changed);
+    in_statements(&mut function.body, &changed.0);
+    walk::statements(&mut function.body, &mut Reads);
+}
+
+fn fix(value: &mut Expression) {
+    match value {
+        Expression::At(_, value) => fix(value),
+        Expression::List(element, values) if is_written(*element, values) => {
+            *value = Expression::Fixed(*element, std::mem::take(values));
+        }
+        _ => {}
+    }
+}
+
+/// Has each local that is given such a `List`, and never changed, hold the one object.
+fn in_statements(statements: &mut [Statement], changed: &HashSet<Local>) {
+    for statement in statements {
+        match statement {
+            Statement::Set(local, value) if !changed.contains(local) => fix(value),
+            Statement::If { then, otherwise, .. } => {
+                in_statements(then, changed);
+                in_statements(otherwise, changed);
+            }
+            Statement::Loop { body, step, .. } => {
+                in_statements(body, changed);
+                in_statements(step, changed);
+            }
+            Statement::Try { body, catches, finally } => {
+                in_statements(body, changed);
+                for catch in catches {
+                    in_statements(&mut catch.body, changed);
+                }
+                in_statements(finally, changed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The locals whose `List` the code changes where the local holds it.
+struct Changed(HashSet<Local>);
+
+impl Change for Changed {
+    fn place(&mut self, place: &mut Place) {
+        if let Place::Local(local) = place {
+            self.0.insert(*local);
+        }
+    }
+}
+
+/// Has what reads such a `List` where it is written read the one object.
+struct Reads;
+
+impl Change for Reads {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        match found {
+            Expression::Index(list, ..) | Expression::Count(list) => fix(list),
+            Expression::Call(_, values) | Expression::Invoke(_, _, values) => values.iter_mut().for_each(fix),
+            _ => {}
+        }
+
+        false
+    }
+}

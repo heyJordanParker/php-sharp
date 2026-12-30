@@ -6,6 +6,7 @@ use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
+use inkwell::values::ArrayValue;
 use inkwell::values::BasicValue;
 use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
@@ -103,19 +104,26 @@ pub(super) fn write<'context>(
     global.as_pointer_value()
 }
 
-/// Adds a `List` of the texts that no release ends, as sharp/runtime lays one out: the holders, the table of a literal,
-/// and the parts of its elements.
+/// Adds a `List` of the texts that no release ends.
 fn literal_list<'context>(
     context: &'context Context,
     module: &Module<'context>,
     literal: PointerValue<'context>,
     texts: &[PointerValue<'context>],
 ) -> PointerValue<'context> {
-    let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
-    let elements = pointer.const_array(texts);
-    let elements = constant(module, elements.get_type().into(), &elements, "family");
-    let length = integer.const_int(texts.len() as u64, false);
+    lasting_list(context, module, literal, context.ptr_type(AddressSpace::default()).const_array(texts))
+}
+
+/// Adds a `List` of the constants that no release ends, as sharp/runtime lays one out: the holders, the table of a
+/// literal, and the parts of its elements.
+pub(super) fn lasting_list<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    literal: PointerValue<'context>,
+    elements: ArrayValue<'context>,
+) -> PointerValue<'context> {
+    let length = context.i64_type().const_int(elements.get_type().len().into(), false);
+    let elements = constant(module, elements.get_type().into(), &elements, "elements");
     let [count, table] = layouts::constant_start(context, layouts::LASTS, literal);
     let object = context.const_struct(&[count, table, elements.into(), length.into(), length.into()], false);
     // Each holder writes the count, so the object is no constant.

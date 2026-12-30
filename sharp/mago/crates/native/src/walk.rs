@@ -33,6 +33,9 @@ pub(crate) trait Change {
 
     fn local(&mut self, _: &mut Local) {}
 
+    /// Where a value the code changes is held.
+    fn place(&mut self, _: &mut Place) {}
+
     /// A tag of an exception class.
     fn tag(&mut self, _: &mut u64) {}
 }
@@ -136,6 +139,7 @@ fn statement(found: &mut Statement, change: &mut dyn Change) {
 }
 
 fn place(held: &mut Place, change: &mut dyn Change) {
+    change.place(held);
     match held {
         Place::Local(local) => change.local(local),
         Place::Field(object, class, _) => {

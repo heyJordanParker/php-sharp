@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6227,6 +6227,316 @@ one
 Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0
 OUTPUT
 echo "The native program's lazy operations ran as expected."
+}
+
+# A `List` the source writes is one object, which a change copies.
+constant_lists() {
+cd "$project"
+"$sharp" new console constantlists-app
+cd constantlists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private const List<string> NAMES = ["one", "two", "three"];
+
+    private const List<int> SIZES = [3, 5, 8];
+
+    private const List<float> PARTS = [0.5, 1.25];
+
+    private const List<bool> FLAGS = [true, false, true];
+
+    private static int total(List<int> values)
+    {
+        let sum = 0;
+        for (const value of values) { sum += value; }
+
+        return sum;
+    }
+
+    private static List<int> longer(List<int> values)
+    {
+        let longer = values;
+        longer.add(100);
+        longer[0] = 7;
+
+        return longer;
+    }
+
+    private static List<int> fresh() => [1, 2, 3];
+
+    public ExitCode main()
+    {
+        for (let i = 0; i < 3; i++) {
+            this.console.writeLine(`${Commands.NAMES[i]} ${Commands.SIZES[i]} ${Commands.FLAGS[i]}`);
+        }
+        this.console.writeLine(`${Commands.PARTS[0] + Commands.PARTS[1]}`);
+        let names = Commands.NAMES;
+        names.add("four");
+        names[0] = "none";
+        this.console.writeLine(`${names.join(",")} ${Commands.NAMES.join(",")}`);
+        this.console.writeLine(`${Commands.total([4, 5, 6])} ${Commands.longer([1, 2]).map((value) => `${value}`).join("+")}`);
+        let made = Commands.fresh();
+        made.add(4);
+        this.console.writeLine(`${Commands.total(made)} ${Commands.total(Commands.fresh())}`);
+        for (let round = 0; round < 3; round++) {
+            let list = [1, 2];
+            for (let i = 0; i < 3; i++) { list.add(i * round); }
+            this.console.writeLine(`${Commands.total(list)} ${list.count()}`);
+        }
+        const kept = ["a", "b"];
+        List<List<string>> rows = [kept, kept];
+        rows[0].add("c");
+        this.console.writeLine(`${rows[0].count()} ${rows[1].count()} ${kept.count()}`);
+        this.console.writeLine([1, 2, 3].map((value) => `${value}`).join(""));
+        try {
+            this.console.writeLine(Commands.NAMES[7]);
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/constantlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/constantlists" > constantlists.out
+diff - constantlists.out <<'OUTPUT'
+one 3 true
+two 5 false
+three 8 true
+1.75
+none,two,three,four one,two,three
+15 7+2+100
+10 6
+3 5
+6 5
+9 5
+3 2 2
+123
+Undefined array key 7
+OUTPUT
+echo "The native program's constant lists ran as expected."
+}
+
+# A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.
+walks() {
+cd "$project"
+"$sharp" new console walks-app
+cd walks-app
+cat > app/Knot.sharp <<'SHARP'
+namespace App;
+
+internal final class Knot
+{
+    internal Knot(
+        internal string name { get; },
+    ) {}
+
+    internal Knot? next { get; set; } = null;
+
+    internal List<Knot> others { get; set; } = [];
+
+    internal Map<string, Knot> named { get; set; } = [:];
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Knot chain(int length)
+    {
+        Knot? first = null;
+        for (let i = length; i > 0; i--) {
+            const knot = new Knot(`k${i}`);
+            knot.next = first;
+            if (first != null) {
+                knot.others = [first, new Knot(`o${i}`)];
+                knot.named = [`n${i}`: first];
+            }
+            first = knot;
+        }
+
+        return first ?? new Knot("none");
+    }
+
+    private static string walk(Knot? from)
+    {
+        let names = "";
+        Knot? at = from;
+        while (at != null) {
+            names += at.name + " ";
+            at = at.next;
+        }
+
+        return names;
+    }
+
+    private static string walkOthers(Knot from)
+    {
+        let names = "";
+        Knot at = from;
+        Knot before = from;
+        while (at.others.count() > 1) {
+            before = at;
+            const side = at.others[1];
+            at = at.others[0];
+            names += `${before.name}-${side.name}-${at.name} `;
+        }
+
+        return names;
+    }
+
+    private static string walkNamed(Knot from)
+    {
+        let names = "";
+        Knot at = from;
+        for (let i = 1; i < 9; i++) {
+            const next = at.named.get(`n${i}`);
+            if (next == null) {
+                break;
+            }
+            at = next;
+            names += `${at.name} `;
+        }
+
+        return names;
+    }
+
+    // Cuts the chain behind it as it goes.
+    private static string cutting(Knot from)
+    {
+        let names = "";
+        Knot? at = from;
+        while (at != null) {
+            const next = at.next;
+            at.next = null;
+            at.others = [];
+            names += at.name + " ";
+            at = next;
+        }
+
+        return names;
+    }
+
+    private static void cut(Knot knot)
+    {
+        knot.next = null;
+        knot.others = [];
+        knot.named = [:];
+    }
+
+    private static string cutByOther(Knot from)
+    {
+        let names = "";
+        Knot? at = from;
+        while (at != null) {
+            Knot held = at;
+            at = at.next;
+            Commands.cut(held);
+            if (at != null) {
+                Commands.cut(from);
+                names += at.name + " ";
+            }
+        }
+
+        return names;
+    }
+
+    // Gives back what it walked to, which outlives the call.
+    private static Knot last(Knot from)
+    {
+        Knot at = from;
+        while (at.next is Knot next) {
+            at = next;
+        }
+
+        return at;
+    }
+
+    private static Knot lastOfNew()
+    {
+        Knot at = Commands.chain(4);
+        while (at.next is Knot next) {
+            at = next;
+        }
+
+        return at;
+    }
+
+    private static List<Knot> gathered(Knot from)
+    {
+        List<Knot> found = [];
+        Knot? at = from;
+        while (at != null) {
+            found.add(at);
+            at = at.next;
+        }
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        const chain = Commands.chain(6);
+        this.console.writeLine(Commands.walk(chain));
+        this.console.writeLine(Commands.walk(null));
+        this.console.writeLine(Commands.walkOthers(chain));
+        this.console.writeLine(Commands.walkNamed(chain));
+        this.console.writeLine(Commands.last(chain).name);
+        this.console.writeLine(Commands.last(Commands.chain(3)).name);
+        this.console.writeLine(Commands.lastOfNew().name);
+        const found = Commands.gathered(Commands.chain(5));
+        this.console.writeLine(found.map((knot) => knot.name).join(","));
+        this.console.writeLine(Commands.cutting(Commands.chain(5)));
+        this.console.writeLine(Commands.cutByOther(Commands.chain(5)));
+        this.console.writeLine(Commands.cutting(chain));
+        this.console.writeLine(Commands.walk(chain));
+        let sum = 0;
+        for (let round = 0; round < 3000; round++) {
+            const made = Commands.chain(20);
+            sum += Commands.walk(made).length() + Commands.gathered(made).count() + Commands.last(made).name.length();
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/walks" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/walks" > walks.out
+diff - walks.out <<'OUTPUT'
+k1 k2 k3 k4 k5 k6 
+
+k1-o1-k2 k2-o2-k3 k3-o3-k4 k4-o4-k5 k5-o5-k6 
+k2 k3 k4 k5 k6 
+k6
+k3
+k4
+k1,k2,k3,k4,k5
+k1 k2 k3 k4 k5 
+k2 k3 k4 k5 
+k1 k2 k3 k4 k5 k6 
+k1 
+282000
+OUTPUT
+echo "The native program's walks ran as expected."
 }
 
 # A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.

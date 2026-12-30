@@ -41,6 +41,8 @@ pub(super) struct Constant {
     written: Option<Written>,
     /// What `value()` gives: none for a value that is not compiled, and for a constant not everyone reads.
     value: Option<(Type, Value)>,
+    /// The `List` or `Map` it holds.
+    collection: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,13 +59,9 @@ enum Value {
 }
 
 impl Constant {
-    /// A new `List` or `Map` of what a constant every caller reads holds.
+    /// The `List` or `Map` the constant of the name holds.
     pub(super) fn held(&self, name: &[u8]) -> Option<mir::Expression> {
-        let (_, value @ (Value::List(_) | Value::Map(_))) = self.value.as_ref()? else {
-            return None;
-        };
-
-        (self.name == name).then(|| collection(&self.written.as_ref()?.with(&[])?, value))?
+        (self.name == name).then(|| collection(&self.written.as_ref()?.with(&[])?, self.collection.as_ref()?))?
     }
 }
 
@@ -102,6 +100,10 @@ impl<'program> Front<'program, '_> {
                     Some((Type::Mixed, Value::Hidden(hidden)))
                 } else {
                     read.then(|| literal(item.value)).flatten()
+                },
+                collection: match literal(item.value) {
+                    Some((_, value @ (Value::List(_) | Value::Map(_)))) => Some(value),
+                    _ => None,
                 },
             })
         });
@@ -259,7 +261,7 @@ fn scalar(value: &Value) -> Option<mir::Expression> {
 
 /// The `List` or `Map` of built-in values that `value` writes, held as the type `written` says.
 fn collection(written: &Concrete, value: &Value) -> Option<mir::Expression> {
-    let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
+    let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text));
     match (written, value) {
         (Concrete::List(element), Value::List(values)) if built_in(element) => {
             let values = values.iter().map(scalar).collect::<Option<Vec<_>>>()?;

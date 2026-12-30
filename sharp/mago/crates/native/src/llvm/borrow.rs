@@ -51,11 +51,12 @@ impl<'program> Lender<'program> {
         lender.fixed = (0..count).map(|local| uses.is_fixed(local, function.parameters)).collect();
         // An `async` body outlives the call that gave its values, so it holds each of them. Only a copy lends what a
         // local that is written more than once took from elsewhere.
+        let walks = if function.asynchronous { vec![false; count] } else { lender.walks(function, &uses) };
         let lends = |local: usize| {
             if local < function.parameters {
                 !function.asynchronous
             } else {
-                (shared && !function.asynchronous) || lender.fixed[local]
+                (shared && !function.asynchronous) || lender.fixed[local] || walks[local]
             }
         };
         lender.locals = (0..count).map(lends).collect();
@@ -70,6 +71,45 @@ impl<'program> Lender<'program> {
             if !changed {
                 return lender;
             }
+        }
+    }
+
+    /// Which locals only ever hold what a parameter leads to, as one that walks a tree does. The caller holds the
+    /// parameter, and nothing the function runs writes a field on the way, so each value stays held to its end.
+    fn walks(&self, function: &Function, uses: &Uses) -> Vec<bool> {
+        let count = function.locals.len();
+        let mut walks: Vec<bool> = (0..count).map(|local| local >= function.parameters && !uses.jumps).collect();
+        loop {
+            let mut others = Vec::new();
+            let held = |local: Local| walks[local.0] || (local.0 < function.parameters && self.fixed[local.0]);
+            each_in(&function.body, &mut |node| {
+                let (local, value) = match node {
+                    Node::Expression(Expression::Assign(local, value)) => (local, value.as_ref()),
+                    Node::Statement(Statement::Set(local, value)) => (local, value),
+                    _ => return each_written(node, &mut |local| others.push(local)),
+                };
+                if !self.leads(value, &held) {
+                    others.push(*local);
+                }
+            });
+            let mut changed = false;
+            for local in others {
+                changed |= std::mem::replace(&mut walks[local.0], false);
+            }
+            if !changed {
+                return walks;
+            }
+        }
+    }
+
+    /// Whether the expression reads what a local that `held` names leads to.
+    fn leads(&self, expression: &Expression, held: &dyn Fn(Local) -> bool) -> bool {
+        match expression {
+            Expression::Assign(local, _) => held(*local),
+            Expression::Fixed(..) => false,
+            Expression::At(_, value) | Expression::Then(_, value) => self.leads(value, held),
+            Expression::Conditional(_, then, otherwise) => self.leads(then, held) && self.leads(otherwise, held),
+            _ => self.keeps(expression, held),
         }
     }
 
@@ -110,7 +150,11 @@ impl<'program> Lender<'program> {
     fn keeps(&self, expression: &Expression, holds: &dyn Fn(Local) -> bool) -> bool {
         match expression {
             Expression::Local(local) => holds(*local),
-            Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
+            Expression::Text(_)
+            | Expression::Case(..)
+            | Expression::Statics(_)
+            | Expression::Null(_)
+            | Expression::Fixed(..) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
                 !self.constructs && !self.written.contains(&(class.0, *index)) && self.keeps(object, holds)
@@ -120,6 +164,12 @@ impl<'program> Lender<'program> {
                 self.keeps(list, &|local| holds(local) && (self.stays(local) || !writes(index, local)))
             }
             Expression::EntryKey(table, ..) | Expression::EntryValue(table, ..) => self.keeps(table, holds),
+            // An object that is a key runs its own code as the table looks for it.
+            Expression::Lookup(table, key, kind, value) => {
+                *kind != Type::Object
+                    && value.is_counted()
+                    && self.keeps(table, &|local| holds(local) && (self.stays(local) || !writes(key, local)))
+            }
             Expression::Assign(local, _) => self.stays(*local),
             Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, holds),
             Expression::Conditional(_, then, otherwise) => self.keeps(then, holds) && self.keeps(otherwise, holds),
@@ -567,6 +617,41 @@ const WRITES_BY_NAME: [&str; 9] = [
     "sharp_unpack",
 ];
 
+/// What the functions of sharp/runtime start with that work on texts and numbers, and run no code of the program's.
+const ONLY_READS: [&str; 24] = [
+    "sharp_letter_",
+    "sharp_mb_",
+    "sharp_int",
+    "sharp_float_",
+    "sharp_decimal_",
+    "sharp_str",
+    "sharp_substr",
+    "sharp_trim",
+    "sharp_ltrim",
+    "sharp_rtrim",
+    "sharp_implode",
+    "sharp_explode",
+    "sharp_number_format",
+    "sharp_preg_match",
+    "sharp_round",
+    "sharp_time",
+    "sharp_dechex",
+    "sharp_hash_int",
+    "sharp_hash_float",
+    "sharp_hash_bool",
+    "sharp_hash_text",
+    "sharp_list_has_",
+    "sharp_list_reversed_",
+    "sharp_text_",
+];
+
+/// Whether the function of sharp/runtime works on texts and numbers alone.
+pub(super) fn only_reads(symbol: &str) -> bool {
+    // These can warn, which runs the program's error handler.
+    !matches!(symbol, "sharp_text_set_offset" | "sharp_text_undefined_key" | "sharp_text_int")
+        && ONLY_READS.iter().any(|start| symbol.starts_with(start))
+}
+
 /// Whether some code of the program can write a property by its name.
 fn writes_by_name(program: &Program) -> bool {
     let mut found = false;
@@ -629,6 +714,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     None
                 }
                 // The runtime runs the program's code by name, and a paused body runs beside this one.
+                Node::Expression(Expression::Runtime(symbol, ..)) if only_reads(symbol) => None,
                 Node::Expression(
                     Expression::Named(..)
                     | Expression::Runtime(..)

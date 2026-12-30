@@ -78,10 +78,12 @@ mod coroutine;
 mod cycles;
 mod decimal;
 mod declared;
+mod ending;
 mod facts;
 mod goto;
 mod keys;
 mod known;
+mod lasting;
 mod layouts;
 mod letters;
 mod loops;
@@ -392,8 +394,9 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
-    let program =
-        &known::with_copies(&ready::with_ready(&letters::with_letters(sources::with_sources(program.clone()))));
+    let program = &lasting::with_lasting(known::with_copies(&ready::with_ready(&letters::with_letters(
+        sources::with_sources(program.clone()),
+    ))));
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
     let integer = context.i64_type();
@@ -620,12 +623,14 @@ fn emit<'context>(
         name: &[],
         served: settings.is_some(),
         closes,
+        ends: false,
         closing: false,
         raises: RefCell::default(),
         again: None,
         looked_up: None,
     };
     writer(exception.make).write_exception_maker()?;
+    let last = if closes || settings.is_some() { None } else { ending::last(program) };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
         // LLVM puts no call of a function in place of itself, so a small one that calls itself is written a few times,
@@ -645,7 +650,7 @@ fn emit<'context>(
         for (place, turn) in turns.iter().enumerate() {
             let next = turns.get(place + 1).unwrap_or(value);
             let lender = lender.clone();
-            let written = Writer { lender, again: Some((id, *next)), ..writer(*turn) };
+            let written = Writer { lender, again: Some((id, *next)), ends: last == Some(id), ..writer(*turn) };
             // Every call of a function with a subprogram says where it is, also those before its first line.
             written.located(0);
             written.write(function)?;
@@ -1965,6 +1970,8 @@ struct Writer<'context, 'program, 'body> {
     served: bool,
     /// Whether a release can run a `finally`, whose throw the next statement takes on.
     closes: bool,
+    /// Whether the program ends once the function does.
+    ends: bool,
     /// Whether the statements being written run as their paused body is closed.
     closing: bool,
     /// The blocks that let go of what the function holds as it throws, which the throws that hold the same share.
@@ -2753,6 +2760,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn fixed(&mut self, element: Element, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        if lasting::is_written(element, values) {
+            return self.lasting_list(element, values);
+        }
         let integer = self.context.i64_type();
         let values = self.values(values)?;
         let slot: BasicTypeEnum<'context> =
@@ -2768,6 +2778,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(list.into())
+    }
+
+    /// The one object of a `List` of what the source writes.
+    fn lasting_list(
+        &mut self,
+        element: Element,
+        values: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mut held = Vec::with_capacity(values.len());
+        for value in values {
+            held.push(self.value(value)?);
+        }
+        let ints = |held: &[BasicValueEnum<'context>]| held.iter().map(|value| value.into_int_value()).collect();
+        let elements = match (element, held.first()) {
+            (Element::Counted, _) => {
+                let texts: Vec<_> = held.iter().map(|value| value.into_pointer_value()).collect();
+
+                self.context.ptr_type(AddressSpace::default()).const_array(&texts)
+            }
+            (Element::Byte, _) => {
+                let bytes: Vec<IntValue<'context>> = ints(&held);
+
+                self.context.bool_type().const_array(&bytes)
+            }
+            (_, Some(BasicValueEnum::FloatValue(_))) => {
+                let floats: Vec<_> = held.iter().map(|value| value.into_float_value()).collect();
+
+                self.context.f64_type().const_array(&floats)
+            }
+            _ => {
+                let words: Vec<IntValue<'context>> = ints(&held);
+
+                self.context.i64_type().const_array(&words)
+            }
+        };
+
+        Ok(facts::lasting_list(self.context, self.module, self.literal, elements).into())
     }
 
     fn list_join(
@@ -3248,6 +3295,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         kind: Type,
         value: Type,
+        lends: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let of = table;
         let (slot, table, lent) = self.keyed(table, key, kind)?;
@@ -3263,7 +3311,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(missing, after, found)?;
         self.builder.position_at_end(found);
         let mut read = self.builder.build_load(held, slot, "")?;
-        self.retain(read)?;
+        if !lends {
+            self.retain(read)?;
+        }
         if !read.is_pointer_value() && !value.is_maybe() && value != Type::Mixed {
             read = self.some(read)?;
         }
@@ -4324,7 +4374,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
-            Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
+            Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value, false)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind, true)?,
             Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,
@@ -5015,6 +5065,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::EntryKey(table, place, kind) => self.entry_part(table, *place, *kind, true)?,
             Expression::EntryValue(table, place, kind) => self.entry_part(table, *place, *kind, false)?,
+            Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value, true)?,
             // A text the source writes, the statics of a class and null have no count to take.
             _ => self.value(expression)?,
         })
@@ -5148,6 +5199,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn release_locals(&self) -> Result<(), Failure> {
         if self.framed {
             self.call_runtime("sharp_frame_leave", &[])?;
+        }
+        if self.ends {
+            return Ok(());
         }
         let paused = self.coroutine.is_some_and(|frame| frame.generates());
         for (local, kind) in &self.objects {
