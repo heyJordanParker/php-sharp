@@ -173,7 +173,7 @@ impl Checker<'_> {
         let name = self.name(named);
         let member = *self.declarations.classes[class as usize].members.get(&name)?;
         let at = self.declarations.members[member as usize].at;
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let end = self.tables.files.get(at.file as usize)?[at.row as usize].end;
         let literal = (at.row..end)
             .map(|row| At { file: at.file, row })
             .find(|&one| self.kind(one) == NodeKind::LiteralString)?;

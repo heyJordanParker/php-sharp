@@ -3,6 +3,7 @@
 
 use mago_syntax::cst::NodeKind;
 
+use crate::Place;
 use crate::declarations::At;
 use crate::types::Shape;
 
@@ -29,13 +30,11 @@ impl Checker<'_> {
     }
 
     fn class_shape(&mut self, class: u32, at: At) {
-        let path = self.tables.names.text(self.tables.paths[at.file as usize]);
-        // The compile refuses a file of the project outside these before it checks any.
-        if !path.starts_with(b"app/") && !path.starts_with(b"tests/") {
+        // A class of the prelude is in no file.
+        let Some(&held) = self.tables.places.get(at.file as usize).filter(|&&place| place != Place::Outside) else {
             return;
-        }
-        let (entry, migrations) = (path == b"app/Web.sharp", path.starts_with(b"app/Migrations/"));
-        let place = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
+        };
+        let name_at = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
         let migration = self
             .parents(class)
             .into_iter()
@@ -43,11 +42,11 @@ impl Checker<'_> {
         if migration {
             let name = self.text(self.declarations.classes[class as usize].name);
             let name = name.rsplit(|&byte| byte == b'\\').next().unwrap_or(name);
-            if !migrations || !is_timestamped(name) {
-                self.found("project-shape", place);
+            if held != Place::Migrations || !is_timestamped(name) {
+                self.found("project-shape", name_at);
             }
-        } else if !entry && self.has_web_entry(class) {
-            self.found("project-shape", place);
+        } else if held != Place::WebEntry && self.has_web_entry(class) {
+            self.found("project-shape", name_at);
         }
     }
 

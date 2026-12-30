@@ -1,8 +1,16 @@
 namespace App;
 
+import Sharp.Data.DbContext;
 import Sharp.Data.Migration;
 
 module
 {
     singleton List<Migration> = this.migrations; // expect: project-shape
+}
+
+public class Clocked
+{
+    public string run(DateTime at) => at.format("Y");
+
+    public void entity(DbContext context) => context.set<DateTime>(); // expect: invalid-template-parameter
 }

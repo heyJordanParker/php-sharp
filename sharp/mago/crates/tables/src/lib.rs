@@ -81,14 +81,41 @@ pub struct Declaration {
     pub row: u32,
 }
 
+/// Where a file is in its project, by its path there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// `app/Web.sharp`.
+    WebEntry,
+    /// A file of `app/Migrations/`.
+    Migrations,
+    /// Any other file of `app/` or `tests/`.
+    Project,
+    /// A file of a package, or one the compile refuses before it checks any.
+    Outside,
+}
+
+impl Place {
+    fn of(path: &[u8]) -> Self {
+        if path == b"app/Web.sharp" {
+            Self::WebEntry
+        } else if path.starts_with(b"app/Migrations/") {
+            Self::Migrations
+        } else if path.starts_with(b"app/") || path.starts_with(b"tests/") {
+            Self::Project
+        } else {
+            Self::Outside
+        }
+    }
+}
+
 /// The rows of every file read so far.
 #[derive(Default)]
 pub struct Tables {
     pub names: Names,
     /// The rows of each file, held at exactly their size.
     pub files: Vec<Box<[Row]>>,
-    /// The path of each file, as it was read: relative to the project it is of.
-    pub paths: Vec<Name>,
+    /// Where each file is in its project.
+    pub places: Vec<Place>,
     pub declarations: Vec<Declaration>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,
@@ -102,8 +129,7 @@ impl Tables {
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
-        let path = self.names.intern(&file.name);
-        self.paths.push(path);
+        self.places.push(Place::of(&file.name));
         self.reading.clear();
     }
 }

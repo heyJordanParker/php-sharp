@@ -119,7 +119,11 @@ impl Checker<'_> {
     }
 
     fn says(&self, at: At, word: &[u8]) -> bool {
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        // A member of the prelude is in no file.
+        let Some(rows) = self.tables.files.get(at.file as usize) else {
+            return true;
+        };
+        let end = rows[at.row as usize].end;
 
         (at.row..end).any(|row| {
             let one = At { file: at.file, row };
@@ -137,7 +141,9 @@ impl Checker<'_> {
 
     /// Whether no accessor stores the property, so no column does.
     fn computed(&self, member: u32) -> bool {
-        self.child(self.declarations.members[member as usize].at, NodeKind::ComputedProperty).is_some()
+        let at = self.declarations.members[member as usize].at;
+
+        (at.file as usize) < self.tables.files.len() && self.child(at, NodeKind::ComputedProperty).is_some()
     }
 
     /// The names `[PrimaryKey(...)]` of `class` gives.
