@@ -877,7 +877,7 @@ fn emit<'context>(
     builder.position_at_end(context.append_basic_block(main, "entry"));
     keep_arguments(context, module, &builder, main)?;
     if let Some(declare) = names_declared {
-        builder.build_call(declare, &[], "")?;
+        declared::names(context, module, &builder, declare)?;
     }
     by_name::leave_out(context, module)?;
     let result = builder

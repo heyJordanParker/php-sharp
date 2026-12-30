@@ -144,7 +144,7 @@ pub(super) fn main<'context>(
     builder.position_at_end(context.append_basic_block(main, "entry"));
     super::keep_arguments(context, module, &builder, main)?;
     if let Some(declare) = names {
-        builder.build_call(declare, &[], "")?;
+        super::declared::names(context, module, &builder, declare)?;
     }
     let arguments = [
         main.get_nth_param(0).ok_or(Failure::new("main takes no count"))?.into(),
