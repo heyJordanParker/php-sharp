@@ -1,11 +1,13 @@
 //! What a function only reads, and so counts nowhere, as Swift counts no argument.
 //!
 //! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
-//! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
-//! nothing changes it: a field that neither the function nor anything it calls writes, and an element of a `List` held
-//! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
-//! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
-//! is kept.
+//! to. What is read from such a value stays held too while nothing changes it: a field that neither the function nor
+//! anything it calls writes, and an element of a `List` held that way. The same holds for a local that is written once,
+//! ahead of every read of it, as a `const` is: it keeps its value for as long as code that reads it runs. A local that
+//! only ever holds what another holder keeps counts nothing either. Every other value is counted, as is a lent one once
+//! it is kept.
+//!
+//! An operand is also lent for as long as its operator reads it, from any local that the operands after it do not write.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -26,27 +28,41 @@ pub(super) type Written = BTreeSet<(usize, usize)>;
 pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
+    /// Whether each local keeps the value it is given for as long as code that reads it runs.
+    fixed: Vec<bool>,
     written: &'program Written,
-    /// Whether the function is the copy that `parallel()` runs.
-    shared: bool,
     constructs: bool,
 }
 
 impl<'program> Lender<'program> {
     pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
-        // A paused body outlives the call that gave its values, so it holds each of them.
-        let lends = !function.asynchronous && function.yields.is_none();
-        // Only a copy lends what a local took from elsewhere.
-        let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
-        let mut lender = Self { locals, written, shared, constructs };
-        if !lends {
+        let count = function.locals.len();
+        let mut lender = Self { locals: vec![false; count], fixed: vec![false; count], written, constructs };
+        // The collector reads the locals of a paused `yield`, and takes each for a holder.
+        if function.yields.is_some() {
             return lender;
         }
+        let uses = Uses::of(function);
+        lender.fixed = (0..count).map(|local| uses.is_fixed(local, function.parameters)).collect();
+        // An `async` body outlives the call that gave its values, so it holds each of them. Only a copy lends what a
+        // local that is written more than once took from elsewhere.
+        let lends = |local: usize| {
+            if local < function.parameters {
+                !function.asynchronous
+            } else {
+                (shared && !function.asynchronous) || lender.fixed[local]
+            }
+        };
+        lender.locals = (0..count).map(lends).collect();
         // A local that some statement gives a value it holds itself is not lent, nor is one that takes it from there.
         loop {
             let mut owned = Vec::new();
             each_in(&function.body, &mut |node| lender.owns(node, function.parameters, &mut owned));
-            if !owned.iter().any(|local: &Local| std::mem::replace(&mut lender.locals[local.0], false)) {
+            let mut changed = false;
+            for local in owned {
+                changed |= std::mem::replace(&mut lender.locals[local.0], false);
+            }
+            if !changed {
                 return lender;
             }
         }
@@ -56,19 +72,52 @@ impl<'program> Lender<'program> {
         self.locals[local.0]
     }
 
-    /// Whether the value of the expression is one that another holder keeps for as long as it is read.
+    /// Whether the value of the expression is one that another holder keeps for as long as code that names it runs.
     pub(super) fn lends(&self, expression: &Expression) -> bool {
+        self.keeps(expression, &|local| self.stays(local))
+    }
+
+    /// Whether another holder keeps the value of the expression until the operator that reads it is done, where the
+    /// operator works out the operands `after` it first. `calls` says whether the operator runs code of the program's.
+    pub(super) fn lends_beside(&self, expression: &Expression, after: &[&Expression], calls: bool) -> bool {
+        let holds = |local: Local| self.stays(local) || !after.iter().any(|one| writes(one, local));
+
+        self.keeps(expression, &holds)
+            || (!calls && after.iter().all(|one| is_quiet(one)) && self.stands(expression, &holds))
+    }
+
+    /// Whether the local's value outlasts every read of it.
+    fn stays(&self, local: Local) -> bool {
+        self.locals[local.0] || self.fixed[local.0]
+    }
+
+    /// Whether what `expression` reads is kept by a local that `holds` says keeps its value.
+    fn keeps(&self, expression: &Expression, holds: &dyn Fn(Local) -> bool) -> bool {
         match expression {
-            Expression::Local(local) => self.local(*local),
+            Expression::Local(local) => holds(*local),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
-                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.lends(object)
+                !self.constructs && !self.written.contains(&(class.0, *index)) && self.keeps(object, holds)
             }
-            Expression::Index(list, ..) => self.shared && self.lends(list),
-            Expression::At(_, value) | Expression::Then(_, value) => self.lends(value),
-            Expression::Conditional(_, then, otherwise) => self.lends(then) && self.lends(otherwise),
+            // The index is worked out after the list.
+            Expression::Index(list, index, _) => {
+                self.keeps(list, &|local| holds(local) && (self.stays(local) || !writes(index, local)))
+            }
+            Expression::Assign(local, _) => self.stays(*local),
+            Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, holds),
+            Expression::Conditional(_, then, otherwise) => self.keeps(then, holds) && self.keeps(otherwise, holds),
             _ => false,
+        }
+    }
+
+    /// As [`Self::keeps`], while no other code runs, so what a field holds stays there too.
+    fn stands(&self, expression: &Expression, holds: &dyn Fn(Local) -> bool) -> bool {
+        match expression {
+            Expression::Field(object, ..) => self.stands(object, holds),
+            Expression::Index(list, index, _) => is_quiet(index) && self.stands(list, holds),
+            Expression::At(_, value) => self.stands(value, holds),
+            _ => self.keeps(expression, holds),
         }
     }
 
@@ -106,6 +155,166 @@ impl<'program> Lender<'program> {
     }
 }
 
+/// Whether working the expression out can write the local.
+fn writes(expression: &Expression, local: Local) -> bool {
+    let mut found = false;
+    each(expression, &mut |node| each_written(node, &mut |written| found |= written == local));
+
+    found
+}
+
+/// Whether working the expression out runs no code but its own and lets no object go.
+fn is_quiet(expression: &Expression) -> bool {
+    match expression {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Null(_)
+        | Expression::Local(_) => true,
+        Expression::Unary(_, value)
+        | Expression::At(_, value)
+        | Expression::Field(value, ..)
+        | Expression::Count(value)
+        | Expression::Size(value)
+        | Expression::TextLength(value)
+        | Expression::IntToFloat(value)
+        | Expression::FloatToInt(value) => is_quiet(value),
+        Expression::Binary(_, kind, one, two) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
+        Expression::Index(one, two, kind) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
+        Expression::And(one, two) | Expression::Or(one, two) => is_quiet(one) && is_quiet(two),
+        Expression::Conditional(one, two, three) => is_quiet(one) && is_quiet(two) && is_quiet(three),
+        _ => false,
+    }
+}
+
+/// Calls `found` with each local the node itself writes.
+fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
+    match node {
+        Node::Expression(
+            Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local),
+        )
+        | Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
+            found(*local);
+        }
+        Node::Expression(Expression::Parsed(_, _, read, problems)) => {
+            found(*read);
+            found(*problems);
+        }
+        Node::Expression(
+            Expression::Mutate(_, place, ..)
+            | Expression::Put(place, ..)
+            | Expression::Remove(place, ..)
+            | Expression::SetElement(place, ..),
+        ) => {
+            if let Some(local) = local_of(place) {
+                found(local);
+            }
+        }
+        Node::Statement(
+            Statement::Clear(place)
+            | Statement::Append(place, _)
+            | Statement::ArraySet(place, ..)
+            | Statement::ArrayPush(place, _)
+            | Statement::ArrayIncrement(place, _),
+        ) => {
+            if let Some(local) = local_of(place) {
+                found(local);
+            }
+        }
+        Node::Statement(Statement::Global(globals)) => {
+            for (_, local) in globals {
+                found(*local);
+            }
+        }
+        Node::Statement(Statement::ForEach { array, key, value, .. }) => {
+            for local in [Some(*array), *key, Some(*value)].into_iter().flatten() {
+                found(local);
+            }
+        }
+        Node::Statement(Statement::Try { catches, .. }) => {
+            for local in catches.iter().filter_map(|catch| catch.local) {
+                found(local);
+            }
+        }
+        _ => {}
+    }
+}
+
+
+/// Where a body names each local, counted in the order the body is written.
+struct Uses {
+    /// The first and the last place that names each.
+    spans: Vec<Option<(usize, usize)>>,
+    writes: Vec<usize>,
+    /// The place of the last write that sets each, and where the code that runs with it ends.
+    sets: Vec<Option<(usize, usize)>>,
+    /// Whether a jump can run a body from its middle.
+    jumps: bool,
+}
+
+impl Uses {
+    fn of(function: &Function) -> Self {
+        let count = function.locals.len();
+        let mut uses = Self { spans: vec![None; count], writes: vec![0; count], sets: vec![None; count], jumps: false };
+        let mut place = 0;
+        // The locals that code still open sets.
+        let mut lists: Vec<Vec<usize>> = Vec::new();
+        each_in(&function.body, &mut |node| {
+            place += 1;
+            let set = match node {
+                Node::Statement(Statement::Set(local, _)) => Some(*local),
+                Node::Expression(Expression::Assign(local, _)) => Some(*local),
+                _ => None,
+            };
+            if let Some(local) = set {
+                uses.sets[local.0] = Some((place, place));
+                if let Some(list) = lists.last_mut() {
+                    list.push(local.0);
+                }
+            }
+            match node {
+                Node::Begin => lists.push(Vec::new()),
+                Node::End => {
+                    for local in lists.pop().into_iter().flatten() {
+                        if let Some((_, end)) = &mut uses.sets[local] {
+                            *end = place;
+                        }
+                    }
+                }
+                Node::Statement(Statement::Label(_)) => uses.jumps = true,
+                _ => {}
+            }
+            let mut name = |local: Local| uses.spans[local.0].get_or_insert((place, place)).1 = place;
+            if let Node::Expression(
+                Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _),
+            ) = node
+            {
+                name(*local);
+            }
+            each_written(node, &mut |local| {
+                name(local);
+                uses.writes[local.0] += 1;
+            });
+        });
+
+        uses
+    }
+
+    /// Whether the local is written once, ahead of each place that names it, in code that runs from there to its end. A
+    /// parameter that nothing writes is fixed too.
+    fn is_fixed(&self, local: usize, parameters: usize) -> bool {
+        if local < parameters {
+            return self.writes[local] == 0;
+        }
+        let (Some((first, last)), Some((at, end))) = (self.spans[local], self.sets[local]) else {
+            return false;
+        };
+
+        !self.jumps && self.writes[local] == 1 && first == at && last <= end
+    }
+}
+
 /// The local a change of the place changes, or none for a place in a field.
 fn local_of(place: &Place) -> Option<Local> {
     match place {
@@ -133,8 +342,48 @@ pub(super) fn constructors(program: &Program) -> BTreeSet<usize> {
     found
 }
 
+/// The functions of sharp/runtime that can write a property of an object by its name, or run code that does.
+const WRITES_BY_NAME: [&str; 9] = [
+    "sharp_property_set",
+    "sharp_property_write",
+    "sharp_eval",
+    "sharp_include",
+    "sharp_require",
+    "sharp_library_row",
+    "sharp_library_row_from",
+    "sharp_callable_value",
+    "sharp_unpack",
+];
+
+/// Whether some code of the program can write a property by its name.
+fn writes_by_name(program: &Program) -> bool {
+    let mut found = false;
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| {
+            found |= match node {
+                Node::Expression(Expression::Named(..)) => true,
+                Node::Expression(
+                    Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..) | Expression::Mutate(symbol, ..),
+                ) => WRITES_BY_NAME.contains(symbol),
+                _ => false,
+            };
+        });
+    }
+
+    found
+}
+
+/// Whether the expression makes the object it gives, which no other code can name yet.
+fn makes(expression: &Expression) -> bool {
+    match expression {
+        Expression::New(..) | Expression::Allocate(_) | Expression::Copy(..) => true,
+        Expression::At(_, value) | Expression::Initialize(value, ..) => makes(value),
+        _ => false,
+    }
+}
+
 /// What each function can write while it runs, itself or through what it calls, with the same field of each class above
-/// and below the one the code names.
+/// and below the one the code names. The last is what any code can write.
 pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<Written> {
     let functions = program.functions.len();
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
@@ -187,7 +436,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     writes.insert((class.0, *index));
                     None
                 }
-                Node::Expression(Expression::Initialize(_, class, values)) => {
+                Node::Expression(Expression::Initialize(object, class, values)) if !makes(object) => {
                     writes.extend(values.iter().map(|(index, _)| (class.0, *index)));
                     None
                 }
@@ -219,6 +468,12 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
             }
         });
     }
+    if writes_by_name(program) {
+        for (id, class) in program.classes.iter().enumerate() {
+            let named = class.properties.iter().enumerate().filter(|(_, property)| !property.name.is_empty());
+            found[anywhere].extend(named.map(|(index, _)| (id, index)));
+        }
+    }
     let related = |one: usize, other: usize| {
         let (one, other) = (&program.classes[one], &program.classes[other]);
         one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
@@ -246,9 +501,124 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
             }
         }
     }
+    let all = found.swap_remove(anywhere);
     found.truncate(functions);
+    found.push(all);
 
     found
+}
+
+/// Which classes the cycle collector has to look at. [`mir::Class::cyclic`] says whose types lead back to them. An
+/// object is made after what its constructor gives it, so objects that only their constructors write lead to older ones
+/// alone, and a cycle takes a write of an object that other code can name.
+///
+/// [`mir::Class::cyclic`]: crate::mir::Class::cyclic
+pub(super) fn cyclic(program: &Program, constructors: &BTreeSet<usize>, written: &Written) -> Vec<bool> {
+    let mut late = written.clone();
+    for &id in constructors {
+        if gives_itself_away(program, constructors, id, &mut BTreeSet::new()) {
+            each_in(&program.functions[id].body, &mut |node| {
+                if let Node::Expression(Expression::SetField(object, class, index, _)) = node
+                    && **object == Expression::Local(Local(0))
+                {
+                    late.insert((class.0, *index));
+                }
+            });
+        }
+    }
+    // No object leads to the one that holds the statics of a class.
+    let mut statics: BTreeSet<usize> = program.worker.iter().map(|worker| worker.kept.0).collect();
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| {
+            if let Node::Expression(Expression::Statics(class)) = node {
+                statics.insert(class.0);
+            }
+        });
+    }
+    late.retain(|(class, index)| {
+        let kind = program.classes[*class].fields.get(*index);
+
+        !statics.contains(class) && kind.is_none_or(|kind| kind.may_hold_objects())
+    });
+    if late.is_empty() {
+        return vec![false; program.classes.len()];
+    }
+
+    program
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(id, class)| class.cyclic && class.leads.as_ref().is_none_or(|_| comes_back(program, id, &late)))
+        .collect()
+}
+
+/// Whether the fields of a class lead back to it through a late one.
+fn comes_back(program: &Program, class: usize, late: &Written) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![(class, false)];
+    while let Some((from, through)) = pending.pop() {
+        for (field, to) in program.classes[from].leads.iter().flatten() {
+            let through = through || late.contains(&(from, *field));
+            if to.0 == class && through {
+                return true;
+            }
+            if seen.insert((to.0, through)) {
+                pending.push((to.0, through));
+            }
+        }
+    }
+
+    false
+}
+
+/// Whether the constructor lets other code name the object it is still writing.
+fn gives_itself_away(
+    program: &Program,
+    constructors: &BTreeSet<usize>,
+    id: usize,
+    seen: &mut BTreeSet<usize>,
+) -> bool {
+    if !seen.insert(id) {
+        return false;
+    }
+    let is_own = |object: &Expression| *object == Expression::Local(Local(0));
+    let (mut named, mut kept) = (0usize, 0usize);
+    let mut calls = Vec::new();
+    each_in(&program.functions[id].body, &mut |node| {
+        let object = match node {
+            Node::Expression(Expression::Local(Local(0))) => {
+                named += 1;
+                None
+            }
+            Node::Expression(
+                Expression::SetField(object, ..) | Expression::Field(object, ..) | Expression::IsWritten(object, ..),
+            ) => Some(object.as_ref()),
+            Node::Expression(Expression::Call(function, arguments)) if constructors.contains(&function.0) => {
+                calls.push(function.0);
+                arguments.first()
+            }
+            Node::Expression(
+                Expression::Mutate(_, place, ..)
+                | Expression::Put(place, ..)
+                | Expression::Remove(place, ..)
+                | Expression::SetElement(place, ..),
+            ) => object_of(place),
+            Node::Statement(Statement::Clear(place) | Statement::Append(place, _)) => object_of(place),
+            _ => None,
+        };
+        kept += usize::from(object.is_some_and(is_own));
+    });
+
+    named != kept || calls.into_iter().any(|call| gives_itself_away(program, constructors, call, seen))
+}
+
+/// The object whose field the place is in, or none for a place in a local.
+fn object_of(place: &Place) -> Option<&Expression> {
+    match place {
+        Place::Local(_) => None,
+        Place::Field(object, ..) => Some(object),
+        Place::Element(outer, _) => object_of(outer),
+    }
 }
 
 /// A statement or an expression of a body.
@@ -256,13 +626,18 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
 enum Node<'body> {
     Statement(&'body Statement),
     Expression(&'body Expression),
+    /// The start of code that runs from there to its end, or not at all.
+    Begin,
+    End,
 }
 
 /// Calls `found` on each statement and each expression of the statements, at any depth.
 fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
+    found(Node::Begin);
     for statement in statements {
         each_statement(statement, found);
     }
+    found(Node::End);
 }
 
 fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node<'body>)) {
@@ -298,10 +673,16 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
             each_in(then, found);
             each_in(otherwise, found);
         }
-        Statement::Loop { condition, body, step, .. } => {
-            each(condition, found);
+        // In the order they first run.
+        Statement::Loop { condition, body, step, test_first } => {
+            if *test_first {
+                each(condition, found);
+            }
             each_in(body, found);
             each_in(step, found);
+            if !test_first {
+                each(condition, found);
+            }
         }
         Statement::Return(value) => {
             if let Some(value) = value {
@@ -337,6 +718,13 @@ fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node
             each_in(finally, found);
         }
     }
+}
+
+/// As [`each`], for an expression that does not run each time the code around it does.
+fn each_apart<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
+    found(Node::Begin);
+    each(expression, found);
+    found(Node::End);
 }
 
 fn each_place<'body>(place: &'body Place, found: &mut dyn FnMut(Node<'body>)) {
@@ -423,11 +811,14 @@ fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)
         | Expression::Cast(_, value)
         | Expression::Checked(_, value, ..)
         | Expression::FloatToInt(value) => each(value, found),
+        // The right side runs only where the left one does not decide.
+        Expression::And(one, two) | Expression::Or(one, two) => {
+            each(one, found);
+            each_apart(two, found);
+        }
         Expression::Then(one, two)
         | Expression::SetField(one, _, _, two)
         | Expression::Binary(_, _, one, two)
-        | Expression::And(one, two)
-        | Expression::Or(one, two)
         | Expression::Caused(one, two)
         | Expression::Kept(one, two)
         | Expression::InstanceOf(one, two)
@@ -444,8 +835,8 @@ fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)
         }
         Expression::Conditional(one, two, three) => {
             each(one, found);
-            each(two, found);
-            each(three, found);
+            each_apart(two, found);
+            each_apart(three, found);
         }
         Expression::Initialize(object, _, values) => {
             each(object, found);
@@ -472,9 +863,16 @@ fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)
             }
         }
         Expression::Around(before, value, after) => {
-            each_in(before, found);
+            // The three run one after another, so they are one list.
+            found(Node::Begin);
+            for statement in before {
+                each_statement(statement, found);
+            }
             each(value, found);
-            each_in(after, found);
+            for statement in after {
+                each_statement(statement, found);
+            }
+            found(Node::End);
         }
         Expression::Leave(statement, _) => each_statement(statement, found),
         Expression::SetElement(place, index, value) => {

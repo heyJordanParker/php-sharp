@@ -1893,6 +1893,7 @@ impl Tables {
                 cases,
                 exception: template.exception,
                 cyclic: false,
+                leads: None,
                 destructs: false,
                 numbered: false,
                 properties,
@@ -2114,6 +2115,7 @@ impl Tables {
                     cases: vec![Vec::new()],
                     exception: None,
                     cyclic: false,
+                    leads: None,
                     destructs: false,
                     numbered: false,
                     properties: Vec::new(),
@@ -2386,6 +2388,7 @@ impl Tables {
                 cases: vec![Vec::new()],
                 exception: None,
                 cyclic: false,
+                leads: None,
                 destructs: false,
                 json: None,
                 writes: None,
@@ -2423,8 +2426,9 @@ impl Tables {
                 .map(|instance| classes[instance].id.0)
                 .collect()
         };
-        for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
+        for (layout, (cyclic, leads)) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
             layout.cyclic = cyclic;
+            layout.leads = leads;
         }
         layouts.append(&mut statics_layouts);
         let worker = worker.map(|(class, building, ending)| {
@@ -2780,6 +2784,7 @@ impl Tables {
                 cases: Vec::new(),
                 exception: None,
                 cyclic,
+                leads: None,
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),

@@ -3,22 +3,32 @@
 
 use super::Concrete;
 use super::Instance;
+use crate::mir::ClassId;
 use crate::mir::Type;
 
-/// Whether each class can reach itself. `holds` gives the types of each class's fields, and `made` the classes an object
-/// of a type can be of. A function value can have captured any object, so a class that reaches one takes part too.
-pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instance) -> Vec<usize>) -> Vec<bool> {
+/// The classes the objects a field holds can be of, each with the field's index.
+type Leads = Vec<(usize, ClassId)>;
+
+/// Whether each class can reach itself, and what its fields lead to, unless it can reach a function value. `holds`
+/// gives the types of each class's fields, and `made` the classes an object of a type can be of. A function value can
+/// have captured any object, so a class that reaches one takes part too.
+pub(super) fn reaching_themselves(
+    holds: &[Vec<Concrete>],
+    made: impl Fn(&Instance) -> Vec<usize>,
+) -> Vec<(bool, Option<Leads>)> {
     let mut edges = Vec::with_capacity(holds.len());
     for fields in holds {
         let (mut held, mut function) = (Vec::new(), false);
-        let mut pending: Vec<&Concrete> = fields.iter().collect();
-        while let Some(kind) = pending.pop() {
+        let mut pending: Vec<(usize, &Concrete)> = fields.iter().enumerate().collect();
+        while let Some((field, kind)) = pending.pop() {
             match kind {
-                Concrete::Object(instance) => held.extend(made(instance)),
-                Concrete::Tuple(elements) => pending.extend(elements),
-                Concrete::List(inner) | Concrete::Nullable(inner) => pending.push(inner),
+                Concrete::Object(instance) => {
+                    held.extend(made(instance).into_iter().map(|class| (field, ClassId(class))));
+                }
+                Concrete::Tuple(elements) => pending.extend(elements.iter().map(|element| (field, element))),
+                Concrete::List(inner) | Concrete::Nullable(inner) => pending.push((field, inner)),
                 // A `Map` counts its values only, and a `Set` none of its elements.
-                Concrete::Map(_, value) => pending.push(value),
+                Concrete::Map(_, value) => pending.push((field, value)),
                 // A function value can have captured any object, and an `Async`, an `Iterable` and a value of any type
                 // can hold any.
                 Concrete::Function(..)
@@ -37,22 +47,21 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
         .map(|class| {
             let mut seen = vec![false; edges.len()];
             let mut pending = vec![class];
+            let mut comes_back = false;
             while let Some(from) = pending.pop() {
                 let (held, function) = &edges[from];
                 if *function {
-                    return true;
+                    return (true, None);
                 }
-                for &to in held {
-                    if to == class {
-                        return true;
-                    }
-                    if !std::mem::replace(&mut seen[to], true) {
-                        pending.push(to);
+                for (_, to) in held {
+                    comes_back |= to.0 == class;
+                    if !std::mem::replace(&mut seen[to.0], true) {
+                        pending.push(to.0);
                     }
                 }
             }
 
-            false
+            (comes_back, Some(edges[class].0.clone()))
         })
         .collect()
 }

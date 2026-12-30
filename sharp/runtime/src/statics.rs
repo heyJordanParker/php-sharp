@@ -229,6 +229,11 @@ impl Drop for Copied {
     }
 }
 
+#[cfg(not(feature = "budget"))]
+unsafe extern "C" {
+    fn mi_malloc(size: usize) -> *mut std::ffi::c_void;
+}
+
 /// The running request's copy of the statics the program holds at `held`, which starts as that object does.
 ///
 /// # Safety
@@ -241,16 +246,16 @@ pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 
     }
     // What a web program's compiled code frees is counted against its memory budget.
     #[cfg(feature = "budget")]
-    let copy = crate::budget::sharp_budget_calloc(1, size).cast::<u8>();
-    // SAFETY: `calloc` takes any size.
+    let copy = crate::budget::sharp_budget_malloc(size).cast::<u8>();
+    // SAFETY: mimalloc takes any size.
     #[cfg(not(feature = "budget"))]
-    let copy = unsafe { libc::calloc(1, size) }.cast::<u8>();
+    let copy = unsafe { mi_malloc(size) }.cast::<u8>();
     if copy.is_null() {
         crate::throw::sharp_out_of_memory();
     }
-    // SAFETY: the caller's contract above, and `calloc` just gave `size` bytes.
+    // SAFETY: the caller's contract above, and mimalloc just gave `size` bytes.
     unsafe { copy.copy_from_nonoverlapping(held, size) };
-    #[expect(clippy::cast_ptr_alignment, reason = "`calloc` aligns for every type")]
+    #[expect(clippy::cast_ptr_alignment, reason = "mimalloc aligns for every type")]
     let header = copy.cast::<Header>();
     COPIED.with_borrow_mut(|copied| copied.push(Copied(held, header)));
 

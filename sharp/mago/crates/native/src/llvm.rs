@@ -40,6 +40,8 @@ use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
+use inkwell::values::InstructionOpcode;
+use inkwell::values::InstructionValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
@@ -230,6 +232,8 @@ struct Runtime<'context> {
     paused_end: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
+    /// As `allocate`, with every byte zero.
+    allocate_zeroed: FunctionValue<'context>,
     /// Gives the running request its own copy of a class's statics.
     statics: FunctionValue<'context>,
     free: FunctionValue<'context>,
@@ -248,6 +252,76 @@ struct Runtime<'context> {
     record: FunctionValue<'context>,
     tables: Tables<'context>,
     arrays: Arrays<'context>,
+}
+
+/// Declares the function that gives memory of a size, so LLVM knows that nothing else names the memory, and leaves an
+/// object out that no code reads. `kind` is LLVM's `AllocFnKind`.
+fn allocator<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    name: &str,
+    kind: u64,
+) -> FunctionValue<'context> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let function = module.add_function(name, pointer.fn_type(&[context.i64_type().into()], false), None);
+    let attribute = |name, value| context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), value);
+    function.add_attribute(AttributeLoc::Return, attribute("noalias", 0));
+    // The size is the first argument, and no second one multiplies it.
+    for (name, value) in [("allockind", kind), ("allocsize", u64::from(u32::MAX)), ("nounwind", 0), ("willreturn", 0)] {
+        function.add_attribute(AttributeLoc::Function, attribute(name, value));
+    }
+    // It reads and writes no memory the program can name, which is the second of LLVM's kinds of memory.
+    function.add_attribute(AttributeLoc::Function, attribute("memory", 3 << 2));
+    function.add_attribute(AttributeLoc::Function, context.create_string_attribute("alloc-family", FAMILY));
+
+    function
+}
+
+/// The number of the family each class is in. Classes of one name, and those above and below a class, are one family.
+fn families(classes: &[Class]) -> Vec<usize> {
+    let mut named: HashMap<&[u8], usize> = HashMap::default();
+    let mut above: Vec<usize> = Vec::new();
+    let find = |above: &[usize], mut family: usize| {
+        while above[family] != family {
+            family = above[family];
+        }
+
+        family
+    };
+    for class in classes {
+        for name in std::iter::once(&class.name).chain(&class.above) {
+            let next = above.len();
+            let family = *named.entry(name.as_slice()).or_insert(next);
+            if family == next {
+                above.push(next);
+            }
+            let (own, other) = (find(&above, named[class.name.as_slice()]), find(&above, family));
+            above[own.max(other)] = own.min(other);
+        }
+    }
+
+    classes.iter().map(|class| find(&above, named[class.name.as_slice()])).collect()
+}
+
+/// The name LLVM pairs what allocates with what frees by.
+const FAMILY: &str = "sharp";
+
+/// Declares the function that frees what [`allocator`]'s gave.
+fn deallocator<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    name: &str,
+) -> FunctionValue<'context> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let function = module.add_function(name, context.void_type().fn_type(&[pointer.into()], false), None);
+    let attribute = |name, value| context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), value);
+    function.add_attribute(AttributeLoc::Param(0), attribute("allocptr", 0));
+    for (name, value) in [("allockind", 4), ("nounwind", 0), ("willreturn", 0), ("memory", 3 | (3 << 2))] {
+        function.add_attribute(AttributeLoc::Function, attribute(name, value));
+    }
+    function.add_attribute(AttributeLoc::Function, context.create_string_attribute("alloc-family", FAMILY));
+
+    function
 }
 
 fn emit<'context>(
@@ -284,8 +358,12 @@ fn emit<'context>(
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
     // A web program counts what it holds against its heap-hard-limit.
-    let (calloc, free) =
-        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
+    let counts = settings.is_some();
+    let (malloc, zeroed, free) = if counts {
+        ("sharp_budget_malloc", "sharp_budget_zalloc", "sharp_budget_free")
+    } else {
+        ("mi_malloc", "mi_zalloc", "mi_free")
+    };
     let runtime = Runtime {
         sets,
         lists,
@@ -313,9 +391,10 @@ fn emit<'context>(
         pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
         paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
-        allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
+        allocate: allocator(context, module, malloc, 1 | 8),
+        allocate_zeroed: allocator(context, module, zeroed, 1 | 16),
         statics: module.add_function("sharp_statics", pointer.fn_type(&[pointer.into(), integer.into()], false), None),
-        free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
+        free: deallocator(context, module, free),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
@@ -340,13 +419,19 @@ fn emit<'context>(
     let counting = Counting::new(context, module, &runtime, false)?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
+    let constructors = borrow::constructors(program);
+    let mut written_fields = borrow::written(program, &constructors);
+    let written_anywhere = written_fields.pop().unwrap_or_default();
+    let cyclic = borrow::cyclic(program, &constructors, &written_anywhere);
+    let families = families(&program.classes);
     let mut classes = program
         .classes
         .iter()
-        .map(|class| {
+        .zip(&cyclic)
+        .map(|(class, &cyclic)| {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
-            counting.class(&name, header, class)
+            counting.class(&name, header, class, cyclic)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program.functions.iter().map(|function| declare(context, module, function)).collect();
@@ -411,8 +496,6 @@ fn emit<'context>(
     let closes = program.classes.iter().any(|class| class.destructs)
         || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
-    let constructors = borrow::constructors(program);
-    let written_fields = borrow::written(program, &constructors);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
@@ -429,6 +512,7 @@ fn emit<'context>(
         functions: &functions,
         counting: &counting,
         classes: &classes,
+        families: &families,
         declared: &program.classes,
         objects: Vec::new(),
         locals: Vec::new(),
@@ -760,11 +844,11 @@ fn emit<'context>(
         let [plain, atomically] = exception.drops;
         atomically.replace_all_uses_with(plain);
     }
-    for ((class, layout), described) in program.classes.iter().zip(&mut classes).zip(described) {
+    for (((class, layout), described), &cyclic) in program.classes.iter().zip(&mut classes).zip(described).zip(&cyclic) {
         let drop = if shares {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
-            atomic.class(&name, header, class)?.drop
+            atomic.class(&name, header, class, cyclic)?.drop
         } else {
             layout.drop
         };
@@ -1406,8 +1490,14 @@ impl<'context, 'module> Counting<'context, 'module> {
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(&self, name: &str, before: u32, class: &Class) -> Result<Layout<'context>, Failure> {
-        let (fields, cyclic, numbered) = (class.fields.as_slice(), class.cyclic, class.numbered);
+    fn class(
+        &self,
+        name: &str,
+        before: u32,
+        class: &Class,
+        cyclic: bool,
+    ) -> Result<Layout<'context>, Failure> {
+        let (fields, numbered) = (class.fields.as_slice(), class.numbered);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
             layouts::exception(self.context)
@@ -1627,6 +1717,50 @@ fn take_own<'context>(
     Ok(())
 }
 
+/// What memory an access reads or writes. No two of these are ever one place.
+#[derive(Debug, Clone, Copy)]
+enum Memory {
+    /// How many hold an object.
+    Holders,
+    /// Where a list's elements are.
+    Start,
+    Length,
+    Room,
+    /// A list's elements of 8 bytes that are no object, of one byte, that are objects, and of any type.
+    Words,
+    Bytes,
+    Objects,
+    Values,
+    /// The field of an index, in the objects of a class and of each class above and below it, which the number names.
+    Field(usize, usize),
+}
+
+impl Memory {
+    fn of_element(element: Element) -> Self {
+        match element {
+            Element::Word => Self::Words,
+            Element::Byte => Self::Bytes,
+            Element::Counted => Self::Objects,
+            Element::Mixed => Self::Values,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Field(family, index) => return format!("field {family} {index}"),
+            Self::Holders => "holders",
+            Self::Start => "start",
+            Self::Length => "length",
+            Self::Room => "room",
+            Self::Words => "words",
+            Self::Bytes => "bytes",
+            Self::Objects => "objects",
+            Self::Values => "values",
+        }
+        .to_owned()
+    }
+}
+
 /// Writes one function's body.
 struct Writer<'context, 'program, 'body> {
     context: &'context Context,
@@ -1644,6 +1778,8 @@ struct Writer<'context, 'program, 'body> {
     /// Whether it writes a copy.
     shared: bool,
     classes: &'program [Layout<'context>],
+    /// The number of the family each class is in: the classes above and below it.
+    families: &'program [usize],
     declared: &'program [Class],
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
@@ -1892,20 +2028,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 return Ok(false);
             }
-            Statement::Set(local, value) => {
-                if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
-                    let (value, _) = self.lend(value)?;
-                    self.builder.build_store(self.locals[local.0], value)?;
-                } else {
-                    let value = self.value(value)?;
-                    self.store(self.locals[local.0], value)?;
-                }
-            }
-            Statement::Evaluate(expression) => {
-                if let Some(value) = self.expression(expression)? {
-                    self.release(value)?;
-                }
-            }
+            Statement::Set(local, value) => self.set(*local, value)?,
+            Statement::Evaluate(expression) => self.evaluate(expression)?,
             Statement::WriteLine(parts) | Statement::Respond(parts) => {
                 let line = matches!(statement, Statement::WriteLine(_));
                 let (write, write_int) = if line {
@@ -2013,7 +2137,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Statement::Return(value) => {
                 let value = match value {
-                    Some(value) => Some(self.value(value)?),
+                    Some(value) => Some(self.moved(value)?),
                     None => None,
                 };
                 // A throw in a `finally` releases the value in place of returning it.
@@ -2049,7 +2173,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.for_each(*array, site.as_ref(), *key, *value, body)?;
             }
             Statement::Clear(place) => {
-                let (object, slot) = self.place(place)?;
+                let (object, slot) = self.place(place, &[])?;
                 self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
                 if let Some(object) = object {
                     self.release(object)?;
@@ -2463,11 +2587,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let layout = layouts::list(self.context);
         let start = self.builder.build_struct_gep(layout, object, 2, "")?;
-        let start = self.builder.build_load(pointer, start, "")?.into_pointer_value();
+        let start = self.builder.build_load(pointer, start, "")?;
+        self.tag(start, Memory::Start)?;
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
-        let length = self.builder.build_load(integer, length, "")?.into_int_value();
+        let length = self.builder.build_load(integer, length, "")?;
+        self.tag(length, Memory::Length)?;
 
-        Ok((start, length))
+        Ok((start.into_pointer_value(), length.into_int_value()))
     }
 
     fn index(
@@ -2476,7 +2602,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (list, lent) = self.lend(list)?;
+        let (list, lent) = self.lend_beside(list, &[index], false)?;
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
         self.let_go(list, lent)?;
@@ -2503,7 +2629,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
-        Ok(self.builder.build_load(held, slot, "")?)
+        let value = self.builder.build_load(held, slot, "")?;
+        self.tag(value, Memory::of_element(kind.element()))?;
+
+        Ok(value)
     }
 
     /// The `T?` that holds `value`.
@@ -2516,18 +2645,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(held.into())
     }
 
-    /// Whether a `T?` is null: no object, or a value that is not there. Releases the object.
-    fn missing(&self, value: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
+    /// Whether a `T?` is null: no object, or a value that is not there. Releases the object, unless it is lent.
+    fn missing(&self, value: BasicValueEnum<'context>, lent: bool) -> Result<IntValue<'context>, Failure> {
         if let BasicValueEnum::PointerValue(object) = value {
             let missing = self.builder.build_is_null(object, "")?;
-            self.release(value)?;
+            self.let_go(value, lent)?;
             return Ok(missing);
         }
         if is_mixed(value) {
             // The tag of null is 0.
             let [_, tag] = self.words(value)?;
             let missing = self.builder.build_int_compare(IntPredicate::EQ, tag, tag.get_type().const_zero(), "")?;
-            self.release(value)?;
+            self.let_go(value, lent)?;
             return Ok(missing);
         }
         let there = self.builder.build_extract_value(value.into_struct_value(), 1, "")?.into_int_value();
@@ -2598,9 +2727,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let list = self.value(list)?;
+        let (list, lent) = self.lend_beside(list, &[index], false)?;
         let mark = self.kept.len();
-        self.keep(list);
+        if !lent {
+            self.keep(list);
+        }
         let index = self.value(index)?.into_int_value();
         self.kept.truncate(mark);
         let (start, length) = self.elements(list.into_pointer_value())?;
@@ -2624,7 +2755,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let phi = self.builder.build_phi(value.get_type(), "")?;
         let nothing = value.get_type().const_zero();
         phi.add_incoming(&[(&value, found_end), (&nothing, before)]);
-        self.release(list)?;
+        self.let_go(list, lent)?;
 
         Ok(phi.as_basic_value())
     }
@@ -2634,7 +2765,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // A negative index is past every length, unsigned.
         let missing = self.builder.build_int_compare(IntPredicate::UGE, index, length, "")?;
         let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
-        self.builder.build_conditional_branch(missing, fails, goes_on)?;
+        self.expect(self.builder.build_not(missing, "")?, goes_on, fails)?;
         self.builder.position_at_end(fails);
         let message = self.called(self.runtime.undefined_key, &[index.into()])?.into_pointer_value();
         let exception = self.thrown(Exception::ArgumentOutOfRange, message)?;
@@ -2644,15 +2775,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// The slot that holds the list of the place, and the object the slot is in.
+    /// The slot that holds the list of the place, and the object the slot is in, which the caller releases. There is
+    /// none where another holder keeps the object while the operands `after` the place are worked out.
     fn place(
         &mut self,
         place: &'body Place,
+        after: &[&Expression],
     ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
         Ok(match place {
             Place::Local(local) => (None, self.locals[local.0]),
             Place::Field(object, class, index) => {
-                let (object, lent, slot, _) = self.field(object, *class, *index)?;
+                let (object, lent, slot, _) = self.field(object, *class, *index, (after, true))?;
                 let classes = self.classes;
                 if let Some(Unset { flag: Some(flag), exception, by_reference: Some(message), .. }) =
                     classes[class.0].late.iter().find(|unset| unset.field == *index)
@@ -2660,15 +2793,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let unset = self.flag_is_clear(object, *class, *flag)?;
                     self.throw_unset(unset, object, lent, *exception, message)?;
                 }
-                // What changes the place releases the object, so it holds a lent one itself.
-                if lent {
-                    self.retain(object)?;
-                }
-                (Some(object), slot)
+                ((!lent).then_some(object), slot)
             }
             Place::Element(outer, index) => {
                 let index = self.value(index)?;
-                self.element_slot(outer, index)?
+                self.element_slot(outer, index, after)?
             }
         })
     }
@@ -2678,8 +2807,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         outer: &'body Place,
         index: BasicValueEnum<'context>,
+        after: &[&Expression],
     ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
-        let (object, slot) = self.place(outer)?;
+        let (object, slot) = self.place(outer, after)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let function = self.module.get_function("sharp_list_element").unwrap_or_else(|| {
             let signature = pointer.fn_type(&[pointer.into(), index.get_type().into()], false);
@@ -2795,21 +2925,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// The `Map` or `Set`, the key's word and the key, which is kept while the key is worked out.
+    /// The slot of the key's value in the `Map` or `Set`, or null, with the table and whether another holder keeps it.
     fn keyed(
         &mut self,
         table: &'body Expression,
         key: &'body Expression,
         kind: Type,
-    ) -> Result<(BasicValueEnum<'context>, (IntValue<'context>, IntValue<'context>), BasicValueEnum<'context>), Failure>
-    {
-        let table = self.value(table)?;
+    ) -> Result<(PointerValue<'context>, BasicValueEnum<'context>, bool), Failure> {
+        // An object's own `==` and `hash()` run as the runtime looks for it.
+        let calls = kind == Type::Object;
+        let (table, lent) = self.lend_beside(table, &[key], calls)?;
         let mark = self.kept.len();
-        self.keep(table);
-        let key = self.value(key)?;
+        if !lent {
+            self.keep(table);
+        }
+        let (key, key_lent) = self.lend_beside(key, &[], calls)?;
         self.kept.truncate(mark);
+        let word = self.word(key, kind)?;
+        let slot = self.found(table, word)?;
+        let held = [(table, lent), (key, key_lent)];
+        let held: Vec<_> = held.into_iter().filter(|(_, lent)| !lent).map(|(value, _)| value).collect();
+        self.key_threw(kind, &held)?;
+        self.let_go(key, key_lent)?;
 
-        Ok((table, self.word(key, kind)?, key))
+        Ok((slot, table, lent))
     }
 
     /// The slot of the key's value, or null.
@@ -2830,10 +2969,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         value: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word)?;
-        self.key_threw(kind, &[table, key])?;
-        self.release(key)?;
+        let (slot, table, lent) = self.keyed(table, key, kind)?;
         let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
         let before = self.current()?;
@@ -2851,7 +2987,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let phi = self.builder.build_phi(read.get_type(), "")?;
         let nothing = read.get_type().const_zero();
         phi.add_incoming(&[(&read, found_end), (&nothing, before)]);
-        self.release(table)?;
+        self.let_go(table, lent)?;
 
         Ok(phi.as_basic_value())
     }
@@ -2862,11 +2998,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word)?;
-        self.key_threw(kind, &[table, key])?;
-        self.release(key)?;
-        self.release(table)?;
+        let (slot, table, lent) = self.keyed(table, key, kind)?;
+        self.let_go(table, lent)?;
 
         Ok(self.builder.build_is_not_null(slot, "")?.into())
     }
@@ -2877,8 +3010,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         value: Option<&'body Expression>,
         kind: Type,
+        gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (object, slot) = self.place(place)?;
+        let after: Vec<&Expression> = std::iter::once(key).chain(value).collect();
+        let (object, slot) = self.place(place, &after)?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -2891,7 +3026,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held = match value {
             Some(value) => {
                 // The table holds the value, and so does what reads the assignment.
-                self.retain(value)?;
+                if gives {
+                    self.retain(value)?;
+                }
                 let held = self.array(self.slot_type(), &[self.slot_type().const_zero()])?;
                 self.builder.build_store(held, self.slot_type().const_zero())?;
                 self.builder.build_store(held, value)?;
@@ -2902,7 +3039,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (word, text) = self.word(key, kind)?;
         let arguments = [slot.into(), word.into(), text.into(), held.into()];
         let new = self.called(self.runtime.tables.put, &arguments)?;
-        let held: Vec<_> = object.into_iter().chain(value).collect();
+        let held: Vec<_> = object.into_iter().chain(value.filter(|_| gives)).collect();
         self.key_threw(kind, &held)?;
         if let Some(object) = object {
             self.release(object)?;
@@ -2917,7 +3054,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[key])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -2965,8 +3102,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         place: &'body Place,
         index: &'body Expression,
         value: &'body Expression,
+        gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[index, value])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -2977,13 +3115,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The value may have grown the list, so the slot is read after it.
         let pointer = self.context.ptr_type(AddressSpace::default());
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
-        let (_, length) = self.elements(list)?;
+        let (start, length) = self.elements(list)?;
         self.within(index, length)?;
         self.kept.truncate(mark);
         // The list holds the value, and so does what reads the assignment.
-        self.retain(value)?;
+        if gives {
+            self.retain(value)?;
+        }
         let (element, held) = self.element(value)?;
+        // A list no other holder reads is written where it is. The runtime copies any other first.
+        let alone = self.held_alone(list)?;
+        let (writes, copies, after) = (self.block("writes"), self.block("copies"), self.block("after"));
+        self.expect(alone, writes, copies)?;
+        self.builder.position_at_end(writes);
+        // SAFETY: the index is one the list has.
+        let place = unsafe { self.builder.build_gep(value.get_type(), start, &[index], "")? };
+        self.store_as(place, value, Memory::of_element(element))?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(copies);
         self.builder.build_call(self.runtime.sets[element as usize], &[slot.into(), index.into(), held.into()], "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
         if let Some(object) = object {
             self.release(object)?;
         }
@@ -2992,7 +3144,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn append(&mut self, place: &'body Place, value: &'body Expression) -> Result<(), Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[value])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -3000,8 +3152,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The value is worked out first, so the list copies itself when the value holds it.
         let value = self.value(value)?;
         self.kept.truncate(mark);
-        let (element, value) = self.element(value)?;
-        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), value.into()], "")?;
+        let (element, held) = self.element(value)?;
+        // A list no other holder reads that has room takes it where it is. The runtime copies or grows any other.
+        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
+        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let (start, length) = self.elements(list)?;
+        let room = self.builder.build_struct_gep(layouts::list(self.context), list, 4, "")?;
+        let room = self.builder.build_load(integer, room, "")?;
+        self.tag(room, Memory::Room)?;
+        let has_room = self.builder.build_int_compare(IntPredicate::ULT, length, room.into_int_value(), "")?;
+        let fits = self.builder.build_and(self.held_alone(list)?, has_room, "")?;
+        let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
+        self.expect(fits, writes, grows)?;
+        self.builder.position_at_end(writes);
+        // SAFETY: the list has room for one more past its last.
+        let end = unsafe { self.builder.build_gep(value.get_type(), start, &[length], "")? };
+        self.tag_store(self.builder.build_store(end, value)?, Memory::of_element(element))?;
+        let longer = self.builder.build_int_nuw_add(length, integer.const_int(1, false), "")?;
+        let place = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
+        self.tag_store(self.builder.build_store(place, longer)?, Memory::Length)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(grows);
+        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), held.into()], "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
         if let Some(object) = object {
             self.release(object)?;
         }
@@ -3009,12 +3183,58 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Whether the object has one holder, whatever the collector knows of it.
+    fn held_alone(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let holders = self.builder.build_load(integer, object, "")?;
+        self.tag(holders, Memory::Holders)?;
+        let holders = self.builder.build_and(holders.into_int_value(), integer.const_int(!(1 << 60), false), "")?;
+
+        Ok(self.builder.build_int_compare(IntPredicate::EQ, holders, integer.const_int(1, false), "")?)
+    }
+
+    /// Goes to `often` when `holds`, as nearly every run does, and else to `rarely`.
+    fn expect(
+        &self,
+        holds: IntValue<'context>,
+        often: BasicBlock<'context>,
+        rarely: BasicBlock<'context>,
+    ) -> Result<(), Failure> {
+        let branch = self.builder.build_conditional_branch(holds, often, rarely)?;
+        let weight = |weight| self.context.i32_type().const_int(weight, false).into();
+        let weights = [self.context.metadata_string("branch_weights").into(), weight(2000), weight(1)];
+        branch
+            .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
+            .map_err(|_| Failure::new("a branch takes no weights"))
+    }
+
+    /// Says what kind of memory a load reads, so LLVM knows which writes can't change it.
+    fn tag(&self, read: BasicValueEnum<'context>, memory: Memory) -> Result<(), Failure> {
+        match read.as_instruction_value() {
+            Some(read) if read.get_opcode() == InstructionOpcode::Load => self.tag_store(read, memory),
+            _ => Ok(()),
+        }
+    }
+
+    /// Says what kind of memory a store writes.
+    fn tag_store(&self, access: InstructionValue<'context>, memory: Memory) -> Result<(), Failure> {
+        let zero = self.context.i64_type().const_zero().into();
+        let root = self.context.metadata_node(&[self.context.metadata_string("PHP#").into()]);
+        let kind =
+            self.context.metadata_node(&[self.context.metadata_string(&memory.name()).into(), root.into(), zero]);
+        let tag = self.context.metadata_node(&[kind.into(), kind.into(), zero]);
+        access
+            .set_metadata(tag, self.context.get_kind_id("tbaa"))
+            .map_err(|_| Failure::new("an access takes no type"))
+    }
+
     fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mark = self.kept.len();
         let mut values = Vec::with_capacity(parts.len());
-        for part in parts {
-            let (value, lent) = self.lend(part)?;
+        for (place, part) in parts.iter().enumerate() {
+            let after: Vec<&Expression> = parts[place + 1..].iter().collect();
+            let (value, lent) = self.lend_beside(part, &after, false)?;
             if !lent {
                 self.keep(value);
             }
@@ -3040,14 +3260,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         if !matches!(operator, Binary::Equal | Binary::NotEqual) {
             let order = self.called(self.runtime.text_compare, &[lhs.into(), rhs.into()])?.into_int_value();
-            self.release(lhs)?;
-            self.release(rhs)?;
 
             return self.integer(operator, order, self.context.i64_type().const_zero());
         }
         let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
-        self.release(lhs)?;
-        self.release(rhs)?;
 
         Ok(match operator {
             Binary::NotEqual => self.builder.build_not(equal, "")?.into(),
@@ -3124,16 +3340,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// `size` bytes of zeroed memory.
     fn memory(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
-        let one = self.context.i64_type().const_int(1, false);
+        self.memory_of(self.runtime.allocate_zeroed, size)
+    }
+
+    /// Memory of the size, as the function gives it.
+    fn memory_of(
+        &self,
+        allocate: FunctionValue<'context>,
+        size: IntValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
         let memory = self
             .builder
-            .build_call(self.runtime.allocate, &[one.into(), size.into()], "")?
+            .build_call(allocate, &[size.into()], "")?
             .try_as_basic_value()
             .unwrap_basic()
             .into_pointer_value();
         let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
-        let missing = self.builder.build_is_null(memory, "")?;
-        self.builder.build_conditional_branch(missing, fails, goes_on)?;
+        let given = self.builder.build_is_not_null(memory, "")?;
+        self.expect(given, goes_on, fails)?;
         self.builder.position_at_end(fails);
         self.builder.build_call(self.runtime.out_of_memory, &[], "")?;
         self.builder.build_unreachable()?;
@@ -3165,6 +3389,90 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.expression(expression)?.ok_or(Failure::new("a `void` call has no value"))
     }
 
+    /// Gives the local the value.
+    fn set(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
+        if self.lender.as_ref().is_some_and(|lender| lender.local(local)) {
+            let (value, _) = self.lend(value)?;
+            self.builder.build_store(self.locals[local.0], value)?;
+            return Ok(());
+        }
+        let value = self.value(value)?;
+
+        self.store(self.locals[local.0], value)
+    }
+
+    /// Works the expression out for what it does, with no holder of the value it gives.
+    fn evaluate(&mut self, expression: &'body Expression) -> Result<(), Failure> {
+        match expression {
+            Expression::Assign(local, value) => self.set(*local, value),
+            Expression::SetField(object, class, index, value) => {
+                self.set_field(object, (*class, *index), value, false).map(drop)
+            }
+            Expression::SetElement(place, index, value) => self.set_element(place, index, value, false).map(drop),
+            Expression::Put(place, key, value, kind) => {
+                self.put(place, key, value.as_deref(), *kind, false).map(drop)
+            }
+            Expression::Then(first, second) => {
+                self.evaluate(first)?;
+                self.evaluate(second)
+            }
+            Expression::At(site, expression) => {
+                let outer = self.site.replace(site);
+                let done = self.evaluate(expression);
+                self.site = outer;
+                done
+            }
+            _ => match self.expression(expression)? {
+                Some(value) => self.release(value),
+                None => Ok(()),
+            },
+        }
+    }
+
+    /// Sets the field, and gives the value. The caller holds it too where `gives` says that it reads it.
+    fn set_field(
+        &mut self,
+        object: &'body Expression,
+        (class, index): (ClassId, usize),
+        value: &'body Expression,
+        gives: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, lent, slot, _) = self.field(object, class, index, (&[value], true))?;
+        let mark = self.kept.len();
+        if !lent {
+            self.keep(object);
+        }
+        let value = self.value(value)?;
+        self.kept.truncate(mark);
+        if gives {
+            self.retain(value)?;
+        }
+        self.store_as(slot, value, Memory::Field(self.families[class.0], index))?;
+        self.flag_write(object.into_pointer_value(), class, index)?;
+        self.let_go(object, lent)?;
+
+        Ok(value)
+    }
+
+    /// The value a `return` gives. A local that holds it gives its own holder up, as nothing reads it again.
+    fn moved(&mut self, expression: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let attempts = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { .. }));
+        match expression {
+            Expression::At(_, value) => self.moved(value),
+            Expression::Local(local)
+                if !attempts
+                    && self.coroutine.is_none()
+                    && self.objects.iter().any(|(held, _)| *held == self.locals[local.0]) =>
+            {
+                let value = self.load(local.0)?;
+                self.builder.build_store(self.locals[local.0], value.get_type().const_zero())?;
+
+                Ok(value)
+            }
+            _ => self.value(expression),
+        }
+    }
+
     fn condition(&mut self, expression: &'body Expression) -> Result<IntValue<'context>, Failure> {
         Ok(self.value(expression)?.into_int_value())
     }
@@ -3180,13 +3488,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::ArrayGet(array, key) => self.array_get(array, key)?,
             Expression::ArrayIsset(array, key) => self.array_isset(array, key)?,
             Expression::ArrayCount(array) => {
-                let array = self.value(array)?;
+                let (array, lent) = self.lend_beside(array, &[], false)?;
                 let length = self.called(self.runtime.arrays.count, &[array.into()])?;
-                self.release(array)?;
+                self.let_go(array, lent)?;
                 length
             }
             Expression::TextLength(text) => {
-                let (text, lent) = self.lend(text)?;
+                let (text, lent) = self.lend_beside(text, &[], false)?;
                 let [_, length] = self.held_text(text.into_pointer_value())?;
                 self.let_go(text, lent)?;
                 length.into_int_value().into()
@@ -3202,35 +3510,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
-            Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
+            Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
-            Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
+            Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind, true)?,
             Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,
             Expression::Size(table) => {
-                let table = self.value(table)?;
+                let (table, lent) = self.lend_beside(table, &[], false)?;
                 let length = self.size(table.into_pointer_value())?;
-                self.release(table)?;
+                self.let_go(table, lent)?;
                 length.into()
             }
             Expression::Keys(table, kind) => {
-                let table = self.value(table)?;
+                let (table, lent) = self.lend_beside(table, &[], false)?;
                 let keys = if *kind == Type::Mixed {
                     self.called(self.runtime.tables.any_keys, &[table.into()])?
                 } else {
                     let of = self.context.i8_type().const_int(key_kind(*kind), false);
                     self.called(self.runtime.tables.keys, &[table.into(), of.into()])?
                 };
-                self.release(table)?;
+                self.let_go(table, lent)?;
                 keys
             }
             Expression::Values(table, kind) => {
-                let table = self.value(table)?;
+                let (table, lent) = self.lend_beside(table, &[], false)?;
                 let size = self.context.i64_type().const_int(if *kind == Type::Bool { 1 } else { 8 }, false);
                 let values = self.called(self.runtime.tables.values, &[table.into(), size.into()])?;
-                self.release(table)?;
+                self.let_go(table, lent)?;
                 values
             }
             Expression::Null(kind) => value_type(self.context, *kind).const_zero(),
@@ -3249,11 +3557,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::ThrownIs(tags, exception) => self.thrown_is(tags, exception)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
             Expression::IsNull(value) => {
-                let value = self.value(value)?;
-                self.missing(value)?.into()
+                let (value, lent) = self.lend_beside(value, &[], false)?;
+                self.missing(value, lent)?.into()
             }
             Expression::Count(list) => {
-                let (list, lent) = self.lend(list)?;
+                let (list, lent) = self.lend_beside(list, &[], false)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
                 self.let_go(list, lent)?;
                 length.into()
@@ -3281,9 +3589,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Expression::Then(first, second) => {
-                if let Some(value) = self.expression(first)? {
-                    self.release(value)?;
-                }
+                self.evaluate(first)?;
                 return self.expression(second);
             }
             Expression::Replace(local, value) => {
@@ -3388,15 +3694,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 object
             }
             Expression::Field(object, class, index) => {
-                let (object, lent, slot, kind) = self.field(object, *class, *index)?;
+                let (object, lent, slot, kind) = self.field(object, *class, *index, (&[], false))?;
                 let value = self.builder.build_load(kind, slot, "")?;
+                self.tag(value, Memory::Field(self.families[class.0], *index))?;
                 self.written(object, lent, value, *class, *index)?;
                 self.retain(value)?;
                 self.let_go(object, lent)?;
                 value
             }
             Expression::IsWritten(object, class, index) => {
-                let (object, lent, slot, kind) = self.field(object, *class, *index)?;
+                let (object, lent, slot, kind) = self.field(object, *class, *index, (&[], false))?;
                 let value = self.builder.build_load(kind, slot, "")?;
                 let written = match value {
                     BasicValueEnum::PointerValue(pointer) => self.builder.build_is_not_null(pointer, "")?,
@@ -3439,18 +3746,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held.as_basic_value()
             }
             Expression::SetField(object, class, index, value) => {
-                let (object, lent, slot, _) = self.field(object, *class, *index)?;
-                let mark = self.kept.len();
-                if !lent {
-                    self.keep(object);
-                }
-                let value = self.value(value)?;
-                self.kept.truncate(mark);
-                self.retain(value)?;
-                self.store(slot, value)?;
-                self.flag_write(object.into_pointer_value(), *class, *index)?;
-                self.let_go(object, lent)?;
-                value
+                self.set_field(object, (*class, *index), value, true)?
             }
             Expression::Unary(unary, operand) => {
                 let operand = self.value(operand)?;
@@ -3465,16 +3761,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
-                let lhs = self.value(lhs)?;
+                let (lhs, left_lent) = self.lend_beside(lhs, &[rhs], false)?;
                 let mark = self.kept.len();
-                self.keep(lhs);
-                let rhs = self.value(rhs)?;
+                if !left_lent {
+                    self.keep(lhs);
+                }
+                let (rhs, right_lent) = self.lend_beside(rhs, &[], false)?;
                 self.kept.truncate(mark);
+                let compared = match kind {
+                    Type::Object => Some(self.same(*operator, lhs, rhs)?),
+                    Type::Text => Some(self.equals(*operator, lhs, rhs)?),
+                    _ => None,
+                };
+                if let Some(compared) = compared {
+                    self.let_go(lhs, left_lent)?;
+                    self.let_go(rhs, right_lent)?;
+                    return Ok(Some(compared));
+                }
                 match kind {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
-                    Type::Object => self.same(*operator, lhs, rhs)?,
-                    Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_)
+                    Type::Object
+                    | Type::Text
+                    | Type::List(_)
                     | Type::Table { .. }
                     | Type::Function(_)
                     | Type::Tuple(_)
@@ -3565,6 +3873,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
+            Expression::Runtime("sharp_sqrt", _, arguments) if arguments.len() == 1 => {
+                let operand = self.value(&arguments[0])?.into_float_value();
+                self.square_root(operand)?.into()
+            }
             Expression::Runtime(symbol @ ("sharp_call_value" | "sharp_new_of"), _, arguments) => {
                 self.value_called(symbol, arguments)?
             }
@@ -3580,13 +3892,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let mark = self.kept.len();
                 let mut read = Vec::with_capacity(arguments.len());
                 let mut held = Vec::with_capacity(arguments.len());
-                for argument in arguments {
+                for (place, argument) in arguments.iter().enumerate() {
                     let value = match argument {
                         Expression::Local(local) if lent => self.load(local.0)?,
                         argument => {
-                            let value = self.value(argument)?;
-                            self.keep(value);
-                            held.push(value);
+                            let after: Vec<&Expression> = arguments[place + 1..].iter().collect();
+                            let (value, lent) = self.lend_beside(argument, &after, true)?;
+                            if !lent {
+                                self.keep(value);
+                                held.push(value);
+                            }
                             value
                         }
                     };
@@ -3668,11 +3983,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Place::Element(outer, index) => {
                         let index = self.value(index)?;
                         let arguments = self.values(arguments)?;
-                        let (object, slot) = self.element_slot(outer, index)?;
+                        let (object, slot) = self.element_slot(outer, index, &[])?;
                         (object, slot, arguments)
                     }
                     _ => {
-                        let (object, slot) = self.place(place)?;
+                        let after: Vec<&Expression> = arguments.iter().collect();
+                        let (object, slot) = self.place(place, &after)?;
                         let mark = self.kept.len();
                         if let Some(object) = object {
                             self.keep(object);
@@ -3730,33 +4046,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The value of the expression, and whether another holder keeps it: then it is not counted, and no code releases
     /// it.
     fn lend(&mut self, expression: &'body Expression) -> Result<(BasicValueEnum<'context>, bool), Failure> {
-        if !self.lender.as_ref().is_some_and(|lender| lender.lends(expression)) {
-            return Ok((self.value(expression)?, false));
+        self.lend_beside(expression, &[], true)
+    }
+
+    /// As [`Self::lend`], for an operator that works out the operands `after` this one before it reads it. `calls` says
+    /// whether the operator runs code of the program's.
+    fn lend_beside(
+        &mut self,
+        expression: &'body Expression,
+        after: &[&Expression],
+        calls: bool,
+    ) -> Result<(BasicValueEnum<'context>, bool), Failure> {
+        if self.lender.as_ref().is_some_and(|lender| lender.lends_beside(expression, after, calls)) {
+            Ok((self.borrowed(expression)?, true))
+        } else {
+            Ok((self.value(expression)?, false))
         }
-        let value = match expression {
+    }
+
+    /// The value of an expression another holder keeps, which this counts nowhere.
+    fn borrowed(&mut self, expression: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        Ok(match expression {
             Expression::Local(local) => self.load(local.0)?,
+            Expression::Assign(local, value) => {
+                self.set(*local, value)?;
+                self.load(local.0)?
+            }
             Expression::Case(class, index) => self.case(*class, *index)?.into(),
             Expression::Field(object, class, index) => {
-                let (object, lent, slot, kind) = self.field(object, *class, *index)?;
+                let object = self.borrowed(object)?;
+                let kind = value_type(self.context, self.classes[class.0].fields[*index]);
+                let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
-                self.written(object, lent, value, *class, *index)?;
+                self.tag(value, Memory::Field(self.families[class.0], *index))?;
+                self.written(object, true, value, *class, *index)?;
                 value
             }
             Expression::Index(list, index, kind) => {
-                let (list, lent) = self.lend(list)?;
-                self.element_at(list, lent, index, *kind)?
+                let list = self.borrowed(list)?;
+                self.element_at(list, true, index, *kind)?
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
-                let value = self.lend(expression);
+                let value = self.borrowed(expression);
                 self.site = outer;
                 return value;
             }
             Expression::Then(first, second) => {
-                if let Some(value) = self.expression(first)? {
-                    self.release(value)?;
-                }
-                return self.lend(second);
+                self.evaluate(first)?;
+                return self.borrowed(second);
             }
             Expression::Conditional(condition, then, otherwise) => {
                 let condition = self.condition(condition)?;
@@ -3765,7 +4103,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let mut held = Vec::with_capacity(2);
                 for (block, expression) in [(yes, then), (no, otherwise)] {
                     self.builder.position_at_end(block);
-                    let (value, _) = self.lend(expression)?;
+                    let value = self.borrowed(expression)?;
                     held.push((value, self.current()?));
                     self.builder.build_unconditional_branch(after)?;
                 }
@@ -3778,9 +4116,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             // A text the source writes, the statics of a class and null have no count to take.
             _ => self.value(expression)?,
-        };
-
-        Ok((value, true))
+        })
     }
 
     /// Releases a value that [`Self::lend`] gave, unless another holder keeps it.
@@ -3792,8 +4128,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn passed(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
         expressions
             .iter()
-            .map(|expression| {
-                let (value, lent) = self.lend(expression)?;
+            .enumerate()
+            .map(|(place, expression)| {
+                let after: Vec<&Expression> = expressions[place + 1..].iter().collect();
+                let (value, lent) = self.lend_beside(expression, &after, true)?;
                 if !lent {
                     self.keep(value);
                 }
@@ -3822,6 +4160,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn release(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
         if let Some(object) = self.counted(value)? {
             self.builder.build_call(self.counting.release, &[object.into()], "")?;
+        }
+
+        Ok(())
+    }
+
+    /// As [`Self::store`], in memory of the kind.
+    fn store_as(
+        &self,
+        slot: PointerValue<'context>,
+        value: BasicValueEnum<'context>,
+        memory: Memory,
+    ) -> Result<(), Failure> {
+        let held = if value.is_pointer_value() || is_mixed(value) {
+            let held = self.builder.build_load(value.get_type(), slot, "")?;
+            self.tag(held, memory)?;
+            Some(held)
+        } else {
+            None
+        };
+        self.tag_store(self.builder.build_store(slot, value)?, memory)?;
+        if let Some(held) = held {
+            self.release(held)?;
         }
 
         Ok(())
@@ -4169,7 +4529,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         value: &'body Expression,
     ) -> Result<(), Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[key, value])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -4188,7 +4548,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn array_push(&mut self, place: &'body Place, value: &'body Expression) -> Result<(), Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[value])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -4202,7 +4562,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn array_increment(&mut self, place: &'body Place, key: &'body Expression) -> Result<(), Failure> {
-        let (object, slot) = self.place(place)?;
+        let (object, slot) = self.place(place, &[key])?;
         let mark = self.kept.len();
         if let Some(object) = object {
             self.keep(object);
@@ -4503,8 +4863,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             _ => return Err(Failure::new("an operator on two objects")),
         };
         let same = self.builder.build_int_compare(predicate, lhs.into_pointer_value(), rhs.into_pointer_value(), "")?;
-        self.release(lhs)?;
-        self.release(rhs)?;
 
         Ok(same.into())
     }
@@ -4515,7 +4873,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let layout = &self.classes[class.0];
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let (table, header) = (layout.table, layout.object);
-        let object = self.memory(size)?;
+        let object = self.memory_of(self.runtime.allocate, size)?;
+        // Each on its own, so LLVM leaves out those the constructor writes.
+        for (index, kind) in header.get_field_types().into_iter().enumerate().skip(2) {
+            let index = u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+            let slot = self.builder.build_struct_gep(header, object, index, "")?;
+            self.builder.build_store(slot, kind.const_zero())?;
+        }
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
@@ -4753,14 +5117,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if self.shared { self.copies.function(FunctionId(id)) } else { self.functions[id] }
     }
 
-    /// The object, the slot of its field, and the field's type.
+    /// The object, the slot of its field, and the field's type, for an operator that works out the operands `after` it
+    /// before it uses them.
     fn field(
         &mut self,
         object: &'body Expression,
         class: ClassId,
         index: usize,
+        (after, calls): (&[&Expression], bool),
     ) -> Result<(BasicValueEnum<'context>, bool, PointerValue<'context>, BasicTypeEnum<'context>), Failure> {
-        let (object, lent) = self.lend(object)?;
+        let (object, lent) = self.lend_beside(object, after, calls)?;
         let kind = value_type(self.context, self.classes[class.0].fields[index]);
         let slot = self.slot(object.into_pointer_value(), class, index)?;
 

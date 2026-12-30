@@ -1,6 +1,6 @@
 //! The memory a web program holds, counted against its `heap-hard-limit`.
 //!
-//! Rust's allocations count through [`Counted`], and compiled code's objects through [`sharp_budget_calloc`] and
+//! Rust's allocations count through [`Counted`], and compiled code's objects through [`sharp_budget_malloc`] and
 //! [`sharp_budget_free`].
 
 use std::alloc::{GlobalAlloc, Layout};
@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use mimalloc::MiMalloc;
 
 unsafe extern "C" {
-    fn mi_calloc(count: usize, size: usize) -> *mut c_void;
+    fn mi_malloc(size: usize) -> *mut c_void;
+    fn mi_zalloc(size: usize) -> *mut c_void;
     fn mi_free(memory: *mut c_void);
     fn mi_usable_size(memory: *const c_void) -> usize;
 }
@@ -106,11 +107,8 @@ unsafe impl GlobalAlloc for Counted {
     }
 }
 
-/// `calloc` for an object of a web program's compiled code.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_budget_calloc(number: usize, size: usize) -> *mut c_void {
-    // SAFETY: mimalloc gives null for what it can't hold.
-    let memory = unsafe { mi_calloc(number, size) };
+/// Counts what mimalloc just gave.
+fn counted(memory: *mut c_void) -> *mut c_void {
     if !memory.is_null() {
         // SAFETY: mimalloc just gave it.
         count(signed(unsafe { mi_usable_size(memory) }));
@@ -119,11 +117,25 @@ pub extern "C" fn sharp_budget_calloc(number: usize, size: usize) -> *mut c_void
     memory
 }
 
-/// Frees what [`sharp_budget_calloc`] gave.
+/// Memory for an object of a web program's compiled code.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_budget_malloc(size: usize) -> *mut c_void {
+    // SAFETY: mimalloc gives null for what it can't hold.
+    counted(unsafe { mi_malloc(size) })
+}
+
+/// As [`sharp_budget_malloc`], with every byte zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_budget_zalloc(size: usize) -> *mut c_void {
+    // SAFETY: mimalloc gives null for what it can't hold.
+    counted(unsafe { mi_zalloc(size) })
+}
+
+/// Frees what [`sharp_budget_malloc`] gave.
 ///
 /// # Safety
 ///
-/// `memory` is null, or [`sharp_budget_calloc`] gave it and nothing freed it since.
+/// `memory` is null, or [`sharp_budget_malloc`] gave it and nothing freed it since.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_budget_free(memory: *mut c_void) {
     if !memory.is_null() {

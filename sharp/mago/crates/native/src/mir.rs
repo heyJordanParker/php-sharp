@@ -166,6 +166,9 @@ pub struct Class {
     pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// Each field and each class whose object it can hold, or hold through a collection. None for a class that can
+    /// reach a value of any type, or whose fields the compiler wrote.
+    pub leads: Option<Vec<(usize, ClassId)>>,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
     pub json: Option<Json<JsonRead>>,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what

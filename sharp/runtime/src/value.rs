@@ -4,7 +4,6 @@
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
 use std::any::Any;
-use std::any::TypeId;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::ffi::c_void;
@@ -797,6 +796,7 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, header.table),
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
+        offset_of!(Object<Elements<u64>>, body.capacity),
     ],
     size: None,
 };
@@ -876,19 +876,47 @@ impl<T: Clone> Clone for Elements<T> {
     }
 }
 
-impl<T: 'static> Body for Elements<T> {
-    const VISIT: Option<Visit> = Some(visit_elements::<T>);
+/// What a `List` holds.
+pub trait Element: 'static {
+    /// Whether one can lead back to an object that holds it, so the collector looks at a list of them.
+    const COUNTS: bool = false;
 }
 
-/// Visits each element of a list of counted objects. A list of anything else holds no object.
+impl Element for i64 {}
+impl Element for f64 {}
+impl Element for bool {}
+impl Element for Text {}
+
+impl Element for Reference {
+    const COUNTS: bool = true;
+}
+
+impl Element for Held {
+    const COUNTS: bool = true;
+}
+
+impl Element for Slot {
+    const COUNTS: bool = true;
+}
+
+impl Element for Keyed {
+    const COUNTS: bool = true;
+}
+
+impl<T: Element> Element for List<T> {
+    const COUNTS: bool = T::COUNTS;
+}
+
+impl<T: Element> Body for Elements<T> {
+    const VISIT: Option<Visit> = if T::COUNTS { Some(visit_elements::<T>) } else { None };
+}
+
+/// Visits each element of a list of counted objects, which [`Element::COUNTS`] says it is.
 unsafe extern "C" fn visit_elements<T>(object: NonNull<Header>, each: Each, context: *mut c_void)
 where
     T: 'static,
 {
-    let any = TypeId::of::<T>() == TypeId::of::<Held>();
-    if !any && TypeId::of::<T>() != TypeId::of::<Reference>() {
-        return;
-    }
+    let any = size_of::<T>() == size_of::<Held>();
     // SAFETY: only a list of `T` has this visit in its table.
     let elements = unsafe { &object.cast::<Object<Elements<T>>>().as_ref().body };
     let start = elements.start.as_ptr().cast::<*mut Header>();
@@ -920,7 +948,7 @@ impl<T> Drop for Elements<T> {
 #[derive(Debug)]
 pub struct List<T>(Reference, PhantomData<T>);
 
-impl<T: 'static> List<T> {
+impl<T: Element> List<T> {
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
         Self(Reference::new(Elements::new(elements)), PhantomData)
@@ -979,7 +1007,7 @@ impl<T> Clone for List<T> {
     }
 }
 
-impl<T: 'static> Deref for List<T> {
+impl<T: Element> Deref for List<T> {
     type Target = [T];
 
     fn deref(&self) -> &[T] {
