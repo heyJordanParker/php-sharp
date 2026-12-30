@@ -11,6 +11,7 @@ use super::Memory;
 use super::Writer;
 use super::value_type;
 use crate::mir::Expression;
+use crate::mir::Type;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The value of the expression and whether another holder keeps it, for code that is done with it before it runs
@@ -40,6 +41,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Part(value, index) => {
                 let (value, _) = self.glance(value)?;
                 self.field_of(value, *index)?
+            }
+            Expression::Unboxed(kind, value) => {
+                let (value, _) = self.glance(value)?;
+                self.unboxed_value(*kind, value)?
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
@@ -100,9 +105,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             // The last read of a local takes the holder it is.
             Expression::Local(_) => !self.ends.moves.contains(&std::ptr::from_ref(expression)),
             Expression::Text(_) | Expression::Case(..) | Expression::Null(_) | Expression::Statics(_) => true,
-            Expression::Field(value, ..) | Expression::Part(value, _) | Expression::At(_, value) => {
-                self.is_at_hand(value)
-            }
+            Expression::Field(value, ..)
+            | Expression::Part(value, _)
+            | Expression::At(_, value)
+            | Expression::Unboxed(Type::Object | Type::Text, value) => self.is_at_hand(value),
             Expression::Index(list, index, _) => self.is_at_hand(list) && self.is_quiet(index),
             Expression::Conditional(condition, one, other) => {
                 self.is_quiet(condition) && self.is_at_hand(one) && self.is_at_hand(other)

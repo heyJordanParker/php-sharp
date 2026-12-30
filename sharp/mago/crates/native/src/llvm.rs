@@ -4446,6 +4446,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (value, _) = self.lend(value)?;
                 self.field_of(value, *index)?
             }
+            Expression::Unboxed(kind, value) => {
+                let (value, _) = self.lend(value)?;
+                self.unboxed_value(*kind, value)?
+            }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
                 let value = self.lend(expression);

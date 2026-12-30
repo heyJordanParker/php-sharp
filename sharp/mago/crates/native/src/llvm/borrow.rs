@@ -166,7 +166,9 @@ impl<'program> Lender<'program> {
                     && self.keeps(object, local)
             }
             Expression::Index(list, ..) | Expression::Part(list, _) => self.reads && self.keeps(list, local),
-            Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, local),
+            Expression::At(_, value)
+            | Expression::Then(_, value)
+            | Expression::Unboxed(Type::Object | Type::Text, value) => self.keeps(value, local),
             Expression::Conditional(_, then, otherwise) => self.keeps(then, local) && self.keeps(otherwise, local),
             _ => false,
         }
