@@ -350,7 +350,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
                 expression(value, offsets);
             }
         }
-        Expression::SetField(one, class, _, two) => {
+        Expression::SetField(one, class, _, two) | Expression::Locked(one, class, two) => {
             offsets.class(class);
             expression(one, offsets);
             expression(two, offsets);

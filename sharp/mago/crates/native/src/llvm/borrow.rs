@@ -425,6 +425,7 @@ fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)
         | Expression::FloatToInt(value) => each(value, found),
         Expression::Then(one, two)
         | Expression::SetField(one, _, _, two)
+        | Expression::Locked(one, _, two)
         | Expression::Binary(_, _, one, two)
         | Expression::And(one, two)
         | Expression::Or(one, two)

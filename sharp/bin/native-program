@@ -1359,7 +1359,8 @@ echo "The native program's requests ran at once as expected."
 }
 
 statics() {
-# A web program's statics are each request's own, also while one request waits and another runs on its thread.
+# A web program's statics are the app's: every request on every thread reads what the last one left, and no `+=` or
+# `add` is lost, also while one request waits and another runs on its thread.
 cd "$project"
 "$sharp" new web statics-app
 cd statics-app
@@ -1375,17 +1376,23 @@ public class Web
 {
     private static int visits = 0;
     private static List<string> seen = [];
+    private static List<int> rates = [];
+    private static int fills = 0;
 
     public Web(private Clock clock) {}
 
     public async void main(HttpContext context)
     {
+        if (Web.rates.count() == 0) {
+            Web.fills++;
+            Web.rates.add(7);
+        }
         Web.visits += 1;
         Web.seen.add("before");
         await this.clock.sleep(Duration.ofMilliseconds(100));
         Web.visits += 1;
         Web.seen.add("after");
-        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}`);
+        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}, fills ${Web.fills}`);
     }
 }
 SHARP
@@ -1394,6 +1401,7 @@ mkfifo counted-address
 "$project/counted" --listen 127.0.0.1:0 > counted-address &
 local server=$! address request
 read -r -t 30 _ _ _ address < counted-address
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-first
 local curls=()
 for ((request = 0; request < 64; request++)); do
   "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "counted-$request" &
@@ -1402,15 +1410,15 @@ done
 for request in "${curls[@]}"; do
   wait "$request"
 done
+"$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-last
 kill "$server"
 wait "$server"
-for ((request = 0; request < 64; request++)); do
-  if [[ $(<"counted-$request") != "visits 2, seen 2" ]]; then
-    echo "The native web program shared its statics: $(<"counted-$request")" >&2
-    exit 1
-  fi
-done
-echo "The native web program kept each request's statics its own."
+if [[ $(<counted-first) != "visits 2, seen 2, fills 1" ||
+  $(<counted-last) != "visits 132, seen 132, fills 1" ]]; then
+  echo "The native web program's statics counted: $(<counted-first), then $(<counted-last)" >&2
+  exit 1
+fi
+echo "The native web program kept one app's statics for every request."
 }
 
 access() {
@@ -6188,7 +6196,7 @@ echo "The native web program closed what each request left paused."
 }
 
 kept() {
-# Each thread that answers a web app's requests keeps its own `singleton`, which it disposes as it stops. A `scoped`
+# A web app builds each `singleton` once, which every thread shares and the app disposes as it stops. A `scoped`
 # service is one object for its request.
 mkdir -p "$project/kept-web/app"
 cd "$project/kept-web"
@@ -6330,17 +6338,17 @@ kill "$server"
 timeout 10 cat <&3 > "$project/kept.log"
 wait "$server"
 exec 3<&-
-# The singletons hold the two entries of each of the three requests.
+# The one journal holds the two entries of each of the three requests.
 entries="$(awk '/^journal closed after / { sum += $4 } END { print sum + 0 }' "$project/kept.log")"
 journals="$(grep -c '^journal closed after ' "$project/kept.log" || true)"
-if ((entries != 6 || $(grep -c 'visit closed' "$project/kept.log") != 3)) ||
-  (($(grep -c '^rule closed' "$project/kept.log" || true) != journals)); then
+if ((entries != 6 || journals != 1 || $(grep -c 'visit closed' "$project/kept.log") != 3)) ||
+  (($(grep -c '^rule closed' "$project/kept.log" || true) != 1)); then
   echo "The native web program's services wrote: $(cat "$project/kept.log")" >&2
   exit 1
 fi
-echo "The native web program kept each singleton by its thread, and each scoped service by its request."
+echo "The native web program kept each singleton by its app, and each scoped service by its request."
 
-# A thread builds every singleton as it starts, so one that can't be built fails the start with its error.
+# The app builds every singleton as it starts, so one that can't be built fails the start with its error.
 cat > app/Journal.sharp <<'SHARP'
 namespace App;
 

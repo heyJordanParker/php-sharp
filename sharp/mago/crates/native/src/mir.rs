@@ -166,6 +166,8 @@ pub struct Class {
     pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// Whether the object holds a class's statics, which every thread of an app reads and writes.
+    pub shared: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
     pub json: Option<Json<JsonRead>>,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
@@ -590,6 +592,9 @@ pub enum Expression {
     ClassOf(Box<Expression>),
     /// Sets the field, and gives the new value.
     SetField(Box<Expression>, ClassId, usize, Box<Expression>),
+    /// The expression, which reads a slot of the statics of the class and writes it, while no other thread changes one.
+    /// The object is the one the first expression gives.
+    Locked(Box<Expression>, ClassId, Box<Expression>),
     /// Calls the function the slot holds for the class of the object, the first argument, which gives a value of the
     /// type, or none.
     Invoke(usize, Option<Type>, Vec<Expression>),
