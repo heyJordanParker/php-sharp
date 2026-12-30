@@ -388,7 +388,7 @@ impl Checker<'_> {
 
                         self.types.make(Shape::Tuple, 0, &all)
                     }
-                    Some(items) => {
+                    Some(items) if items.keys().all(|key| matches!(key, ArrayKey::String(_))) => {
                         let held = items.values().fold(NEVER, |all, (_, one)| {
                             let one = self.union(one, scope);
                             self.types.unite(all, one)
@@ -396,7 +396,7 @@ impl Checker<'_> {
 
                         self.types.make(Shape::Map, 0, &[TEXT, held])
                     }
-                    None => ANY,
+                    _ => ANY,
                 },
             },
             TAtomic::Array(TArray::Set(element)) => {
