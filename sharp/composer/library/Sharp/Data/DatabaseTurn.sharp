@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-import Sharp.Async;
-
-internal synchronized class DatabaseTurn
-{
-    public async T run<T>(Async<T> call) => await call;
-}
