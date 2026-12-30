@@ -341,6 +341,14 @@ impl Checker<'_> {
             }
             TAtomic::Object(TObject::Enum(case)) => self.classed(case.name, &[]),
             TAtomic::Array(TArray::List(list)) => {
+                // `list{K, V}` names each of its elements, as a tuple does.
+                if let Some(known) = &list.known_elements
+                    && list.element_type.is_never()
+                {
+                    let all: Vec<TypeId> = known.values().map(|(_, one)| self.union(one, scope)).collect();
+
+                    return self.types.make(Shape::Tuple, 0, &all);
+                }
                 let element = self.union(&list.element_type, scope);
 
                 self.types.make(Shape::List, 0, &[element])
@@ -360,8 +368,10 @@ impl Checker<'_> {
             }
             TAtomic::Iterable(iterable) => {
                 let value = self.union(&iterable.value_type, scope);
+                let key = self.union(&iterable.key_type, scope);
+                let both = [value, key];
 
-                self.types.make(Shape::Iterable, 0, &[value])
+                self.types.make(Shape::Iterable, 0, &both[..if key == ANY { 1 } else { 2 }])
             }
             TAtomic::Callable(TCallable::Signature(signature)) => {
                 let mut all = vec![signature.get_return_type().map_or(ANY, |one| self.union(one, scope))];

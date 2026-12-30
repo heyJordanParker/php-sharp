@@ -637,6 +637,10 @@ impl Checker<'_> {
                 taken.iter().all(|&held| self.fits(held, one))
             }
             (Shape::Function, Shape::Function) => taken.len() <= asked.len(),
+            // A collection named alone takes one of any elements.
+            (Shape::List, Shape::List) | (Shape::Map, Shape::Map) | (Shape::Set, Shape::Set) if asked.is_empty() => {
+                true
+            }
             _ => {
                 from == to && taken.len() == asked.len() && {
                     taken.iter().zip(asked.iter()).all(|(&one, &other)| self.fits(one, other))
@@ -678,9 +682,12 @@ impl Checker<'_> {
         }
         let taken = self.types.all[value as usize].arguments.clone();
         if self.types.shape(value) == self.types.shape(wanted) || self.types.shape(wanted) == Shape::Iterable {
-            // What an iterable of keys and values takes from a list or a set is its values alone.
-            let skipped = asked.len().saturating_sub(taken.len());
-            for (&one, &other) in asked.iter().skip(skipped).zip(taken.iter()) {
+            // An iterable holds its values before its keys, and a map its keys before its values.
+            let mut taken = taken;
+            if self.types.shape(wanted) == Shape::Iterable && self.types.shape(value) == Shape::Map {
+                taken.reverse();
+            }
+            for (&one, &other) in asked.iter().zip(taken.iter()) {
                 self.learn(one, other, given);
             }
         }
