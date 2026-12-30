@@ -40,7 +40,7 @@ public class Web
     }
 }
 
-public effect class Printer
+public effect class Printer // expect: invalid-effect
 {
     public void print(string line) {}
 }
@@ -582,4 +582,36 @@ public abstract class Paying
 public class Cash : Paying
 {
     public override void pay(int cents) when cents > 1 {} // expect: invalid-condition
+}
+
+public class Named {}
+
+public interface Declares
+{
+    void a() uses Named; // expect: invalid-effect
+
+    void b() uses none; // expect: invalid-effect
+
+    void c() uses none, Store; // expect: invalid-effect
+
+    void d() uses Disk; // expect: invalid-effect
+
+    void e() uses Store, Events;
+}
+
+public class Kept
+{
+    private static Store? kept = null; // expect: effect-object-in-static
+    private static Any? loose = null;
+
+    public void keep(Store store)
+    {
+        Kept.loose = store; // expect: effect-object-in-static
+    }
+
+    public Any? read() => Kept.loose ?? Kept.kept;
+
+    public void set(Function<void() uses Named> run) {} // expect: invalid-effect
+
+    public void pure() uses none {} // expect: invalid-effect
 }
