@@ -3607,8 +3607,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::IsWritten(object, class, index) => {
                 let (object, lent, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
+                let flagged =
+                    self.classes[class.0].late.iter().any(|unset| unset.field == *index && unset.flag.is_some());
                 let written = match value {
-                    BasicValueEnum::PointerValue(pointer) => self.builder.build_is_not_null(pointer, "")?,
+                    BasicValueEnum::PointerValue(pointer) if !flagged => self.builder.build_is_not_null(pointer, "")?,
                     _ => self.written_flag(object, *class, *index)?,
                 };
                 self.let_go(object, lent)?;

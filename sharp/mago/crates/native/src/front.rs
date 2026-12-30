@@ -6203,10 +6203,6 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
                     if property.modifiers().contains_late() {
-                        // A null could not say whether a `T?` was written.
-                        if matches!(field.1, Written::Nullable(_)) {
-                            return self.refuse(member, "A `late` member of a nullable type");
-                        }
                         unset.push(field.0.clone());
                     }
                     if property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))) {
@@ -6220,9 +6216,13 @@ impl<'program, 'check> Front<'program, 'check> {
                         }
                         statics.push(field);
                     } else {
-                        // A number has no null to say it was never written, so a flag follows a `late` one.
+                        // A number has no null to say it was never written, and a null could not say whether a `T?` was, so
+                        // a flag follows a `late` one.
                         let flagged = property.modifiers().contains_late()
-                            && matches!(field.1, Written::Value(Type::Int | Type::Float | Type::Bool));
+                            && matches!(
+                                field.1,
+                                Written::Value(Type::Int | Type::Float | Type::Bool) | Written::Nullable(_)
+                            );
                         let flag = flagged.then(|| (written_flag(&field.0), Written::Value(Type::Bool)));
                         fields.push(field);
                         fields.extend(flag);
