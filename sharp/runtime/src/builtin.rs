@@ -521,6 +521,9 @@ mod text {
         SILENCED.with_borrow(|warning| warning.as_ref().map(|warning| Text::new(warning.as_bytes().to_vec())))
     }
 
+    /// The most bytes that pad a text without a search for its characters.
+    const PADDING: usize = 64;
+
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
         List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
     }
@@ -608,15 +611,42 @@ mod text {
         )* };
     }
 
+    /// The change of each byte of an ASCII text, or none for another text.
+    fn cased_bytes(text: &[u8], encoding: &[u8], change: impl Fn(&u8) -> u8) -> Option<Text> {
+        (text.is_ascii() && encoding.eq_ignore_ascii_case(b"UTF-8")).then(|| Text::changed(text, change))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_strtolower(text: Taken, encoding: Taken) -> Text {
+        cased_bytes(&text, &encoding, u8::to_ascii_lowercase).unwrap_or_else(|| {
+            Text::new(quietly(|warn| mbstring::mb_strtolower(&text[..], Some(&encoding), warn)).unwrap_or_default())
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_strtoupper(text: Taken, encoding: Taken) -> Text {
+        cased_bytes(&text, &encoding, u8::to_ascii_uppercase).unwrap_or_else(|| {
+            Text::new(quietly(|warn| mbstring::mb_strtoupper(&text[..], Some(&encoding), warn)).unwrap_or_default())
+        })
+    }
+
     cased! {
-        sharp_mb_strtolower mb_strtolower,
-        sharp_mb_strtoupper mb_strtoupper,
         sharp_mb_ucfirst mb_ucfirst,
         sharp_mb_lcfirst mb_lcfirst,
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_pad(text: Taken, width: i64, pad: Taken, side: i64, encoding: Taken) -> Text {
+        let longer = usize::try_from(width).unwrap_or_default().saturating_sub(text.len());
+        let plain = text.is_ascii() && encoding.eq_ignore_ascii_case(b"UTF-8");
+        if let ([byte], true, true, mbstring::STR_PAD_LEFT | mbstring::STR_PAD_RIGHT) =
+            (&**pad, plain && pad.is_ascii(), longer <= PADDING, side)
+        {
+            let padding = &[*byte; PADDING][..longer];
+            let parts = if side == mbstring::STR_PAD_LEFT { [padding, &text] } else { [&text, padding] };
+
+            return Text::of_parts(parts.into_iter());
+        }
         let padded = quietly(|warn| mbstring::mb_str_pad::<[u8]>(&text, width, &pad, side, Some(&encoding), warn));
 
         Text::new(padded.unwrap_or_default())
@@ -950,18 +980,44 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_implode(separator: Taken, pieces: ManuallyDrop<List<Text>>) -> Text {
-        let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
+        let parts = pieces.iter().enumerate().flat_map(|(at, piece)| {
+            let before: &[u8] = if at == 0 { &[] } else { &separator };
 
-        Text::new(string::implode(&separator, &pieces))
+            [before, &**piece]
+        });
+
+        Text::of_parts(parts)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_explode_all(separator: Taken, text: Taken) -> List<Text> {
-        texts(string::explode(&separator, &text, i64::MAX).unwrap_or_default())
+        sharp_explode(separator, text, i64::MAX)
+    }
+
+    /// The parts of the text between each `byte`.
+    fn each_part(byte: u8, text: &[u8]) -> List<Text> {
+        let parts = memchr::memchr_iter(byte, text).count() + 1;
+        let mut from = 0;
+
+        List::beside(
+            parts,
+            (0..parts).map(|_| {
+                let rest = &text[from..];
+                let found = near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest));
+                let length = found.unwrap_or(rest.len());
+                from += length + 1;
+
+                Text::cut(rest, length)
+            }),
+        )
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_explode(separator: Taken, text: Taken, limit: i64) -> List<Text> {
+        if let ([byte], i64::MAX) = (&**separator, limit) {
+            return each_part(*byte, &text);
+        }
+
         texts(string::explode(&separator, &text, limit).unwrap_or_default())
     }
 

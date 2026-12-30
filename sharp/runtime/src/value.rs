@@ -833,14 +833,27 @@ impl Text {
         }
     }
 
-    /// A text of `bytes` in lower case.
-    #[must_use]
-    pub fn lowercase(bytes: &[u8]) -> Self {
+    /// A text of each byte changed by `change`.
+    pub(crate) fn changed(bytes: &[u8], change: impl Fn(&u8) -> u8) -> Self {
         // SAFETY: the copy writes each of the bytes.
         unsafe {
             Self::inline(bytes.len(), |room| {
                 for (place, byte) in bytes.iter().enumerate() {
-                    room.add(place).write(byte.to_ascii_lowercase());
+                    room.add(place).write(change(byte));
+                }
+            })
+        }
+    }
+
+    /// A text of the parts, one after another.
+    pub(crate) fn of_parts<'part>(parts: impl Iterator<Item = &'part [u8]> + Clone) -> Self {
+        let length = parts.clone().map(<[u8]>::len).sum();
+        // SAFETY: the parts are as long together as the text.
+        unsafe {
+            Self::inline(length, |mut room| {
+                for part in parts {
+                    room.copy_from_nonoverlapping(part.as_ptr(), part.len());
+                    room = room.add(part.len());
                 }
             })
         }
@@ -1450,7 +1463,7 @@ impl<T: Element> List<T> {
     }
 
     /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
-    fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
+    pub(crate) fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
         let size = count * size_of::<T>();
         if size == 0 || size > BESIDE || align_of::<T>() > align_of::<Header>() {
             return Self::new(elements.collect());

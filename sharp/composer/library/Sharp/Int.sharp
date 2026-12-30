@@ -24,6 +24,10 @@ public static class Int
 
     private static int? read(string text, int radix)
     {
+        const written = global.intval(text);
+        if (radix == 10 && `${written}` == text) {
+            return written;
+        }
         if (Int.digits(text, radix) is not string digits) {
             return null;
         }

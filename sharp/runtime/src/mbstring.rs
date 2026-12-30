@@ -42,8 +42,8 @@ pub const MB_CASE_FOLD: i64 = 3;
 pub const MB_CASE_FOLD_SIMPLE: i64 = 7;
 const CASE_MODES: i64 = 8;
 
-const STR_PAD_LEFT: i64 = 0;
-const STR_PAD_RIGHT: i64 = 1;
+pub(crate) const STR_PAD_LEFT: i64 = 0;
+pub(crate) const STR_PAD_RIGHT: i64 = 1;
 const STR_PAD_BOTH: i64 = 2;
 
 const BAD_INPUT: u32 = u32::MAX;

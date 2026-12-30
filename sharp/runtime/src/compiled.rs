@@ -944,7 +944,7 @@ pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
     let mut table = Keyed::of_mixed();
     table.fill(values.borrowed_strings().map(|(name, value)| {
         let lower = !name.iter().any(u8::is_ascii_uppercase);
-        let name = if lower { Text::clone(&name) } else { Text::lowercase(&name) };
+        let name = if lower { Text::clone(&name) } else { Text::changed(&name, u8::to_ascii_lowercase) };
 
         (Key::Text(name), Mixed::String(Text::clone(&value)).into_slot())
     }));
