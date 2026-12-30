@@ -51,7 +51,7 @@ const NATIVE_CATCHES = [
     'RuntimeException' => 'IOException',
 ];
 // Records nothing itself: sharp's native compiler writes what each call of `value` is given.
-const NATIVE_OUTCOME = "namespace App;\n\ninternal class Outcome\n{\n    public static void value<T>(int line, T value) {}\n}\n";
+const NATIVE_OUTCOME = "namespace App;\n\ninternal class Outcome\n{\n    public static void value<T>(int line, T value) {}\n    public static void ran(int line) {}\n    public static void threw(int line, Throwable failure) { Outcome.value(line, failure.getMessage()); }\n}\n";
 // What measures an example: this script. A pull request that changes it changes nothing else that runs, so a feature
 // can't move the measure it is judged by. Feature pull requests add harness classes, so the harness is not guarded:
 // the pull request body lists a harness change, and its review checks that no stub makes an example pass falsely.
@@ -1592,6 +1592,25 @@ function native_entry(array $file, array $claims): ?array
 }
 
 /**
+ * The entry of an example whose run is a plain PHP script, as the class `App\Entry`, whose `run` holds the script's
+ * statements, and the `Commands` class of a console program that calls it.
+ *
+ * @return list<array<string, mixed>>
+ */
+function native_script(array $file): array
+{
+    $statements = preg_replace('~^<\?php\s*~', '', $file['contents'], 1);
+    $statements = preg_replace('~^namespace App;\s*~m', '', $statements, 1);
+    $entry = "<?php\n\nnamespace App;\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$statements\n    }\n}\n";
+    $commands = "namespace App; import Sharp.IO.Console; import App.Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
+
+    return [
+        ['path' => 'app/Entry.php', 'contents' => $entry, 'map' => [], 'names' => ['App\\Entry'], 'entry' => null],
+        ['path' => 'app/Commands.sharp', 'contents' => $commands, 'map' => [], 'names' => ['App\\Commands'], 'entry' => null],
+    ];
+}
+
+/**
  * The outcomes the records of a native program's standard output hold, as Outcome writes them on the engine: a record is
  * a NUL, the line, the value's PHP type, the length of what follows and a NUL, then a `string`'s bytes, or the value as
  * `var_export` writes it.
@@ -1712,15 +1731,28 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         }
         $files = variant_files($example, $reads, $variant);
         $entries = array_keys(array_filter($files, static fn (array $file): bool => $file['entry'] !== null));
-        $entry = count($entries) === 1 ? native_entry($files[$entries[0]], $claims) : null;
+        $script = count($entries) === 1 && $files[$entries[0]]['entry'] === 'script';
+        $entry = match (true) {
+            count($entries) !== 1 => null,
+            $script => native_script($files[$entries[0]]),
+            default => native_entry($files[$entries[0]], $claims),
+        };
         if ($entry === null) {
             continue;
         }
-        $files[$entries[0]] = $entry;
+        if ($script) {
+            unset($files[$entries[0]]);
+            array_push($files, ...$entry);
+        } else {
+            $files[$entries[0]] = $entry;
+        }
         $folder = "$work/$id";
         $named = native_harness($root, $harness, $files);
         write_project($root, $folder, $named, $files);
         $externs = native_externs($root, $named);
+        if ($script) {
+            $externs = ($externs === '' ? "namespace App.Stubs;\n\n" : $externs) . "import App.Entry;\nextern Entry uses none;\n";
+        }
         if ($externs !== '') {
             put("$folder/app/Stubs/Libraries.sharp", $externs);
         }
