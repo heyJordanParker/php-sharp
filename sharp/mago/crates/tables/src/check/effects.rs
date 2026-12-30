@@ -2,7 +2,8 @@
 //!
 //! A method has an effect when it is declared with one, or calls a method that has one. The walk records each call,
 //! and the answers come once every body is walked. Building and reading data has no effect, spec sections 1, 6.1 and
-//! 29: a constructor, an initial value, a property's accessor, and each method of a struct or an enum.
+//! 29: a constructor, an initial value, a property's accessor, and each method of a struct or an enum. A law holds only
+//! over code with no effect that changes nothing, spec section 28.
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -13,6 +14,9 @@ use crate::declarations::At;
 
 /// The callee of a call that has an effect whatever method it reaches, as an `emit` and an `extern` line's `uses` say.
 pub(super) const EFFECT: u32 = u32::MAX;
+
+/// The callee a write of what existed before a body stands for.
+const CHANGE: u32 = u32::MAX - 1;
 
 #[derive(Default)]
 pub(super) struct Effects {
@@ -32,11 +36,13 @@ pub(super) struct Effects {
     after: Vec<(u32, At, Vec<u32>)>,
     /// Whether each `extern` line gives an effect: to a class and its method, or to a class or function and no method.
     externs: HashMap<(Vec<u8>, Vec<u8>), bool>,
-    /// The number of the body being walked, when it may have no effect.
-    pub(super) pure: Option<u32>,
+    /// The number of the body being walked, when it may have no effect, with whether it may change nothing either.
+    pub(super) pure: Option<(u32, bool)>,
+    /// Whether the body being walked builds an object, which its writes of `this` are part of.
+    pub(super) building: bool,
     bodies: u32,
     /// The calls of such bodies, with what running each one calls.
-    held: Vec<(u32, At, Vec<u32>)>,
+    held: Vec<(u32, bool, At, Vec<u32>)>,
 }
 
 impl Checker<'_> {
@@ -80,12 +86,12 @@ impl Checker<'_> {
     /// Records the call at `at`, which reaches `callee`, and whose parts called what `made` holds past `start`. A
     /// call that `maps` is on a `Routes`, gives one or takes one.
     pub(super) fn ran(&mut self, at: At, maps: bool, callee: u32, start: usize) {
-        if let Some(body) = self.effects.pure
+        if let Some((body, law)) = self.effects.pure
             && self.lambdas == 0
         {
             let mut ran = self.effects.made[start..].to_vec();
             ran.push(callee);
-            self.effects.held.push((body, at, ran));
+            self.effects.held.push((body, law, at, ran));
         }
         // The standard library builds the routes themselves.
         if self.in_library() {
@@ -154,7 +160,21 @@ impl Checker<'_> {
     /// Says the body being walked may have no effect.
     pub(super) fn hold_pure(&mut self) {
         self.effects.bodies += 1;
-        self.effects.pure = Some(self.effects.bodies);
+        self.effects.pure = Some((self.effects.bodies, false));
+    }
+
+    /// Says the law being walked may have no effect and change nothing.
+    pub(super) fn hold_law(&mut self) {
+        self.effects.bodies += 1;
+        self.effects.pure = Some((self.effects.bodies, true));
+    }
+
+    /// Records a write at `at` of what existed before the body.
+    pub(super) fn change(&mut self, at: At) {
+        if !self.effects.building {
+            let start = self.effects.made.len();
+            self.ran(at, false, CHANGE, start);
+        }
     }
 
     /// Keeps what the method just walked calls.
@@ -163,6 +183,24 @@ impl Checker<'_> {
         self.effects.made.dedup();
         for &callee in &self.effects.made {
             self.effects.calls.push((member, callee));
+        }
+    }
+
+    /// Which members reach `sought` through their calls: an effect, which a member declared with one has, or a change.
+    fn reaching(&self, sought: u32) -> Vec<bool> {
+        let members = self.declarations.members.iter();
+        let mut has: Vec<bool> = members.map(|member| sought == EFFECT && member.effect).collect();
+        loop {
+            let mut more = false;
+            for &(caller, callee) in &self.effects.calls {
+                if !has[caller as usize] && (callee == sought || has.get(callee as usize) == Some(&true)) {
+                    has[caller as usize] = true;
+                    more = true;
+                }
+            }
+            if !more {
+                return has;
+            }
         }
     }
 
@@ -175,33 +213,23 @@ impl Checker<'_> {
         if after.is_empty() && held.is_empty() {
             return;
         }
-        let mut has: Vec<bool> = self.declarations.members.iter().map(|member| member.effect).collect();
+        let has = self.reaching(EFFECT);
         let reaches = |has: &[bool], callee: u32| callee == EFFECT || has.get(callee as usize) == Some(&true);
-        loop {
-            let mut more = false;
-            for &(caller, callee) in &self.effects.calls {
-                if !has[caller as usize] && reaches(&has, callee) {
-                    has[caller as usize] = true;
-                    more = true;
-                }
-            }
-            if !more {
-                break;
-            }
-        }
-        let mut first: HashMap<u32, At> = HashMap::default();
-        for (body, at, ran) in held {
-            if ran.iter().any(|&callee| reaches(&has, callee)) {
-                let kept = first.entry(body).or_insert(at);
-                if at.row < kept.row {
-                    *kept = at;
+        let changes = self.reaching(CHANGE);
+        let mut first: HashMap<u32, (bool, At)> = HashMap::default();
+        for (body, law, at, ran) in held {
+            let changed = |callee: u32| callee == CHANGE || changes.get(callee as usize) == Some(&true);
+            if ran.iter().any(|&callee| reaches(&has, callee) || (law && changed(callee))) {
+                let kept = first.entry(body).or_insert((law, at));
+                if at.row < kept.1.row {
+                    kept.1 = at;
                 }
             }
         }
-        let mut first: Vec<(u32, At)> = first.into_iter().collect();
+        let mut first: Vec<(u32, (bool, At))> = first.into_iter().collect();
         first.sort_unstable_by_key(|&(body, _)| body);
-        for (_, at) in first {
-            self.found("incompatible-effects", at);
+        for (_, (law, at)) in first {
+            self.found(if law { "impure-law" } else { "incompatible-effects" }, at);
         }
         let mut refused = HashSet::default();
         for (method, at, ran) in after {

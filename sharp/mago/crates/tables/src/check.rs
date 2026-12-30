@@ -777,6 +777,7 @@ impl Checker<'_> {
         self.effects.made.clear();
         self.effects.routed = false;
         self.effects.pure = None;
+        self.effects.building = false;
         self.this = self.instance(class);
     }
 
@@ -892,6 +893,9 @@ impl Checker<'_> {
         self.report.bodies += 1;
         if self.builds_data(class, member, at) {
             self.hold_pure();
+            let called = self.declarations.classes[class as usize].name;
+            self.effects.building = self.kind(at) == NodeKind::NamedConstructor
+                || self.declarations.members[member as usize].name == self.short_name(called);
         }
         self.default_values(at, member);
         if let Some(receiver) = self.declarations.members[member as usize].extends {
@@ -1905,6 +1909,9 @@ impl Checker<'_> {
                 self.changed(local, target);
             }
         }
+        if local.is_none() && indexed.is_none() {
+            self.change(target);
+        }
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
@@ -2493,6 +2500,9 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
+        if receiver.is_none() && alone && self.declarations.members[member as usize].mutates {
+            self.change(at);
+        }
         if let Some((local, read)) = receiver
             && alone
             && self.declarations.members[member as usize].mutates

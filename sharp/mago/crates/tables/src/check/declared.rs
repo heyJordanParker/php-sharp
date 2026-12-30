@@ -5,6 +5,7 @@ use mago_syntax::cst::NodeKind;
 use crate::declarations::At;
 use crate::types::ANY;
 use crate::types::BOOL;
+use crate::types::VOID;
 
 use super::Checker;
 
@@ -104,6 +105,7 @@ impl Checker<'_> {
     /// The condition and the claim of the law at `at`, of the class `class`.
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
+        self.hold_law();
         self.parameters_of(at);
         let mut stated: Vec<At> = self
             .parts(at)
@@ -123,5 +125,9 @@ impl Checker<'_> {
             self.assume(condition, true);
         }
         self.value(claim, BOOL);
+        if let Some(proof) = self.child(at, NodeKind::Block) {
+            self.returns = VOID;
+            self.statement(proof);
+        }
     }
 }
