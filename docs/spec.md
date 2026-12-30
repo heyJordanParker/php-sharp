@@ -2728,6 +2728,38 @@ public class Totals
 }
 ```
 
+**A PHP# constructor takes the collection plain PHP passes, and checks it as the method above does:**
+
+<!-- example collection-arguments: statements -->
+```php
+$good = new App\Tally([1, 2, 3]);
+$good->total();                      // 6
+$bad = new App\Tally([1, 'two']);    // throws TypeError
+```
+
+<!-- example collection-arguments -->
+```csharp
+public class Tally
+{
+    public Tally(List<int> counts)
+    {
+        this.counts = counts;
+    }
+
+    private List<int> counts;
+
+    public int total()
+    {
+        int total = 0;
+        for (const count of this.counts) {
+            total += count;
+        }
+
+        return total;
+    }
+}
+```
+
 **Element types are checked where a collection enters PHP# from plain PHP,** not on every write. Plain PHP can change only its own copy, so a wrong element reaches PHP# code only by crossing in:
 
 - a plain PHP caller passes a collection to a PHP# method

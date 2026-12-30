@@ -585,6 +585,7 @@ impl Tables {
         let signature = self.signatures.get(&(instance.clone(), CONSTRUCTOR.to_vec(), Vec::new()))?;
         let method = template.methods.iter().find(|method| method.name == CONSTRUCTOR)?;
         let first = signature.parameters.len().saturating_sub(method.optional.len());
+        let arguments = super::bound(&template.type_parameters, &instance.arguments);
         let mut taken = Vec::new();
         for (at, kind) in signature.parameters.iter().enumerate() {
             let default = match at.checked_sub(first) {
@@ -592,7 +593,11 @@ impl Tables {
                 None => None,
             };
             let name = format!("$arg{at}").into_bytes();
-            taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object: None });
+            let convert = arguments
+                .as_ref()
+                .and_then(|arguments| method.parameters.get(at)?.with(arguments))
+                .and_then(|written| self.collection_taken(&written));
+            taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object: None, convert });
         }
 
         Some((signature.id, taken))

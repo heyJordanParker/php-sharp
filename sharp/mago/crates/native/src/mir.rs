@@ -206,6 +206,9 @@ pub struct Taken {
     pub default: Option<Expression>,
     /// The class an object of it must be of, checked while the program runs.
     pub object: Option<ClassCheck>,
+    /// The function that reads the PHP array it is given as the collection it declares, which throws `TypeError` for
+    /// one that does not fit.
+    pub convert: Option<FunctionId>,
 }
 
 /// What [`Expression::Instance`] checks a value against.

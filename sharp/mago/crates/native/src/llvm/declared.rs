@@ -123,8 +123,11 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         // The object a method is called on comes before its parameters.
         let first = taken.len().saturating_sub(parameters.len());
         let checked = |index: usize| parameters.get(index.checked_sub(first)?)?.object.as_ref();
+        let converted = |index: usize| parameters.get(index.checked_sub(first)?)?.convert;
         let accepted = taken.iter().enumerate().all(|(index, kind)| {
-            casts(*kind) || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
+            casts(*kind)
+                || converted(index).is_some()
+                || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
         });
         if !accepted {
             return None;
@@ -160,6 +163,8 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                 let value = if let Some(check) = checked(index) {
                     let (classes, name, told) = (check.classes.clone(), check.name.clone(), check.told.clone());
                     Expression::Instance(Box::new(held), classes, name, told)
+                } else if let Some(convert) = converted(index) {
+                    Expression::Call(convert, vec![held])
                 } else if matches!(kind, Type::Mixed | Type::Object) {
                     held
                 } else {

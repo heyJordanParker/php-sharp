@@ -1565,7 +1565,7 @@ impl<'program> Front<'program> {
                 {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
-                    return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None });
+                    return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None, convert: None });
                 }
                 let mut name = parameter.variable.name.to_vec();
                 let default = match &parameter.default_value {
@@ -1585,6 +1585,7 @@ impl<'program> Front<'program> {
                     mask: hint.and_then(mask),
                     default,
                     object,
+                    convert: None,
                 })
             })
             .collect()

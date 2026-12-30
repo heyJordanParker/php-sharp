@@ -332,28 +332,12 @@ impl<'program> Front<'program, '_> {
             }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
-                let Some(shape) = any_shape(&found) else {
-                    return self.refuse(hint, "A type test of an `Any` for this type");
-                };
                 let kind = found.kind();
                 let read = body.temporary(kind);
                 let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
-                let mut test = mir::Expression::Parsed(shape, value.clone(), read, problems);
-                // A list, the empty one included, is no `Map` of `string` keys, spec section 12.
-                if matches!(&found, Concrete::Map(key, _) if key.kind() == Type::Text) {
-                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![(*value).clone()]);
-                    let list = Box::new(mir::Expression::Int(3));
-                    let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
-                    let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
-                    test = mir::Expression::And(Box::new(keyed), Box::new(test));
-                }
-                // Neither is a `Map`, or an array keyed as one, a `Set`.
-                if matches!(found, Concrete::Set(_)) {
-                    let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![(*value).clone()]);
-                    let keyed = Box::new(mir::Expression::Int(1));
-                    let other = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(asked), keyed);
-                    test = mir::Expression::And(Box::new(other), Box::new(test));
-                }
+                let Some(test) = collection_test(&found, (*value).clone(), read, problems) else {
+                    return self.refuse(hint, "A type test of an `Any` for this type");
+                };
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
@@ -693,6 +677,65 @@ impl<'program> Front<'program, '_> {
         let chosen = mir::Expression::Conditional(Box::new(test), Box::new(read), Box::new(null));
 
         Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(written))), Box::new(chosen)))
+    }
+}
+
+/// Whether a value of any type is the `List`, `Map` or `Set` of built-in values `found` names, and reads it into
+/// `read`, where `problems` holds each part that does not fit. None for a type no shape reads.
+fn collection_test(
+    found: &Concrete,
+    value: mir::Expression,
+    read: mir::Local,
+    problems: mir::Local,
+) -> Option<mir::Expression> {
+    let shape = any_shape(found)?;
+    let mut test = mir::Expression::Parsed(shape, Box::new(value.clone()), read, problems);
+    // A list, the empty one included, is no `Map` of `string` keys, spec section 12.
+    if matches!(found, Concrete::Map(key, _) if key.kind() == Type::Text) {
+        let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![value.clone()]);
+        let list = Box::new(mir::Expression::Int(3));
+        let listed = mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(asked), list);
+        let keyed = mir::Expression::Unary(mir::Unary::Not, Box::new(listed));
+        test = mir::Expression::And(Box::new(keyed), Box::new(test));
+    }
+    // Neither is a `Map`, or an array keyed as one, a `Set`.
+    if matches!(found, Concrete::Set(_)) {
+        let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![value]);
+        let keyed = Box::new(mir::Expression::Int(1));
+        let other = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(asked), keyed);
+        test = mir::Expression::And(Box::new(other), Box::new(test));
+    }
+
+    Some(test)
+}
+
+impl Tables {
+    /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values
+    /// `found` names, which throws `TypeError` where the value does not fit. None for a type no shape reads.
+    pub(super) fn collection_taken(&self, found: &Concrete) -> Option<mir::FunctionId> {
+        if !is_built_in(found) {
+            return None;
+        }
+        let kind = found.kind();
+        let problems = Type::Table { text: true, values: mir::Element::Counted };
+        let test = collection_test(found, mir::Expression::Local(mir::Local(0)), mir::Local(1), mir::Local(2))?;
+        let named = type_text(&self.templates, &self.interfaces, found)?;
+        let message = mir::Expression::Join(vec![
+            mir::Expression::Text(b"A value of the wrong type crossed in: it must be a ".to_vec()),
+            mir::Expression::Text(named),
+        ]);
+        let failure = mir::Expression::Exception(mir::Exception::Type, Box::new(message));
+        let thrown = mir::Expression::Throw(Box::new(failure), kind);
+        let read = mir::Expression::Local(mir::Local(1));
+        let given = mir::Expression::Conditional(Box::new(test), Box::new(read), Box::new(thrown));
+
+        Some(self.written(
+            "collection",
+            1,
+            vec![Type::Mixed, kind, problems],
+            kind,
+            vec![mir::Statement::Return(Some(given))],
+        ))
     }
 }
 

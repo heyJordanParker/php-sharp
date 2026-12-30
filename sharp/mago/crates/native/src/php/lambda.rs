@@ -273,7 +273,14 @@ impl Front<'_> {
                 default = Some(mir::Expression::Boxed(Type::Array, Box::new(none)));
                 taken.splice(0..0, *b"...");
             }
-            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default, object: None });
+            defaults.push(mir::Taken {
+                name: taken,
+                written: Vec::new(),
+                mask: None,
+                default,
+                object: None,
+                convert: None,
+            });
         }
         // A closure with `yield` is a method that gives a generator of another, and both take what a call by name gives.
         let body = (!self.script && closure_yields(expression)).then(|| {

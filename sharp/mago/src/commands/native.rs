@@ -206,8 +206,7 @@ impl NativeCommand {
                     .collect();
                 match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
                     Ok(linked) => {
-                        eprintln!("DEBUG made {:?} raw {:?}", linked.made_by_name.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect::<Vec<_>>(), front::plain_raw(&declared, &linked.made_by_name).len());
-                    // A generic class the files make by its name is compiled with its bounds as type arguments.
+                        // A generic class the files make by its name is compiled with its bounds as type arguments.
                         let raw: Vec<_> = front::plain_raw(&declared, &linked.made_by_name)
                             .into_iter()
                             .filter(|specialization| !used.contains(specialization))
@@ -216,7 +215,6 @@ impl NativeCommand {
                             used.extend(raw);
                             continue 'program;
                         }
-                        eprintln!("DEBUG2 made {:?} classes {:?}", made.iter().map(|m| String::from_utf8_lossy(&m.name).into_owned()).collect::<Vec<_>>(), program.classes.iter().filter(|c| c.name.to_ascii_lowercase().windows(9).any(|w| w == b"paginated")).map(|c| String::from_utf8_lossy(&c.name).into_owned()).collect::<Vec<_>>());
                         let made: Vec<_> =
                             made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
                         mago_native::package::join(
