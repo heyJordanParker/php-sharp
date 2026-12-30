@@ -165,7 +165,7 @@ impl Checker<'_> {
     }
 
     /// Drops each of `classes` whose name the project's plain PHP writes, which may be its use.
-    fn written_in_plain_code(&mut self, classes: &mut Vec<u32>) {
+    fn written_in_plain_code(&self, classes: &mut Vec<u32>) {
         if classes.is_empty() {
             return;
         }
