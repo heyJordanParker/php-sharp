@@ -13,5 +13,5 @@ public class Item
 
     public Item() {}
     public int twice(int value) => value + value + this.secret + this.sealed + Item.HIDDEN;
-    private void hidden() {}
+    private void hidden() {} // expect: unused-method
 }

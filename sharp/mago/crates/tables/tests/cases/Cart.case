@@ -51,14 +51,14 @@ public class Cart
     public int values(int size, string name, Item? other)
     {
         let total = 0;
-        total = name; // expect: invalid-local-assignment-value
+        total = name; // expect: invalid-local-assignment-value, write-only-local
         const x = size + name; // expect: invalid-operand
         const y = -name; // expect: possibly-invalid-operand
         const z = size < other; // expect: invalid-operand
         if (size > 0) {
             return null; // expect: invalid-return-statement
         }
-        if (size > 1) {
+        if (size > 1) { // expect: impossible-condition, redundant-comparison
             return this.maybe(); // expect: invalid-return-statement, nullable-return-statement
         }
         return "no"; // expect: invalid-return-statement
