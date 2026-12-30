@@ -1,8 +1,9 @@
 //! Who holds what the threads of an app share, and which chain of calls waits for whom.
 //!
 //! A chain holds a class's statics while their first values run, a `lazy` property while its value is computed, and a
-//! `synchronized` object. One graph holds all of them, and no chain waits where that would close a cycle. Also the lock
-//! of a static's slot, held while a thread reads or writes it.
+//! `synchronized` object. What is held stands in parts by its key, so chains that hold different things never wait on
+//! one lock, and one graph of who waits for whom lets no chain wait where that would close a cycle. Also the lock of a
+//! static's slot, held while a thread reads or writes it.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -30,6 +31,11 @@ thread_local! {
     static CHAIN: Cell<u64> = const { Cell::new(0) };
     /// What the last wait that would never end says, for the `DeadlockError` of the code that asked.
     static DEADLOCK: RefCell<String> = const { RefCell::new(String::new()) };
+    /// How many things each chain of this thread holds, so one that holds nothing ends without a look at any part.
+    static HOLDS: RefCell<HashMap<u64, usize>> = RefCell::default();
+    /// What each waiting chain of this thread waits for, as the graph has it. A chain runs and ends on one thread, so
+    /// one that doesn't wait, or still waits for the same thing, takes no lock of the graph.
+    static WAITING: RefCell<HashMap<u64, usize>> = RefCell::default();
 }
 
 /// A thing a chain holds.
@@ -40,10 +46,42 @@ struct Held {
     name: String,
 }
 
-/// What chains hold and wait for.
+type Part = HashMap<usize, Held>;
+
+/// What chains hold, each in the part its key falls on. A part is locked after the graph, never before it.
+static HELD: [LazyLock<Mutex<Part>>; 64] = [const { LazyLock::new(|| Mutex::new(HashMap::new())) }; 64];
+
+/// How many branches of an `Async.parallel` run, whose chains hold for the chain that began them.
+static BRANCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether `chain` or a branch of it may hold something.
+fn may_hold(chain: u64) -> bool {
+    BRANCHES.load(Ordering::Relaxed) > 0 || HOLDS.with_borrow(|holds| holds.contains_key(&chain))
+}
+
+/// Notes that `chain` holds `gone` fewer things.
+fn let_go(chain: u64, gone: usize) {
+    HOLDS.with_borrow_mut(|holds| {
+        if let Some(held) = holds.get_mut(&chain) {
+            *held = held.saturating_sub(gone);
+            if *held == 0 {
+                holds.remove(&chain);
+            }
+        }
+    });
+}
+
+fn part(key: usize) -> MutexGuard<'static, Part> {
+    HELD[(key / 16) % HELD.len()].lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn parts() -> impl Iterator<Item = MutexGuard<'static, Part>> {
+    HELD.iter().map(|part| part.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// What chains wait for.
 #[derive(Default)]
 struct Graph {
-    held: HashMap<usize, Held>,
     /// The thing each waiting chain waits for.
     waiting: HashMap<u64, usize>,
     /// The chain whose `Async.parallel` began each branch, and which waits for it.
@@ -53,17 +91,35 @@ struct Graph {
 }
 
 impl Graph {
+    /// Notes that `chain` waits for `key`, or for nothing.
+    fn wait(&mut self, chain: u64, key: Option<usize>) {
+        WAITING.with_borrow_mut(|waiting| match key {
+            Some(key) => {
+                self.waiting.insert(chain, key);
+                waiting.insert(chain, key);
+            }
+            None => {
+                self.waiting.remove(&chain);
+                waiting.remove(&chain);
+            }
+        });
+    }
+
     /// The names of what stands between `from` and `chain`, when `from` waits for `chain` through any number of chains:
-    /// for what it holds, or for a branch it began.
-    fn waits_for(&self, from: u64, chain: u64) -> Option<Vec<&str>> {
+    /// for what it holds, or for a branch it began. A waiting chain lets go of nothing while the graph is locked, so
+    /// what is read here stays so.
+    fn waits_for(&self, from: u64, chain: u64) -> Option<Vec<String>> {
         if from == chain {
             return Some(Vec::new());
         }
-        let wanted = self.waiting.get(&from).and_then(|wanted| self.held.get(wanted));
-        if let Some(wanted) = wanted
-            && let Some(mut path) = self.waits_for(wanted.chain, chain)
+        let wanted = self
+            .waiting
+            .get(&from)
+            .and_then(|&wanted| part(wanted).get(&wanted).map(|held| (held.chain, held.name.clone())));
+        if let Some((holder, name)) = wanted
+            && let Some(mut path) = self.waits_for(holder, chain)
         {
-            path.insert(0, wanted.name.as_str());
+            path.insert(0, name);
             return Some(path);
         }
 
@@ -87,19 +143,27 @@ impl Graph {
     /// Lets go of all that the chains `of` names, and their branches, hold and wait for. They stopped where they stood,
     /// so they run no `finally` that would leave what they entered.
     fn stopped(&mut self, of: impl Fn(u64) -> bool) {
+        for mut part in parts() {
+            part.retain(|_, held| {
+                let stopped = self.descends(held.chain, &of);
+                if stopped {
+                    let_go(held.chain, 1);
+                }
+                !stopped
+            });
+        }
         let gone: Vec<u64> = self
             .parents
             .keys()
             .chain(self.waiting.keys())
-            .chain(self.held.values().map(|held| &held.chain))
             .copied()
             .filter(|chain| self.descends(*chain, &of))
             .collect();
-        self.held.retain(|_, held| !gone.contains(&held.chain));
         for chain in gone {
-            self.waiting.remove(&chain);
+            self.wait(chain, None);
             self.parents.remove(&chain);
         }
+        BRANCHES.store(self.parents.len(), Ordering::Relaxed);
     }
 
     /// The chain that began the request's calls `chain` is one of.
@@ -148,7 +212,9 @@ fn chain() -> u64 {
 pub extern "C" fn sharp_chains_fork(count: i64) -> i64 {
     let (parent, count) = (chain(), count.unsigned_abs());
     let first = numbers(count);
-    graph().parents.extend((first..first + count).map(|branch| (branch, parent)));
+    let mut graph = graph();
+    graph.parents.extend((first..first + count).map(|branch| (branch, parent)));
+    BRANCHES.store(graph.parents.len(), Ordering::Relaxed);
 
     first.cast_signed()
 }
@@ -166,10 +232,13 @@ pub extern "C" fn sharp_chains_join(first: i64, count: i64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_chain_mark() -> i64 {
     let (chain, mark) = (chain(), numbers(1));
-    let mut graph = graph();
-    let held =
-        graph.held.iter().filter(|(_, held)| held.chain == chain).map(|(key, held)| (*key, held.depth)).collect();
-    graph.marks.insert(mark, held);
+    let mut before = HashMap::new();
+    if may_hold(chain) {
+        for part in parts() {
+            before.extend(part.iter().filter(|(_, held)| held.chain == chain).map(|(key, held)| (*key, held.depth)));
+        }
+    }
+    graph().marks.insert(mark, before);
 
     mark.cast_signed()
 }
@@ -181,10 +250,20 @@ pub extern "C" fn sharp_chain_unwind(mark: i64, stopped: bool) -> bool {
     let mut graph = graph();
     let Some(before) = graph.marks.remove(&mark.cast_unsigned()) else { return true };
     if stopped {
-        graph.waiting.remove(&chain);
-        graph.held.retain(|key, held| held.chain != chain || before.contains_key(key));
+        graph.wait(chain, None);
+        if may_hold(chain) {
+            for mut part in parts() {
+                part.retain(|key, held| {
+                    let kept = held.chain != chain || before.contains_key(key);
+                    if !kept {
+                        let_go(chain, 1);
+                    }
+                    kept
+                });
+            }
+        }
         for (key, depth) in before {
-            if let Some(held) = graph.held.get_mut(&key) {
+            if let Some(held) = part(key).get_mut(&key) {
                 held.depth = depth;
             }
         }
@@ -197,7 +276,10 @@ pub extern "C" fn sharp_chain_unwind(mark: i64, stopped: bool) -> bool {
 pub fn end_chain() {
     let chain = CHAIN.replace(0);
     if chain != 0 {
-        graph().stopped(|other| other == chain);
+        stop_waiting(chain);
+        if may_hold(chain) {
+            graph().stopped(|other| other == chain);
+        }
     }
 }
 
@@ -227,23 +309,51 @@ enum Entry {
     Cycle,
 }
 
-/// Takes `key` for the running chain where no other chain holds it, and otherwise records that the chain waits for it.
-fn try_enter(key: usize, name: impl FnOnce() -> String) -> Entry {
-    let chain = chain();
-    let mut graph = graph();
-    graph.waiting.remove(&chain);
-    let Some(held) = graph.held.get(&key) else {
-        graph.held.insert(key, Held { chain, depth: 0, name: name() });
-        return Entry::Taken;
+/// Takes `key` for the running chain where no chain holds it, and otherwise gives the other chain that does, with the
+/// name of what it holds.
+fn take(key: usize, chain: u64, name: &impl Fn() -> String) -> Result<Entry, (u64, String)> {
+    let mut part = part(key);
+    let Some(held) = part.get(&key) else {
+        part.insert(key, Held { chain, depth: 0, name: name() });
+        HOLDS.with_borrow_mut(|holds| *holds.entry(chain).or_default() += 1);
+        return Ok(Entry::Taken);
     };
     if held.chain == chain {
-        return Entry::Held;
+        return Ok(Entry::Held);
     }
-    let (holder, wanted) = (held.chain, held.name.clone());
+
+    Err((held.chain, held.name.clone()))
+}
+
+/// Ends the wait of the running chain, which holds nothing it waits for while it stands in the graph.
+fn stop_waiting(chain: u64) {
+    if WAITING.with_borrow(|waiting| waiting.contains_key(&chain)) {
+        graph().wait(chain, None);
+    }
+}
+
+/// Takes `key` for the running chain where no other chain holds it, and otherwise records that the chain waits for it.
+fn try_enter(key: usize, name: &impl Fn() -> String) -> Entry {
+    let chain = chain();
+    // A chain that waits for this already was checked for a cycle, and each wait that would close one later is checked
+    // as it begins, so until the holder lets go this chain only looks.
+    let waits = WAITING.with_borrow(|waiting| waiting.get(&chain) == Some(&key));
+    if waits && part(key).get(&key).is_some_and(|held| held.chain != chain) {
+        return Entry::Waits;
+    }
+    stop_waiting(chain);
+    if let Ok(entry) = take(key, chain, name) {
+        return entry;
+    }
+    let mut graph = graph();
+    // Looked at again, since its holder may have left it before the graph was locked.
+    let (holder, wanted) = match take(key, chain, name) {
+        Ok(entry) => return entry,
+        Err(other) => other,
+    };
     if let Some(path) = graph.waits_for(holder, chain) {
         // What the chain holds that the holder waits for is what closes the cycle.
-        let mine = path.last().map(|name| (*name).to_owned());
-        let said = match mine {
+        let said = match path.last() {
             Some(mine) => {
                 format!("Deadlock: `{mine}` waits for `{wanted}`, which is held by a call that waits for `{mine}`.")
             }
@@ -252,7 +362,7 @@ fn try_enter(key: usize, name: impl FnOnce() -> String) -> Entry {
         DEADLOCK.set(said);
         return Entry::Cycle;
     }
-    graph.waiting.insert(chain, key);
+    graph.wait(chain, Some(key));
 
     Entry::Waits
 }
@@ -260,12 +370,13 @@ fn try_enter(key: usize, name: impl FnOnce() -> String) -> Entry {
 /// Ends one entry of `key` by the running chain, or its wait for it.
 fn leave(key: usize) {
     let chain = chain();
-    let mut graph = graph();
-    graph.waiting.remove(&chain);
-    match graph.held.get_mut(&key) {
+    stop_waiting(chain);
+    let mut part = part(key);
+    match part.get_mut(&key) {
         Some(held) if held.chain == chain && held.depth > 0 => held.depth -= 1,
         Some(held) if held.chain == chain => {
-            graph.held.remove(&key);
+            part.remove(&key);
+            let_go(chain, 1);
         }
         _ => {}
     }
@@ -293,10 +404,10 @@ fn named(name: &Text) -> String {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_synchronized_lock(object: *const u8, name: std::mem::ManuallyDrop<Text>) -> i64 {
     loop {
-        match try_enter(object.addr(), || named(&name)) {
+        match try_enter(object.addr(), &|| named(&name)) {
             Entry::Taken => return 0,
             Entry::Held => {
-                if let Some(held) = graph().held.get_mut(&object.addr()) {
+                if let Some(held) = part(object.addr()).get_mut(&object.addr()) {
                     held.depth += 1;
                 }
                 return 0;
@@ -307,10 +418,10 @@ pub extern "C" fn sharp_synchronized_lock(object: *const u8, name: std::mem::Man
         {
             let chain = chain();
             let mut graph = graph();
-            let holder = graph.held.get(&object.addr()).map(|held| held.chain);
+            let holder = part(object.addr()).get(&object.addr()).map(|held| held.chain);
             // A call of the same request is paused while this one runs, and this one can't pause for it alone.
             if holder.is_some_and(|holder| graph.request(holder) == graph.request(chain)) {
-                graph.waiting.remove(&chain);
+                graph.wait(chain, None);
                 return 1;
             }
         }
@@ -322,10 +433,10 @@ pub extern "C" fn sharp_synchronized_lock(object: *const u8, name: std::mem::Man
 /// where it would wait without end. It calls [`sharp_synchronized_leave`] however it ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_synchronized_try(object: *const u8, name: std::mem::ManuallyDrop<Text>) -> i64 {
-    match try_enter(object.addr(), || named(&name)) {
+    match try_enter(object.addr(), &|| named(&name)) {
         Entry::Taken => 0,
         Entry::Held => {
-            if let Some(held) = graph().held.get_mut(&object.addr()) {
+            if let Some(held) = part(object.addr()).get_mut(&object.addr()) {
                 held.depth += 1;
             }
             0
