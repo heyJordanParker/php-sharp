@@ -5461,6 +5461,69 @@ class Posting
     Ok(())
 }
 
+/// PHP 8.5 without gmp prints the same, and a method with a construct that is not compiled throws where it runs.
+#[test]
+fn a_linked_package_throws_where_it_reaches_what_there_is_none_of() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Posting
+{
+    public static function run(int $turns): string
+    {
+        $held = self::total(0);
+        try {
+            self::total($turns);
+        } catch (\Throwable $error) {
+            $held .= ' ' . get_class($error) . ': ' . $error->getMessage();
+        }
+        try {
+            return $held . ', ' . self::made();
+        } catch (\Throwable $error) {
+            return $held . ', ' . get_class($error);
+        }
+    }
+
+    private static function total(int $number): string
+    {
+        if ($number > 0) {
+            return gmp_strval(gmp_add($number, 1));
+        }
+
+        return 'none';
+    }
+
+    private static function made(): string
+    {
+        $posting = new Draft();
+
+        return 'made';
+    }
+}
+
+abstract class Draft
+{
+}
+"#;
+    let called: [(&[u8], &[u8]); 1] = [(b"app\\posting", b"run")];
+    let outside = mago_native::php::Outside::default();
+    let linked = mago_native::php::lower_linked(&[("Posting.php", source)], &["Posting.php"], &called, &outside, 1)?;
+    let mut functions = linked.functions;
+    let run_at = functions.iter().position(|function| function.name.ends_with(b"::run")).ok_or("no `run`")?;
+    let text = Expression::Call(FunctionId(run_at + 1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    functions.insert(0, main);
+    let program = Program { classes: linked.classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let output = run(&program)?;
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
+        (Some(0), "none Error: Call to undefined function gmp_strval(), Error\n")
+    );
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {

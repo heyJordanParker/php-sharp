@@ -320,7 +320,8 @@ impl<'program> Front<'program> {
             body.temporary(*kind);
         }
         let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", full, b"."].concat();
-        let thrown = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Text(message)));
+        let line = self.line_of(function);
+        let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
 
         Ok(mir::Function {
             asynchronous: false,
