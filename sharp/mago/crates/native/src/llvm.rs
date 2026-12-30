@@ -618,6 +618,7 @@ fn emit<'context>(
         locals: Vec::new(),
         types: &[],
         owned: Vec::new(),
+        roomy: Vec::new(),
         lists: &lists,
         alone: mago_hash::HashSet::default(),
         found: None,
@@ -1939,6 +1940,9 @@ struct Writer<'context, 'program, 'body> {
     types: &'body [Type],
     /// The lists of the loops around the statement being written that have one holder on every turn.
     owned: Vec<Local>,
+    /// The lists of those loops that no turn gives another holder, each with whether it has the room for all that the
+    /// loop adds and one holder.
+    roomy: Vec<(Local, IntValue<'context>)>,
     /// The fields that hold a list alone, and the locals of the function that do.
     lists: &'program alone::Alone,
     alone: mago_hash::HashSet<Local>,
@@ -2414,8 +2418,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Statement::Loop { condition, body, step, test_first } => {
+                let roomy = self.roomy.len();
                 if *test_first && let Some(growth) = borrow::growth(condition, body, step) {
-                    self.make_room(&growth)?;
+                    let alone = |list: &Local| borrow::stay_alone(&[*list], condition, body, step)[0];
+                    self.make_room(&growth, &alone)?;
                 }
                 let owned = self.owned.len();
                 for local in borrow::written_alone(condition, body, step) {
@@ -2444,6 +2450,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.scopes.pop();
                 self.owned.truncate(owned);
+                self.roomy.truncate(roomy);
                 self.builder.position_at_end(after);
             }
             Statement::Break(out) | Statement::Continue(out) => {

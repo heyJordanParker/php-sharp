@@ -350,7 +350,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The value is worked out first, so the list copies itself when the value holds it.
         let value = self.value(value)?;
         self.kept.truncate(mark);
-        let list = self.changing(slot, held_as(value), true, self.is_owned(place))?;
+        let list = self.growing(place, slot, held_as(value))?;
         let (start, length) = self.elements(list)?;
         // SAFETY: the list has room for one more element.
         let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[length], "")? };
@@ -382,8 +382,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Gives each list a loop adds to on every turn the room for all of it, so it neither moves nor keeps room it never
-    /// fills.
-    pub(super) fn make_room(&mut self, growth: &borrow::Growth<'body>) -> Result<(), Failure> {
+    /// fills. No turn asks again whether one has it that `alone` says stays without another holder.
+    pub(super) fn make_room(
+        &mut self,
+        growth: &borrow::Growth<'body>,
+        alone: &dyn Fn(&Local) -> bool,
+    ) -> Result<(), Failure> {
         if !self.is_quiet(growth.end) {
             return Ok(());
         }
@@ -394,17 +398,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let turns = self.builder.build_int_sub(end, index, "")?;
         let one = integer.const_int(u64::from(growth.through), false);
         let turns = self.builder.build_int_add(turns, one, "")?;
+        // No list has room for more, and the product of fewer fits in a word.
+        let most = integer.const_int(super::memory::LONGEST, false);
+        let counts = self.builder.build_int_compare(IntPredicate::ULT, turns, most, "")?;
+        let turns = self.builder.build_select(counts, turns, integer.const_zero(), "")?.into_int_value();
         for (list, times) in &growth.lists {
             let Some(Type::List(element)) = self.types.get(list.0).copied() else {
                 continue;
             };
             let count = self.builder.build_int_mul(turns, integer.const_int(*times, false), "")?;
             let name = format!("sharp_list_expect_{}", name_of(element));
-            let signature = self.context.void_type().fn_type(&[pointer.into(), integer.into()], false);
+            let signature = self.context.bool_type().fn_type(&[pointer.into(), integer.into()], false);
             let function =
                 self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None));
             let held = self.load(list.0)?;
-            self.builder.build_call(function, &[held.into(), count.into()], "")?;
+            let has_room = self.called(function, &[held.into(), count.into()])?.into_int_value();
+            if alone(list) {
+                self.roomy.push((*list, has_room));
+            }
         }
 
         Ok(())
@@ -421,6 +432,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Whether the list has one holder, always or as the loop around the statement took care of.
     pub(super) fn is_owned(&self, place: &Place) -> bool {
         matches!(place, Place::Local(local) if self.owned.contains(local)) || self.lists.holds(place, &self.alone)
+    }
+
+    /// The list in the slot of the place, once it has one holder and room for one more element.
+    fn growing(
+        &self,
+        place: &Place,
+        slot: PointerValue<'context>,
+        element: Held,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let owned = self.is_owned(place);
+        let known = self.roomy.iter().rev().find(|(list, _)| matches!(place, Place::Local(local) if local == list));
+        let Some((_, has_room)) = known else {
+            return self.changing(slot, element, true, owned);
+        };
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let before = self.current()?;
+        let (asks, goes_on) = (self.block("asks"), self.block("goes_on"));
+        self.builder.build_conditional_branch(*has_room, goes_on, asks)?;
+        self.builder.position_at_end(asks);
+        let own = self.changing(slot, element, true, owned)?;
+        let asked = self.current()?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+        let held = self.builder.build_phi(pointer, "")?;
+        held.add_incoming(&[(&list, before), (&own, asked)]);
+
+        Ok(held.as_basic_value().into_pointer_value())
     }
 
     /// The list in the slot, once it has one holder, and `room` for one more element. `owned` says it has one holder.

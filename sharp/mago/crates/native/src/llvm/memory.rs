@@ -31,7 +31,7 @@ pub(super) enum Memory<'context> {
 }
 
 /// A list has fewer elements than this, as no process holds more bytes.
-const LONGEST: u64 = 1 << 47;
+pub(super) const LONGEST: u64 = 1 << 47;
 
 impl<'context> Memory<'context> {
     fn name(self) -> Option<String> {

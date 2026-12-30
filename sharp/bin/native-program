@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5484,6 +5484,127 @@ three 2 2
 2 1 -
 OUTPUT
 echo "a map holds an enum and a struct of an object"
+}
+
+growing_lists() {
+# Loops that add to lists that others hold, that stop early, and that add nothing
+cd "$project"
+"$sharp" new console growing-lists-app
+cd growing-lists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int checked(int value)
+    {
+        if (value == 7) {
+            throw new InvalidOperationException("seven");
+        }
+
+        return value;
+    }
+
+    private List<List<int>> kept(int count)
+    {
+        List<int> held = [];
+        List<List<int>> all = [];
+        for (let index = 0; index < count; index++) {
+            held.add(index);
+            all.add(held);
+        }
+
+        return all;
+    }
+
+    public void main()
+    {
+        List<int> zeros = [];
+        for (let index = 0; index < 1000; index++) {
+            zeros.add(0);
+        }
+        let other = zeros;
+        for (let index = 0; index < 10; index++) {
+            other.add(index);
+        }
+        this.console.writeLine(`${zeros.count()} ${other.count()} ${other.sumOf((int value) => value)}`);
+        for (let index = 5; index <= zeros.count() - 996; index++) {
+            other.add(index);
+        }
+        for (let index = 5; index <= 5; index++) {
+            other.add(index);
+            other.add(-index);
+        }
+        this.console.writeLine(`${zeros.count()} ${other.count()} ${other.last()}`);
+
+        const all = this.kept(6);
+        this.console.writeLine(all.map((List<int> held) => `${held.count()}`).join(" "));
+
+        List<int> until = [];
+        try {
+            for (let index = 0; index < 4611686018427387904; index++) {
+                until.add(this.checked(index));
+                until.add(1);
+                until.add(2);
+                until.add(3);
+            }
+        } catch (InvalidOperationException) {
+            this.console.writeLine(`stopped at ${until.count()}`);
+        }
+
+        List<string> words = [];
+        List<bool> flags = [];
+        List<float> halves = [];
+        for (let index = 0; index < 40; index++) {
+            words.add(`word ${index}`);
+            flags.add(index % 3 == 0);
+            halves.add((float) index / 2.0);
+            if (index % 2 == 0) {
+                words.add(words[0]);
+            }
+        }
+        this.console.writeLine(`${words.count()} ${words.last()} ${flags.filter((bool flag) => flag).count()} ${halves.last()}`);
+
+        List<int> copies = [];
+        List<int> before = [];
+        for (let index = 0; index < 20; index++) {
+            copies.add(index);
+            if (index == 9) {
+                before = copies;
+            }
+        }
+        this.console.writeLine(`${copies.count()} ${before.count()} ${before.last()}`);
+
+        List<List<int>> rows = [];
+        for (let row = 0; row < 30; row++) {
+            List<int> cells = [];
+            for (let cell = 0; cell <= row; cell++) {
+                cells.add(row * cell);
+            }
+            rows.add(cells);
+        }
+        this.console.writeLine(`${rows.sumOf((List<int> cells) => cells.sumOf((int cell) => cell))}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/growing-lists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/growing-lists" > growing-lists.out
+diff - growing-lists.out <<'OUTPUT'
+1000 1010 45
+1000 1012 -5
+1 2 3 4 5 6
+stopped at 28
+60 word 39 14 19.5
+20 10 9
+98890
+OUTPUT
+echo "a loop adds to its lists"
 }
 
 text_parse() {

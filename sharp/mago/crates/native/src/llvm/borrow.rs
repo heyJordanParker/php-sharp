@@ -243,13 +243,20 @@ pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[
             written.push(local);
         }
     }
-    if written.is_empty() {
-        return written;
+    let alone = stay_alone(&written, condition, body, step);
+
+    written.into_iter().zip(alone).filter(|(_, alone)| *alone).map(|(local, _)| local).collect()
+}
+
+/// Whether no turn of the loop gives the list each local holds another holder, or the local another list.
+pub(super) fn stay_alone(lists: &[Local], condition: &Expression, body: &[Statement], step: &[Statement]) -> Vec<bool> {
+    if lists.is_empty() {
+        return Vec::new();
     }
     // How often each is named, less how often what names it only reads the list.
-    let mut kept = vec![0isize; written.len()];
+    let mut kept = vec![0isize; lists.len()];
     let mut look = |node: Node<'_>| {
-        let at = |local: &Local| written.iter().position(|found| found == local);
+        let at = |local: &Local| lists.iter().position(|found| found == local);
         match node {
             Node::Expression(Expression::Local(local)) => {
                 if let Some(at) = at(local) {
@@ -275,7 +282,7 @@ pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[
     each_in(body, &mut look);
     each_in(step, &mut look);
 
-    written.into_iter().zip(kept).filter(|(_, kept)| *kept == 0).map(|(local, _)| local).collect()
+    kept.into_iter().map(|kept| kept == 0).collect()
 }
 
 /// How many elements a loop adds to a list, where code before it can tell.

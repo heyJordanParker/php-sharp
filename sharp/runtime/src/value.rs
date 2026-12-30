@@ -811,11 +811,12 @@ impl<T: 'static> List<T> {
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
     }
 
-    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
-    fn expect(&mut self, more: i64) {
-        let more = usize::try_from(more).unwrap_or(0).min(Self::MOST / size_of::<T>().max(1));
-        if more == 0 || self.holders() > 1 {
-            return;
+    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list, and says whether
+    /// it did.
+    fn expect(&mut self, more: i64) -> bool {
+        let more = usize::try_from(more).unwrap_or(0);
+        if more == 0 || more > Self::MOST / size_of::<T>().max(1) || self.holders() > 1 {
+            return false;
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
@@ -823,6 +824,8 @@ impl<T: 'static> List<T> {
             // One that has elements may be added to again and again, so it at least doubles.
             elements.change(|held| if held.capacity() == 0 { held.reserve_exact(more) } else { held.reserve(more) });
         }
+
+        elements.capacity - elements.length >= more
     }
 
     /// The list with one holder and room for one more element: a copy of one with other holders.
@@ -1073,10 +1076,8 @@ macro_rules! changes {
     ($($element:ty: $own:ident $grow:ident $expect:ident,)*) => {
         $(
             #[unsafe(no_mangle)]
-            pub extern "C" fn $expect(list: ManuallyDrop<Option<List<$element>>>, more: i64) {
-                if let Some(list) = ManuallyDrop::into_inner(list) {
-                    ManuallyDrop::new(list).expect(more);
-                }
+            pub extern "C" fn $expect(list: ManuallyDrop<Option<List<$element>>>, more: i64) -> bool {
+                ManuallyDrop::into_inner(list).is_some_and(|list| ManuallyDrop::new(list).expect(more))
             }
 
             #[unsafe(no_mangle)]

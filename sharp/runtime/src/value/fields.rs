@@ -297,16 +297,19 @@ pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>, more: i64) {
+pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>, more: i64) -> bool {
     let Some(mut list) = ManuallyDrop::into_inner(list).map(ManuallyDrop::new) else {
-        return;
+        return false;
     };
     let size = list.size() * size_of::<u64>();
-    let more = usize::try_from(more).unwrap_or(0).min(List::<u64>::MOST / size);
-    if more > 0 && list.0.holders() == 1 {
-        let doubles = list.fields().capacity > 0;
-        list.own().reserve(more, doubles);
+    let more = usize::try_from(more).unwrap_or(0);
+    if more == 0 || more > List::<u64>::MOST / size || list.0.holders() > 1 {
+        return false;
     }
+    let doubles = list.fields().capacity > 0;
+    list.own().reserve(more, doubles);
+
+    list.fields().capacity - list.fields().length >= more
 }
 
 #[unsafe(no_mangle)]
