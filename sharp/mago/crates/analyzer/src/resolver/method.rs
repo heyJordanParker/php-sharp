@@ -106,7 +106,6 @@ use crate::utils::names::readonly_writer;
 use crate::utils::names::sharp_method_declaration;
 use crate::utils::quoted_source;
 use crate::utils::template::check_private_method_reach;
-use crate::utils::names::joined_with_and;
 use crate::visibility::check_method_visibility;
 use crate::visibility::declared_namespace;
 use crate::visibility::is_method_visible;
