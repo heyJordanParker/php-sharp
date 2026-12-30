@@ -52,7 +52,8 @@ public class PriorityQueue<TElement, TPriority>
         let at = 0;
         while (2 * at + 2 < end) {
             const right = 2 * at + 2;
-            at = this.order(this.heap[right].priority, this.heap[right - 1].priority) < 0 ? right : right - 1;
+            // Which one goes first is a coin toss, so no processor guesses it: it is subtracted.
+            at = right - (this.order(this.heap[right].priority, this.heap[right - 1].priority) < 0 ? 0 : 1);
         }
         if (2 * at + 1 < end) {
             at = 2 * at + 1;
