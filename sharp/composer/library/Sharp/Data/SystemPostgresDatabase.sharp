@@ -29,6 +29,8 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
         }
     }
 
+    internal override DatabaseTurn turn() => this.database.turn();
+
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
 

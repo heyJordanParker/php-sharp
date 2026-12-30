@@ -96,6 +96,7 @@ flowchart TB
 - A6 Object handles take their numbers from one counter per process, and the cycle collector leaves app state alone, which lives until its count ends or its app does. A cycle let go inside app state is never collected. Compiled code marks what it writes into app state, and the collector neither lists nor traces a marked object.
 - A7 In the library, `EntityModel.built` and `DbContext.models` hold readonly models, the antiforgery token is kept on the request's `HttpContext`, and `MetadataCache` and the extension host classes, which hold objects that change, become `synchronized`.
 - A8 `per_request`, `COPIED`, `Copied` and `statics::forget` go. Plain PHP statics stay per request, under PHP's rules.
+- A9 A database stays one `singleton` object, and each thread takes a connection of its own for it, with that connection's turn, as .NET's pooled data source hands each caller a connection. Statements of two threads never wait on each other.
 
 1. Each part copies one precedent: ASP.NET Core's host, Swift's runtime and `Sendable`, and Orleans for `synchronized`.
 2. Each Module's Precedent holds, and the runtime now copies Swift's whole.
@@ -171,6 +172,7 @@ One case is open: a static's `via` behavior reading its own static can't run, si
 - A page that fills a static `Map` once answers from it on its second request, on another thread, with no second fill.
 - 64 requests on 8 threads each run `Web.hits += 1`, and the count is 64.
 - A singleton built at start is the same object on every thread.
+- A web app with a `singleton` database answers 2,000 requests, 64 at once, each on its thread's own connection.
 - `sharp check` gives UX's error for a static `RuleSet`, a `singleton` of one and a static's `via` of one, and none for a value, a `readonly` object or a `synchronized` one.
 - A static's `via` behavior that reads the same static ends, with no deadlock. (open)
 - A cycle let go in app state is not collected, and requests that first read a shared object's `lazy` property together compute it once.

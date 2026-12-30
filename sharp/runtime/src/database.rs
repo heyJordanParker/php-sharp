@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -195,6 +197,18 @@ fn text(value: &Text) -> String {
 
 fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The number of the calling thread, which no other thread of the process has: each thread's connections are its own,
+/// so a `DriverConnection` keeps one for each.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_thread() -> i64 {
+    static THREADS: AtomicI64 = AtomicI64::new(0);
+    thread_local! {
+        static NUMBER: i64 = THREADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    NUMBER.with(|number| *number)
 }
 
 /// Opens a connection of `driver` from PDO's settings, as "host=db;dbname=shop".
