@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let text = "";
+        for (let i = 0; i < 3000; i++) {
+            text += `user${i}@example${i % 7}.com wrote on 2024-0${i % 9 + 1}-1${i % 10}, order #${i * 37}; `;
+        }
+        const mail = Regex.parse("/([a-z0-9]+)@([a-z0-9]+)\\.com/").unwrap();
+        const date = Regex.parse("/([0-9]{4})-([0-9]{2})-([0-9]{2})/").unwrap();
+        const order = Regex.parse("/#([0-9]+)/").unwrap();
+        let sum = 0;
+        for (let round = 0; round < 5; round++) {
+            for (const found of mail.matchAll(text)) {
+                sum += (found[1] ?? "").length() + (found[2] ?? "").length();
+            }
+            for (const found of order.matchAll(text)) {
+                sum += Int.parse(found[1] ?? "0").unwrap() % 10;
+            }
+            sum += date.replace("$3.$2.$1", text).length();
+        }
+        for (const part of text.split("; ")) {
+            sum += date.matches(part) ? 1 : 0;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

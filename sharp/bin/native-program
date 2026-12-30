@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7611,6 +7611,200 @@ diff - fieldsofbases.out <<'OUTPUT'
 46578 113 43051
 OUTPUT
 echo "The native program's inherited fields came as expected."
+}
+
+# A value code takes out of a map, changes and puts back stays that of whoever else holds the map.
+taken_values() {
+cd "$project"
+"$sharp" new console takenvalues-app
+cd takenvalues-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Map<string, Map<int, int>> counted(Map<string, Map<int, int>> start, int most)
+    {
+        let held = start;
+        const before = held;
+        for (let i = 0; i < 40; i++) {
+            const key = `k${i % 4}`;
+            let days = held[key] ?? [:];
+            days[i % 3] = (days[i % 3] ?? 0) + i;
+            if (days.count() > most) {
+                throw new ArgumentException(`too many at ${i}`);
+            }
+            held[key] = days;
+        }
+        held[`before${most}`] = [1: before.count()];
+
+        return held;
+    }
+
+    private static string shown(Map<string, Map<int, int>> held)
+    {
+        let text = "";
+        for (const [key, days] of held) {
+            text += `${key}(`;
+            for (const [day, count] of days) {
+                text += `${day}=${count} `;
+            }
+            text += ")";
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        const Map<string, Map<int, int>> start = ["k1": [0: 100], "other": [7: 7]];
+        this.console.writeLine(Commands.shown(Commands.counted(start, 9)));
+        this.console.writeLine(Commands.shown(start));
+        try {
+            Commands.counted(start, 2);
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        this.console.writeLine(Commands.shown(start));
+
+        Map<int, List<string>> rows = [1: ["a", "b"]];
+        List<string> last = [];
+        for (let i = 0; i < 6; i++) {
+            const at = i % 2 + 1;
+            let row = rows[at] ?? [];
+            if (row.count() < 1) {
+                row.add("new");
+            }
+            row[0] = row[0] + `${i}`;
+            row.add(`x${i}`);
+            rows[at] = row;
+            row.add("after");
+            last = row;
+        }
+        for (const [at, row] of rows) {
+            this.console.writeLine(`${at} ${row.join(",")}`);
+        }
+        this.console.writeLine(last.join(","));
+        let at = 1;
+        let row = rows[at] ?? [];
+        row[0] = "moved";
+        at = 5;
+        rows[at] = row;
+        this.console.writeLine(`${rows.count()} ${rows[1]?.join(",") ?? "-"} ${rows[5]?.join(",") ?? "-"}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/takenvalues" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/takenvalues" > takenvalues.out
+diff - takenvalues.out <<'OUTPUT'
+k1(0=163 1=76 2=51 )other(7=7 )k0(0=72 1=48 2=60 )k2(2=80 0=54 1=66 )k3(0=84 1=57 2=69 )before9(1=2 )
+k1(0=100 )other(7=7 )
+too many at 5
+k1(0=100 )other(7=7 )
+1 a024,b,x0,x2,x4
+2 new135,x1,x3,x5
+new135,x1,x3,x5,after
+3 a024,b,x0,x2,x4 moved,b,x0,x2,x4
+OUTPUT
+echo "The native program's changed values came as expected."
+}
+
+# What a pattern, a delimiter and a range cut out of a text or a list.
+cut_texts() {
+cd "$project"
+"$sharp" new console cuttexts-app
+cd cuttexts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string asked(string line)
+    {
+        Commands.asks++;
+
+        return line;
+    }
+
+    private static int asks = 0;
+
+    public ExitCode main()
+    {
+        const line = "alpha;;b;gamma and more;";
+        this.console.writeLine(`${line.split(";")[0]}|${line.split(";")[1]}|${line.split(";")[3]}|${line.split(";")[4]}|`);
+        this.console.writeLine(`${line.split(" and ")[1]} ${"none".split(";")[0]} ${"".split(",")[0]}|`);
+        try {
+            this.console.writeLine(Commands.asked(line).split(";")[5]);
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(`${error.getMessage()} ${Commands.asks}`);
+        }
+        this.console.writeLine(`${"a\nb\r\nc".lines().count()} ${"a\nb\n".lines().join("|")} ${"".lines().count()}`);
+        const List<int> numbers = [5, 3, 5, -9, 3, 700000000000, -9, 5];
+        this.console.writeLine(numbers.distinct().map((value) => `${value}`).join(","));
+        this.console.writeLine([4, 4, 2].distinct().map((value) => `${value}`).join(","));
+        const List<int> none = [];
+        this.console.writeLine(`${none.distinct().count()} ${numbers.slice(2, 5).sumOf((value) => value)} ${numbers.slice(8).count()}`);
+        for (const run of ["a", "bb", "ccc"].chunked(2)) {
+            this.console.writeLine(run.join("+"));
+        }
+        const pattern = Regex.parse("/(\\d+)(?:-(\\w+))?(x)?/").unwrap();
+        for (const found of pattern.matchAll("12-ab 7 9x")) {
+            this.console.writeLine(`${found.count()} ${found[0] ?? "-"} ${found[1] ?? "-"} ${found[2] ?? "-"} ${found[3] ?? "-"}`);
+        }
+        const named = Regex.parse("/(?<year>\\d{4})-(?<month>\\d\\d)/").unwrap().match("on 2024-07") ?? [:];
+        for (const [key, value] of named) {
+            this.console.writeLine(`${key}=${value}`);
+        }
+        for (let i = 0; i < 40; i++) {
+            const found = Regex.parse(`/a{${i % 20 + 1}}b/`).unwrap().matches(`${"a".repeat(i % 7)}b`);
+            this.console.write(found ? "1" : "0");
+        }
+        this.console.writeLine("");
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/cuttexts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/cuttexts" > cuttexts.out
+diff - cuttexts.out <<'OUTPUT'
+alpha||gamma and more||
+more; none |
+Undefined array key 5 1
+3 a|b| 1
+5,3,-9,700000000000
+4,2
+0 -1 0
+a+bb
+ccc
+3 12-ab 12 ab -
+2 7 7 - -
+4 9x 9  x
+0=2024-07
+year=2024
+1=2024
+month=07
+2=07
+0000000000000000000010000000000000000000
+OUTPUT
+echo "The native program's cut texts came as expected."
 }
 
 # A value only a field nothing reads would hold is worked out where that does something, and JSON, a comparison and an interface read theirs.

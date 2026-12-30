@@ -3952,6 +3952,29 @@ groups! {
     sharp_table_group_text_mixed ManuallyDrop<Text>, text_key, Passed, |held: Passed| Held::taking([held.0, held.1]);
 }
 
+/// What a table holds in place of a value that was taken out, until the code that took it puts one back.
+static TAKEN: LazyLock<usize> =
+    LazyLock::new(|| std::ptr::from_ref::<Header>(Box::leak(Box::new(Header::lasting(&INLINE)))).expose_provenance());
+
+/// Takes the counted value out from under the key, or gives null when the table has no such key.
+fn take(table: &mut Keyed, key: &Key) -> Option<Reference> {
+    let slot = table.find_mut(key)?;
+    let taken = std::mem::replace(&mut slot[0], *TAKEN as u64);
+
+    // SAFETY: the slot held one counted value, whose holder this now is.
+    NonNull::new(std::ptr::with_exposed_provenance_mut(taken as usize)).map(|taken| unsafe { Reference::given(taken) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_take_word(table: &mut Keyed, key: i64) -> Option<Reference> {
+    take(table, &word_key(key))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_take_text(table: &mut Keyed, key: ManuallyDrop<Text>) -> Option<Reference> {
+    take(table, &text_key(key))
+}
+
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.
 ///
 /// # Safety

@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let total = Decimal.of(0);
+        const rate = Decimal.parse("0.19").unwrap();
+        for (let i = 0; i < 40000; i++) {
+            const price = Decimal.parse(`${i % 500}.${i % 90 + 10}`).unwrap();
+            const line = price * Decimal.of(i % 7 + 1);
+            const tax = (line * rate).round(2);
+            total = total + line + tax;
+        }
+        this.console.writeLine(total.toString());
+
+        return ExitCode.success;
+    }
+}

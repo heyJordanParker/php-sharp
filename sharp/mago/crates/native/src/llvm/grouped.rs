@@ -3,9 +3,13 @@
 //! Code takes the list out, adds to it and puts it back, as a `List` is a value: `let found = groups[key] ?? [];
 //! found.add(value); groups[key] = found;`. While the code holds it the `Map` does too, so the add would copy the whole
 //! list. Where nothing else names the list between, the add is one step of the `Map`, as it is in `groupBy`.
+//!
+//! A value that code changes in any other way between, such as the `Map` a `Map` holds, is taken out of its place while
+//! it is worked on, so its change copies nothing either.
 
 use super::borrow::Node;
 use super::borrow::each_in;
+use super::borrow::each_written;
 use super::borrow::is_quiet;
 use super::borrow::reads;
 use super::borrow::without_site;
@@ -30,6 +34,9 @@ pub(super) fn with_grouped(mut program: Program) -> Program {
             let mut names = Names(vec![0; function.locals.len()]);
             walk::statements(&mut function.body, &mut names);
             in_statements(&mut function.body, &names.0);
+            if !catches(&function.body) {
+                take_out(&mut function.body, &names.0);
+            }
         }
     }
 
@@ -143,6 +150,124 @@ fn grouped(statements: &[Statement], names: &[usize]) -> Option<(usize, Vec<Stat
     });
 
     Some((values.len() + 2, adds.collect()))
+}
+
+/// Whether the function goes on after a throw, and could then read a `Map` whose value is taken out.
+fn catches(statements: &[Statement]) -> bool {
+    let mut found = false;
+    each_in(statements, &mut |node| found |= matches!(node, Node::Statement(Statement::Try { .. })));
+
+    found
+}
+
+/// Takes each value out of its `Map` that the statements read, work on and put back.
+fn take_out(statements: &mut Vec<Statement>, names: &[usize]) {
+    let mut at = 0;
+    while at < statements.len() {
+        if let Some(taken) = taken_out(&statements[at..], names) {
+            statements.splice(at..=at, taken);
+            at += 2;
+            continue;
+        }
+        match &mut statements[at] {
+            Statement::If { then, otherwise, .. } => {
+                take_out(then, names);
+                take_out(otherwise, names);
+            }
+            Statement::Loop { body, .. } | Statement::ForEach { body, .. } => take_out(body, names),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// What reads the value in place of the first statement, where one of the next puts it back and none between names the
+/// `Map`.
+fn taken_out(statements: &[Statement], names: &[usize]) -> Option<[Statement; 2]> {
+    let Statement::Set(held, read) = statements.first()? else {
+        return None;
+    };
+    let Expression::Conditional(missing, none, found) = without_site(read) else {
+        return None;
+    };
+    let Expression::IsNull(looked) = without_site(missing) else {
+        return None;
+    };
+    let Expression::Assign(kept, lookup) = without_site(looked) else {
+        return None;
+    };
+    let Expression::Lookup(table, key, kind, of @ (Type::List(_) | Type::Table { .. })) = without_site(lookup) else {
+        return None;
+    };
+    let (Expression::Local(table), key) = (without_site(table), without_site(key)) else {
+        return None;
+    };
+    let symbol = match kind {
+        Type::Text => "sharp_table_take_text",
+        Type::Int => "sharp_table_take_word",
+        _ => return None,
+    };
+    let empty = match without_site(none) {
+        Expression::List(_, items) => items.is_empty(),
+        Expression::Table { entries, .. } => entries.is_empty(),
+        _ => false,
+    };
+    let plain = empty
+        && held != table
+        && without_site(found) == &Expression::Local(*kept)
+        && names[kept.0] == 2
+        && matches!(key, Expression::Local(_) | Expression::Text(_) | Expression::Int(_));
+    if !plain {
+        return None;
+    }
+    let puts_back = |statement: &Statement| {
+        let Statement::Evaluate(put) = statement else {
+            return false;
+        };
+
+        matches!(without_site(put), Expression::Put(place, at, Some(value), _)
+            if matches!(place.as_ref(), Place::Local(local) if local == table)
+                && without_site(at) == key
+                && without_site(value) == &Expression::Local(*held))
+    };
+    let next = &statements[1..];
+    let between = &next[..next.iter().position(puts_back)?];
+    let written = |local: Local| {
+        let mut found = false;
+        each_in(between, &mut |node| each_written(node, &mut |written| found |= written == local));
+
+        found
+    };
+    let mut leaves = false;
+    each_in(between, &mut |node| {
+        leaves |= matches!(
+            node,
+            Node::Statement(
+                Statement::Return(_)
+                    | Statement::Break(_)
+                    | Statement::Continue(_)
+                    | Statement::Goto(_)
+                    | Statement::Label(_)
+                    | Statement::Yield(_)
+            )
+        );
+    });
+    let mut names = Names(vec![0; names.len()]);
+    walk::statements(&mut between.to_vec(), &mut names);
+    if leaves || between.is_empty() || names.0[table.0] > 0 || matches!(key, Expression::Local(key) if written(*key)) {
+        return None;
+    }
+    let taken = Expression::Mutate(symbol, Box::new(Place::Local(*table)), vec![key.clone()], Some(*of));
+    let missing = Expression::IsNull(Box::new(Expression::Local(*held)));
+
+    Some([
+        Statement::Set(*held, taken),
+        Statement::If {
+            condition: missing,
+            then: vec![Statement::Set(*held, none.as_ref().clone())],
+            otherwise: Vec::new(),
+        },
+    ])
 }
 
 /// Whether the expression names the local.
