@@ -1,8 +1,10 @@
 //! Which methods have an effect, spec section 29, and what a method runs after it maps its routes.
 //!
 //! A method has an effect when it is declared with one, or calls a method that has one. The walk records each call,
-//! and the answers come once every body is walked.
+//! and the answers come once every body is walked. Building and reading data has no effect, spec sections 1, 6.1 and
+//! 29: a constructor, an initial value, a property's accessor, and each method of a struct or an enum.
 
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
@@ -30,6 +32,11 @@ pub(super) struct Effects {
     after: Vec<(u32, At, Vec<u32>)>,
     /// What an `extern` line gives an effect: a class and its method, or a class or function and no method.
     externs: HashSet<(Vec<u8>, Vec<u8>)>,
+    /// The number of the body being walked, when it may have no effect.
+    pub(super) pure: Option<u32>,
+    bodies: u32,
+    /// The calls of such bodies, with what running each one calls.
+    held: Vec<(u32, At, Vec<u32>)>,
 }
 
 impl Checker<'_> {
@@ -71,6 +78,13 @@ impl Checker<'_> {
     /// Records the call at `at`, which reaches `callee`, and whose parts called what `made` holds past `start`. A
     /// call that `maps` is on a `Routes`, gives one or takes one.
     pub(super) fn ran(&mut self, at: At, maps: bool, callee: u32, start: usize) {
+        if let Some(body) = self.effects.pure
+            && self.lambdas == 0
+        {
+            let mut ran = self.effects.made[start..].to_vec();
+            ran.push(callee);
+            self.effects.held.push((body, at, ran));
+        }
         // The standard library builds the routes themselves.
         if self.in_library() {
             self.effects.made.push(callee);
@@ -135,6 +149,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Says the body being walked may have no effect.
+    pub(super) fn hold_pure(&mut self) {
+        self.effects.bodies += 1;
+        self.effects.pure = Some(self.effects.bodies);
+    }
+
     /// Keeps what the method just walked calls.
     pub(super) fn keep_calls(&mut self, member: u32) {
         self.effects.made.sort_unstable();
@@ -144,11 +164,13 @@ impl Checker<'_> {
         }
     }
 
-    /// Refuses the first call with an effect each method runs after its routes: the matched route's handler runs once
-    /// `main` returns, so the call would run before the handler it is written after.
-    pub(super) fn effects_after_routes(&mut self) {
+    /// Refuses the first call with an effect of each body that may have none, and the first each method runs after its
+    /// routes: the matched route's handler runs once `main` returns, so the call would run before the handler it is
+    /// written after.
+    pub(super) fn refuse_effects(&mut self) {
         let after = std::mem::take(&mut self.effects.after);
-        if after.is_empty() {
+        let held = std::mem::take(&mut self.effects.held);
+        if after.is_empty() && held.is_empty() {
             return;
         }
         let mut has: Vec<bool> = self.declarations.members.iter().map(|member| member.effect).collect();
@@ -164,6 +186,20 @@ impl Checker<'_> {
             if !more {
                 break;
             }
+        }
+        let mut first: HashMap<u32, At> = HashMap::default();
+        for (body, at, ran) in held {
+            if ran.iter().any(|&callee| reaches(&has, callee)) {
+                let kept = first.entry(body).or_insert(at);
+                if at.row < kept.row {
+                    *kept = at;
+                }
+            }
+        }
+        let mut first: Vec<(u32, At)> = first.into_iter().collect();
+        first.sort_unstable_by_key(|&(body, _)| body);
+        for (_, at) in first {
+            self.found("incompatible-effects", at);
         }
         let mut refused = HashSet::default();
         for (method, at, ran) in after {

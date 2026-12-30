@@ -193,7 +193,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.declared_values();
     checker.imports();
     checker.unused_members();
-    checker.effects_after_routes();
+    checker.refuse_effects();
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -754,7 +754,7 @@ impl Checker<'_> {
         let at = self.declarations.classes[class as usize].at;
         for part in self.parts(at) {
             match self.kind(part) {
-                NodeKind::Method | NodeKind::Operator => self.method(class, part),
+                NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => self.method(class, part),
                 NodeKind::Property | NodeKind::ClassLikeConstant => self.initial(class, part),
                 NodeKind::Indexer => self.indexer(class, part),
                 NodeKind::Law => self.law(class, part),
@@ -776,6 +776,7 @@ impl Checker<'_> {
         self.lambda = None;
         self.effects.made.clear();
         self.effects.routed = false;
+        self.effects.pure = None;
         self.this = self.instance(class);
     }
 
@@ -788,6 +789,8 @@ impl Checker<'_> {
             (None, Some(&member)) => self.value_of(member),
             (None, None) => ANY,
         };
+        // A static's initial value runs on the first use of the statics, and builds nothing.
+        let builds = property.is_some_and(|&member| !self.declarations.members[member as usize].is_static);
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let mut row = at.row + 1;
         while row < end {
@@ -795,6 +798,9 @@ impl Checker<'_> {
             match self.kind(one) {
                 NodeKind::PropertyConcreteItem | NodeKind::ClassLikeConstantItem => {
                     self.start(class, u32::MAX);
+                    if builds && self.kind(one) == NodeKind::PropertyConcreteItem {
+                        self.hold_pure();
+                    }
                     if let Some(&value) = self.parts(one).get(1) {
                         let got = self.value(value, held);
                         if self.kind(one) == NodeKind::PropertyConcreteItem {
@@ -805,6 +811,7 @@ impl Checker<'_> {
                 }
                 NodeKind::PropertyHookConcreteExpressionBody => {
                     self.start(class, u32::MAX);
+                    self.hold_pure();
                     self.report.bodies += 1;
                     for part in self.parts(one) {
                         self.value(part, held);
@@ -812,6 +819,7 @@ impl Checker<'_> {
                 }
                 NodeKind::Block => {
                     self.start(class, u32::MAX);
+                    self.hold_pure();
                     self.report.bodies += 1;
                     self.returns = held;
                     self.statement(one);
@@ -842,6 +850,7 @@ impl Checker<'_> {
                 continue;
             }
             self.start(class, u32::MAX);
+            self.hold_pure();
             self.report.bodies += 1;
             let sets =
                 self.child(accessor, NodeKind::LocalIdentifier).is_some_and(|one| self.text(self.name(one)) == b"set");
@@ -880,6 +889,9 @@ impl Checker<'_> {
         }
         self.start(class, member);
         self.report.bodies += 1;
+        if self.builds_data(class, member, at) {
+            self.hold_pure();
+        }
         self.default_values(at, member);
         if let Some(receiver) = self.declarations.members[member as usize].extends {
             self.this = self.hint(receiver, class, member);
@@ -902,6 +914,28 @@ impl Checker<'_> {
         self.body(inner, at);
         self.route_chains(at);
         self.keep_calls(member);
+    }
+
+    /// Whether the method `member` of `class` builds a value of it, as a constructor, a named constructor or the
+    /// `parse` its type is read by, or is a method of a struct or an enum.
+    fn builds_data(&mut self, class: u32, member: u32, at: At) -> bool {
+        let declared = &self.declarations.classes[class as usize];
+        let (called, kind) = (declared.name, declared.kind);
+        let found = &self.declarations.members[member as usize];
+        let (name, is_static, count) = (found.name, found.is_static, found.parameters.len());
+        if matches!(kind, NodeKind::Struct | NodeKind::Enum)
+            || self.kind(at) == NodeKind::NamedConstructor
+            || name == self.short_name(called)
+        {
+            return true;
+        }
+        if !is_static || count != 1 || self.text(name) != b"parse" || self.parameter_of(member, 0) != ANY {
+            return false;
+        }
+        let returned = self.value_of(member);
+        let built = self.instance(class);
+
+        self.types.shape(returned) == Shape::Class && self.types.argument(returned, 0) == built
     }
 
     /// The default of each parameter of the method at `at`, against what it takes.
@@ -940,7 +974,11 @@ impl Checker<'_> {
             self.find(of, short)
         });
         match constructor {
-            Some((member, mut given)) => self.given(member, arguments, &mut given, at),
+            Some((member, mut given)) => {
+                let start = self.effects.made.len();
+                self.given(member, arguments, &mut given, at);
+                self.ran(at, false, member, start);
+            }
             None => self.loose(arguments),
         }
     }
@@ -2652,9 +2690,23 @@ impl Checker<'_> {
         let instance = self.instance(class);
         let called = self.declarations.classes[class as usize].name;
         let short = self.short_name(called);
-        match self.find(instance, short) {
-            Some((constructor, _)) => self.given(constructor, arguments, &mut given, at),
-            None => self.loose(arguments),
+        let named = self
+            .child(at, NodeKind::ConstructorName)
+            .and_then(|one| self.child(one, NodeKind::LocalIdentifier))
+            .map_or(short, |one| self.name(one));
+        let start = self.effects.made.len();
+        let externed = self.externed(self.text(called), b"__construct");
+        match self.find(instance, named) {
+            Some((constructor, _)) => {
+                self.given(constructor, arguments, &mut given, at);
+                self.ran(at, false, if externed { effects::EFFECT } else { constructor }, start);
+            }
+            None => {
+                self.loose(arguments);
+                if externed {
+                    self.ran(at, false, effects::EFFECT, start);
+                }
+            }
         }
         self.initializer(at, instance, &given);
         self.required_properties(class, at);

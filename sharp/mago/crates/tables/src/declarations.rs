@@ -267,7 +267,7 @@ impl Declarations {
                 NodeKind::Inheritance | NodeKind::Extends | NodeKind::Implements => {
                     class.above.extend(children(tables, part));
                 }
-                NodeKind::Method | NodeKind::Operator => {
+                NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
                     let member = self.method(tables, part, number);
                     let called = self.members[member as usize].name;
                     if what == NodeKind::Extension {
@@ -351,6 +351,8 @@ impl Declarations {
 
     fn method(&mut self, tables: &mut Tables, at: At, class: u32) -> u32 {
         let mut member = Self::blank(class, 0, Sort::Method, at);
+        // A named constructor is called on the class, and its name follows the class's.
+        member.is_static = kind(tables, at) == NodeKind::NamedConstructor;
         let parts: Vec<At> = children(tables, at).collect();
         for part in parts {
             match kind(tables, part) {

@@ -146,3 +146,31 @@ public class Unlit
 {
     public int watts { get; } = 0;
 }
+
+public class Built
+{
+    private int printed = 0;
+
+    public Built(Printer printer)
+    {
+        printer.print(""); // expect: incompatible-effects
+    }
+
+    public Built.quiet(Printer printer) : this(printer) {} // expect: incompatible-effects
+
+    public Built again(Printer printer) => new Built.quiet(printer);
+
+    public int shown {
+        get {
+            this.note(); // expect: incompatible-effects
+            return this.printed;
+        }
+    }
+
+    public void note() => new Printer().print("");
+}
+
+public struct Stamp(int at)
+{
+    public void show(Printer printer) => printer.print(""); // expect: incompatible-effects
+}
