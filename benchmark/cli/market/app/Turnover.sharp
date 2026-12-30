@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Turnover : Listener
+{
+    internal int sum { get; private set; } = 0;
+
+    public void traded(Trade trade)
+    {
+        this.sum += trade.price * trade.quantity;
+    }
+}

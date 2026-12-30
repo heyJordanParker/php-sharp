@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Side
+{
+    case Buy;
+    case Sell;
+}

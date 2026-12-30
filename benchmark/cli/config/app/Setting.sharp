@@ -1,0 +1,16 @@
+namespace App;
+
+internal enum Setting
+{
+    case Text(string text);
+    case Number(int number);
+    case Flag(bool isOn);
+    case Many(List<Setting> values);
+
+    public string toString() => match (this) {
+        Setting.Text(string text) => `"${text}"`,
+        Setting.Number(int number) => `${number}`,
+        Setting.Flag(bool isOn) => isOn ? "true" : "false",
+        Setting.Many(List<Setting> values) => `[${values.map((Setting value) => value.toString()).join(", ")}]`,
+    };
+}

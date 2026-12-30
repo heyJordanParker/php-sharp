@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const sensors = new Sensors(50);
+        let count = 0;
+        let sum = 0.0;
+        let highest = 0.0;
+        for (const average of sensors.averages(sensors.above(sensors.readings(20000), 25.0), 16)) {
+            count++;
+            sum += average;
+            if (average > highest) {
+                highest = average;
+            }
+        }
+        this.console.writeLine(`${count} ${(int) sum} ${(int) (highest * 1000.0)}`);
+
+        return ExitCode.success;
+    }
+}

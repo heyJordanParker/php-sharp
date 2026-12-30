@@ -1,0 +1,51 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<string> words(int count)
+    {
+        const syllables = ["ta", "re", "no", "li", "sa", "mi", "co", "du", "ve", "na"];
+        List<string> words = [];
+        let seed = 33;
+        for (let index = 0; index < count; index++) {
+            seed = seed * 16807 % 2147483647;
+            words.add(syllables[seed % 10] + syllables[seed % 7] + syllables[seed % 9] + (seed % 2 == 0 ? "s" : ""));
+        }
+
+        return words;
+    }
+
+    private string letters(string word) => word.characters().sortedBy((string letter) => letter).join("");
+
+    public ExitCode main()
+    {
+        const words = this.words(200000);
+        Map<string, Map<string, int>> groups = [:];
+        for (const word of words) {
+            const key = this.letters(word);
+            let group = groups[key] ?? [:];
+            group[word] = (group[word] ?? 0) + 1;
+            groups[key] = group;
+        }
+        const largest = groups.values().sortedByDescending((Map<string, int> group) => group.count()).slice(0, 5);
+        this.console.writeLine(`${groups.count()} groups`);
+        for (const group of largest) {
+            this.console.writeLine(group.keys().sortedBy((string word) => word).join(" "));
+        }
+        const unique = words.toSet();
+        const turned = words
+            .filter((string word) => unique.contains(word.characters().reversed().join("")))
+            .map((string word) => word.capitalized())
+            .toSet();
+        this.console.writeLine(`${unique.count()} ${turned.count()}`);
+
+        return ExitCode.success;
+    }
+}
