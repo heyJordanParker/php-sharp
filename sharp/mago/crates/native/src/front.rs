@@ -10347,6 +10347,16 @@ impl<'program, 'check> Front<'program, 'check> {
 
                         (mir::Expression::Boxed(Type::Object, object), Type::Mixed)
                     }
+                    // A value that holds no null is compared with the value the pattern writes.
+                    None if matches!(test.pattern, Pattern::Value(_))
+                        && matches!(
+                            self.type_of(body, test.value)?,
+                            Type::Text | Type::Int | Type::Float | Type::Bool
+                        )
+                        && !self.may_be_null(body, test.value) =>
+                    {
+                        (self.expression(body, test.value)?, self.type_of(body, test.value)?)
+                    }
                     None => return self.present(body, expression, test.value, test.pattern),
                 };
                 let held = body.temporary(kind);
