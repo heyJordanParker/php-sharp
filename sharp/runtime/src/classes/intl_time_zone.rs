@@ -144,7 +144,11 @@ unsafe extern "C" fn use_daylight_time(_: *const c_void, arguments: *const Words
 /// # Safety
 ///
 /// As a call by name.
-unsafe fn equivalents(arguments: *const Words, count: usize, answer: impl FnOnce(Vec<Vec<u8>>, &[Mixed]) -> Words) -> Words {
+unsafe fn equivalents(
+    arguments: *const Words,
+    count: usize,
+    answer: impl FnOnce(Vec<Vec<u8>>, &[Mixed]) -> Words,
+) -> Words {
     // SAFETY: a call by name passes its arguments so.
     let values = taken(unsafe { passed(arguments, count) });
     let icu = match intl::linked() {
@@ -163,9 +167,7 @@ unsafe fn equivalents(arguments: *const Words, count: usize, answer: impl FnOnce
 unsafe extern "C" fn count_equivalent_ids(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a call by name passes its arguments so.
     unsafe {
-        equivalents(arguments, count, |found, _| {
-            Words::new(Mixed::Int(i64::try_from(found.len()).unwrap_or(i64::MAX)))
-        })
+        equivalents(arguments, count, |found, _| Words::new(Mixed::Int(i64::try_from(found.len()).unwrap_or(i64::MAX))))
     }
 }
 
@@ -212,7 +214,7 @@ pub unsafe extern "C" fn sharp_zone_offsets(
 ) -> Words {
     // SAFETY: the caller's contract above.
     let [object, date, local, raw, saving] =
-        [object, date, local, raw, saving].map(|words| unsafe { (*words).lent() }.clone());
+        [object, date, local, raw, saving].map(|words| Mixed::clone(&unsafe { (*words).lent() }));
     let result = |values: [Mixed; 3]| Words::new(Mixed::Array(crate::mixed::Array::list(values)));
     let Some(zone) = id_of(&object) else {
         let arguments: Vec<Words> =
