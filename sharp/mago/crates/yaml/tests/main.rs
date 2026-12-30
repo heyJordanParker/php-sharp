@@ -36,7 +36,12 @@ fn a_refusal_names_the_line_and_column() {
     );
     assert_eq!(refused("a: 1\na: 2\n"), "2:1: the key 'a' is written twice");
     assert_eq!(refused("1: a\n'1': b\n"), "2:1: the key '1' is written twice");
-    let long = (0..20).map(|key| format!("k{key}: 1\n")).collect::<String>();
+    let long = (0..20).fold(String::new(), |mut long, key| {
+        long.push('k');
+        long.push_str(&key.to_string());
+        long.push_str(": 1\n");
+        long
+    });
     assert_eq!(refused(&format!("{long}k3: 2\n")), "21:1: the key 'k3' is written twice");
     assert_eq!(refused(&format!("{long}k19: 2\n")), "21:1: the key 'k19' is written twice");
 }
