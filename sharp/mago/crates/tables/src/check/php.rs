@@ -268,6 +268,15 @@ impl Checker<'_> {
 
     /// A class by the name the prelude writes, with `arguments`.
     fn classed(&mut self, called: Word, arguments: &[TypeId]) -> TypeId {
+        let collection = match called.as_bytes() {
+            b"Sharp\\List" => Some(Shape::List),
+            b"Sharp\\Map" => Some(Shape::Map),
+            b"Sharp\\Set" => Some(Shape::Set),
+            _ => None,
+        };
+        if let Some(shape) = collection {
+            return self.types.make(shape, 0, arguments);
+        }
         let full = self.tables.names.intern(called.as_bytes());
         let class = match self.declarations.by_name.get(&full) {
             Some(&class) => Some(class),

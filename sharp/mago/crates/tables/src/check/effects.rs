@@ -6,10 +6,8 @@
 use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
-use crate::declarations::At;
-use crate::types::TypeId;
-
 use super::Checker;
+use crate::declarations::At;
 
 /// The callee of a call that has an effect whatever method it reaches, as an `emit` and an `extern` line's `uses` say.
 pub(super) const EFFECT: u32 = u32::MAX;
@@ -20,6 +18,12 @@ pub(super) struct Effects {
     pub(super) made: Vec<u32>,
     /// Whether it has mapped a route.
     pub(super) routed: bool,
+    /// How many calls mapped a route, over every method.
+    mapped: u32,
+    /// How many loops are around the current row.
+    loops: u32,
+    /// The calls of those loops that no route comes before.
+    looped: Vec<(u32, At, Vec<u32>)>,
     /// Each method with a method it calls.
     calls: Vec<(u32, u32)>,
     /// The calls each method runs after its first route, with what running each one calls.
@@ -64,19 +68,70 @@ impl Checker<'_> {
                 || self.effects.externs.contains(&(class.to_vec(), Vec::new())))
     }
 
-    /// Records the call at `at`, which reaches `callee` on `of`, and whose parts called what `made` holds past `start`.
-    pub(super) fn ran(&mut self, at: At, of: Option<TypeId>, callee: u32, start: usize) {
-        if of.is_some_and(|of| self.is_routes(of)) {
+    /// Records the call at `at`, which reaches `callee`, and whose parts called what `made` holds past `start`. A
+    /// call that `maps` is on a `Routes`, gives one or takes one.
+    pub(super) fn ran(&mut self, at: At, maps: bool, callee: u32, start: usize) {
+        // The standard library builds the routes themselves.
+        if self.in_library() {
+            self.effects.made.push(callee);
+
+            return;
+        }
+        if maps {
             self.effects.made.truncate(start);
             self.effects.routed = true;
+            self.effects.mapped += 1;
 
             return;
         }
         self.effects.made.push(callee);
         // A call inside a lambda runs as part of the call that takes the lambda.
-        if self.effects.routed && self.lambdas == 0 {
+        if self.lambdas != 0 {
+            return;
+        }
+        if self.effects.routed {
             let ran = self.effects.made[start..].to_vec();
             self.effects.after.push((self.member, at, ran));
+        } else if self.effects.loops != 0 {
+            let ran = self.effects.made[start..].to_vec();
+            self.effects.looped.push((self.member, at, ran));
+        }
+    }
+
+    /// Whether the class being checked is the standard library's.
+    fn in_library(&self) -> bool {
+        let name = self.text(self.declarations.classes[self.class as usize].name);
+
+        name.starts_with(b"Sharp\\")
+    }
+
+    /// Whether one of `arguments` is a local that holds a `Routes`.
+    pub(super) fn takes_routes(&mut self, arguments: Option<At>) -> bool {
+        let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
+
+        written.into_iter().any(|argument| {
+            let value = self.parts(argument).last().copied();
+            let local = value.and_then(|value| self.read(value));
+
+            local.is_some_and(|local| self.is_routes(self.now.types[local]))
+        })
+    }
+
+    pub(super) fn enter_loop(&mut self) -> (usize, u32) {
+        self.effects.loops += 1;
+
+        (self.effects.looped.len(), self.effects.mapped)
+    }
+
+    /// A call written before a route in the same loop runs after it too, on the next turn.
+    pub(super) fn leave_loop(&mut self, (calls, mapped): (usize, u32)) {
+        self.effects.loops -= 1;
+        if self.effects.mapped > mapped {
+            let again: Vec<_> = self.effects.looped.drain(calls..).collect();
+            self.effects.after.extend(again);
+        }
+        if self.effects.loops == 0 {
+            self.effects.looped.clear();
         }
     }
 

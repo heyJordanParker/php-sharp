@@ -678,7 +678,9 @@ impl Checker<'_> {
         }
         let taken = self.types.all[value as usize].arguments.clone();
         if self.types.shape(value) == self.types.shape(wanted) || self.types.shape(wanted) == Shape::Iterable {
-            for (&one, &other) in asked.iter().zip(taken.iter()) {
+            // What an iterable of keys and values takes from a list or a set is its values alone.
+            let skipped = asked.len().saturating_sub(taken.len());
+            for (&one, &other) in asked.iter().skip(skipped).zip(taken.iter()) {
                 self.learn(one, other, given);
             }
         }
@@ -1209,7 +1211,7 @@ impl Checker<'_> {
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
-            self.ran(at, None, effects::EFFECT, self.effects.made.len());
+            self.ran(at, false, effects::EFFECT, self.effects.made.len());
         }
         match self.kind(at) {
             NodeKind::Block => {
@@ -1259,7 +1261,11 @@ impl Checker<'_> {
                 self.now.dead = true;
             }
             NodeKind::If => self.branch(&parts),
-            NodeKind::While | NodeKind::DoWhile | NodeKind::For | NodeKind::ForOf => self.repeat(at, &parts),
+            NodeKind::While | NodeKind::DoWhile | NodeKind::For | NodeKind::ForOf => {
+                let entered = self.enter_loop();
+                self.repeat(at, &parts);
+                self.leave_loop(entered);
+            }
             NodeKind::Try => {
                 let before = self.now.clone();
                 let mut reached = false;
@@ -1743,12 +1749,15 @@ impl Checker<'_> {
 
                 all
             }
-            // `typeof(X)` is the class's name, which stands for the class wherever a class is taken.
+            // `typeof(X)` is the class value of `X`, and its name wherever text is asked for.
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
-                let wanted = self.types.without(wanted, NULL);
+                let asked = self.types.without(wanted, NULL);
+                let class = matches!(self.types.shape(asked), Shape::Class | Shape::Parameter)
+                    .then(|| self.prelude(b"Sharp\\Class"))
+                    .flatten();
 
-                if matches!(self.types.shape(wanted), Shape::Class | Shape::Parameter) { written } else { TEXT }
+                class.map_or(TEXT, |class| self.types.make(Shape::Class, class, &[written]))
             }
             _ => {
                 for one in parts {
@@ -2254,7 +2263,12 @@ impl Checker<'_> {
             return self.native_call(called, b"", self.child(at, NodeKind::ArgumentList), at);
         }
         if let Some(called) = self.engine_function(before, after) {
-            return self.native_call(called, ENGINE, self.child(at, NodeKind::ArgumentList), at);
+            let value = self.native_call(called, ENGINE, self.child(at, NodeKind::ArgumentList), at);
+            // A set is the engine's list of its values, so what the engine gives as a list is the set asked for.
+            let asked = self.types.without(wanted, NULL);
+            let set = self.types.shape(value) == Shape::List && self.types.shape(asked) == Shape::Set;
+
+            return if set { asked } else { value };
         }
         let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
@@ -2326,7 +2340,9 @@ impl Checker<'_> {
         self.data_call(member, &given, at);
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
         let reached = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
-        self.ran(at, Some(of), reached, start);
+        let returned = self.apply(returned, &given);
+        let maps = self.is_routes(of) || self.is_routes(returned) || self.takes_routes(arguments);
+        self.ran(at, maps, reached, start);
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
@@ -2397,7 +2413,7 @@ impl Checker<'_> {
         let (class, method) =
             if namespace.is_empty() { (short, 0) } else { (self.tables.names.intern(namespace), short) };
         let reached = if self.externed(self.text(class), self.text(method)) { effects::EFFECT } else { member };
-        self.ran(at, None, reached, start);
+        self.ran(at, false, reached, start);
         let value = self.value_of(member);
         if value == NEVER {
             self.now.dead = true;

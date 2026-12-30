@@ -1,4 +1,4 @@
-namespace Sharp.Planted;
+namespace Planted;
 
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
@@ -64,6 +64,14 @@ public class Printed
     {
         routes.get(Paths.about, this.show);
         this.twice((int line) => this.log()); // expect: invalid-effect
+    }
+
+    public void repeated(Routes routes, bool more)
+    {
+        while (more) {
+            this.log(); // expect: invalid-effect
+            routes.get(Paths.about, this.show);
+        }
     }
 
     private int count() => 1;
