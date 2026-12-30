@@ -14,9 +14,16 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/IPO/AlwaysInliner.h"
+#include "llvm/Transforms/IPO/ElimAvailExtern.h"
+#include "llvm/Transforms/IPO/GlobalDCE.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
 using namespace llvm;
@@ -88,6 +95,11 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   module.setTargetTriple(target.getTargetTriple());
   module.setDataLayout(target.createDataLayout());
   share(module);
+  // On Linux the runtime is always part of the executable, where a thread's own memory is at a fixed place.
+  if (target.getTargetTriple().isOSLinux())
+    for (GlobalVariable &variable : module.globals())
+      if (variable.isThreadLocal())
+        variable.setThreadLocalMode(GlobalValue::LocalExecTLSModel);
 
   std::error_code failed;
   {
@@ -154,34 +166,118 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   return nullptr;
 }
 
-// Takes what `program` calls of the bitcode at `path` into it, as copies LLVM drops once it inlined them. It gives null,
-// or a message LLVMDisposeMessage frees.
-extern "C" char *sharp_take_runtime(LLVMModuleRef program, const char *path) {
-  Module &module = *unwrap(program);
+namespace {
+
+// The functions that give and take back an object's memory. LLVM drops an object no code reads as long as it sees both as
+// calls, so the program takes their code in once it is optimized.
+constexpr StringLiteral Allocate = "sharp_allocate", Free = "sharp_free";
+
+void describeMemory(Module &module) {
+  LLVMContext &context = module.getContext();
+  auto kind = [&](AllocFnKind kind) { return Attribute::get(context, Attribute::AllocKind, uint64_t(kind)); };
+  if (Function *allocate = module.getFunction(Allocate)) {
+    allocate->addFnAttr(kind(AllocFnKind::Alloc | AllocFnKind::Uninitialized));
+    allocate->addFnAttr(Attribute::getWithAllocSizeArgs(context, 0, std::nullopt));
+    allocate->addFnAttr("alloc-family", "sharp");
+    allocate->setMemoryEffects(MemoryEffects::inaccessibleMemOnly());
+    allocate->addRetAttr(Attribute::NoAlias);
+    allocate->addRetAttr(Attribute::NonNull);
+    allocate->addRetAttr(Attribute::getWithAlignment(context, Align(8)));
+    allocate->setWillReturn();
+    allocate->setDoesNotThrow();
+  }
+  if (Function *free = module.getFunction(Free)) {
+    free->addFnAttr(kind(AllocFnKind::Free));
+    free->addFnAttr("alloc-family", "sharp");
+    free->setMemoryEffects(MemoryEffects::inaccessibleOrArgMemOnly());
+    free->addParamAttr(0, Attribute::AllocatedPointer);
+    free->addParamAttr(0, Attribute::getWithCaptureInfo(context, CaptureInfo::none()));
+    free->setWillReturn();
+    free->setDoesNotThrow();
+  }
+}
+
+// Takes what the module calls of the runtime at `path` into it, as copies LLVM drops once it inlined them, but for the
+// two functions of an object's memory, or those two alone.
+Error take(Module &module, const char *path, bool memory) {
   auto file = MemoryBuffer::getFile(path);
   if (!file)
-    return refuse(Twine(path) + ": " + file.getError().message());
+    return createStringError(file.getError(), path);
   auto runtime = getOwningLazyBitcodeModule(std::move(*file), module.getContext());
   if (!runtime)
-    return refuse(Twine(path) + ": " + toString(runtime.takeError()));
+    return runtime.takeError();
   (*runtime)->setTargetTriple(module.getTargetTriple());
   (*runtime)->setDataLayout(module.getDataLayout());
+  auto wanted = [&](const GlobalValue &value) {
+    return !value.isDeclaration() && (value.getName() == Allocate || value.getName() == Free) == memory;
+  };
   SmallVector<GlobalValue *> called;
-  for (const Function &declared : module) {
+  for (Function &declared : module) {
     Function *defined = declared.isDeclaration() ? (*runtime)->getFunction(declared.getName()) : nullptr;
     if (!defined)
       continue;
     // A call whose types differ from the function's is undefined, and LLVM would delete it.
     if (defined->getFunctionType() != declared.getFunctionType())
-      return refuse(Twine("the program and the runtime disagree on the types of ") + declared.getName());
-    if (!defined->isDeclaration())
+      return createStringError("the program and the runtime disagree on the types of " + declared.getName());
+    if (wanted(*defined))
       called.push_back(defined);
   }
-  auto reached = [](GlobalValue &value, IRMover::ValueAdder add) {
-    if (!value.isDeclaration())
+  auto reached = [&](GlobalValue &value, IRMover::ValueAdder add) {
+    if (memory ? !value.isDeclaration() : wanted(value))
       add(value);
   };
   if (Error failed = IRMover(module).move(std::move(*runtime), called, reached, /*IsPerformingImport=*/true))
+    return failed;
+  if (memory)
+    for (StringRef name : {Allocate, Free})
+      if (Function *function = module.getFunction(name))
+        function->addFnAttr(Attribute::AlwaysInline);
+  return Error::success();
+}
+
+} // namespace
+
+// Optimizes `program`, with the code it calls of the runtime's bitcode at `path`, or alone where `path` is null. It gives
+// null, or a message LLVMDisposeMessage frees.
+extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path) {
+  auto &target = *reinterpret_cast<TargetMachine *>(machine);
+  Module &module = *unwrap(program);
+  describeMemory(module);
+  if (path)
+    if (Error failed = take(module, path, /*memory=*/false))
+      return refuse(Twine(path) + ": " + toString(std::move(failed)));
+
+  PipelineTuningOptions tuning;
+  tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
+  auto run = [&](function_ref<ModulePassManager(PassBuilder &)> passes) {
+    LoopAnalysisManager loops;
+    FunctionAnalysisManager functions;
+    CGSCCAnalysisManager components;
+    ModuleAnalysisManager modules;
+    PassBuilder builder(&target, tuning);
+    builder.registerModuleAnalyses(modules);
+    builder.registerCGSCCAnalyses(components);
+    builder.registerFunctionAnalyses(functions);
+    builder.registerLoopAnalyses(loops);
+    builder.crossRegisterProxies(loops, functions, components, modules);
+    passes(builder).run(module, modules);
+  };
+  run([](PassBuilder &builder) { return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3); });
+  if (!path)
+    return nullptr;
+  if (Error failed = take(module, path, /*memory=*/true))
     return refuse(Twine(path) + ": " + toString(std::move(failed)));
+  run([](PassBuilder &) {
+    ModulePassManager passes;
+    passes.addPass(AlwaysInlinerPass(/*InsertLifetimeIntrinsics=*/false));
+    FunctionPassManager cleans;
+    cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
+    cleans.addPass(InstCombinePass());
+    cleans.addPass(SimplifyCFGPass());
+    passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
+    passes.addPass(EliminateAvailableExternallyPass());
+    passes.addPass(GlobalDCEPass());
+    return passes;
+  });
   return nullptr;
 }

@@ -1,0 +1,521 @@
+//! The memory of a program: compiled code's objects and all that Rust allocates.
+//!
+//! Whoever frees memory says its size, so a small piece has no header, and freeing one looks nothing up. Each thread
+//! keeps the free pieces of a size in a list of its own, as tcmalloc's thread caches do. A list that grows long goes to
+//! the other threads as a whole. Large memory is mapped by itself, so growing it moves no bytes, and mimalloc holds what
+//! is between.
+
+use std::alloc::GlobalAlloc;
+use std::alloc::Layout;
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::ptr::null;
+use std::ptr::null_mut;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use mimalloc::MiMalloc;
+
+/// The largest piece the lists hold.
+const LARGEST: usize = 1024;
+
+/// How many sizes there are: each 8 bytes up to 128, each 16 up to 256, each 32 up to 512 and each 64 up to 1,024.
+const SIZES: usize = 40;
+
+/// The least a piece holds: what a free one keeps in it.
+const LEAST: usize = size_of::<Free>();
+
+/// The bytes a thread keeps free of one size before it hands them on.
+const KEPT: usize = 256 * 1024;
+
+/// The most bytes a thread takes at once to cut into pieces of one size.
+const RUN: usize = 64 * 1024;
+
+/// From this size on, memory is mapped by itself.
+const MAPPED: usize = 512 * 1024;
+
+/// From this size on, a mapping asks for huge pages.
+#[cfg(target_os = "linux")]
+const HUGE: usize = 8 * 1024 * 1024;
+
+/// A free piece.
+#[repr(C)]
+struct Free {
+    next: *const Free,
+    /// How many pieces its list holds from it on.
+    count: usize,
+}
+
+// SAFETY: the one shared piece is `END`, which no thread writes.
+unsafe impl Sync for Free {}
+
+/// The end of each list, so an empty one is read as any other.
+static END: Free = Free { next: null(), count: 0 };
+
+/// A thread's pieces of one size.
+struct Bin {
+    free: Cell<*const Free>,
+    /// The part of the last run that is not cut yet.
+    uncut: Cell<*mut u8>,
+    left: Cell<usize>,
+    /// The bytes of the next run.
+    run: Cell<usize>,
+}
+
+impl Bin {
+    const fn new() -> Self {
+        Self { free: Cell::new(&raw const END), uncut: Cell::new(null_mut()), left: Cell::new(0), run: Cell::new(0) }
+    }
+}
+
+thread_local! {
+    static BINS: [Bin; SIZES] = const { [const { Bin::new() }; SIZES] };
+
+    /// Hands the thread's pieces on as it ends.
+    static LEAVES: Leaves = const { Leaves };
+}
+
+struct Leaves;
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        BINS.with(|bins| {
+            for (index, bin) in bins.iter().enumerate() {
+                hand_on(bin, index);
+            }
+        });
+    }
+}
+
+/// Lists that threads handed on, for each size.
+static HANDED: [Mutex<Handed>; SIZES] = [const { Mutex::new(Handed(null())) }; SIZES];
+
+/// The first piece of the last list handed on. The second piece of a list holds the list handed on before it in place
+/// of its count, so handing one on takes no memory.
+struct Handed(*const Free);
+
+// SAFETY: a list that was handed on is no thread's until one takes it.
+unsafe impl Send for Handed {}
+
+/// The part of the program's last area that is in no run yet.
+static AREA: Mutex<Area> = Mutex::new(Area { start: 0, left: 0, size: 512 * 1024 });
+
+struct Area {
+    start: usize,
+    left: usize,
+    /// The bytes of the area before it.
+    size: usize,
+}
+
+/// Which list holds pieces for `size` bytes.
+#[inline(always)]
+const fn bin_of(size: usize) -> usize {
+    let size = if size < LEAST { LEAST } else { size };
+    match size {
+        0..=128 => size.div_ceil(8) - 1,
+        129..=256 => 16 + (size - 129) / 16,
+        257..=512 => 24 + (size - 257) / 32,
+        _ => 32 + (size - 513) / 64,
+    }
+}
+
+/// The bytes of each piece of a list.
+#[inline(always)]
+const fn size_of_bin(bin: usize) -> usize {
+    match bin {
+        0..16 => (bin + 1) * 8,
+        16..24 => 128 + (bin - 15) * 16,
+        24..32 => 256 + (bin - 23) * 32,
+        _ => 512 + (bin - 31) * 64,
+    }
+}
+
+/// `size` bytes, at most [`LARGEST`], which hold anything. It gives no null: a program with no memory left ends.
+#[inline(always)]
+fn take(size: usize) -> *mut u8 {
+    let index = bin_of(size);
+    BINS.with(|bins| {
+        let bin = &bins[index];
+        let first = bin.free.get();
+        // SAFETY: a list's piece is free, and `END` is never written.
+        let next = unsafe { (*first).next };
+        if next.is_null() {
+            return cut(index);
+        }
+        bin.free.set(next);
+
+        first.cast_mut().cast()
+    })
+}
+
+/// Takes back what [`take`] gave for `size` bytes.
+///
+/// # Safety
+///
+/// Nothing reads or writes the piece after this.
+#[inline(always)]
+unsafe fn give(piece: *mut u8, size: usize) {
+    let index = bin_of(size);
+    BINS.with(|bins| {
+        let bin = &bins[index];
+        let next = bin.free.get();
+        // SAFETY: as in `take`.
+        let count = unsafe { (*next).count } + 1;
+        let piece = piece.cast::<Free>();
+        // SAFETY: a piece has room for a `Free`, and the caller gives it up.
+        unsafe { piece.write(Free { next, count }) };
+        bin.free.set(piece);
+        if count >= KEPT / size_of_bin(index) {
+            hand_on(bin, index);
+        }
+    });
+}
+
+/// Hands the thread's free pieces of the size on.
+#[cold]
+#[inline(never)]
+fn hand_on(bin: &Bin, index: usize) {
+    let first = bin.free.replace(&raw const END);
+    // SAFETY: a list's piece is free, and `END` is never written.
+    let second = unsafe { (*first).next };
+    // One piece alone has no second to hold what came before it, so it stays unused.
+    if second.is_null() || std::ptr::eq(second, &raw const END) {
+        return;
+    }
+    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the piece is free, and in this thread's list alone.
+    unsafe { (*second.cast_mut()).count = handed.0 as usize };
+    handed.0 = first;
+}
+
+/// Takes a list some thread handed on, and gives its first piece.
+fn take_handed(bin: &Bin, index: usize) -> Option<*mut u8> {
+    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let first = handed.0;
+    if first.is_null() {
+        return None;
+    }
+    // SAFETY: a list handed on has two pieces at least, which are no thread's.
+    let (second, count) = unsafe { ((*first).next.cast_mut(), (*first).count) };
+    // SAFETY: as above.
+    unsafe {
+        handed.0 = (*second).count as *const Free;
+        (*second).count = count - 1;
+    }
+    bin.free.set(second);
+
+    Some(first.cast_mut().cast())
+}
+
+/// A piece for a thread whose list is empty.
+#[inline(never)]
+fn cut(index: usize) -> *mut u8 {
+    BINS.with(|bins| {
+        let bin = &bins[index];
+        let size = size_of_bin(index);
+        if bin.left.get() < size {
+            if let Some(piece) = take_handed(bin, index) {
+                return piece;
+            }
+            // Registers what hands the pieces on. A thread past that has no later one, and its pieces stay unused.
+            let _ = LEAVES.try_with(|_| ());
+            // A size few objects have takes little, so a small program stays small.
+            let run = bin.run.get().clamp((size * 8).next_multiple_of(16), RUN);
+            bin.run.set(run * 2);
+            bin.uncut.set(run_of(run));
+            bin.left.set(run);
+        }
+        let piece = bin.uncut.get();
+        // SAFETY: the run has `size` bytes left.
+        bin.uncut.set(unsafe { piece.add(size) });
+        bin.left.set(bin.left.get() - size);
+
+        piece
+    })
+}
+
+/// `size` bytes that start at a multiple of 16.
+fn run_of(size: usize) -> *mut u8 {
+    count(signed(size));
+    let mut area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
+    if area.left < size {
+        // Untouched memory costs nothing, so each area is twice the one before it, and few are mapped.
+        area.size = (area.size * 2).min(256 * 1024 * 1024);
+        area.start = map(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
+        area.left = area.size;
+    }
+    let run = area.start;
+    area.start += size;
+    area.left -= size;
+
+    run as *mut u8
+}
+
+/// Maps `size` bytes of zeros.
+fn map(size: usize) -> Option<NonNull<u8>> {
+    let access = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: a new private mapping changes no other memory.
+    let mapped = unsafe { libc::mmap(null_mut(), size, access, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+    if std::ptr::eq(mapped, libc::MAP_FAILED) {
+        return None;
+    }
+    widen(mapped.cast(), size);
+
+    NonNull::new(mapped.cast())
+}
+
+/// Asks for huge pages behind a large mapping, which take one fault for each 2 MiB.
+fn widen(mapped: *mut u8, size: usize) {
+    #[cfg(target_os = "linux")]
+    if size >= HUGE {
+        // SAFETY: the advice is about a mapping of the caller's, and changes none of its bytes. A kernel that has no huge
+        // pages refuses it.
+        unsafe { libc::madvise(mapped.cast(), size, libc::MADV_HUGEPAGE) };
+    }
+    let _ = (mapped, size);
+}
+
+/// The bytes a mapping for `size` takes.
+fn mapping(size: usize) -> usize {
+    size.next_multiple_of(16 * 1024)
+}
+
+/// The bytes a thread holds back before it adds them to [`HELD`], which every thread writes.
+const STEP: isize = 64 * 1024;
+
+static HELD: AtomicIsize = AtomicIsize::new(0);
+
+static MOST: AtomicIsize = AtomicIsize::new(0);
+
+static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+static EXHAUSTED: OnceLock<fn()> = OnceLock::new();
+
+thread_local! {
+    static PENDING: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Calls `exhausted` on each thread that allocates while the process holds more than `limit` bytes, a web program's
+/// `heap-hard-limit`. `exhausted` must not allocate.
+pub fn limit_to(limit: usize, exhausted: fn()) {
+    let _ = EXHAUSTED.set(exhausted);
+    LIMIT.store(limit, Ordering::Relaxed);
+}
+
+/// The memory a program that sets no `heap-hard-limit` may hold: three quarters of the container's limit, cgroup v2's
+/// `memory.max`, when it holds a number, else three quarters of the machine's memory.
+#[must_use]
+pub fn share() -> usize {
+    let container = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
+    if let Some(bytes) = container.and_then(|text| text.trim().parse::<usize>().ok()) {
+        return bytes / 4 * 3;
+    }
+    // SAFETY: `sysconf` reads a setting of the system.
+    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+    // SAFETY: as above.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+
+    usize::try_from(pages).unwrap_or(0).saturating_mul(usize::try_from(size).unwrap_or(0)) / 4 * 3
+}
+
+/// The bytes the program holds, and the most it held.
+pub(crate) fn held() -> (usize, usize) {
+    let held = HELD.load(Ordering::Relaxed) + PENDING.get();
+    let most = MOST.fetch_max(held, Ordering::Relaxed).max(held);
+
+    (usize::try_from(held).unwrap_or(0), usize::try_from(most).unwrap_or(0))
+}
+
+/// Adds `change` bytes to what the process holds.
+fn count(change: isize) {
+    PENDING.with(|pending| {
+        let held_back = pending.get().saturating_add(change);
+        if held_back.saturating_abs() < STEP {
+            pending.set(held_back);
+            return;
+        }
+        pending.set(0);
+        let held = HELD.fetch_add(held_back, Ordering::Relaxed).saturating_add(held_back);
+        if change <= 0 {
+            return;
+        }
+        MOST.fetch_max(held, Ordering::Relaxed);
+        if usize::try_from(held).is_ok_and(|held| held > LIMIT.load(Ordering::Relaxed))
+            && let Some(exhausted) = EXHAUSTED.get()
+        {
+            exhausted();
+        }
+    });
+}
+
+fn signed(size: usize) -> isize {
+    isize::try_from(size).unwrap_or(isize::MAX)
+}
+
+/// What Rust allocates with.
+pub(crate) struct Heap;
+
+/// Whether the lists hold what the layout asks for. A piece for a size that is a multiple of 16 starts at one.
+#[inline(always)]
+const fn is_small(layout: Layout) -> bool {
+    layout.size() <= LARGEST && layout.align() <= 16
+}
+
+/// The bytes of the piece for a small layout.
+#[inline(always)]
+const fn room(layout: Layout) -> usize {
+    if layout.align() > 8 { layout.size().next_multiple_of(16) } else { layout.size() }
+}
+
+#[inline(always)]
+const fn is_mapped(layout: Layout) -> bool {
+    layout.size() >= MAPPED && layout.align() <= 4096
+}
+
+// SAFETY: each piece is one no other holder has, at least as large and as aligned as its layout asks for: a run starts
+// at a multiple of 16, and so does each of its pieces whose size is one. `is_small` and `is_mapped` say the same of one
+// layout each time, so a piece goes back to where it came from.
+unsafe impl GlobalAlloc for Heap {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if is_small(layout) {
+            return take(room(layout));
+        }
+        count(signed(layout.size()));
+        if is_mapped(layout) {
+            return map(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
+        }
+
+        // SAFETY: the caller's contract.
+        unsafe { MiMalloc.alloc(layout) }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if is_small(layout) {
+            let piece = take(room(layout));
+            // SAFETY: the piece has room for the layout.
+            unsafe { piece.write_bytes(0, layout.size()) };
+
+            return piece;
+        }
+        count(signed(layout.size()));
+        if is_mapped(layout) {
+            return map(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
+        }
+
+        // SAFETY: the caller's contract.
+        unsafe { MiMalloc.alloc_zeroed(layout) }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        if is_small(layout) {
+            // SAFETY: the caller's contract.
+            return unsafe { give(memory, room(layout)) };
+        }
+        count(-signed(layout.size()));
+        if is_mapped(layout) {
+            // SAFETY: the mapping is the memory's own.
+            unsafe { libc::munmap(memory.cast(), mapping(layout.size())) };
+            return;
+        }
+
+        // SAFETY: the caller's contract.
+        unsafe { MiMalloc.dealloc(memory, layout) }
+    }
+
+    unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // SAFETY: the caller's contract: the size is one the alignment takes.
+        let wanted = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
+        if is_small(layout) && is_small(wanted) && bin_of(room(layout)) == bin_of(room(wanted)) {
+            return memory;
+        }
+        let between = |layout: Layout| !is_small(layout) && !is_mapped(layout);
+        if between(layout) && between(wanted) {
+            count(signed(size) - signed(layout.size()));
+
+            // SAFETY: the caller's contract.
+            return unsafe { MiMalloc.realloc(memory, layout, size) };
+        }
+        #[cfg(target_os = "linux")]
+        if is_mapped(layout) && is_mapped(wanted) {
+            count(signed(size) - signed(layout.size()));
+            let (old, new) = (mapping(layout.size()), mapping(size));
+            // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
+            let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
+
+            if std::ptr::eq(moved, libc::MAP_FAILED) {
+                return null_mut();
+            }
+            widen(moved.cast(), new);
+
+            return moved.cast();
+        }
+        // SAFETY: the caller's contract.
+        let moved = unsafe { self.alloc(wanted) };
+        if !moved.is_null() {
+            // SAFETY: both hold the least of the two sizes, and are apart.
+            unsafe { moved.copy_from_nonoverlapping(memory, layout.size().min(size)) };
+            // SAFETY: the caller's contract.
+            unsafe { self.dealloc(memory, layout) };
+        }
+
+        moved
+    }
+}
+
+/// The memory of one of compiled code's objects, which holds anything. It gives no null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
+    if size <= LARGEST { take(size) } else { large(size) }
+}
+
+/// Takes back the memory of an object of `size` bytes.
+///
+/// # Safety
+///
+/// [`sharp_allocate`] gave it for as many bytes, and nothing reads or writes it after this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_free(object: *mut u8, size: usize) {
+    if size <= LARGEST {
+        // SAFETY: the caller's contract above.
+        unsafe { give(object, size) }
+    } else {
+        // SAFETY: the caller's contract above, and `large` gave it for this layout.
+        unsafe { Heap.dealloc(object, Layout::from_size_align_unchecked(size, 8)) }
+    }
+}
+
+#[cold]
+fn large(size: usize) -> *mut u8 {
+    // SAFETY: no class is larger than memory, and an object starts at a multiple of 8.
+    let memory = unsafe { Heap.alloc(Layout::from_size_align_unchecked(size, 8)) };
+    if memory.is_null() {
+        crate::throw::sharp_out_of_memory();
+    }
+
+    memory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LARGEST;
+    use super::bin_of;
+    use super::size_of_bin;
+
+    #[test]
+    fn each_size_has_a_piece_that_holds_it() {
+        for size in 1..=LARGEST {
+            let piece = size_of_bin(bin_of(size));
+            assert!(piece >= size, "{size} bytes take {piece}");
+            assert!(size < 16 || piece < size * 5 / 4 + 8, "{size} bytes take {piece}");
+            assert!(!size.is_multiple_of(16) || piece.is_multiple_of(16), "{size} bytes take {piece}");
+        }
+    }
+}

@@ -10,8 +10,6 @@ pub mod any;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
-#[cfg(feature = "budget")]
-pub mod budget;
 pub mod builtin;
 pub mod child;
 mod class_constants;
@@ -40,6 +38,7 @@ pub mod functions;
 pub mod grapheme;
 pub mod handlers;
 pub mod hash;
+pub mod heap;
 pub mod html;
 pub mod iconv;
 pub mod icu;
@@ -96,13 +95,8 @@ pub mod var;
 pub mod version;
 pub mod waits;
 
-#[cfg(not(feature = "budget"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(feature = "budget")]
-#[global_allocator]
-static ALLOCATOR: budget::Counted = budget::Counted;
+static HEAP: heap::Heap = heap::Heap;
 
 /// mimalloc's `mi_option_arena_eager_commit`.
 const ARENA_EAGER_COMMIT: c_int = 4;

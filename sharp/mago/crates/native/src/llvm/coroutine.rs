@@ -170,13 +170,12 @@ impl<'context> Writer<'context, '_, '_> {
         let size = intrinsic(&self.builder, self.module, c"llvm.coro.size", &mut sized, &mut [])?;
         // SAFETY: `llvm.coro.size.i64` gives an `i64`.
         let size = unsafe { IntValue::new(size) };
-        let memory = self.memory(size)?;
+        let memory = self.room_for(size)?;
         let begin = c"llvm.coro.begin";
         let handle = intrinsic(&self.builder, self.module, begin, &mut [], &mut [id, memory.as_value_ref()])?;
 
         let layout = layout(self.context, gives, taken);
-        let size = layout.size_of().ok_or(Failure::new("an `Async` has no size"))?;
-        let object = self.memory(size)?;
+        let object = self.memory(layout)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout, object, 1, "")?;
         let entries = match (generator, gives) {
@@ -414,7 +413,7 @@ impl<'context> Writer<'context, '_, '_> {
         } else {
             pointer.const_null()
         };
-        builder.build_call(self.counting.free, &[held.into()], "")?;
+        self.counting.free(&builder, layout, held)?;
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
@@ -505,7 +504,11 @@ impl<'context> Writer<'context, '_, '_> {
         let memory = intrinsic(&self.builder, self.module, free, &mut [], &mut [frame.id, frame.handle])?;
         // SAFETY: `llvm.coro.free` gives a pointer.
         let memory = unsafe { PointerValue::new(memory) };
-        self.builder.build_call(self.runtime.free, &[memory.into()], "")?;
+        let mut sized = [self.context.i64_type().as_type_ref()];
+        let size = intrinsic(&self.builder, self.module, c"llvm.coro.size", &mut sized, &mut [])?;
+        // SAFETY: `llvm.coro.size.i64` gives an `i64`.
+        let size = unsafe { IntValue::new(size) };
+        self.builder.build_call(self.runtime.free, &[memory.into(), size.into()], "")?;
         self.builder.build_unconditional_branch(frame.suspends)?;
 
         self.builder.position_at_end(frame.suspends);
@@ -562,7 +565,7 @@ impl<'context> Writer<'context, '_, '_> {
         } else {
             pointer.const_null()
         };
-        builder.build_call(self.counting.free, &[held.into()], "")?;
+        self.counting.free(&builder, layout, held)?;
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();

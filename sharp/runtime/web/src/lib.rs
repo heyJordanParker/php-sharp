@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, compiled, console, database, handlers, statics, throw, waits};
+use sharp_runtime::{compiled, console, database, handlers, heap, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
 mod request;
@@ -169,8 +169,8 @@ pub unsafe extern "C" fn sharp_serve(
         }
     };
     let serving = Serving { listen, public: None, builds: None };
-    let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
-    budget::limit_to(limit, exhausted);
+    let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(heap::share);
+    heap::limit_to(limit, exhausted);
     serve();
     c_int::from(
         sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)

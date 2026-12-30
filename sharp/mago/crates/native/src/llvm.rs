@@ -22,7 +22,6 @@ use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::CodeModel;
 use inkwell::targets::FileType;
 use inkwell::targets::InitializationConfig;
@@ -155,13 +154,14 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
 
-    bitcode::take(&module, runtime)?;
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
-    let passes = PassBuilderOptions::create();
-    module.run_passes("default<O3>", &machine, passes).map_err(|message| message.to_string())?;
+    bitcode::optimize(&module, &machine, runtime)?;
+    if let Some(shown) = std::env::var_os("SHARP_LLVM_CODE") {
+        module.print_to_file(Path::new(&shown)).map_err(|message| message.to_string())?;
+    }
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
@@ -233,7 +233,6 @@ struct Runtime<'context> {
     pending_throw: FunctionValue<'context>,
     pending_take: FunctionValue<'context>,
     paused_end: FunctionValue<'context>,
-    out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     /// Gives the running request its own copy of a class's statics.
     statics: FunctionValue<'context>,
@@ -288,9 +287,6 @@ fn emit<'context>(
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
-    // A web program counts what it holds against its heap-hard-limit.
-    let (calloc, free) =
-        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
     let runtime = Runtime {
         sets,
         lists,
@@ -317,10 +313,9 @@ fn emit<'context>(
         pending_throw: module.add_function("sharp_pending_throw", nothing.fn_type(&[pointer.into()], false), None),
         pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
         paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
-        out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
-        allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
+        allocate: module.add_function("sharp_allocate", pointer.fn_type(&[integer.into()], false), None),
         statics: module.add_function("sharp_statics", pointer.fn_type(&[pointer.into(), integer.into()], false), None),
-        free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
+        free: module.add_function("sharp_free", nothing.fn_type(&[pointer.into(), integer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
@@ -977,7 +972,7 @@ impl<'context> ExceptionLayout<'context> {
         builder.build_call(counting.release, &[previous.into()], "")?;
         builder.build_call(counting.forget, &[held.into()], "")?;
         counting.give_number(&builder, object, held)?;
-        builder.build_call(counting.free, &[held.into()], "")?;
+        counting.free(&builder, object, held)?;
         builder.build_return(None)?;
 
         Ok(drop)
@@ -1373,6 +1368,19 @@ impl<'context, 'module> Counting<'context, 'module> {
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
     }
 
+    /// Writes what gives the memory of the object at `held` back.
+    fn free(
+        &self,
+        builder: &Builder<'context>,
+        object: StructType<'context>,
+        held: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let size = object.size_of().ok_or(Failure::new("an object has no size"))?;
+        builder.build_call(self.free, &[held.into(), size.into()], "")?;
+
+        Ok(())
+    }
+
     /// Writes what gives the number of the object at `held` back, once what it held is released.
     fn give_number(
         &self,
@@ -1471,7 +1479,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         if before > HEADER {
             self.give_number(&builder, object, held)?;
         }
-        builder.build_call(self.free, &[held.into()], "")?;
+        self.free(&builder, object, held)?;
         builder.build_return(None)?;
 
         Ok(Layout {
@@ -3073,8 +3081,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         message: PointerValue<'context>,
     ) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
-        let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
-        let object = self.memory(size)?;
+        let object = self.memory(layout.object)?;
         self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
         self.builder.build_store(table, layout.table)?;
@@ -3127,24 +3134,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// `size` bytes of zeroed memory.
-    fn memory(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
-        let one = self.context.i64_type().const_int(1, false);
-        let memory = self
-            .builder
-            .build_call(self.runtime.allocate, &[one.into(), size.into()], "")?
-            .try_as_basic_value()
-            .unwrap_basic()
-            .into_pointer_value();
-        let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
-        let missing = self.builder.build_is_null(memory, "")?;
-        self.builder.build_conditional_branch(missing, fails, goes_on)?;
-        self.builder.position_at_end(fails);
-        self.builder.build_call(self.runtime.out_of_memory, &[], "")?;
-        self.builder.build_unreachable()?;
-        self.builder.position_at_end(goes_on);
+    /// Memory for an object of the layout, every byte of it zero.
+    fn memory(&self, object: StructType<'context>) -> Result<PointerValue<'context>, Failure> {
+        let size = object.size_of().ok_or(Failure::new("an object has no size"))?;
+        let memory = self.room_for(size)?;
+        self.builder.build_store(memory, object.const_zero())?;
 
         Ok(memory)
+    }
+
+    /// `size` bytes, which hold anything.
+    fn room_for(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let call = self.builder.build_call(self.runtime.allocate, &[size.into()], "")?;
+
+        Ok(call.try_as_basic_value().unwrap_basic().into_pointer_value())
     }
 
     /// The pointer and length of `text`, as a constant of the object.
@@ -4518,9 +4521,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn allocate(&self, class: ClassId) -> Result<PointerValue<'context>, Failure> {
         let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
-        let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let (table, header) = (layout.table, layout.object);
-        let object = self.memory(size)?;
+        let object = self.memory(header)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;

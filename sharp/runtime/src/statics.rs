@@ -239,18 +239,10 @@ pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 
     if let Some(copy) = COPIED.with_borrow(|copied| copied.iter().find(|one| one.0 == held).map(|one| one.1)) {
         return copy.cast();
     }
-    // What a web program's compiled code frees is counted against its memory budget.
-    #[cfg(feature = "budget")]
-    let copy = crate::budget::sharp_budget_calloc(1, size).cast::<u8>();
-    // SAFETY: `calloc` takes any size.
-    #[cfg(not(feature = "budget"))]
-    let copy = unsafe { libc::calloc(1, size) }.cast::<u8>();
-    if copy.is_null() {
-        crate::throw::sharp_out_of_memory();
-    }
-    // SAFETY: the caller's contract above, and `calloc` just gave `size` bytes.
+    let copy = crate::heap::sharp_allocate(size);
+    // SAFETY: the caller's contract above, and `copy` has room for `size` bytes.
     unsafe { copy.copy_from_nonoverlapping(held, size) };
-    #[expect(clippy::cast_ptr_alignment, reason = "`calloc` aligns for every type")]
+    #[expect(clippy::cast_ptr_alignment, reason = "an object starts at a multiple of 8")]
     let header = copy.cast::<Header>();
     COPIED.with_borrow_mut(|copied| copied.push(Copied(held, header)));
 

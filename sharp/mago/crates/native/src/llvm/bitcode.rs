@@ -10,6 +10,7 @@ use inkwell::llvm_sys::core::LLVMDisposeMessage;
 use inkwell::llvm_sys::prelude::LLVMModuleRef;
 use inkwell::llvm_sys::target_machine::LLVMTargetMachineRef;
 use inkwell::module::Module;
+use inkwell::targets::TargetMachine;
 
 unsafe extern "C" {
     fn sharp_split_runtime(
@@ -18,7 +19,7 @@ unsafe extern "C" {
         object: *const c_char,
         inlined: *const c_char,
     ) -> *mut c_char;
-    fn sharp_take_runtime(program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
+    fn sharp_optimize(machine: LLVMTargetMachineRef, program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
 }
 
 /// Splits the bitcode of a runtime into `object`, which holds all of it, and `inlined`, which holds what programs take
@@ -36,16 +37,14 @@ pub fn split(bitcode: &Path, object: &Path, inlined: &Path) -> Result<(), String
     said(unsafe { sharp_split_runtime(machine.as_mut_ptr(), bitcode.as_ptr(), object.as_ptr(), inlined.as_ptr()) })
 }
 
-/// Takes what `module` calls of the bitcode beside the `runtime` archive into it, where there is one.
-pub(super) fn take(module: &Module<'_>, runtime: &Path) -> Result<(), String> {
+/// Optimizes `module`, with what it calls of the bitcode beside the `runtime` archive, where there is one.
+pub(super) fn optimize(module: &Module<'_>, machine: &TargetMachine, runtime: &Path) -> Result<(), String> {
     let code = runtime.with_extension("bc");
-    if !code.exists() {
-        return Ok(());
-    }
-    let code = text(&code)?;
+    let code = if code.exists() { Some(text(&code)?) } else { None };
+    let path = code.as_ref().map_or(std::ptr::null(), |code| code.as_ptr());
 
-    // SAFETY: the module is live, and the text ends in zero and outlives the call.
-    said(unsafe { sharp_take_runtime(module.as_mut_ptr(), code.as_ptr()) })
+    // SAFETY: the module and the machine are live, and the text ends in zero and outlives the call.
+    said(unsafe { sharp_optimize(machine.as_mut_ptr(), module.as_mut_ptr(), path) })
 }
 
 fn text(path: &Path) -> Result<CString, String> {
