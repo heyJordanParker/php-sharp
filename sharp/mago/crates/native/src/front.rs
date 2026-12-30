@@ -386,6 +386,17 @@ fn missing_index(held: mir::Local, kind: Type) -> mir::Expression {
     mir::Expression::Throw(Box::new(exception), kind)
 }
 
+/// What throws where a `Map` has no such key, which a `string` names.
+fn missing_key(held: mir::Expression, key: Type, kind: Type) -> mir::Expression {
+    let mut message = vec![mir::Expression::Text(b"Undefined array key".to_vec())];
+    if key == Type::Text {
+        message.extend([mir::Expression::Text(b" \"".to_vec()), held, mir::Expression::Text(b"\"".to_vec())]);
+    }
+    let message = Box::new(mir::Expression::Join(message));
+
+    mir::Expression::Throw(Box::new(mir::Expression::Exception(mir::Exception::ArgumentOutOfRange, message)), kind)
+}
+
 fn clearing(element: Type) -> &'static str {
     match element.element() {
         mir::Element::Word => "sharp_list_clear_words",
@@ -5380,6 +5391,21 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Some(Concrete::Map(Box::new(key), Box::new(value)));
         }
+        // What `new` makes is the `Map` or the `Set` a literal is.
+        if let [TAtomic::Object(TObject::Named(object))] = found.types.as_ref() {
+            let named = |name: &[u8]| object.name.as_bytes().eq_ignore_ascii_case(name);
+            match object.type_parameters.as_deref() {
+                Some([key, value]) if named(b"Sharp\\Map") => {
+                    let (key, value) = (self.concrete(key, arguments)?, self.concrete(value, arguments)?);
+
+                    return Some(Concrete::Map(Box::new(key), Box::new(value)));
+                }
+                Some([element]) if named(b"Sharp\\Set") => {
+                    return Some(Concrete::Set(Box::new(self.concrete(element, arguments)?)));
+                }
+                _ => {}
+            }
+        }
         // The array a test of a value narrows to, beside the `Map` object `new` makes, is the one `Map` they both are.
         if let [left, right] = found.types.as_ref() {
             for (array, object) in [(left, right), (right, left)] {
@@ -7905,15 +7931,25 @@ impl<'program, 'check> Front<'program, 'check> {
         right: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let kind = self.type_of(body, expression)?;
-        // What is never null never gives way to the right value.
-        if !self.may_be_null(body, left) {
-            return self.expression_as(body, left, Some(kind));
-        }
-        let stored = self.type_of(body, left)?;
-        if kind == Type::Float && stored == Type::MaybeInt {
-            return self.refuse(expression, "A `??` of an `int?` and a `float`");
-        }
-        let (tested, held) = self.tested(body, left)?;
+        // A `Map` may have no such key, also where the checker takes the value it reads to be there.
+        let looked_up = if self.may_be_null(body, left) { None } else { self.looked_up(body, left)? };
+        let (stored, (tested, held)) = if let Some((stored, found)) = looked_up {
+            let held = body.temporary(stored);
+            let found = mir::Expression::Assign(held, Box::new(found));
+
+            (stored, (mir::Expression::IsNull(Box::new(found)), held))
+        } else {
+            // What is never null never gives way to the right value.
+            if !self.may_be_null(body, left) {
+                return self.expression_as(body, left, Some(kind));
+            }
+            let stored = self.type_of(body, left)?;
+            if kind == Type::Float && stored == Type::MaybeInt {
+                return self.refuse(expression, "A `??` of an `int?` and a `float`");
+            }
+
+            (stored, self.tested(body, left)?)
+        };
         let mut value = mir::Expression::Local(held);
         if stored.is_maybe() && !kind.is_maybe() {
             value = mir::Expression::Unwrap(Box::new(value));
@@ -7924,6 +7960,25 @@ impl<'program, 'check> Front<'program, 'check> {
         };
 
         Ok(mir::Expression::Conditional(Box::new(tested), Box::new(other), Box::new(value)))
+    }
+
+    /// The value of a `Map` at the key `expression` reads it by, null where it has none, and its type. None for an
+    /// expression that reads no `Map` so.
+    fn looked_up(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<(Type, mir::Expression)>, Unsupported> {
+        let Expression::ArrayAccess(access) = expression.unparenthesized() else {
+            return Ok(None);
+        };
+        let Some((key, Some(value))) = self.table_of(body, access.array)? else {
+            return Ok(None);
+        };
+        let map = self.expression(body, access.array)?;
+        let index = self.expression_as(body, access.index, Some(key))?;
+
+        Ok(Some((value.maybe(), mir::Expression::Lookup(Box::new(map), Box::new(index), key, value))))
     }
 
     /// The record of an example's claim, when `expression` is a call of the recording class's `value`.
@@ -10679,8 +10734,28 @@ impl<'program, 'check> Front<'program, 'check> {
                     return self.refuse(expression, "A read of a `Set` by index");
                 };
                 let map = self.expression(body, access.array)?;
-                let index = self.expression_as(body, access.index, Some(key))?;
-                mir::Expression::Lookup(Box::new(map), Box::new(index), key, value)
+                let mut index = self.expression_as(body, access.index, Some(key))?;
+                if self.may_be_null(body, expression) || value == Type::Mixed {
+                    mir::Expression::Lookup(Box::new(map), Box::new(index), key, value)
+                } else {
+                    // The checker takes the value to be there, so a key the `Map` has not is a fault of the program.
+                    let shown = body.temporary(key);
+                    index = mir::Expression::Assign(shown, Box::new(index));
+                    let kind = value.maybe();
+                    let held = body.temporary(kind);
+                    let found = mir::Expression::Lookup(Box::new(map), Box::new(index), key, value);
+                    let found = mir::Expression::Assign(held, Box::new(found));
+                    let missing = match key {
+                        Type::Int => missing_index(shown, value),
+                        _ => missing_key(mir::Expression::Local(shown), key, value),
+                    };
+                    let mut read = mir::Expression::Local(held);
+                    if kind.is_maybe() && !value.is_maybe() {
+                        read = mir::Expression::Unwrap(Box::new(read));
+                    }
+                    let missed = mir::Expression::IsNull(Box::new(found));
+                    mir::Expression::Conditional(Box::new(missed), Box::new(missing), Box::new(read))
+                }
             }
             Expression::ArrayAccess(access) if self.class_of(body, access.array).is_some() => {
                 let Some(instance) = self.class_of(body, access.array) else {
