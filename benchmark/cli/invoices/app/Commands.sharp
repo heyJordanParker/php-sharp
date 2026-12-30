@@ -1,0 +1,51 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Invoice> invoices()
+    {
+        const rates = [Decimal.parse("0.20").unwrap(), Decimal.parse("0.09").unwrap(), Decimal.of(0)];
+        List<Invoice> invoices = [];
+        let seed = 42;
+        for (let number = 0; number < 20000; number++) {
+            const invoice = new Invoice(number, `customer ${number * 7 % 500}`);
+            for (let line = 0; line <= number % 5; line++) {
+                seed = (seed * 1103515245 + 12345) % 2147483648;
+                const cents = `${seed % 100}`.padStart(2, "0");
+                const price = Decimal.parse(`${seed / 1000 % 400}.${cents}`).unwrap();
+                invoice.add(new Line(`product ${seed % 90}`, seed / 7 % 9 + 1, price, rates[seed / 11 % 3]));
+            }
+            invoices.add(invoice);
+        }
+
+        return invoices;
+    }
+
+    public void main()
+    {
+        const invoices = this.invoices();
+        let revenue = Decimal.of(0);
+        Map<string, Decimal> customers = [:];
+        for (const invoice of invoices) {
+            const total = invoice.total();
+            revenue = revenue + total;
+            customers[invoice.customer] = (customers[invoice.customer] ?? Decimal.of(0)) + total;
+        }
+        const best = customers
+            .toList()
+            .sortedBy(([string, Decimal] entry) => entry[1])
+            .reversed()
+            .slice(0, 5);
+        for (const [customer, total] of best) {
+            this.console.writeLine(`${customer}: ${total}`);
+        }
+        const share = revenue.divide(Decimal.of(invoices.count()), 4);
+        this.console.writeLine(`${revenue} in ${invoices.count()} invoices, ${share} each`);
+    }
+}

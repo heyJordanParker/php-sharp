@@ -1,0 +1,15 @@
+namespace App;
+
+internal class Line
+{
+    internal Line(
+        internal string product { get; },
+        internal int quantity { get; },
+        internal Decimal price { get; },
+        internal Decimal rate { get; },
+    ) {}
+
+    internal Decimal net => (this.price * Decimal.of(this.quantity)).round(2);
+
+    internal Decimal tax => (this.net * this.rate).round(2, RoundingMode.HalfUp);
+}
