@@ -613,9 +613,12 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
                 continue;
             }
             for (name, column, parameters, returns) in &interface.methods {
-                let found = functions.get(&[own.clone(), name.clone()].concat()).copied().or_else(|| {
-                    class.inherited.iter().find(|(held, _)| held.eq_ignore_ascii_case(name)).map(|(_, id)| *id)
-                });
+                let named =
+                    |class: &[u8]| functions.get(&[class.to_ascii_lowercase(), b"::".to_vec(), name.clone()].concat());
+                let found = functions
+                    .get(&[own.clone(), name.clone()].concat())
+                    .or_else(|| class.above.iter().find_map(|above| named(above)))
+                    .copied();
                 let Some(target) =
                     found.filter(|target| program.functions[target.0].parameters == parameters.len() + 1)
                 else {
