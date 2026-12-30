@@ -382,6 +382,13 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     })
 }
 
+/// Throws PHP's `DivisionByZeroError`, and gives what an operator that threw gives.
+fn divided_by_zero(why: &str) -> Mixed {
+    assert!(names::raise(b"DivisionByZeroError", why), "{why}");
+
+    Mixed::Null
+}
+
 fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     if let (0, Mixed::Array(one), Mixed::Array(two)) = (operator, one, two) {
         let mut union = one.clone();
@@ -407,11 +414,15 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
             Number::Float(value) => *value as i64,
         };
         let divisor = whole(&two);
-        assert!(divisor != 0, "Modulo by zero");
+        if divisor == 0 {
+            return divided_by_zero("Modulo by zero");
+        }
 
         return Mixed::Int(whole(&one).checked_rem(divisor).unwrap_or(0));
     }
-    assert!(operator != 3 || float(&two) != 0.0, "Division by zero");
+    if operator == 3 && float(&two) == 0.0 {
+        return divided_by_zero("Division by zero");
+    }
     if let (Number::Int(one), Number::Int(two)) = (&one, &two) {
         let exact = match operator {
             0 => one.checked_add(*two),

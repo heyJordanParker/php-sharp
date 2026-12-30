@@ -5897,6 +5897,52 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: `%` and `/` of two values of any type by zero, which a `catch` takes.
+#[test]
+fn a_compiled_package_catches_a_division_by_zero_of_any_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Posting
+{
+    private static function left(mixed $one, mixed $two): string
+    {
+        try {
+            return (string) ($one % $two);
+        } catch (\\DivisionByZeroError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    private static function over(mixed $one, mixed $two): string
+    {
+        try {
+            return (string) ($one / $two);
+        } catch (\\DivisionByZeroError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::left(7, 0) . ', ' . self::over(7, 0) . ', ' . self::left(7, 2);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!(
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
+        (Some(0), "Modulo by zero, Division by zero, 1\n")
+    );
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
