@@ -1744,7 +1744,7 @@ macro_rules! list_changes {
         #[unsafe(no_mangle)]
         pub extern "C" fn $insert(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> bool {
             let value = <$element>::clone(&value);
-            list.change(|values| values.insert(index, value));
+            list.insert(index, value);
 
             true
         }

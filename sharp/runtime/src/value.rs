@@ -626,6 +626,7 @@ impl Drop for Reference {
 /// object holds, the values of an array that is a list, and the entries of a table.
 ///
 /// The first element leaves with no other moving: the start goes on past it, and `skipped` counts the places before it.
+/// One that comes before the first takes the last of those places.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Elements<T> {
@@ -641,6 +642,12 @@ pub(crate) fn places(count: usize) -> u32 {
     let most = u32::MAX;
 
     u32::try_from(count).unwrap_or_else(|_| panic!("a List has room for {most} elements, and {count} were asked for"))
+}
+
+/// How many more a list of `length` elements asks room for, before an element comes to its start and moves all of them:
+/// none where the `spare` places are enough for the next ones to move nothing.
+pub(crate) fn wanted_ahead(length: usize, spare: usize) -> usize {
+    if spare > length / 4 { 0 } else { (length / 2).max(4) }
 }
 
 /// The room for so many more that a list with `skipped` places before its elements asks for as it grows. Moving them
@@ -692,6 +699,34 @@ impl<T> Elements<T> {
     /// Takes the element at `index` out, which the list has.
     pub(crate) fn take(&mut self, index: usize) -> T {
         if index == 0 { self.take_first() } else { self.change(|held| held.remove(index)) }
+    }
+
+    /// Puts `element` before the first one.
+    fn put_first(&mut self, element: T) {
+        if self.skipped == 0 {
+            let more = wanted_ahead(self.length, self.capacity() - self.length);
+            self.change(|held| held.reserve(more));
+            let ahead = (self.capacity() - self.length).div_ceil(2);
+            // SAFETY: there is room for so many more.
+            let start = unsafe { self.start.add(ahead) };
+            // SAFETY: as above, and `T` moves as its bytes do.
+            unsafe { self.start.copy_to(start, self.length) };
+            self.start = start;
+            self.capacity -= places(ahead);
+            self.skipped = places(ahead);
+        }
+        // SAFETY: the list has a place before its start, which holds no element.
+        self.start = unsafe { self.start.sub(1) };
+        // SAFETY: as above.
+        unsafe { self.start.write(element) };
+        self.length += 1;
+        self.capacity += 1;
+        self.skipped -= 1;
+    }
+
+    /// Puts `element` before the one at `index`, or at the end.
+    pub(crate) fn insert(&mut self, index: usize, element: T) {
+        if index == 0 { self.put_first(element) } else { self.change(|held| held.insert(index, element)) }
     }
 
     /// Where the room of the list starts, and how many elements there is room for from there on.
@@ -879,6 +914,14 @@ impl<T: 'static> List<T> {
         }
 
         elements.capacity() - elements.length >= more
+    }
+
+    /// Puts `element` before the one at `index`, or at the end. A list with other holders becomes a copy first.
+    pub(crate) fn insert(&mut self, index: usize, element: T)
+    where
+        T: Clone,
+    {
+        self.own().insert(index, element);
     }
 
     /// Takes the element at `index` out, which the list has. A list with other holders becomes a copy first.
@@ -1093,7 +1136,7 @@ pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize
 /// Puts a null at an index the list the slot holds has, or just past its last.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.insert(index, Held([0, 0])));
+    list.insert(index, Held([0, 0]));
 
     true
 }

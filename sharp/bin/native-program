@@ -6963,7 +6963,7 @@ echo "A native build keeps an entry whose change throws, and changes no other ho
 }
 
 first_elements() {
-# Lists that lose their first element and grow at the end, and those a function returns with more, in a native build.
+# Lists that lose and get elements at both ends, and those a function returns with more, in a native build.
 cd "$project"
 "$sharp" new console first-elements-app
 cd first-elements-app
@@ -7011,6 +7011,7 @@ public class Commands
 
     public void main()
     {
+        this.console.writeLine(new Ends().run());
         List<int> queue = [];
         let sum = 0;
         for (let number = 0; number < 1000; number++) {
@@ -7067,6 +7068,48 @@ public class Commands
     }
 }
 SHARP
+cat > app/Ends.sharp <<'SHARP'
+namespace App;
+
+internal class Ends
+{
+    private List<string> words = [];
+
+    internal string run()
+    {
+        List<int> numbers = [];
+        List<[int, string]> pairs = [];
+        let sum = 0;
+        for (let turn = 1; turn <= 500; turn++) {
+            numbers.insert(0, turn);
+            pairs.insert(0, [turn, `pair ${turn}`]);
+            this.words.insert(0, `word ${turn}`);
+            if (turn % 3 == 0) {
+                numbers.add(-turn);
+                pairs.add([-turn, "end"]);
+                this.words.add("end");
+            }
+            if (turn % 5 == 0) {
+                sum += numbers.removeFirst() * 2 + pairs.removeFirst()[0] + this.words.removeFirst().length();
+            }
+            if (turn % 7 == 0) {
+                sum += numbers.removeLast() + pairs.removeLast()[0] + this.words.removeLast().length();
+            }
+            if (turn == 250) {
+                const held = numbers;
+                numbers.insert(0, 9);
+                numbers.removeAt(4);
+                sum += held[0] + held.count();
+            }
+        }
+        const middle = numbers.slice(150, 156).map((int one) => `${one}`).join(" ");
+
+        return `${sum} ${numbers.count()} ${numbers.sumOf((int one) => one)} ${numbers[0]} ${numbers.last()} ${middle} `
+            + `${pairs.count()} ${pairs[0][1]} ${pairs[200][0]} ${pairs.last()[1]} `
+            + `${this.words.count()} ${this.words[0]} ${this.words[200]} ${this.words.last()}`;
+    }
+}
+SHARP
 cat > app/Module.sharp <<'SHARP'
 namespace App;
 
@@ -7076,6 +7119,7 @@ SHARP
 "$sharp" debug native "$project/first-elements" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/first-elements" > first-elements.out
 diff - first-elements.out <<'OUTPUT'
+41600 495 76000 499 -498 312 311 309 308 307 306 495 pair 499 249 end 495 word 499 word 249 end
 864785 1000 500 1998
 1000 500, 7 8 999 1998
 true 1000

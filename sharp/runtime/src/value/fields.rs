@@ -13,6 +13,7 @@ use super::Object;
 use super::Reference;
 use super::places;
 use super::wanted;
+use super::wanted_ahead;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 
@@ -126,6 +127,36 @@ impl Fields {
     fn words(&self) -> &[u64] {
         // SAFETY: `start` points at `length` elements of so many words.
         unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length * self.shape.size()) }
+    }
+
+    /// Puts an element, which the words are, before the one at the index, or at the end.
+    fn put_in(&mut self, index: usize, element: &[u64]) {
+        let size = self.shape.size();
+        if index > 0 {
+            self.reserve(1, true);
+            let at = index * size;
+
+            return self.change(|words| drop(words.splice(at..at, element.iter().copied())));
+        }
+        if self.skipped == 0 {
+            let more = wanted_ahead(self.length, self.capacity as usize - self.length);
+            self.reserve(more, true);
+            let ahead = (self.capacity as usize - self.length).div_ceil(2);
+            // SAFETY: there is room for so many more elements.
+            let start = unsafe { self.start.add(ahead * size) };
+            // SAFETY: as above.
+            unsafe { self.start.copy_to(start, self.length * size) };
+            self.start = start;
+            self.capacity -= places(ahead);
+            self.skipped = places(ahead);
+        }
+        // SAFETY: the list has a place before its start.
+        self.start = unsafe { self.start.sub(size) };
+        // SAFETY: as above.
+        unsafe { self.start.copy_from_nonoverlapping(NonNull::from_ref(element).cast(), size) };
+        self.length += 1;
+        self.capacity += 1;
+        self.skipped -= 1;
     }
 
     /// Changes the words as a `Vec`'s. `change` leaves room for whole elements alone, so the room says what it is.
@@ -388,11 +419,9 @@ pub extern "C" fn sharp_list_take_out_fields(list: ManuallyDrop<FieldList>, inde
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_put_in_fields(list: &mut FieldList, index: usize, value: *const u64) {
     let fields = list.own();
-    fields.reserve(1, true);
-    let size = fields.shape.size();
     // SAFETY: the caller's contract above.
-    let value = unsafe { std::slice::from_raw_parts(value, size) };
-    fields.change(|words| drop(words.splice(index * size..index * size, value.iter().copied())));
+    let value = unsafe { std::slice::from_raw_parts(value, fields.shape.size()) };
+    fields.put_in(index, value);
 }
 
 #[cfg(test)]
