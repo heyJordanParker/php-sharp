@@ -221,10 +221,13 @@ impl Checker<'_> {
             taken.push(Some(of));
             // What a type that follows an argument sees when the argument is left out.
             let written = parameter.default_type.as_ref().map(|one| one.type_union.types.as_ref());
-            if let Some([TAtomic::Scalar(TScalar::Bool(bool))]) = written
-                && let Some(value) = bool.value
-            {
-                self.defaults.insert((number, at as u32), if value { TRUE } else { FALSE });
+            let value = match written {
+                Some([TAtomic::Null]) => Some(NULL),
+                Some([TAtomic::Scalar(TScalar::Bool(bool))]) => bool.value.map(|one| if one { TRUE } else { FALSE }),
+                _ => None,
+            };
+            if let Some(value) = value {
+                self.defaults.insert((number, at as u32), value);
             }
         }
         let value = match found.return_type_metadata.as_ref() {
@@ -278,7 +281,11 @@ impl Checker<'_> {
             TAtomic::Void => VOID,
             TAtomic::Never => NEVER,
             TAtomic::Scalar(scalar) => match scalar {
-                TScalar::Bool(_) => BOOL,
+                TScalar::Bool(bool) => match bool.value {
+                    Some(true) => TRUE,
+                    Some(false) => FALSE,
+                    None => BOOL,
+                },
                 TScalar::Integer(_) => INT,
                 TScalar::Float(_) => FLOAT,
                 TScalar::String(_) => TEXT,
@@ -341,17 +348,7 @@ impl Checker<'_> {
             TAtomic::Variable(named) => self.variable(*named, scope),
             TAtomic::Conditional(conditional) => {
                 let subject = self.union(&conditional.subject, scope);
-                // A `true` or a `false` the type tests for is that value alone.
-                let target = match conditional.target.types.as_ref() {
-                    [TAtomic::Scalar(TScalar::Bool(bool))] if bool.value.is_some() => {
-                        if bool.value == Some(true) {
-                            TRUE
-                        } else {
-                            FALSE
-                        }
-                    }
-                    _ => self.union(&conditional.target, scope),
-                };
+                let target = self.union(&conditional.target, scope);
                 let all =
                     [subject, target, self.union(&conditional.then, scope), self.union(&conditional.otherwise, scope)];
 

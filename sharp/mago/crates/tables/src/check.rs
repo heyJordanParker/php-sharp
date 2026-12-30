@@ -970,8 +970,17 @@ impl Checker<'_> {
             if atom.test >> 32 == 1 {
                 let wanted = atom.test as u32;
                 self.now.types[local] = if atom.holds { wanted } else { self.types.without(current, wanted) };
-            } else if atom.test != u64::MAX && self.text(atom.test as u32) == b"null" {
-                self.now.types[local] = if atom.holds { NULL } else { self.types.without(current, NULL) };
+            } else if atom.test != u64::MAX {
+                let tested = match self.text(atom.test as u32) {
+                    b"null" => NULL,
+                    b"false" => FALSE,
+                    _ => continue,
+                };
+                if atom.holds && tested == NULL {
+                    self.now.types[local] = NULL;
+                } else if !atom.holds {
+                    self.now.types[local] = self.types.without(current, tested);
+                }
             }
         }
         self.known.extend(atoms);
