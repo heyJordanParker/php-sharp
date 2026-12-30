@@ -155,20 +155,11 @@ fn written(
     for (at, argument) in arguments.iter().enumerate() {
         let parameter = own(Local(at));
         // A paused body that this one alone reads is made where it is read, of what it was given here.
-        if let Expression::Call(inner, given) = bare(argument)
-            && let Some(makes) = &paused[inner.0]
-            && makes.parameters == given.len()
-            && uses(&body, parameter) == 1
+        if uses(&body, parameter) == 1
             && let Some(Statement::Set(_, place)) = body.iter_mut().find(|statement| only_reads(statement, parameter))
+            && let Some(made) = made_later(argument, locals, paused, &mut all)
         {
-            let mut taken = Vec::with_capacity(given.len());
-            for (value, kind) in given.iter().zip(&makes.locals) {
-                let kept = Local(locals.len());
-                locals.push(*kind);
-                all.push(Statement::Set(kept, value.clone()));
-                taken.push(Expression::Local(kept));
-            }
-            *place = Expression::Call(*inner, taken);
+            *place = made;
             continue;
         }
         all.push(Statement::Set(parameter, argument.clone()));
@@ -203,6 +194,32 @@ fn written(
     all.push(Statement::Inline(Inline::Leave));
 
     Some(all)
+}
+
+/// The call that makes a paused body, for a place after `before`, which works out what it is given. What is given may be
+/// made by such a call too.
+fn made_later(
+    value: &Expression,
+    locals: &mut Vec<Type>,
+    paused: &[Option<Function>],
+    before: &mut Vec<Statement>,
+) -> Option<Expression> {
+    let Expression::Call(called, given) = bare(value) else {
+        return None;
+    };
+    let makes = paused[called.0].as_ref().filter(|makes| makes.parameters == given.len())?;
+    let mut taken = Vec::with_capacity(given.len());
+    for (value, kind) in given.iter().zip(&makes.locals) {
+        taken.push(made_later(value, locals, paused, before).unwrap_or_else(|| {
+            let kept = Local(locals.len());
+            locals.push(*kind);
+            before.push(Statement::Set(kept, value.clone()));
+
+            Expression::Local(kept)
+        }));
+    }
+
+    Some(Expression::Call(*called, taken))
 }
 
 /// The turn of the loop that reads the paused body the local holds, where the loop alone reads it.
