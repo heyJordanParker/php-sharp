@@ -1,2 +1,0 @@
-Each feat, fix or perf commit names what users see in a ## Changelog section of its body, and these have none:
-<1> feat: compile a project in one pass
