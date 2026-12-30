@@ -268,7 +268,11 @@ static ONES: Ones = Ones({
             object: Object {
                 header: Header { holders: Cell::new(1 << 62), table: Cell::new(&WHOLE) },
                 // SAFETY: a static has an address.
-                body: Bytes { start: unsafe { NonNull::new_unchecked(start) }, length: 1, hash: AtomicU64::new(0) },
+                body: Bytes {
+                    start: unsafe { NonNull::new_unchecked(start) },
+                    length: 1,
+                    hash: AtomicU64::new(if byte < 128 { UTF8_ASCII } else { UTF8_INVALID }),
+                },
             },
             word: [byte as u8, 0, 0, 0, 0, 0, 0, 0],
         });
@@ -598,15 +602,33 @@ impl Text {
     /// Says whether the bytes are UTF-8 and whether each character is one, and keeps it.
     #[inline(never)]
     fn checked(&self) -> u64 {
-        let found = match std::str::from_utf8(self) {
-            Ok(text) if text.is_ascii() => UTF8_ASCII,
-            Ok(_) => UTF8_VALID,
-            Err(_) => UTF8_INVALID,
+        let found = if self.is_short_ascii() {
+            UTF8_ASCII
+        } else {
+            match std::str::from_utf8(self) {
+                Ok(text) if text.is_ascii() => UTF8_ASCII,
+                Ok(_) => UTF8_VALID,
+                Err(_) => UTF8_INVALID,
+            }
         };
         let kept = &self.bytes().hash;
         kept.store(kept.load(Ordering::Relaxed) | found, Ordering::Relaxed);
 
         found
+    }
+
+    /// Whether the text is one of few bytes, all of them ASCII, as its words say.
+    #[inline]
+    fn is_short_ascii(&self) -> bool {
+        if self.len() > SHORT || !self.is_whole() {
+            return false;
+        }
+        let words = self.as_ptr().cast::<[u8; 8]>();
+        // SAFETY: a text that ends in its bytes has zeros up to the end of the last word.
+        let all =
+            (0..self.len().div_ceil(8)).fold(0, |all, at| all | u64::from_le_bytes(unsafe { words.add(at).read() }));
+
+        all & 0x8080_8080_8080_8080 == 0
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
@@ -660,12 +682,13 @@ impl Text {
         if length != other.len() {
             return false;
         }
-        if length.wrapping_sub(1) < 8 && self.is_whole() && other.is_whole() {
-            // SAFETY: each has a word of bytes, filled up with zeros.
-            return unsafe { *self.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
+        if length < 8 && !(length > 0 && self.is_whole() && other.is_whole()) {
+            return self.same_for(other);
         }
+        // SAFETY: each has a word of bytes, which a shorter one that ends in them fills up with zeros.
+        let starts = unsafe { *self.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
 
-        self.same_for(other)
+        starts && (length <= 8 || self.same_for(other))
     }
 
     /// [`Text::same`], for two texts of one length.
