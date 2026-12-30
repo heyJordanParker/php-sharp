@@ -27,15 +27,13 @@ internal final class SortedBlocks<T>
     // The list that holds the value, or would.
     internal int block(T value, Function<int(T, T)> order)
     {
+        // Each turn halves what is left, whatever the order says, so the processor has nothing to guess.
         let low = 0;
-        let high = this.blocks.count() - 1;
-        while (low < high) {
-            const middle = (low + high + 1) / 2;
-            if (order(this.blocks[middle][0], value) <= 0) {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
+        let length = this.blocks.count();
+        while (length > 1) {
+            const half = length / 2;
+            low = order(this.blocks[low + half][0], value) <= 0 ? low + half : low;
+            length -= half;
         }
 
         return low;
@@ -49,17 +47,14 @@ internal final class SortedBlocks<T>
         }
         const values = this.blocks[block];
         let low = 0;
-        let high = values.count();
-        while (low < high) {
-            const middle = (low + high) / 2;
-            if (order(values[middle], value) < 0) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
+        let length = values.count();
+        while (length > 1) {
+            const half = length / 2;
+            low = order(values[low + half - 1], value) < 0 ? low + half : low;
+            length -= half;
         }
 
-        return low;
+        return order(values[low], value) < 0 ? low + 1 : low;
     }
 
     internal bool has(int block, int place) => block < this.blocks.count() && place < this.blocks[block].count();

@@ -48,19 +48,19 @@ public class PriorityQueue<TElement, TPriority>
         const lowest = this.elements[0];
         const count = this.elements.count() - 1;
         const place = this.placeOfLast(this.priorities, count);
-        // Each element on the way moves up one. The bits of a place, counted from 1, are the way to it.
-        let left = 0;
-        while ((place + 1) >> left > 1) {
-            left++;
+        // The last element takes its place, and each one on the way up to the first moves up one.
+        let element = this.elements[count];
+        let priority = this.priorities[count];
+        for (let to = place; to > 0; to = (to - 1) / 2) {
+            const nextElement = this.elements[to];
+            const nextPriority = this.priorities[to];
+            this.elements[to] = element;
+            this.priorities[to] = priority;
+            element = nextElement;
+            priority = nextPriority;
         }
-        for (let to = 0; to < place; left--) {
-            const from = ((place + 1) >> (left - 1)) - 1;
-            this.elements[to] = this.elements[from];
-            this.priorities[to] = this.priorities[from];
-            to = from;
-        }
-        this.elements[place] = this.elements[count];
-        this.priorities[place] = this.priorities[count];
+        this.elements[0] = element;
+        this.priorities[0] = priority;
         this.elements.removeLast();
         this.priorities.removeLast();
 
@@ -74,12 +74,13 @@ public class PriorityQueue<TElement, TPriority>
     {
         const last = priorities[count];
         let place = 0;
-        while (2 * place + 2 < count) {
-            const right = 2 * place + 2;
+        let right = 2;
+        while (right < count) {
             place = this.order(priorities[right], priorities[right - 1]) < 0 ? right : right - 1;
+            right = 2 * place + 2;
         }
-        if (2 * place + 1 < count) {
-            place = 2 * place + 1;
+        if (right == count) {
+            place = right - 1;
         }
         while (place > 0 && this.order(priorities[place], last) >= 0) {
             place = (place - 1) / 2;
