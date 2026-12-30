@@ -656,8 +656,23 @@ fn is_text(part: &Expression) -> bool {
     matches!(without_site(part), Expression::Text(_))
 }
 
+/// The local that the value adds parts to the text of, with those parts.
+pub(super) fn added_to(value: &Expression) -> Option<(Local, Vec<&Expression>)> {
+    let Expression::Join(parts) = without_site(value) else {
+        return None;
+    };
+    let mut flat = Vec::new();
+    super::flatten(parts, &mut flat);
+    let (first, added) = flat.split_first()?;
+
+    match without_site(first) {
+        Expression::Local(local) => Some((*local, added.to_vec())),
+        _ => None,
+    }
+}
+
 /// Whether [`Writer::append_one`] adds the part of a text.
-fn is_one(part: &Expression) -> bool {
+pub(super) fn is_one(part: &Expression) -> bool {
     match part {
         Expression::At(_, part) | Expression::Then(_, part) => is_one(part),
         // A choice of two texts the source writes needs no text made.
@@ -765,24 +780,70 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(phi.as_basic_value())
     }
 
-    /// Adds the character that is one number at the end of the text in the slot, where it lies when it has the room.
-    fn append_letter(&mut self, slot: PointerValue<'context>, letter: IntValue<'context>) -> Result<(), Failure> {
-        let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = layouts::grown_string(self.context);
-        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+    /// The table of a text that grew, which keeps room for more bytes.
+    fn grown_table(&self) -> PointerValue<'context> {
         let grown = self.module.get_global("sharp_grown_text").unwrap_or_else(|| {
             let grown = self.module.add_global(layouts::table(self.context), None, "sharp_grown_text");
             grown.set_constant(true);
 
             grown
         });
+
+        grown.as_pointer_value()
+    }
+
+    /// Whether the text grew and has no other holder, so bytes are added where it is.
+    fn is_growing(&self, text: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
         let table = self.table_of(text)?;
-        let has_room = self.builder.build_int_compare(IntPredicate::EQ, table, grown.as_pointer_value(), "")?;
-        let alone = self.held_alone(text)?;
+        let has_room = self.builder.build_int_compare(IntPredicate::EQ, table, self.grown_table(), "")?;
+
+        Ok(self.builder.build_and(has_room, self.held_alone(text)?, "")?)
+    }
+
+    /// A slot that says whether the text in the slot is one that [`Self::is_growing`], while a loop only adds to it. The
+    /// text forgets what its bytes are then, so nothing has to say so at each of them.
+    pub(super) fn grows_from_here(&self, slot: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let grows = self.room(self.context.bool_type().into())?;
+        self.grows_again(slot, grows)?;
+
+        Ok(grows)
+    }
+
+    /// Asks again whether the text [`Self::is_growing`], after a call changed it.
+    pub(super) fn grows_again(
+        &self,
+        slot: PointerValue<'context>,
+        grows: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let is_growing = self.is_growing(text)?;
+        self.builder.build_store(grows, is_growing)?;
+        let (forgets, after) = (self.block("forgets"), self.block("after"));
+        self.builder.build_conditional_branch(is_growing, forgets, after)?;
+        self.builder.position_at_end(forgets);
+        let kept = self.builder.build_struct_gep(layouts::grown_string(self.context), text, 4, "")?;
+        self.builder.build_store(kept, self.context.i64_type().const_zero())?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+
+        Ok(())
+    }
+
+    /// Adds the character that is one number at the end of the text in the slot, where it lies when it has the room.
+    fn append_letter(&mut self, slot: PointerValue<'context>, letter: IntValue<'context>) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = layouts::grown_string(self.context);
+        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let known = self.growing.iter().find(|(local, _)| self.locals[local.0] == slot).map(|(_, grows)| *grows);
+        let is_growing = match known {
+            Some(grows) => self.builder.build_load(self.context.bool_type(), grows, "")?.into_int_value(),
+            None => self.is_growing(text)?,
+        };
         let (asks, writes) = (self.block("asks"), self.block("writes"));
         let (calls, after) = (self.block("calls"), self.block("after"));
-        self.expect(self.builder.build_and(has_room, alone, "")?, asks, calls)?;
+        self.expect(is_growing, asks, calls)?;
 
         self.builder.position_at_end(asks);
         let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
@@ -801,13 +862,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         written.set_alignment(1).map_err(|_| Failure::new("LLVM refuses an alignment of 1"))?;
         let more = self.builder.build_right_shift(letter, integer.const_int(LENGTH, false), false, "")?;
         self.builder.build_store(field(3)?, self.builder.build_int_add(length, more, "")?)?;
-        let kept = self.builder.build_load(integer, field(4)?, "")?.into_int_value();
-        // An ASCII text stays one with an ASCII character more, whose number is one byte below 128.
-        let point = self.builder.build_xor(letter, integer.const_int(1 << LENGTH, false), "")?;
-        let is_ascii = self.builder.build_int_compare(IntPredicate::ULT, point, integer.const_int(0x80, false), "")?;
-        let stays = self.builder.build_and(is_ascii, self.is_marked(kept)?, "")?;
-        let ascii = integer.const_int(layouts::ASCII, false);
-        self.builder.build_store(field(4)?, self.builder.build_select(stays, ascii, integer.const_zero(), "")?)?;
+        if known.is_none() {
+            let kept = self.builder.build_load(integer, field(4)?, "")?.into_int_value();
+            // An ASCII text stays one with an ASCII character more, whose number is one byte below 128.
+            let point = self.builder.build_xor(letter, integer.const_int(1 << LENGTH, false), "")?;
+            let short = integer.const_int(0x80, false);
+            let is_ascii = self.builder.build_int_compare(IntPredicate::ULT, point, short, "")?;
+            let stays = self.builder.build_and(is_ascii, self.is_marked(kept)?, "")?;
+            let ascii = integer.const_int(layouts::ASCII, false);
+            let kept = self.builder.build_select(stays, ascii, integer.const_zero(), "")?;
+            self.builder.build_store(field(4)?, kept)?;
+        }
         self.builder.build_unconditional_branch(after)?;
 
         self.builder.position_at_end(calls);

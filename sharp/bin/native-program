@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys growing_texts taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10233,6 +10233,105 @@ a 97
 日 99
 OUTPUT
 echo "a table finds a character by its number"
+}
+
+# A loop that only adds to a text asks once whether the text grows in place, also where it is held elsewhere before or after.
+growing_texts() {
+cd "$project"
+"$sharp" new console growingtexts-app
+cd growingtexts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string twice(string text, int times)
+    {
+        let out = text;
+        const before = out;
+        for (let i = 0; i < times; i++) {
+            for (const letter of text.characters()) {
+                out += letter;
+                if (letter == "é".substring(0)) {
+                    out += "!";
+                }
+            }
+        }
+
+        return `${out.length()} ${out == before} ${before.length()} ${out.uppercase()}`;
+    }
+
+    private static string held(List<string> parts)
+    {
+        let out = "";
+        List<string> seen = [];
+        for (let round = 0; round < 40; round++) {
+            out += parts[round % parts.count()];
+            if (round % 10 == 9) {
+                seen.add(out);
+            }
+        }
+        let other = out;
+        for (const part of parts) {
+            other += part;
+        }
+        for (const part of parts) {
+            out += part;
+            out += "é";
+        }
+
+        return `${seen.map(one => `${one.length()}`).join(",")} ${out.length()} ${other.length()} ${out.substring(out.length() - 3)} ${other.endsWith("é")} ${out.characters().reversed().join("").substring(0, 4)}`;
+    }
+
+    private static string thrown(List<string> parts)
+    {
+        let out = "start of a text that has more than a few words in it already, so that it grows";
+        try {
+            for (let i = 0; i < 9; i++) {
+                out += parts[i];
+                out += "-";
+            }
+        } catch (ArgumentOutOfRangeException) {
+            out += "?";
+        }
+
+        return `${out} ${out.length()}`;
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["", "a", "é", "abcdefgé"]) {
+            this.console.writeLine(Commands.twice(text, 3));
+        }
+        this.console.writeLine(Commands.twice("a text that is long enough to have grown", 5));
+        this.console.writeLine(Commands.held(["a", "é", "a longer part", ""]));
+        this.console.writeLine(Commands.held(["x"]));
+        this.console.writeLine(Commands.thrown(["one", "2", "é"]));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/growingtexts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/growingtexts" > growingtexts.out
+diff - growingtexts.out <<'OUTPUT'
+0 true 0 
+4 false 1 AAAA
+7 false 1 ÉÉ!É!É!
+35 false 8 ABCDEFGÉABCDEFGÉ!ABCDEFGÉ!ABCDEFGÉ!
+240 false 40 A TEXT THAT IS LONG ENOUGH TO HAVE GROWNA TEXT THAT IS LONG ENOUGH TO HAVE GROWNA TEXT THAT IS LONG ENOUGH TO HAVE GROWNA TEXT THAT IS LONG ENOUGH TO HAVE GROWNA TEXT THAT IS LONG ENOUGH TO HAVE GROWNA TEXT THAT IS LONG ENOUGH TO HAVE GROWN
+32,75,107,150 169 165 téé false éétr
+10,20,30,40 42 41 xxé false éxxx
+start of a text that has more than a few words in it already, so that it growsone-2-é-? 87
+OUTPUT
+echo "a loop adds to a text it alone holds"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

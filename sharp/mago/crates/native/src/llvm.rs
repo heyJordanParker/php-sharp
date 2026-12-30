@@ -753,6 +753,7 @@ fn emit<'context>(
         types: &[],
         alone: Vec::new(),
         with_room: Vec::new(),
+        growing: Vec::new(),
         aliases: Vec::new(),
         headers: Vec::new(),
         rows: Vec::new(),
@@ -2117,6 +2118,8 @@ struct Writer<'context, 'program, 'body> {
     alone: Vec<loops::Held>,
     /// The lists in locals that the function makes with room for what a loop adds.
     with_room: Vec<Local>,
+    /// The texts in locals that the loop around the code only adds to, with what says whether each has room of its own.
+    growing: Vec<(Local, PointerValue<'context>)>,
     /// The locals that hold in each turn of the loops around the code what another one does.
     aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.
@@ -5321,9 +5324,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let removed = {
                         let alone = matches!(place.as_ref(), Place::Local(local)
                             if self.alone.contains(&loops::Held::Local(*local)));
-                        let is_last = given.first().and_then(near_count).is_some_and(|(list, more)| {
-                            more == -1 && borrow::reads(list, place)
-                        });
+                        let is_last = given
+                            .first()
+                            .and_then(near_count)
+                            .is_some_and(|(list, more)| more == -1 && borrow::reads(list, place));
 
                         self.remove_at(symbol, slot, (alone, is_last), index.into_int_value(), *returns)?
                     };
@@ -5693,6 +5697,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(local) = self.locals.iter().position(|local| *local == slot).filter(|_| given != slot) {
             let held = self.builder.build_load(self.kinds[local], given, "")?;
             self.builder.build_store(slot, held)?;
+        }
+        if let Some((_, grows)) = self.growing.iter().find(|(local, _)| self.locals[local.0] == slot) {
+            self.grows_again(slot, *grows)?;
         }
 
         Ok(())

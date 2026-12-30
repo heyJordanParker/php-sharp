@@ -17,6 +17,7 @@ use super::Scope;
 use super::Writer;
 use super::borrow;
 use super::borrow::Node;
+use super::letters;
 use super::value_type;
 use crate::mir::Binary;
 use crate::mir::ClassId;
@@ -219,6 +220,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.own_field(list, element)?;
             self.alone.push(list);
         }
+        let growing = self.growing.len();
+        for local in self.texts_to_grow(turns) {
+            let grows = self.grows_from_here(self.locals[local.0])?;
+            self.growing.push((local, grows));
+        }
         let changes = self.changes(turns, fields);
         for list in self.steady_lists(turns, &changes) {
             let header = self.header(list)?;
@@ -258,6 +264,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.headers.truncate(headers);
         self.targets.truncate(targets);
         self.aliases.truncate(aliases);
+        self.growing.truncate(growing);
         self.builder.position_at_end(after);
 
         Ok(())
@@ -394,6 +401,46 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The texts the loop only adds to, one text at a time, which mostly is a character.
+    fn texts_to_grow(&self, turns: Turns<'body>) -> Vec<Local> {
+        let (mut named, mut added, mut grown): (Vec<Local>, Vec<Local>, Vec<Local>) = Default::default();
+        turns.each(&mut |node| {
+            if let Node::Expression(Expression::Local(local)) = node {
+                named.push(*local);
+            }
+            borrow::each_written(node, &mut |local| named.push(local));
+            let set = match node {
+                Node::Statement(Statement::Set(local, value)) => Some((local, value)),
+                Node::Statement(Statement::Evaluate(value)) => match borrow::without_site(value) {
+                    Expression::Assign(local, value) => Some((local, value.as_ref())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((local, value)) = set
+                && let Some((text, parts)) = letters::added_to(value)
+                && text == *local
+            {
+                // The text itself, and the write of it.
+                added.extend([text, text]);
+                grown.push(text);
+                if !parts.iter().all(|part| letters::is_one(part)) {
+                    named.push(text);
+                }
+            }
+        });
+        grown.sort_unstable_by_key(|local| local.0);
+        grown.dedup();
+        let times = |among: &[Local], text: Local| among.iter().filter(|local| **local == text).count();
+        grown.retain(|text| {
+            times(&named, *text) == times(&added, *text)
+                && self.growing.iter().all(|(other, _)| other != text)
+                && self.lender.as_ref().is_some_and(|lender| !lender.local(*text))
+        });
+
+        grown
     }
 
     /// The lists that lists of the loop hold at an index that stays, where the loop changes numbers alone.
