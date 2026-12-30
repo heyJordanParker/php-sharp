@@ -334,6 +334,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         static_starts: Vec::new(),
         static_locals: HashMap::default(),
         scoped: false,
+        weighed: HashSet::default(),
         functions: statements
             .iter()
             .filter_map(|statement| match statement {

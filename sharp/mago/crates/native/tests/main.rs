@@ -5962,6 +5962,48 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: a sum and a product past the range of an `int` are `float`s, which the code
+/// that asks tells apart.
+#[test]
+fn a_compiled_package_sees_an_int_past_its_range_as_a_float() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Posting
+{
+    private static function add(int $one, int $two): ?int
+    {
+        $result = $one + $two;
+
+        return is_int($result) ? $result : null;
+    }
+
+    private static function multiply(int $one, int $two): string
+    {
+        $result = $one * $two;
+
+        return is_float($result) ? 'past' : (string) $result;
+    }
+
+    public static function run(int $turns): string
+    {
+        $told = self::add(9223372036854775807, $turns) ?? 'past';
+
+        return $told . ' ' . self::add(1, 2) . ' ' . self::multiply(9223372036854775807, 2) . ' ' . self::multiply(2, 3);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "past 3 past 6\n"));
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
