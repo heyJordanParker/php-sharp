@@ -2963,6 +2963,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return Ok(longer);
         }
+        let memory = Memory::Field(index, self.context.ptr_type(AddressSpace::default()).into());
+        if let Some(longer) = self.grow_after(slot, memory, value, &is_first)? {
+            self.kept.truncate(mark);
+            if read {
+                self.retain(longer)?;
+            }
+            self.let_go(object, lent)?;
+
+            return Ok(longer);
+        }
         let value = self.value(value)?;
         self.kept.truncate(mark);
         if read {

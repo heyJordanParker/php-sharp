@@ -122,6 +122,61 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(Some(Grown(self.parts(more)?)))
     }
 
+    /// Adds to the text in the slot as [`Self::grown`] and [`Self::grow`] do, of parts that run code, which may write the
+    /// slot. A holder of its own keeps the text meanwhile, and gives it up where the slot still holds that text, so it
+    /// grows where it is.
+    pub(super) fn grow_after(
+        &mut self,
+        slot: PointerValue<'context>,
+        memory: Memory<'context>,
+        value: &'body Expression,
+        is_first: &dyn Fn(&Expression) -> bool,
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let mut leaves = Vec::new();
+        flatten(value, &mut leaves);
+        let [first, more @ ..] = leaves.as_slice() else {
+            return Ok(None);
+        };
+        if more.is_empty() || !is_first(bare(first)) {
+            return Ok(None);
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let load = |writer: &Self| memory.read(writer.context, writer.builder.build_load(pointer, slot, "")?);
+        let text = load(self)?;
+        self.retain(text)?;
+        let mark = self.kept.len();
+        self.keep(text);
+        let grown = Grown(self.parts(more)?);
+        self.kept.truncate(mark);
+        let now = load(self)?;
+        let is_same = self.builder.build_int_compare(
+            IntPredicate::EQ,
+            now.into_pointer_value(),
+            text.into_pointer_value(),
+            "",
+        )?;
+        let (same, other, after) = (self.block("same"), self.block("other"), self.block("after"));
+        self.builder.build_conditional_branch(is_same, same, other)?;
+        self.builder.position_at_end(same);
+        self.release(text)?;
+        let longer = self.grow_from(text, &grown)?;
+        memory.tag(self.context, self.builder.build_store(slot, longer)?)?;
+        let from_same = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(other);
+        let joined = self.grow_from(text, &grown)?;
+        memory.tag(self.context, self.builder.build_store(slot, joined)?)?;
+        self.release(now)?;
+        let from_other = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let held = self.builder.build_phi(pointer, "")?;
+        held.add_incoming(&[(&longer, from_same), (&joined, from_other)]);
+        self.grew(grown)?;
+
+        Ok(Some(held.as_basic_value()))
+    }
+
     /// Adds the parts to the text in the slot, and gives it.
     pub(super) fn grow(
         &self,
