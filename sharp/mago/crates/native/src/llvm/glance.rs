@@ -65,6 +65,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 phi.as_basic_value()
             }
+            Expression::Case(class, index) => self.case(*class, *index)?.into(),
             _ => self.value(expression)?,
         };
 
@@ -98,7 +99,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         match expression {
             // The last read of a local takes the holder it is.
             Expression::Local(_) => !self.ends.moves.contains(&std::ptr::from_ref(expression)),
-            Expression::Text(_) | Expression::Null(_) | Expression::Statics(_) => true,
+            Expression::Text(_) | Expression::Case(..) | Expression::Null(_) | Expression::Statics(_) => true,
             Expression::Field(value, ..) | Expression::Part(value, _) | Expression::At(_, value) => {
                 self.is_at_hand(value)
             }
