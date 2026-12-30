@@ -282,7 +282,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
+        let at = index;
         let index = self.value(index)?.into_int_value();
+        let is_first = |first: &Expression| {
+            matches!(first, Expression::Index(list, of, Type::Text)
+                if is_read_of(place, list) && is_same_again(at, of))
+        };
+        if let Some(grown) = self.grown(value, &is_first)? {
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let (_, length) = self.elements(list)?;
+            self.within(index, length)?;
+            self.kept.truncate(mark);
+            let list = self.changing(slot, held_by(Element::Counted), false, self.is_owned(place))?;
+            let (start, _) = self.elements(list)?;
+            // SAFETY: the index is one the list has.
+            let element = unsafe { self.builder.build_in_bounds_gep(pointer, start, &[index], "")? };
+            let longer = self.grow(element, Some(Memory::Element(pointer.into())), &grown)?;
+            self.grew(grown)?;
+            self.retain(longer)?;
+            if let Some(object) = object {
+                self.release(object)?;
+            }
+
+            return Ok(longer);
+        }
         let value = self.value(value)?;
         self.keep(value);
         // The value may have grown the list, so the slot is read after it.
@@ -451,6 +475,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         held.add_incoming(&[(&list, before), (&own, moves)]);
 
         Ok(held.as_basic_value().into_pointer_value())
+    }
+}
+
+/// Whether the expression reads what the place holds, once the place is worked out.
+fn is_read_of(place: &Place, read: &Expression) -> bool {
+    match (place, read) {
+        (place, Expression::At(_, read)) => is_read_of(place, read),
+        (Place::Local(local), Expression::Local(read)) => local == read,
+        (Place::Field(object, class, index), Expression::Field(of, from, at)) => {
+            (class, index) == (from, at) && is_same_again(object, of)
+        }
+        (Place::Element(outer, index), Expression::Index(list, at, _)) => {
+            is_read_of(outer, list) && is_same_again(index, at)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the second expression gives what the first gave: the same number or local, or the local the first one set.
+fn is_same_again(first: &Expression, second: &Expression) -> bool {
+    match (first, second) {
+        (Expression::At(_, first), second) => is_same_again(first, second),
+        (first, Expression::At(_, second)) => is_same_again(first, second),
+        (Expression::Assign(set, _), Expression::Local(read)) => set == read,
+        (Expression::Local(first), Expression::Local(second)) => first == second,
+        (Expression::Int(first), Expression::Int(second)) => first == second,
+        _ => false,
     }
 }
 

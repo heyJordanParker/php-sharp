@@ -1,0 +1,83 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+        private Clock clock,
+        private Console console,
+    ) {}
+
+    private void measured(string name, Function<int()> work)
+    {
+        const wanted = this.environment.arguments().getOrNull(1);
+        if (wanted is string only && only != name) {
+            return;
+        }
+        const start = this.clock.timestamp();
+        const result = work();
+        const spent = this.clock.timestamp() - start;
+        this.console.writeLine(`${name} ${result} ${spent / 1000}`);
+    }
+
+    public ExitCode main()
+    {
+        const numbers = new Numbers();
+        this.measured("int-parse", () => numbers.parsedInts());
+        this.measured("float-parse", () => numbers.parsedFloats());
+        this.measured("int-text", () => numbers.writtenInts());
+        this.measured("float-text", () => numbers.writtenFloats());
+        this.measured("int-format", () => numbers.formattedInts());
+        this.measured("int-hex", () => numbers.hexInts());
+        this.measured("math", () => numbers.math());
+        this.measured("big-integer", () => numbers.bigIntegers());
+        const texts = new Texts();
+        this.measured("regex-match", () => texts.regexMatches());
+        this.measured("regex-all", () => texts.regexAll());
+        this.measured("regex-replace", () => texts.regexReplaces());
+        this.measured("letters", () => texts.letters());
+        this.measured("split-join", () => texts.splitJoined());
+        this.measured("case", () => texts.cases());
+        this.measured("trim", () => texts.trims());
+        this.measured("index-of", () => texts.indexes());
+        this.measured("substring", () => texts.substrings());
+        this.measured("characters", () => texts.characters());
+        this.measured("replace", () => texts.replaced());
+        this.measured("pad", () => texts.padded());
+        this.measured("csv", () => texts.csv());
+        this.measured("append", () => texts.appended());
+        this.measured("compare", () => texts.compared());
+        const bytes = new Encoded();
+        this.measured("base64", () => bytes.base64());
+        this.measured("hex", () => bytes.hex());
+        this.measured("sha256", () => bytes.sha256());
+        const times = new Times();
+        this.measured("date-parse", () => times.parsedDates());
+        this.measured("date-days", () => times.plusDays());
+        this.measured("instant", () => times.instants());
+        const lists = new Lists();
+        this.measured("group", () => lists.grouped());
+        this.measured("distinct", () => lists.distinct());
+        this.measured("chunks", () => lists.chunked());
+        this.measured("zip", () => lists.zipped());
+        this.measured("fold", () => lists.folded());
+        this.measured("contains", () => lists.contained());
+        this.measured("insert", () => lists.inserted());
+        this.measured("reversed", () => lists.reversed());
+        this.measured("queue", () => lists.queue());
+        this.measured("sorted-map", () => lists.sortedMap());
+        this.measured("sets", () => lists.sets());
+        const calls = new Calls();
+        this.measured("throw", () => calls.thrown());
+        this.measured("result", () => calls.results());
+        this.measured("closure", () => calls.closures());
+        this.measured("interface", () => calls.shapes());
+
+        return ExitCode.success;
+    }
+}

@@ -1080,6 +1080,29 @@ impl Flattens {
 
                 None
             }
+            Expression::Take(place, key, Some(kind), value) => {
+                let table = self.place(place);
+                let given = self.expression(key);
+                let keys = self.key(table, *kind);
+                self.moves(given, keys);
+                self.packs(table, kind);
+
+                self.value(table, Some(*value))
+            }
+            Expression::Take(place, index, None, value) => {
+                let list = self.place(place);
+                self.expression(index);
+
+                if !is_followed(*value) {
+                    self.pin(list);
+
+                    return None;
+                }
+                let node = self.element(list);
+                self.write(node, value);
+
+                node
+            }
             Expression::Size(table) | Expression::Places(table) => {
                 self.expression(table);
 

@@ -820,6 +820,9 @@ pub enum Expression {
     Put(Box<Place>, Box<Expression>, Option<Box<Expression>>, Type),
     /// Removes the key, of the type, from the `Map` or the `Set` the place holds, and gives whether it had it.
     Remove(Box<Place>, Box<Expression>, Type),
+    /// The value of the key, of the type, in the `Map` the place holds, or of the index of the `List`, which leaves null
+    /// there where nobody else holds that one. It is a `T?` of the last type, whose values are counted.
+    Take(Box<Place>, Box<Expression>, Option<Type>, Type),
     /// How many entries the `Map` or the `Set` has.
     Size(Box<Expression>),
     /// How many places a `Map` or a `Set` keeps entries at, those of removed ones among them.

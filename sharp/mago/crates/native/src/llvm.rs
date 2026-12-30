@@ -72,6 +72,7 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::take;
 
 use memory::Memory;
 
@@ -160,9 +161,9 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
     let level = OptimizationLevel::Default;
-    let machine = target
     // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
     let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
+    let machine = target
         .create_target_machine(&triple, processor, "", level, RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
@@ -177,6 +178,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
     fuse::fuse(&mut program);
+    take::take(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
 
@@ -185,9 +187,6 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
         module.verify().map_err(|message| message.to_string())?;
     }
     bitcode::optimize(&module, &machine, runtime)?;
-    if let Some(shown) = std::env::var_os("SHARP_LLVM_CODE") {
-        module.print_to_file(Path::new(&shown)).map_err(|message| message.to_string())?;
-    }
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
@@ -2011,7 +2010,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.mark = outer;
             if goes_on && let Some(ended) = self.ends.after.get(&std::ptr::from_ref(statement)) {
                 for local in ended {
-                    let slot = self.locals[local.0];
                     let nothing = self.kinds[local.0].const_zero();
                     self.store_local(*local, nothing)?;
                 }
@@ -2117,23 +2115,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(false);
             }
             Statement::Set(local, value) => self.set(*local, value)?,
-            Statement::Evaluate(expression) if let Some((site, local, value)) = self.assigned(expression) => {
-                let outer = self.site;
-                self.site = site;
-                self.set(local, value)?;
-                self.site = outer;
-            }
-            Statement::Evaluate(expression) if let Some((site, write)) = written_field(expression) => {
-                let outer = self.site;
-                self.site = site.or(outer);
-                self.set_field(write, false)?;
-                self.site = outer;
-            }
-            Statement::Evaluate(expression) => {
-                if let Some(value) = self.expression(expression)? {
-                    self.release(value)?;
-                }
-            }
+            Statement::Evaluate(expression) => self.effect(expression)?,
             Statement::WriteLine(parts) | Statement::Respond(parts) => {
                 let line = matches!(statement, Statement::WriteLine(_));
                 let (write, write_int) = if line {
@@ -2583,6 +2565,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Some((site, *local, value))
     }
 
+    /// Works the expression out for what it does. Nothing reads its value.
+    fn effect(&mut self, expression: &'body Expression) -> Result<(), Failure> {
+        let outer = self.site;
+        if let Some((site, local, value)) = self.assigned(expression) {
+            self.site = site;
+            self.set(local, value)?;
+            self.site = outer;
+        } else if let Some((site, write)) = written_field(expression) {
+            self.site = site.or(outer);
+            self.set_field(write, false)?;
+            self.site = outer;
+        } else if let Some(value) = self.expression(expression)? {
+            self.release(value)?;
+        }
+
+        Ok(())
+    }
+
     /// Gives the local the value, which nothing else reads from here.
     fn set(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
         if self.lender.as_ref().is_some_and(|lender| lender.local(local)) {
@@ -2788,10 +2788,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         (object, class, index, value): FieldWrite<'body>,
         read: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        let written = object;
         let (object, lent, slot, _) = self.field(object, class, index)?;
         let mark = self.kept.len();
         if !lent {
             self.keep(object);
+        }
+        let is_held = matches!(written, Expression::Local(_)) && self.classes[class.0].late.is_empty();
+        let is_first = |first: &Expression| {
+            is_held
+                && matches!(first, Expression::Field(of, from, at) if (&**of, *from, *at) == (written, class, index))
+        };
+        if let Some(grown) = self.grown(value, &is_first)? {
+            self.kept.truncate(mark);
+            let longer = self.grow(slot, Some(Memory::Field(index, object.get_type())), &grown)?;
+            self.grew(grown)?;
+            if read {
+                self.retain(longer)?;
+            }
+            self.let_go(object, lent)?;
+
+            return Ok(longer);
         }
         let value = self.value(value)?;
         self.kept.truncate(mark);
@@ -3507,6 +3524,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
             Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,
+            Expression::Take(place, key, kind, of) => self.take_value(place, key, *kind, *of)?,
             Expression::Size(table) => {
                 let table = self.value(table)?;
                 let length = self.size(table.into_pointer_value())?;
@@ -3591,9 +3609,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Expression::Then(first, second) => {
-                if let Some(value) = self.expression(first)? {
-                    self.release(value)?;
-                }
+                self.effect(first)?;
                 return self.expression(second);
             }
             Expression::Replace(local, value) => {
@@ -4113,9 +4129,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return value;
             }
             Expression::Then(first, second) => {
-                if let Some(value) = self.expression(first)? {
-                    self.release(value)?;
-                }
+                self.effect(first)?;
                 return self.lend(second);
             }
             Expression::Conditional(condition, then, otherwise) => {
@@ -4214,6 +4228,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.replace(None, slot, value)
     }
 
+    /// [`Self::store`] in the slot of the local, whose type says what it can hold.
+    fn store_local(&self, local: Local, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let kind = self.types.get(local.0).copied().filter(|kind| kind.is_counted() && *kind != Type::Mixed);
+        let (Some(kind), true) = (kind, value.is_pointer_value()) else {
+            return self.store(self.locals[local.0], value);
+        };
+        let slot = self.locals[local.0];
+        let held = self.builder.build_load(value.get_type(), slot, "")?;
+        self.builder.build_store(slot, value)?;
+
+        self.release_as(kind, held)
+    }
+
     /// [`Self::store`] in a slot of the memory.
     fn store_as(
         &self,
@@ -4228,19 +4255,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &self,
         memory: Option<Memory<'context>>,
         slot: PointerValue<'context>,
-    /// [`Self::store`] in the slot of the local, whose type says what it can hold.
-    fn store_local(&self, local: Local, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        let kind = self.types.get(local.0).copied().filter(|kind| kind.is_counted() && *kind != Type::Mixed);
-        let (Some(kind), true) = (kind, value.is_pointer_value()) else {
-            return self.store(self.locals[local.0], value);
-        };
-        let slot = self.locals[local.0];
-        let held = self.builder.build_load(value.get_type(), slot, "")?;
-        self.builder.build_store(slot, value)?;
-
-        self.release_as(kind, held)
-    }
-
         value: BasicValueEnum<'context>,
     ) -> Result<(), Failure> {
         let held = if is_mixed(value) || holds_references(value.get_type()) {

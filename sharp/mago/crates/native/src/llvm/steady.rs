@@ -67,6 +67,7 @@ impl Kills {
                 Expression::Mutate(_, place, ..)
                 | Expression::Put(place, ..)
                 | Expression::Remove(place, ..)
+                | Expression::Take(place, ..)
                 | Expression::SetElement(place, ..) => of(place),
                 Expression::Call(function, _)
                 | Expression::New(_, function, _)

@@ -1,0 +1,16 @@
+[package]
+name = "library"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+chrono = "0.4"
+csv = "1"
+hex = "0.4"
+num-bigint = "0.4"
+regex = "1"
+sha2 = "0.10"
+
+[workspace]

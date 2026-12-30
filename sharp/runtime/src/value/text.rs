@@ -450,10 +450,10 @@ impl Text {
     /// Whether both hold the same bytes.
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
-        if self.len() != other.len() {
+        let length = self.len();
+        if length != other.len() {
             return false;
         }
-        if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
         if length.wrapping_sub(1) < 8 && self.is_whole() && other.is_whole() {
             // SAFETY: each has a word of bytes, filled up with zeros.
             return unsafe { *self.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
@@ -465,6 +465,7 @@ impl Text {
     /// [`Text::same`], for two texts of one length.
     #[inline(never)]
     fn same_for(&self, other: &Self) -> bool {
+        if self.len() > SHORT || !self.is_whole() || !other.is_whole() {
             return **self == **other;
         }
         let (one, other) = (self.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());
@@ -652,6 +653,43 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     unsafe { text.longer(length, |room| write_parts(parts, room)) }
 }
 
+/// `text`, whose holder this takes, and then the `length` bytes at `start`.
+///
+/// # Safety
+///
+/// The bytes stay unchanged during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, length: usize) -> Text {
+    // SAFETY: only a text with a buffer has the table, and nobody else holds it. The bytes are copied behind its own.
+    unsafe {
+        if text.holders() == 1 && std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+            let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
+            let before = held.bytes.length;
+            if held.capacity - before >= length {
+                std::ptr::copy_nonoverlapping(start, held.bytes.start.as_ptr().add(before), length);
+                held.bytes.length = before + length;
+                held.bytes.hash = AtomicU64::new(0);
+
+                return text;
+            }
+        }
+        append_with_room(text, start, length)
+    }
+}
+
+/// [`sharp_text_append_one`], for a text that has no room for the bytes.
+///
+/// # Safety
+///
+/// As there.
+#[inline(never)]
+unsafe fn append_with_room(text: Text, start: *const u8, length: usize) -> Text {
+    let part = [start.expose_provenance() as u64, length as u64];
+
+    // SAFETY: the caller's contract above.
+    unsafe { sharp_text_append(text, &raw const part, 1) }
+}
+
 /// Adds `value` in decimal to `out`, digit by digit where they end up.
 #[inline(always)]
 pub(crate) fn push_int(out: &mut Vec<u8>, value: i64) {
@@ -730,6 +768,17 @@ pub extern "C" fn sharp_text_after(text: ManuallyDrop<Text>, end: i64, length: i
     if end as usize >= text.len() { -1 } else { end + length }
 }
 
+/// Where the character of `text` that starts at `start` ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
+    let mut end = start as usize + 1;
+    while text.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+        end += 1;
+    }
+
+    end as i64
+}
+
 /// Where the line of `text` that starts at `start` ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_line_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
@@ -768,17 +817,6 @@ pub extern "C" fn sharp_text_next_part(
         unsafe {
             let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
             write_words(bytes, object.add(1).cast());
-/// Where the character of `text` that starts at `start` ends.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
-    let mut end = start as usize + 1;
-    while text.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
-        end += 1;
-    }
-
-    end as i64
-}
-
             (*object).body.length = bytes.len();
             *(*object).body.hash.get_mut() = 0;
         }
@@ -789,15 +827,6 @@ pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64)
     sharp_text_part(text, start, end)
 }
 
-/// The bytes of `text` from `start` to `end`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_part(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
-    // A copy of a few bytes takes no more memory than a view, and lets go of the whole text.
-    const FEW: usize = 64;
-    let part = start as usize..end as usize;
-
-    if part.len() <= FEW { Text::of(&text[part]) } else { text.view(part) }
-}
 /// [`sharp_text_next_part`] of one character, which most often is one byte as the last one was.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_next_character(
@@ -830,3 +859,12 @@ fn next_character(text: ManuallyDrop<Text>, start: i64, end: i64, last: Manually
     sharp_text_next_part(text, start, end, last)
 }
 
+/// The bytes of `text` from `start` to `end`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_part(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
+    // A copy of a few bytes takes no more memory than a view, and lets go of the whole text.
+    const FEW: usize = 64;
+    let part = start as usize..end as usize;
+
+    if part.len() <= FEW { Text::of(&text[part]) } else { text.view(part) }
+}

@@ -7491,6 +7491,13 @@ impl<'program, 'check> Front<'program, 'check> {
         let number = match (owner, method.name) {
             (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
             (b"Float", b"read") => Some(("sharp_float_read", Type::Float)),
+            (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
+            (b"Int", b"toHex") => Some(("sharp_int_hex", Type::Text)),
+            (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
+            (b"Digits", b"at") => Some(("sharp_text_digits_at", Type::MaybeInt)),
+            (b"Digits", b"from") => Some(("sharp_text_digits_from", Type::Int)),
+            (b"Digits", b"isMarked") => Some(("sharp_text_is_marked", Type::Bool)),
+            (b"StringMembers", b"matched") => Some(("sharp_text_matched", Type::MaybeInt)),
             (b"StringMembers", b"codePoints") => Some(("sharp_code_points", Type::List(mir::Element::Word))),
             (b"StringMembers", b"characters") => Some(("sharp_characters", Type::List(mir::Element::Counted))),
             _ => None,
@@ -7502,13 +7509,6 @@ impl<'program, 'check> Front<'program, 'check> {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
                 let given = mir::Expression::Runtime(symbol, gives, values);
                 // A `float?` comes from the runtime as a `float`, and null as the one that is not equal to itself.
-            (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
-            (b"Int", b"toHex") => Some(("sharp_int_hex", Type::Text)),
-            (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
-            (b"Digits", b"at") => Some(("sharp_text_digits_at", Type::MaybeInt)),
-            (b"Digits", b"from") => Some(("sharp_text_digits_from", Type::Int)),
-            (b"Digits", b"isMarked") => Some(("sharp_text_is_marked", Type::Bool)),
-            (b"StringMembers", b"matched") => Some(("sharp_text_matched", Type::MaybeInt)),
                 if gives == Type::Float && returns == Some(Type::MaybeFloat) {
                     let read = body.temporary(Type::Float);
                     let local = || Box::new(mir::Expression::Local(read));

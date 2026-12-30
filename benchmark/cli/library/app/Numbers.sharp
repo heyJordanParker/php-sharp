@@ -1,0 +1,111 @@
+namespace App;
+
+import Sharp.BigInteger;
+import Sharp.Float;
+import Sharp.Int;
+import Sharp.Math;
+
+internal class Numbers
+{
+    internal int parsedInts()
+    {
+        const texts = this.texts(1000);
+        let sum = 0;
+        for (let turn = 0; turn < 200; turn++) {
+            for (const text of texts) {
+                sum += Int.parse(text).ok() ?? 0;
+            }
+        }
+
+        return sum;
+    }
+
+    private List<string> texts(int count)
+    {
+        List<string> texts = [];
+        for (let index = 0; index < count; index++) {
+            texts.add(`${index * 7919 - 1000}`);
+        }
+
+        return texts;
+    }
+
+    internal int parsedFloats()
+    {
+        List<string> texts = [];
+        for (let index = 0; index < 1000; index++) {
+            texts.add(`${index * 37}.${index}`);
+        }
+        let sum = 0.0;
+        for (let turn = 0; turn < 200; turn++) {
+            for (const text of texts) {
+                sum += Float.parse(text).ok() ?? 0.0;
+            }
+        }
+
+        return (int) sum;
+    }
+
+    internal int writtenInts()
+    {
+        let length = 0;
+        for (let index = 0; index < 1000000; index++) {
+            const text = `${index * 7919}`;
+            length += text.length();
+        }
+
+        return length;
+    }
+
+    internal int writtenFloats()
+    {
+        let length = 0;
+        for (let index = 0; index < 200000; index++) {
+            const text = `${(float) index / 8.0}`;
+            length += text.length();
+        }
+
+        return length;
+    }
+
+    internal int formattedInts()
+    {
+        let length = 0;
+        for (let index = 0; index < 100000; index++) {
+            length += (index * 7919).format().length();
+        }
+
+        return length;
+    }
+
+    internal int hexInts()
+    {
+        let length = 0;
+        for (let index = 0; index < 300000; index++) {
+            length += (index * 7919).toHex().length();
+        }
+
+        return length;
+    }
+
+    internal int math()
+    {
+        let sum = 0.0;
+        for (let index = 1; index <= 1000000; index++) {
+            const x = (float) index / 1000.0;
+            sum += Math.sqrt(x) + Math.sin(x) * Math.cos(x) + Math.log(x) + Math.pow(x, 0.3);
+        }
+
+        return (int) sum;
+    }
+
+    internal int bigIntegers()
+    {
+        let product = BigInteger.of(1);
+        for (let index = 1; index <= 400; index++) {
+            product = product * BigInteger.of(index);
+        }
+
+        return product.toString().length();
+    }
+}

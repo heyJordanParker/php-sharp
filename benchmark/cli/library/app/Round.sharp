@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Round : Shape
+{
+    internal Round(
+        private float radius,
+    ) {}
+
+    public float area() => 3.14 * this.radius * this.radius;
+}

@@ -21,6 +21,8 @@ pub mod package;
 pub mod php;
 #[cfg(feature = "llvm")]
 mod sums;
+#[cfg(feature = "llvm")]
+mod take;
 mod walk;
 pub mod web;
 

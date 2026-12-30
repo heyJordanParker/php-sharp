@@ -233,6 +233,7 @@ fn place_of(node: Node<'_>) -> Option<(&Expression, usize, usize)> {
             Expression::Mutate(_, place, ..)
             | Expression::Put(place, ..)
             | Expression::Remove(place, ..)
+            | Expression::Take(place, ..)
             | Expression::SetElement(place, ..),
         ) => place.as_ref(),
         Node::Statement(

@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.Security.Hash;
+
+internal class Encoded
+{
+    private string text() => "The quick brown fox jumps over the lazy dog. ".repeat(20000);
+
+    internal int base64()
+    {
+        const bytes = this.text().toBytes();
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            const written = Base64.encode(bytes);
+            length += written.length() + Base64.decode(written).unwrap().length();
+        }
+
+        return length;
+    }
+
+    internal int hex()
+    {
+        const bytes = this.text().toBytes();
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            const written = Hex.encode(bytes);
+            length += written.length() + Hex.decode(written).unwrap().length();
+        }
+
+        return length;
+    }
+
+    internal int sha256()
+    {
+        const bytes = this.text().toBytes();
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            length += Hash.sha256(bytes).length();
+        }
+        for (let index = 0; index < 50000; index++) {
+            length += Hash.sha256(`${index}`.toBytes()).length();
+        }
+
+        return length;
+    }
+}

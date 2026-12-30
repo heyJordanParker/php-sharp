@@ -277,7 +277,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
                 each(value, found);
             }
         }
-        Expression::Remove(place, key, _) => {
+        Expression::Remove(place, key, _) | Expression::Take(place, key, ..) => {
             each_place(place, found);
             each(key, found);
         }
@@ -465,7 +465,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
                 found(Child::Expression(value));
             }
         }
-        Expression::Remove(place, key, _) => {
+        Expression::Remove(place, key, _) | Expression::Take(place, key, ..) => {
             found(Child::Place(place));
             found(Child::Expression(key));
         }

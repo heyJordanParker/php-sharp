@@ -191,6 +191,7 @@ pub(super) fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
             Expression::Mutate(_, place, ..)
             | Expression::Put(place, ..)
             | Expression::Remove(place, ..)
+            | Expression::Take(place, ..)
             | Expression::SetElement(place, ..),
         ) => local_of(place).into_iter().for_each(changed),
         Node::Statement(Statement::Global(globals)) => globals.iter().for_each(|(_, local)| changed(*local)),
@@ -501,6 +502,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     Expression::Mutate(_, place, ..)
                     | Expression::Put(place, ..)
                     | Expression::Remove(place, ..)
+                    | Expression::Take(place, ..)
                     | Expression::SetElement(place, ..),
                 ) => Some(place.as_ref()),
                 Node::Statement(

@@ -2513,6 +2513,7 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) ->
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.
+#[cold]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
     Text::new(format!("Undefined array key {index}").into_bytes())

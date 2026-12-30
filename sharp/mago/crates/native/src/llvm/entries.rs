@@ -13,7 +13,6 @@ use super::layouts;
 use super::packed::PackedKey;
 use super::value_type;
 use crate::mir::Expression;
-use crate::mir::Local;
 use crate::mir::Pack;
 use crate::mir::Place;
 use crate::mir::Type;
@@ -153,6 +152,66 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.called(find, &[table.into(), key])?.into_pointer_value())
     }
 
+    /// The value of the key, or of the index of a list, which leaves null in its place where nobody else holds what it is
+    /// in. What reads that becomes its holder.
+    pub(super) fn take_value(
+        &mut self,
+        place: &'body Place,
+        key: &'body Expression,
+        kind: Option<Type>,
+        of: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let (object, held) = self.place(place)?;
+        let Some(kind) = kind else {
+            let index = self.value(key)?.into_int_value();
+            let list = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+            let (_, length) = self.elements(list)?;
+            let mark = self.kept.len();
+            if let Some(object) = object {
+                self.keep(object);
+            }
+            self.within(index, length)?;
+            self.kept.truncate(mark);
+            let nothing = value_type(self.context, of).const_zero();
+            let taken = self.take_out(place, held, index, nothing.get_type(), Some(nothing))?;
+            if let Some(object) = object {
+                self.release(object)?;
+            }
+
+            return Ok(taken);
+        };
+        let (key, lent) = self.glance(key)?;
+        let table = self.builder.build_load(pointer, held, "")?;
+        let slot = self.found(table, self.word(key, kind)?, kind)?;
+        self.let_go(key, lent)?;
+        let missing = self.builder.build_is_null(slot, "")?;
+        let before = self.current()?;
+        let (found, alone, counts, after) =
+            (self.block("found"), self.block("takes"), self.block("counts"), self.block("after"));
+        self.builder.build_conditional_branch(missing, after, found)?;
+        self.builder.position_at_end(found);
+        let value = self.builder.build_load(pointer, slot, "")?;
+        let integer = self.context.i64_type();
+        let holders = self.builder.build_load(integer, table.into_pointer_value(), "")?.into_int_value();
+        self.builder.build_conditional_branch(self.is_alone(holders)?, alone, counts)?;
+        self.builder.position_at_end(alone);
+        self.builder.build_store(slot, pointer.const_null())?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(counts);
+        self.retain(value)?;
+        let counted = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let taken = self.builder.build_phi(pointer, "")?;
+        taken.add_incoming(&[(&pointer.const_null(), before), (&value, alone), (&value, counted)]);
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(taken.as_basic_value())
+    }
+
     /// The slot that the read of the key found it in, where the write around it looked for the same key.
     pub(super) fn found_before(&self, read: &Expression) -> Option<PointerValue<'context>> {
         self.found.filter(|found| std::ptr::eq(found.read, read)).map(|found| found.slot)
@@ -167,7 +226,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
         kind: Type,
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
-        let Some((read, table)) = reads_same(place, key, value, kind) else {
+        let Some(read) = reads_same(place, key, value, kind) else {
             return Ok(None);
         };
         let integer = self.context.i64_type();
@@ -175,21 +234,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Expression::Lookup(.., of) = read else {
             return Ok(None);
         };
-        let (key, lent) = self.lend(key)?;
         let mark = self.kept.len();
+        let (object, table) = self.place(place)?;
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let (key, lent) = self.lend(key)?;
         if !lent {
             self.keep(key);
         }
-        let held = self.builder.build_load(pointer, self.locals[table.0], "")?;
+        let held = self.builder.build_load(pointer, table, "")?;
         let word = self.word(key, kind)?;
         let slot = self.found(held, word, kind)?;
-        let before = self.found.replace(Found { read, slot });
-        let written = self.value(value);
-        self.found = before;
-        let written = written?;
+        // A text that grows is changed where it is, and any other value is worked out from what the slot holds.
+        let is_first = |first: &Expression| reads_or_else(first, read).is_some();
+        let grown = if *of == Type::Text { self.grown(value, &is_first)? } else { None };
+        let written = if grown.is_some() {
+            None
+        } else {
+            let before = self.found.replace(Found { read, slot });
+            let written = self.value(value);
+            self.found = before;
+            Some(written?)
+        };
         self.kept.truncate(mark);
         // The table holds the value, and so does what reads the assignment.
-        self.retain(written)?;
+        if let Some(written) = written {
+            self.retain(written)?;
+        }
 
         // What reads the key can hand the table out only by its value, so it is the same table still.
         let holders = self.builder.build_load(integer, held.into_pointer_value(), "")?.into_int_value();
@@ -199,22 +271,65 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (writes, adds, after) = (self.block("writes"), self.block("adds"), self.block("after"));
         self.builder.build_conditional_branch(stays, writes, adds)?;
         self.builder.position_at_end(writes);
-        if of.is_counted() {
-            self.store(slot, written)?;
-        } else {
-            self.builder.build_store(slot, written)?;
-        }
+        let replaced = match (written, &grown) {
+            (Some(written), _) if of.is_counted() => {
+                self.store(slot, written)?;
+                written
+            }
+            (Some(written), _) => {
+                self.builder.build_store(slot, written)?;
+                written
+            }
+            (None, Some(grown)) => {
+                let longer = self.grow(slot, None, grown)?;
+                self.retain(longer)?;
+                longer
+            }
+            (None, None) => return Err(Failure::new("a write of an entry has no value")),
+        };
         self.let_go(key, lent)?;
+        let replaced_end = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(adds);
         if lent {
             self.retain(key)?;
         }
-        self.add_entry(self.locals[table.0], (word, key), Some(written))?;
+        let added = match (written, &grown) {
+            (None, Some(grown)) => {
+                let text = self.read_slot(slot, Type::Text)?.into_pointer_value();
+                let missing = self.builder.build_is_null(text, "")?;
+                let other = grown_from(value, read).ok_or(Failure::new("a text that grows starts at none"))?;
+                let other = self.literal(other);
+                // Growing takes the holder of the one, and the other is let go of.
+                self.retain(other.into())?;
+                let first = self.builder.build_select(missing, other, text, "")?;
+                let second = self.builder.build_select(missing, text, other, "")?;
+                let longer = self.grow_from(first, grown)?;
+                self.release(second)?;
+                self.retain(longer)?;
+                longer
+            }
+            (written, _) => written.ok_or(Failure::new("a write of an entry has no value"))?,
+        };
+        self.add_entry(table, (word, key), Some(added))?;
+        let added_end = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
+        let given = if grown.is_some() {
+            let given = self.builder.build_phi(pointer, "")?;
+            given.add_incoming(&[(&replaced, replaced_end), (&added, added_end)]);
+            given.as_basic_value()
+        } else {
+            replaced
+        };
+        if let Some(grown) = grown {
+            self.grew(grown)?;
+        }
+        if let Some(object) = object {
+            self.release(object)?;
+        }
 
-        Ok(Some(written))
+        Ok(Some(given))
     }
 
     /// Adds or replaces the entry of the key in the table the slot holds, which takes both. It says whether it is new.
@@ -264,23 +379,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 }
 
-/// The one read of `key` in the local's table in what the write of the same key writes, and the local, where nothing
-/// else in it can change the table or the key.
+/// The bytes a text starts with where the table has no entry of the key, of a write that adds to what `read` gives.
+fn grown_from<'body>(value: &'body Expression, read: &Expression) -> Option<&'body [u8]> {
+    match value {
+        Expression::At(_, value) => grown_from(value, read),
+        Expression::Join(parts) => parts.first().and_then(|first| grown_from(first, read)),
+        first => reads_or_else(first, read),
+    }
+}
+
+/// The text the expression gives where `read` gives null, of one that gives what `read` does or else that text.
+fn reads_or_else<'body>(first: &'body Expression, read: &Expression) -> Option<&'body [u8]> {
+    let Expression::Conditional(none, other, given) = first else {
+        return None;
+    };
+    let Expression::IsNull(assigned) = bare(none) else {
+        return None;
+    };
+    let Expression::Assign(held, found) = bare(assigned) else {
+        return None;
+    };
+    let Expression::Text(other) = bare(other) else {
+        return None;
+    };
+
+    (std::ptr::eq(bare(found), read) && *bare(given) == Expression::Local(*held)).then_some(other)
+}
+
+fn bare(mut expression: &Expression) -> &Expression {
+    while let Expression::At(_, inner) = expression {
+        expression = inner;
+    }
+
+    expression
+}
+
+/// The one read of `key` in the table at the place in what the write of the same key writes, where nothing else in it
+/// can change the table or the key.
 fn reads_same<'body>(
     place: &Place,
     key: &Expression,
     value: &'body Expression,
     kind: Type,
-) -> Option<(&'body Expression, Local)> {
-    fn bare(mut expression: &Expression) -> &Expression {
-        while let Expression::At(_, inner) = expression {
-            expression = inner;
+) -> Option<&'body Expression> {
+    let is_table = |from: &Expression| match (place, bare(from)) {
+        (Place::Local(table), Expression::Local(from)) => table == from,
+        (Place::Field(object, class, index), Expression::Field(of, from, at)) => {
+            matches!(bare(object), Expression::Local(_)) && bare(object) == bare(of) && (class, index) == (from, at)
         }
-
-        expression
-    }
-    let Place::Local(table) = place else {
-        return None;
+        _ => false,
     };
     let key = bare(key);
     if !matches!(kind, Type::Int | Type::Text | Type::Packed(_))
@@ -297,11 +444,13 @@ fn reads_same<'body>(
         };
         match expression {
             Expression::Lookup(from, at, _, of) => {
-                let same = matches!(bare(from), Expression::Local(from) if from == table) && bare(at) == key;
+                let same = is_table(from) && bare(at) == key;
                 plain &= same && *of != Type::Mixed;
                 found.push(expression);
             }
-            Expression::Assign(local, _) => plain &= *local != *table && *key != Expression::Local(*local),
+            Expression::Assign(local, _) => {
+                plain &= *place != Place::Local(*local) && *key != Expression::Local(*local)
+            }
             Expression::Local(_)
             | Expression::Int(_)
             | Expression::Float(_)
@@ -329,5 +478,5 @@ fn reads_same<'body>(
         return None;
     };
 
-    plain.then_some((read, *table))
+    plain.then_some(read)
 }

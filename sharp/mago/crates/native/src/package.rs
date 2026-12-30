@@ -485,7 +485,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
                 expression(value, offsets);
             }
         }
-        Expression::Remove(held, key, _) => {
+        Expression::Remove(held, key, _) | Expression::Take(held, key, ..) => {
             place(held, offsets);
             expression(key, offsets);
         }
