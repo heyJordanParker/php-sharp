@@ -1,0 +1,29 @@
+namespace App;
+
+internal enum Piece
+{
+    case Pawn(Colour colour);
+    case Knight(Colour colour);
+    case Bishop(Colour colour);
+    case Rook(Colour colour);
+    case Queen(Colour colour);
+    case King(Colour colour);
+
+    internal Colour owner() => match (this) {
+        Piece.Pawn(Colour colour) => colour,
+        Piece.Knight(Colour colour) => colour,
+        Piece.Bishop(Colour colour) => colour,
+        Piece.Rook(Colour colour) => colour,
+        Piece.Queen(Colour colour) => colour,
+        Piece.King(Colour colour) => colour,
+    };
+
+    internal int worth() => match (this) {
+        Piece.Pawn(Colour colour) => 100,
+        Piece.Knight(Colour colour) => 320,
+        Piece.Bishop(Colour colour) => 330,
+        Piece.Rook(Colour colour) => 500,
+        Piece.Queen(Colour colour) => 900,
+        Piece.King(Colour colour) => 20000,
+    };
+}
