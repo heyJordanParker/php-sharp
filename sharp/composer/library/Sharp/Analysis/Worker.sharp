@@ -52,7 +52,7 @@ import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 import Sharp.Analysis.Syntax.NodeKind;
 
-public class Worker
+public synchronized class Worker
 {
     private List<Extension> extensions;
 

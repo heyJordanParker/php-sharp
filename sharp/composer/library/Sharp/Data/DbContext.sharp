@@ -13,7 +13,10 @@ import Throwable;
 
 public class DbContext
 {
-    private static Map<string, ModelBuilder> models = [:];
+    /// Where the columns of each class of a family stand in a row of the class read.
+    private Map<string, List<int>> places = [:];
+
+    private static Map<string, readonly ModelBuilder> models = [:];
     private Map<int, TrackedEntry> tracked = [:];
     private IdentityMap identity = new IdentityMap();
     /// The answers whose new objects get their `TrackedEntry` once one is asked for, as at a save.
@@ -378,6 +381,20 @@ public class DbContext
 
     /// The object of a row whose values stand in the order of `model.columnNames()`, more after them allowed: the one
     /// tracked for its key, or else a new one.
+    /// The row of `variant` that stands in the row `row` of `model`.
+    private List<Any?> rowOf(EntityModel model, EntityModel variant, List<Any?> row)
+    {
+        const name = `${model.type.name()} ${variant.type.name()}`;
+        let found = this.places.get(name);
+        if (found == null) {
+            const names = model.columnNames();
+            found = variant.columnNames().map(column => global.array_search(column, names) as int ?? 0);
+            this.places.set(name, found);
+        }
+
+        return found.map(at => row[at]);
+    }
+
     private T entityOf<T : Object>(EntityModel model, Class<T> type, List<Any?> row, Dialect dialect)
     {
         if (model.isFamily) {
@@ -385,7 +402,7 @@ public class DbContext
             if (rowClass.name() != model.type.name()) {
                 const variant = this.modelOf(rowClass);
 
-                return this.entityOf(variant, type, model.rowOf(variant, row), dialect);
+                return this.entityOf(variant, type, this.rowOf(model, variant, row), dialect);
             }
         }
         const values = model.isPlain ? row : this.valuesOf(model, row, dialect);
@@ -911,7 +928,7 @@ public class DbContext
     // As Entity Framework Core does, `onModelCreating` runs once for each context class, and each query reads a filter's
     // values from its own context. A filter that reads a local or another object is built again for each query, so no
     // context reads another's value.
-    private ModelBuilder model()
+    private readonly ModelBuilder model()
     {
         const written = global.get_class(this);
         const known = DbContext.models.get(written);

@@ -6,7 +6,7 @@ import ReflectionClass;
 extern int Engine.class_count() uses none;
 extern ReflectionClass uses none;
 
-internal class ClassLoads
+internal synchronized class ClassLoads
 {
     private List<string> log = [];
 
