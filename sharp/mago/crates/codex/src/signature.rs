@@ -1,6 +1,7 @@
 use mago_word::Word;
 
 use crate::method_code::MethodCode;
+use crate::method_code::MethodEntry;
 
 /// Represents a signature node for a definition (function, class, method, constant, etc.).
 ///
@@ -33,7 +34,9 @@ pub struct DefSignatureNode {
     /// then each parameter's hash, in order. Empty for every other declaration.
     pub call_hashes: Vec<u64>,
 
-    /// A PHP# method's code as the build compares it, which [`crate::method_code`] reads.
+    /// A PHP# method's code as the build compares it, which [`crate::method_code`] reads. A store keeps no signature's
+    /// code, since the repeated-code check keeps what it reads in an index of its own.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub code: Option<Box<MethodCode>>,
 }
 
@@ -56,4 +59,25 @@ impl DefSignatureNode {
 pub struct FileSignature {
     pub hash: u64,
     pub ast_nodes: Vec<DefSignatureNode>,
+    /// Whether the methods hold their code, which the signature of a file a scan read does, and a stored one doesn't.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub coded: bool,
+}
+
+impl FileSignature {
+    /// Each method of the file that has a body, with its code, as the file writes them.
+    #[must_use]
+    pub fn method_codes(&self) -> Vec<MethodEntry> {
+        let classes = self.ast_nodes.iter();
+
+        classes
+            .flat_map(|class| {
+                class.children.iter().filter_map(|member| {
+                    let code = member.code.as_deref()?.clone();
+
+                    Some(MethodEntry { class: class.name, method: member.name, code })
+                })
+            })
+            .collect()
+    }
 }

@@ -445,12 +445,12 @@ function module(int $n): array
             . "    public int capped\n    {\n        get {\n            if (this.raw > 10) {\n                return 10;\n            }\n            return this.raw;\n        }\n    }\n\n"
             . "    public int twice => this.helper();\n\n    public int helper() => this.raw + this.raw;\n\n"
             . "    law keepsRaw(int raw) => new Meter(raw).raw == raw;\n}\n",
-        'Rates' => "public final class Rates\n{\n    public static int net(int paid, int refunded) => Math.max(paid - refunded, 0);\n\n"
+        'Rates' => "public final class Rates\n{\n    public static int net(int paid, int refunded) => Math.max(paid - refunded, {$n});\n\n"
             . "    law netIsNeverNegative(int paid, int refunded) => Rates.net(paid, refunded) >= 0;\n"
             . "    law maxIsAtLeast(int a, int b) => Math.max(a, b) >= a;\n}\n",
         'Notices' => $notices,
         'Tier' => "public enum Tier\n{\n    case Low;\n    case High;\n\n    public int weight() => match (this) {\n        Tier.Low => 1,\n        Tier.High => 2,\n    };\n}\n",
-        'Window' => "public final class Window\n{\n    public static int sign(int n) => n > 5 ? 2 : (n < 0 ? 0 : 1);\n}\n",
+        'Window' => "public final class Window\n{\n    public static int sign(int n) => n > {$n} ? 2 : (n < 0 ? 0 : 1);\n}\n",
         'Steps' => "public final class Steps\n{\n    public static int sumTo(int n) => n <= 0 ? 0 : n + Steps.sumTo(n - 1);\n\n"
             . "    law sumOfNothingIsZero() => Steps.sumTo(0) == 0;\n}\n",
         'Totals' => "public final class Totals\n{\n    public static int total(List<Priced> items) => match (items) {\n        [] => 0,\n"
