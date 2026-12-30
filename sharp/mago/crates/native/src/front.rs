@@ -295,6 +295,15 @@ fn empty_set(element: Type) -> mir::Expression {
     mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }
 }
 
+/// Whether the value is one that a local holds, or a field of what it holds, so reading it again gives the same.
+fn is_kept(value: &mir::Expression) -> bool {
+    match value {
+        mir::Expression::Local(_) | mir::Expression::Statics(_) => true,
+        mir::Expression::Field(value, ..) | mir::Expression::At(_, value) => is_kept(value),
+        _ => false,
+    }
+}
+
 fn is_empty(list: mir::Expression) -> mir::Expression {
     let count = Box::new(mir::Expression::Count(Box::new(list)));
 
@@ -11961,9 +11970,78 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)))
     }
 
+    /// What the call of a member of a collection reads more than once: the collection, or the object whose field a
+    /// member that changes it changes.
+    fn read_again<'call, 'code>(
+        &self,
+        body: &Body<'_>,
+        expression: &'call Expression<'code>,
+    ) -> Result<Option<&'call Expression<'code>>, Unsupported> {
+        let Expression::Call(Call::Method(MethodCall {
+            object,
+            method: ClassLikeMemberSelector::Identifier(name),
+            ..
+        })) = expression
+        else {
+            return Ok(None);
+        };
+        let reads = matches!(name.value, b"max" | b"min" | b"toList" | b"sortedBy" | b"filter");
+        let changes = matches!(
+            name.value,
+            b"removeLast" | b"removeFirst" | b"removeAt" | b"removeAll" | b"remove" | b"insert" | b"set" | b"getOrPut"
+        );
+        if !reads && !changes
+            || matches!(object, Expression::GenericClass(_) | Expression::Self_(_) | Expression::SuperOf(_))
+        {
+            return Ok(None);
+        }
+        let walks = !matches!(name.value, b"max" | b"min") && reads;
+        if !(self.table_of(body, object)?.is_some() || !walks && self.is_list(body, object)) {
+            return Ok(None);
+        }
+        if reads {
+            return Ok(Some(object));
+        }
+        let mut place = *object;
+        loop {
+            place = match place.unparenthesized() {
+                Expression::Access(Access::Property(access)) => return Ok(Some(access.object)),
+                Expression::ArrayAccess(access) => access.array,
+                _ => return Ok(None),
+            };
+        }
+    }
+
     /// A call of a method, on an object, on `this` or on a class's name.
     /// `receiver` is the object of a `?.` call, which is kept and not null where the call runs.
     fn call(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        receiver: Option<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some(read) = self.read_again(body, expression)?.filter(|_| receiver.is_none()) else {
+            return self.called(body, expression, receiver);
+        };
+        if body.captured.iter().any(|(span, _)| *span == read.span()) {
+            return self.called(body, expression, receiver);
+        }
+        let value = self.expression(body, read)?;
+        if is_kept(&value) {
+            return self.called(body, expression, receiver);
+        }
+        let kind = self.type_of(body, read)?;
+        let held = body.temporary(kind);
+        body.captured.push((read.span(), held));
+        let called = self.called(body, expression, receiver);
+        body.captured.pop();
+        let first = mir::Expression::Assign(held, Box::new(value));
+
+        Ok(mir::Expression::Then(Box::new(first), Box::new(called?)))
+    }
+
+    /// [`Front::call`], once what it reads more than once is held.
+    fn called(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'_>,
