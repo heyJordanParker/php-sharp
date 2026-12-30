@@ -181,6 +181,7 @@ mod generics;
 mod inheritance;
 mod invokers;
 mod keys;
+mod lazy;
 mod lists;
 mod members;
 mod methods;
@@ -8807,6 +8808,18 @@ impl<'program, 'check> Front<'program, 'check> {
         each: &ForOf<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
+        if let Some(chain) = self.chain(body, each.expression)? {
+            body.scopes.push(HashMap::default());
+            let element = chain.gives();
+            let held = body.temporary(element);
+            let mut turn = Vec::new();
+            self.bind(body, each, vec![(element, mir::Expression::Local(held))], &mut turn)?;
+            turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
+            body.scopes.pop();
+            written.append(&mut chain.read(held, turn, &mut |kind| body.temporary(kind)));
+
+            return Ok(());
+        }
         if let Some((element, source)) = self.iterable(body, each.expression)? {
             body.scopes.push(HashMap::default());
             let held = body.temporary(Type::Async);
@@ -13289,6 +13302,15 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
+        if target.as_deref() == Some(b"sharp\\iterablemembers") && receiver.is_none() {
+            if let Some(list) = self.listed_chain(body, expression)? {
+                return Ok(list);
+            }
+            if name.value != b"toList" {
+                return self
+                    .refuse(expression, "A lazy operation that no loop and no `toList` reads where it is written");
+            }
+        }
         if target.as_deref() == Some(b"sharp\\classmembers")
             && name.value == b"name"
             && let Some(object) = object

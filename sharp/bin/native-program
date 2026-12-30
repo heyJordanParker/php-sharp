@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5856,6 +5856,377 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# A loop that reads a method with `yield` where it is called holds the method's body: each way out of the loop leaves it.
+yielded_loops() {
+cd "$project"
+"$sharp" new console turns-app
+cd turns-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void say(string text) { this.console.writeLine(text); }
+
+    private Iterable<int> upTo(int count)
+    {
+        this.say(`starts ${count}`);
+        for (let i = 0; i < count; i++) {
+            if (i == 7) { return; }
+            yield i;
+        }
+        this.say("ends");
+    }
+
+    private Iterable<string> pairs(List<string> names)
+    {
+        for (const one of names) {
+            for (const other of names) {
+                if (one == other) { continue; }
+                yield `${one}${other}`;
+            }
+        }
+        yield "last";
+    }
+
+    private Iterable<int> even(Iterable<int> values)
+    {
+        for (const value of values) {
+            if (value % 2 == 1) { continue; }
+            yield value;
+        }
+    }
+
+    private Iterable<int> guarded(int count)
+    {
+        try {
+            for (let i = 0; i < count; i++) { yield i; }
+        } finally {
+            this.say("closed");
+        }
+    }
+
+    private Iterable<int> careful()
+    {
+        try {
+            yield 1;
+            yield 2;
+        } catch (InvalidOperationException error) {
+            this.say("never here");
+        }
+    }
+
+    private Iterable<int> down(int from)
+    {
+        yield from;
+        if (from > 0) { yield ...this.down(from - 1); }
+    }
+
+    private Iterable<int> both(Iterable<int> one, Iterable<int> other)
+    {
+        yield ...one;
+        yield ...other;
+    }
+
+    private int sum(Iterable<int> values, int start)
+    {
+        let sum = start;
+        for (const value of values) { sum += value; }
+
+        return sum;
+    }
+
+    private int firstOver(Iterable<int> values, int least)
+    {
+        for (const value of values) {
+            if (value > least) { return value; }
+        }
+
+        return -1;
+    }
+
+    private int twice(Iterable<int> values)
+    {
+        let sum = 0;
+        for (let round = 0; round < 2; round++) {
+            for (const value of values) { sum += value; }
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        for (const value of this.upTo(3)) { this.say(`a ${value}`); }
+        for (const value of this.upTo(20)) { this.say(`b ${value}`); }
+        for (const value of this.upTo(20)) {
+            if (value == 1) { continue; }
+            if (value == 4) { break; }
+            this.say(`c ${value}`);
+        }
+        outer: for (let round = 0; round < 3; round++) {
+            for (const value of this.upTo(5)) {
+                for (let inner = 0; inner < 3; inner++) {
+                    if (inner == 1 && value == 1) { break; }
+                    if (value == 3 && round == 0) { continue outer; }
+                    if (value == 2 && round == 1) { break outer; }
+                    this.say(`d ${round} ${value} ${inner}`);
+                }
+            }
+        }
+        for (const pair of this.pairs(["x", "y", "z"])) { this.say(pair); }
+        for (const pair of this.pairs(["x", "y", "z"])) {
+            if (pair.contains("z")) { continue; }
+            const kept = [pair, pair];
+            this.say(kept.join("+"));
+            if (pair.contains("yx")) { break; }
+        }
+        for (const value of this.even(this.even(this.upTo(6)))) { this.say(`e ${value}`); }
+        for (const value of this.guarded(4)) {
+            this.say(`f ${value}`);
+            if (value == 2) { break; }
+        }
+        try {
+            for (const value of this.careful()) {
+                this.say(`g ${value}`);
+                if (value == 2) { throw new InvalidOperationException("mine"); }
+            }
+        } catch (InvalidOperationException error) {
+            this.say(error.getMessage());
+        }
+        try {
+            for (const value of this.even(this.upTo(9))) {
+                if (value == 2) { throw new InvalidOperationException("out"); }
+            }
+        } catch (InvalidOperationException error) {
+            this.say(error.getMessage());
+        }
+        for (const value of this.down(3)) { this.say(`h ${value}`); }
+        this.say(`${this.sum(this.upTo(5), 100)} ${this.sum(this.even(this.upTo(5)), this.sum(this.upTo(2), 1))}`);
+        this.say(`${this.sum(this.both(this.upTo(3), this.even(this.upTo(4))), 0)}`);
+        this.say(`${this.firstOver(this.upTo(9), 3)} ${this.firstOver(this.upTo(2), 3)}`);
+        this.say(`${this.sum([4, 5], 1)}`);
+        try {
+            this.say(`${this.twice(this.upTo(2))}`);
+        } catch (InvalidOperationException error) {
+            this.say(error.getMessage());
+        }
+        const functions = this.upTo(3);
+        for (const value of functions) { this.say(`i ${value}`); }
+        List<Function<int()>> kept = [];
+        for (const value of this.upTo(3)) { kept.add(() => value * 10); }
+        for (const one of kept) { this.say(`j ${one()}`); }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/turns" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/turns" > turns.out
+diff - turns.out <<'OUTPUT'
+starts 3
+a 0
+a 1
+a 2
+ends
+starts 20
+b 0
+b 1
+b 2
+b 3
+b 4
+b 5
+b 6
+starts 20
+c 0
+c 2
+c 3
+starts 5
+d 0 0 0
+d 0 0 1
+d 0 0 2
+d 0 1 0
+d 0 2 0
+d 0 2 1
+d 0 2 2
+starts 5
+d 1 0 0
+d 1 0 1
+d 1 0 2
+d 1 1 0
+xy
+xz
+yx
+yz
+zx
+zy
+last
+xy+xy
+yx+yx
+starts 6
+e 0
+e 2
+e 4
+ends
+f 0
+f 1
+f 2
+closed
+g 1
+g 2
+mine
+starts 9
+out
+h 3
+h 2
+h 1
+h 0
+starts 5
+ends
+starts 2
+ends
+starts 5
+ends
+110 8
+starts 3
+ends
+starts 4
+ends
+5
+starts 9
+starts 2
+ends
+4 -1
+10
+starts 2
+ends
+Cannot traverse an already closed generator
+starts 3
+i 0
+i 1
+i 2
+ends
+starts 3
+ends
+j 0
+j 10
+j 20
+OUTPUT
+echo "The native program's loops over yields ran as expected."
+}
+
+# The lazy operations of an `Iterable`, which read no further than the last element they give.
+lazy_operations() {
+cd "$project"
+"$sharp" new console lazy-app
+cd lazy-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Iterable<int> counted(int count)
+    {
+        for (let i = 0; i < count; i++) {
+            this.console.writeLine(`gives ${i}`);
+            yield i;
+        }
+    }
+
+    private void show(string name, List<int> values)
+    {
+        this.console.writeLine(`${name}: ${values.map((value) => `${value}`).join(",")}`);
+    }
+
+    public ExitCode main()
+    {
+        this.show("take", this.counted(9).take(2).toList());
+        this.show("none", this.counted(9).take(0).toList());
+        this.show("few", this.counted(2).take(5).toList());
+        this.show("take then filter", this.counted(9).take(3).filter((value) => value % 2 == 0).toList());
+        this.show("filter then take", this.counted(9).filter((value) => value % 2 == 1).take(2).toList());
+        this.show("plain", this.counted(2).toList());
+        for (const text of this.counted(9).map((value) => `<${value}>`).filter((text) => text.length() == 3 && !text.contains("1")).take(3)) {
+            if (text.contains("2")) { continue; }
+            this.console.writeLine(text);
+        }
+        for (const value of this.counted(9).take(5)) {
+            if (value == 1) { break; }
+        }
+        const words = this.counted(3).map((value) => [`${value}`, "x"]).toList();
+        this.console.writeLine(`${words.count()} ${words[2][0]}`);
+        try {
+            this.counted(4).map((value) => value == 1 ? throw new InvalidOperationException("one") : value).toList();
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        const below = this.counted(0).toList().count() - 1;
+        try {
+            this.counted(4).take(below).toList();
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/lazy" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lazy" > lazy.out
+diff - lazy.out <<'OUTPUT'
+gives 0
+gives 1
+take: 0,1
+none: 
+gives 0
+gives 1
+few: 0,1
+gives 0
+gives 1
+gives 2
+take then filter: 0,2
+gives 0
+gives 1
+gives 2
+gives 3
+filter then take: 1,3
+gives 0
+gives 1
+plain: 0,1
+gives 0
+<0>
+gives 1
+gives 2
+gives 3
+<3>
+gives 0
+gives 1
+gives 0
+gives 1
+gives 2
+3 2
+gives 0
+gives 1
+one
+Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0
+OUTPUT
+echo "The native program's lazy operations ran as expected."
 }
 
 # A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.

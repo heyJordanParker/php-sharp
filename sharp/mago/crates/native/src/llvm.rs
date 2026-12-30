@@ -88,6 +88,7 @@ mod loops;
 mod made;
 mod parse;
 mod ready;
+mod sources;
 mod trace;
 mod web;
 
@@ -391,7 +392,8 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
-    let program = &known::with_copies(&ready::with_ready(&letters::with_letters(program.clone())));
+    let program =
+        &known::with_copies(&ready::with_ready(&letters::with_letters(sources::with_sources(program.clone()))));
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
     let integer = context.i64_type();
@@ -1074,11 +1076,17 @@ fn keep_arguments<'context>(
     Ok(())
 }
 
-/// Whether a `try` among the statements has a `finally`.
+/// Whether the `finally` runs code, and does more than let go of a paused body the method read. A method that is closed
+/// lets go of its locals anyway.
+fn runs_code(finally: &[Statement]) -> bool {
+    !finally.iter().all(|statement| matches!(statement, Statement::Set(_, Expression::Null(Type::Async))))
+}
+
+/// Whether a `try` among the statements has a `finally` that runs code.
 fn has_finally(statements: &[Statement]) -> bool {
     statements.iter().any(|statement| match statement {
         Statement::Try { body, catches, finally } => {
-            !finally.is_empty() || has_finally(body) || catches.iter().any(|catch| has_finally(&catch.body))
+            runs_code(finally) || has_finally(body) || catches.iter().any(|catch| has_finally(&catch.body))
         }
         Statement::If { then, otherwise, .. } => has_finally(then) || has_finally(otherwise),
         Statement::Loop { body, .. } => has_finally(body),

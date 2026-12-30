@@ -47,6 +47,7 @@ use super::Scope;
 use super::Writer;
 use super::kind_word;
 use super::layouts;
+use super::runs_code;
 use super::value_type;
 use crate::mir::Exception;
 use crate::mir::Expression;
@@ -592,7 +593,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = self.value(value)?;
         let slot = self.builder.build_struct_gep(frame.layout, frame.object, VALUE, "")?;
         self.store(slot, value)?;
-        let open = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { finally, .. } if !finally.is_empty()));
+        let open = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { finally, .. } if runs_code(finally)));
         if open {
             let close = frame.close.ok_or(Failure::new("a paused body has no close"))?;
             let close = close.as_global_value().as_pointer_value();

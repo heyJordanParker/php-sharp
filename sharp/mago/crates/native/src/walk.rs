@@ -5,6 +5,7 @@ use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::FunctionId;
 use crate::mir::Item;
+use crate::mir::Local;
 use crate::mir::Missing;
 use crate::mir::Part;
 use crate::mir::Place;
@@ -30,6 +31,8 @@ pub(crate) trait Change {
 
     fn slot(&mut self, _: &mut usize) {}
 
+    fn local(&mut self, _: &mut Local) {}
+
     /// A tag of an exception class.
     fn tag(&mut self, _: &mut u64) {}
 }
@@ -54,31 +57,46 @@ fn catches(list: &mut [Catch], change: &mut dyn Change) {
         for tag in &mut catch.types {
             change.tag(tag);
         }
+        if let Some(local) = &mut catch.local {
+            change.local(local);
+        }
         statements(&mut catch.body, change);
     }
 }
 
 fn statement(found: &mut Statement, change: &mut dyn Change) {
     match found {
-        Statement::Yield(value) | Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Throw(value) => {
+        Statement::Set(local, value) => {
+            change.local(local);
             expression(value, change);
         }
+        Statement::Yield(value) | Statement::Evaluate(value) | Statement::Throw(value) => expression(value, change),
         Statement::Frame(one, two) | Statement::Message(one, two) => {
             expression(one, change);
             expression(two, change);
         }
         Statement::Reframe(value) => expression(value, change),
+        Statement::Start(local) | Statement::Resume(local) => change.local(local),
+        Statement::Global(names) => {
+            for (_, local) in names {
+                change.local(local);
+            }
+        }
         Statement::Instance
         | Statement::Shown(_)
-        | Statement::Start(_)
-        | Statement::Resume(_)
         | Statement::Label(_)
         | Statement::Goto(_)
         | Statement::Line(_)
-        | Statement::Global(_)
         | Statement::Break(_)
         | Statement::Continue(_) => {}
-        Statement::ForEach { body, .. } => statements(body, change),
+        Statement::ForEach { array, key, value, body, .. } => {
+            change.local(array);
+            if let Some(key) = key {
+                change.local(key);
+            }
+            change.local(value);
+            statements(body, change);
+        }
         Statement::WriteLine(list) | Statement::Respond(list) => parts(list, change),
         Statement::If { condition, then, otherwise } => {
             expression(condition, change);
@@ -119,7 +137,7 @@ fn statement(found: &mut Statement, change: &mut dyn Change) {
 
 fn place(held: &mut Place, change: &mut dyn Change) {
     match held {
-        Place::Local(_) => {}
+        Place::Local(local) => change.local(local),
         Place::Field(object, class, _) => {
             expression(object, change);
             change.class(class);
@@ -147,13 +165,26 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         | Expression::Float(_)
         | Expression::Bool(_)
         | Expression::Text(_)
-        | Expression::Local(_)
         | Expression::Facts
-        | Expression::Address(_)
         | Expression::Pause
-        | Expression::Valid(_)
-        | Expression::Current(..)
         | Expression::Null(_) => {}
+        Expression::Local(local)
+        | Expression::Address(local)
+        | Expression::Valid(local)
+        | Expression::Current(local, _) => change.local(local),
+        Expression::Assign(local, value)
+        | Expression::Replace(local, value)
+        | Expression::NextEntry(value, local)
+        | Expression::EntryKey(value, local, _)
+        | Expression::EntryValue(value, local, _) => {
+            change.local(local);
+            expression(value, change);
+        }
+        Expression::Parsed(_, value, one, other) => {
+            change.local(one);
+            change.local(other);
+            expression(value, change);
+        }
         Expression::Allocate(class) | Expression::Case(class, _) | Expression::Statics(class) => change.class(class),
         Expression::Join(values)
         | Expression::Runtime(_, _, values)
@@ -206,7 +237,8 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
             }
             expression(value, change);
         }
-        Expression::TypedJson(value, plan, _) => {
+        Expression::TypedJson(value, plan, local) => {
+            change.local(local);
             expression(value, change);
             for planned in &mut plan.classes {
                 change.class(&mut planned.class);
@@ -223,8 +255,6 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
             }
         }
         Expression::IntToText(value)
-        | Expression::Assign(_, value)
-        | Expression::Replace(_, value)
         | Expression::Unary(_, value)
         | Expression::ClassOf(value)
         | Expression::Throw(value, _)
@@ -245,14 +275,10 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         | Expression::Unwrap(value)
         | Expression::IsNull(value)
         | Expression::Collected(_, value)
-        | Expression::Parsed(_, value, ..)
         | Expression::IsKind(_, value)
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
         | Expression::Keys(value, _)
-        | Expression::NextEntry(value, _)
-        | Expression::EntryKey(value, ..)
-        | Expression::EntryValue(value, ..)
         | Expression::Values(value, _)
         | Expression::Count(value)
         | Expression::At(_, value)
