@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9164,6 +9164,23 @@ ${separator}{"at":3,"failure":"$here/tests/CountTests.sharp:17: Expectation fail
 ${separator}{"at":5,"failure":null}
 OUTPUT
 echo "The native test program's lines ran as expected."
+}
+
+# The tests of a new web project run natively: a test asks the front controller for its page, and the program writes
+# only its test lines.
+web_tested() {
+cd "$project"
+"$sharp" new web web-tested-app
+cd web-tested-app
+"$sharp" debug native "$project/web-tested" --tests --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\\\Home\\\\HomeTests::homeAnswers200"]' > list.json
+SHARP_TEST_LIST=list.json "$project/web-tested" run 0 1 > web-tested.out
+local separator=$'\x1e'
+diff - web-tested.out <<OUTPUT
+${separator}{"cases":[{"at":0,"label":"homeAnswers200()","test":"Tests\\\\Home\\\\HomeTests::homeAnswers200"}]}
+${separator}{"at":0,"failure":null}
+OUTPUT
+echo "The web project's native test ran as expected."
 }
 
 # A struct that holds a union of built-in types compares by the value in it, and an `int` and a `float` as numbers.
