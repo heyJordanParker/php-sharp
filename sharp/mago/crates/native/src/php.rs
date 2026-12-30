@@ -4176,6 +4176,13 @@ impl<'program> Front<'program> {
             return Ok((called, Some((Type::Mixed, None))));
         }
         let arguments = self.arguments(list.arguments.as_slice())?;
+        if !self.script
+            && let ClassLikeMemberSelector::Identifier(name) = selector
+            && name.value.eq_ignore_ascii_case(b"getOffset")
+            && let [date, local, raw @ Expression::Variable(_), saving @ Expression::Variable(_)] = arguments[..]
+        {
+            return self.zone_offsets(body, object, [date, local, raw, saving]);
+        }
         let runs = |argument: &&Expression<'_>| !matches!(argument, Expression::Literal(_) | Expression::Variable(_));
         let object = match selector {
             // What is no object stops the call before an argument that runs code does.
@@ -4191,6 +4198,56 @@ impl<'program> Front<'program> {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
         Ok((self.called_on(body, selector, passed)?, Some((Type::Mixed, None))))
+    }
+
+    /// `$zone->getOffset($date, $local, $rawOffset, $dstOffset)`, which an `IntlTimeZone` writes its offsets into the
+    /// last two of. A call by name passes each value as it is, so the runtime gives back what the two hold after it.
+    fn zone_offsets(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        [date, local, raw, saving]: [&Expression<'_>; 4],
+    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        (self.named.insert(b"getoffset".to_vec()), self.raises = true);
+        let mut before = Vec::new();
+        let mut held = Vec::new();
+        let target = body.temporary((Type::Mixed, None));
+        before.push(mir::Statement::Set(target, object));
+        held.push(target);
+        for value in [date, local] {
+            let temporary = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(temporary, self.value_of(body, value, Type::Mixed)?));
+            held.push(temporary);
+        }
+        // What the call writes may hold nothing yet.
+        for written in [raw, saving] {
+            let value = match written {
+                Expression::Variable(Variable::Direct(variable)) if !body.set.contains(variable.name) => {
+                    mir::Expression::Null(Type::Mixed)
+                }
+                _ => self.value_of(body, written, Type::Mixed)?,
+            };
+            let temporary = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(temporary, value));
+            held.push(temporary);
+        }
+        let passed = held.iter().map(|&local| mir::Expression::Local(local)).collect();
+        let left = body.temporary((Type::Mixed, None));
+        before.push(mir::Statement::Set(left, mir::Expression::Runtime("sharp_zone_offsets", Type::Mixed, passed)));
+        let entry = |at: i64| {
+            let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));
+            let at = mir::Expression::Int(at);
+
+            mir::Expression::ArrayGet(Box::new(array), Box::new(boxed(Type::Int, at)))
+        };
+        let mut after = Vec::new();
+        self.written_to(body, raw, entry(1), &mut after)?;
+        self.written_to(body, saving, entry(2), &mut after)?;
+        for local in held.into_iter().chain([left]) {
+            after.push(mir::Statement::Set(local, mir::Expression::Null(Type::Mixed)));
+        }
+
+        Ok((mir::Expression::Around(before, Box::new(entry(0)), after), Some((Type::Mixed, None))))
     }
 
     /// The class of the object an expression gives.

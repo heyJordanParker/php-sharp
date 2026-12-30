@@ -2,7 +2,10 @@
  * is an archive of its own, so no other program links ICU. The runtime's struct src/icu.rs `Icu` reads this table. */
 #include <stddef.h>
 #include <unicode/ubrk.h>
+#include <unicode/ucal.h>
 #include <unicode/ucol.h>
+#include <unicode/udat.h>
+#include <unicode/uenum.h>
 #include <unicode/uidna.h>
 #include <unicode/unorm2.h>
 #include <unicode/usearch.h>
@@ -53,6 +56,30 @@ static const struct {
 	void (*to_ascii)(void);
 	void (*to_unicode)(void);
 	void (*close_idna)(void);
+	void (*open_calendar)(void);
+	void (*close_calendar)(void);
+	void (*clone_calendar)(void);
+	void (*get_field)(void);
+	void (*set_field)(void);
+	void (*set_date_time)(void);
+	void (*set_millis)(void);
+	void (*get_millis)(void);
+	void (*clear_calendar)(void);
+	void (*clear_field)(void);
+	void (*set_calendar_attribute)(void);
+	void (*canonical_zone)(void);
+	void (*iana_zone)(void);
+	void (*offset_from_local)(void);
+	void (*open_zones)(void);
+	void (*next_name)(void);
+	void (*close_names)(void);
+	void (*open_format)(void);
+	void (*close_format)(void);
+	void (*apply_pattern)(void);
+	void (*format_date)(void);
+	void (*parse_calendar)(void);
+	void (*format_calendar)(void);
+	void (*set_format_calendar)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(u_strFromUTF8),
@@ -86,6 +113,30 @@ static const struct {
 	FUNCTION(uidna_nameToASCII_UTF8),
 	FUNCTION(uidna_nameToUnicodeUTF8),
 	FUNCTION(uidna_close),
+	FUNCTION(ucal_open),
+	FUNCTION(ucal_close),
+	FUNCTION(ucal_clone),
+	FUNCTION(ucal_get),
+	FUNCTION(ucal_set),
+	FUNCTION(ucal_setDateTime),
+	FUNCTION(ucal_setMillis),
+	FUNCTION(ucal_getMillis),
+	FUNCTION(ucal_clear),
+	FUNCTION(ucal_clearField),
+	FUNCTION(ucal_setAttribute),
+	FUNCTION(ucal_getCanonicalTimeZoneID),
+	FUNCTION(ucal_getIanaTimeZoneID),
+	FUNCTION(ucal_getTimeZoneOffsetFromLocal),
+	FUNCTION(ucal_openTimeZones),
+	FUNCTION(uenum_next),
+	FUNCTION(uenum_close),
+	FUNCTION(udat_open),
+	FUNCTION(udat_close),
+	FUNCTION(udat_applyPattern),
+	FUNCTION(udat_format),
+	FUNCTION(udat_parseCalendar),
+	FUNCTION(udat_getCalendar),
+	FUNCTION(udat_setCalendar),
 };
 
 const void *sharp_icu(void)

@@ -25,13 +25,18 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
     Words::new(Mixed::Object(Reference::built_in(&TABLE, Held)))
 }
 
-/// The `intl.default_locale` setting, or the locale ICU reads from the environment.
 unsafe extern "C" fn get_default(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a call by name passes its arguments so.
     drop(taken(unsafe { passed(arguments, count) }));
+
+    text(&default_locale())
+}
+
+/// The locale the program runs in: the `intl.default_locale` setting, or the one ICU reads from the environment.
+pub(crate) fn default_locale() -> Vec<u8> {
     let set = crate::ini::ini_get(b"intl.default_locale").filter(|set| !set.is_empty());
 
-    text(&set.unwrap_or_else(|| of_environment(|name| std::env::var(name).ok()).into_bytes()))
+    set.unwrap_or_else(|| of_environment(|name| std::env::var(name).ok()).into_bytes())
 }
 
 /// ICU's `uprv_getDefaultLocaleID`: the first of the variables that is set, without its codeset, and `en_US_POSIX`

@@ -44,6 +44,7 @@ pub mod hash;
 pub mod html;
 pub mod iconv;
 pub mod icu;
+mod icu_dates;
 pub mod idn;
 pub mod ini;
 pub mod ini_file;
