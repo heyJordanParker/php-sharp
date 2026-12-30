@@ -30350,6 +30350,62 @@ fn a_method_with_another_ones_code_is_refused_whatever_its_parameters_are_named(
     );
 }
 
+/// The methods refused in a project whose two classes each hold one method, `head` with `one` and `head` with `other`.
+fn refused(head: &str, one: &str, other: &str) -> usize {
+    let class = |name: &str, body: &str| format!("public class {name}\n{{\n    public {head}{body}\n}}\n");
+    let files = [
+        shop("src/App/Shop/First.sharp", &class("First", one)),
+        shop("src/App/Shop/Second.sharp", &class("Second", other)),
+    ];
+
+    repeated(&files).len()
+}
+
+#[test]
+fn a_body_of_one_statement_is_one_code_with_the_expression_body_of_it() {
+    let head = "string of(string text)";
+    let expression = " => text.trim().lowercase() + text.uppercase();";
+    let block = " { return text.trim().lowercase() + text.uppercase(); }";
+    assert_eq!(refused(head, expression, block), 1);
+
+    let head = "void add(List<string> lines, string text)";
+    let expression = " => lines.add(text.trim().lowercase() + text.uppercase());";
+    let block = " { lines.add(text.trim().lowercase() + text.uppercase()); }";
+    assert_eq!(refused(head, expression, block), 1);
+
+    let head = "List<string> of(List<string> lines)";
+    let expression = " => lines.map((string line) => line.trim().lowercase() + line.uppercase());";
+    let block = " => lines.map((string line) => { return line.trim().lowercase() + line.uppercase(); });";
+    assert_eq!(refused(head, expression, block), 1);
+}
+
+#[test]
+fn operands_written_in_the_other_order_are_one_code() {
+    let ints = "bool of(int count, int limit, int other)";
+    let holds = |condition: &str| format!(" => {condition};");
+    let pairs = [
+        ("count == limit && limit != other", "limit != other && count == limit"),
+        ("count == limit || limit != other", "other != limit || limit == count"),
+        ("count > limit && limit >= other", "limit < count && other <= limit"),
+        ("count + 1 == limit * other", "other * limit == 1 + count"),
+    ];
+    for (one, other) in pairs {
+        assert_eq!(refused(ints, &holds(one), &holds(other)), 1, "{one}");
+    }
+}
+
+/// Each pair does another thing in the other order: a `+` joins two strings, and a call may act or throw.
+#[test]
+fn operands_whose_order_matters_are_two_codes() {
+    let head = "string of(string first, string last, string between)";
+    assert_eq!(refused(head, " => first + between + last;", " => last + between + first;"), 0);
+
+    let head = "bool of(List<int> counts, List<int> limits)";
+    let one = " => counts.isEmpty() || limits.count() > counts.count();";
+    let other = " => limits.count() > counts.count() || counts.isEmpty();";
+    assert_eq!(refused(head, one, other), 0);
+}
+
 #[test]
 fn two_migrations_that_create_the_same_table_are_not_refused() {
     let base = (
