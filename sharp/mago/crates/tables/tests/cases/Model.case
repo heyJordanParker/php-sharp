@@ -1,0 +1,76 @@
+namespace Sharp.Data;
+
+import Sharp.Internal.EntityType;
+import Sharp.Internal.ColumnType;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+import Sharp.Data.ForeignKey;
+import Sharp.Data.DbSet;
+
+public class DbContext
+{
+    [EntityType]
+    public DbSet<T> set<T : Object>() => this.set<T>();
+
+    [ColumnType]
+    public void column<T>(string name) {}
+}
+
+public class EntityTypeBuilder<T : Object>
+{
+    public EntityTypeBuilder<T> hasQueryFilter<TFilter : Object>(TFilter name) => this;
+}
+
+public enum Filter
+{
+    case active;
+}
+
+public class Loose
+{
+    [Key]
+    public late int id { get; private set; }
+}
+
+[Table("eager")]
+public class Eager
+{
+    [Key]
+    public int id { get; private set; } = 0;
+
+    public List<string> labels { get; set; } = [];
+}
+
+[Table("owners")]
+public class Owner
+{
+    [Key]
+    public late int id { get; private set; }
+}
+
+[Table("children")]
+public class Child
+{
+    [Key]
+    public late int id { get; private set; }
+
+    public late int? ownerId { get; set; }
+
+    [ForeignKey(nameof(Child.ownerId))]
+    public late Owner owner { get; set; }
+}
+
+public class Uses
+{
+    public void run(DbContext context, EntityTypeBuilder<Owner> builder, Loose loose)
+    {
+        context.set<Owner>();
+        context.set<Loose>(); // expect: invalid-template-parameter
+        context.set<Eager>(); // expect: invalid-template-parameter, invalid-template-parameter
+        context.set<Child>(); // expect: invalid-template-parameter
+        context.column<int>("size");
+        context.column<Map<string, int>>("counts"); // expect: invalid-template-parameter
+        builder.hasQueryFilter(Filter.active);
+        builder.hasQueryFilter(loose); // expect: invalid-template-parameter
+    }
+}
