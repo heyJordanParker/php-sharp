@@ -6,6 +6,7 @@ import Sharp.Internal;
 internal class DriverConnection
 {
     private int? opened = null;
+    private DatabaseTurn? held = null;
 
     public DriverConnection(
         private string driver,
@@ -20,7 +21,11 @@ internal class DriverConnection
             Internal.request(`${this.driver}\nclose\n${id}\n`);
             this.opened = null;
         }
+        this.held = null;
     }
+
+    // Under this engine an app runs on one thread, so the connection has one turn.
+    public DatabaseTurn turn() => this.held ??= new DatabaseTurn();
 
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
         await this.statement("query", sql, parameters) as List<Map<string, Any?>> ?? [];

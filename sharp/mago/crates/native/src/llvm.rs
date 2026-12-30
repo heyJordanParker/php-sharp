@@ -1345,7 +1345,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, and bit 59 that it is app state, as
                 // sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!(1 << 60 | APP), false), "")?;
+                let holders = builder.build_and(count, integer.const_int(!((1 << 60) | APP), false), "")?;
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
@@ -2742,7 +2742,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Makes app state of what a change wrote at the place, where the object that holds the place is app state: what
     /// the field and the changed slot hold now, either of which may be a new copy, and the values written there.
     fn published_place(
-        &mut self,
+        &self,
         place: &Place,
         (object, slot): Placed<'context>,
         written: &[BasicValueEnum<'context>],
@@ -2783,7 +2783,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Makes app state of the objects the value holds, where the object it was written into is app state. No holder
     /// stands for a class's statics, which always are.
     fn published(
-        &mut self,
+        &self,
         holder: Option<PointerValue<'context>>,
         value: BasicValueEnum<'context>,
     ) -> Result<(), Failure> {
@@ -2806,7 +2806,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn call_published(
-        &mut self,
+        &self,
         holder: Option<PointerValue<'context>>,
         written: PointerValue<'context>,
         mut only_where: Option<IntValue<'context>>,
