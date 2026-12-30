@@ -1,80 +1,84 @@
-# `sharp/bin/land` checks and merges branches targeting a non-master integration branch
+# Replace `sharp/bin/land` with fast trunk-based rebase and push (Revision 2)
 
 ## Request
 
-Allow `sharp/bin/land` to check and land parts of the native build against `native-integration` (or any target branch) on Linux and Mac CI, while keeping `master` lands unchanged.
+Shift left on `sharp/bin/land`: delete the custom land script, `land/**` branch queue, `git notes` plumbing, and `.github/workflows/landed.yml`, and align PHP# with the fast trunk-based rebase, full-suite check, and fast-forward push flow for both `master` and integration branches.
 
 ## Related requests
 
-- Pure PHP# native fallback and native compiler lanes land their parts onto the native integration branch before the final merge into `master`.
+- New work hits shared branches fast without merge queues or throwaway presubmit branches.
+- Integration branches (such as the native compiler branch) use the exact same workflow as `master`.
 
 ## Problem
 
-`sharp/bin/land` hardcodes `origin/master` in seven places (fetch, conflict check, passed-run ancestor check, `release-notes`, `spec` guard, and merge command), and `.github/workflows/completes.yml` computes `BASE` against `origin/master`. Any branch based on `native-integration` (60+ commits behind `master`) is refused before CI runs.
+`sharp/bin/land` (161 lines of bash), `land/**` branches, `refs/notes/<thread>` attestations, and `.github/workflows/landed.yml` reinvent a custom merge queue hardcoded to `origin/master`. Every verified change waits behind extra push/merge hops, and branches targeting a non-master integration branch are refused outright.
 
 ## Why
 
-Builders working on native slices need the exact same Linux and Mac CI verification and clean merge command against the integration branch without rebasing onto `master` prematurely.
+Deleting bespoke landing plumbing lets verified work reach `master` and integration branches immediately via standard `git rebase` and fast-forward `git push`, with zero custom scripts to maintain.
 
 ## Goal
 
-Let `sharp/bin/land --onto <branch>` run every CI check against `<branch>` and print the merge command targeting `<branch>`, with zero behavior change for `master`.
+Fast, uniform trunk-based delivery to any target branch with full checks and zero merge queue.
 
 ## Current state
 
-`sharp/bin/land <thread> <title>` only supports `master` and pushes `land/<thread>-<sha>`.
+Builders run `sharp/bin/check pre-land` to attach a `git notes` attestation, run `sharp/bin/land` to push `land/<thread>-<sha>`, wait for CI, then run a printed `gh api /merges` call, after which `landed.yml` deletes the branch.
 
 ## Root cause
 
-`master` is hardcoded as the sole target branch in `sharp/bin/land` and in `.github/workflows/completes.yml`'s `BASE` calculation.
+A bespoke bash presubmit/merge-queue mechanism was built instead of using standard trunk-based rebase, local verification, and fast-forward push.
 
 ## Solution
 
-Add one optional flag to `sharp/bin/land`: `--onto <branch>` (defaulting to `master`).
+Delete the bespoke landing layer and adopt the uniform `/build` flow for every target branch (`master` or an integration branch):
 
-1. **Self-describing land branch name:**
-   - Default (`master`): `land/<thread>-<sha>` (unchanged).
-   - Non-master (`--onto <target>`): `land/<target>/<thread>-<sha>` (matches existing `land/**` triggers in `sharp.yml` and `completes.yml`).
-2. **`sharp/bin/land` target handling:**
-   - Fetch `origin/$target` and check conflicts via `git merge-tree ... origin/$target HEAD`.
-   - When `target == master`: keep the existing passed-`sharp.yml`-run ancestor check and failed-master-run notice unchanged.
-   - When `target != master`: require `origin/$target` to be an ancestor of `HEAD` (`git merge-base --is-ancestor "origin/$target" HEAD`).
-   - Run `sharp/bin/release-notes --require "origin/$target"` and `sharp/bin/spec --base "origin/$target"`.
-   - Keep all existing guards unchanged (clean worktree, `pre-land` notes, `ghcr.io` base images, duplicate-run guard, stale land-branch cleanup).
-   - Print the merge command with `-f base=$target` (and for `target != master`, append `&& git push origin --delete $name` since `landed.yml` only auto-deletes on `master` pushes).
-3. **`.github/workflows/completes.yml` base calculation:**
-   - If `github.ref_name` has two slashes after `land/` (`land/<target>/<thread>-<sha>`), fetch `origin/$target` and set `BASE=$(git merge-base "origin/$target" HEAD)`.
-   - Otherwise keep `BASE=$(git merge-base origin/master HEAD)` unchanged.
+1. **Delete bespoke plumbing:**
+   - Remove `sharp/bin/land`.
+   - Remove `.github/workflows/landed.yml`.
+   - Remove `land/**` triggers from `.github/workflows/sharp.yml`, `.github/workflows/completes.yml`, and `.github/workflows/llvm.yml`.
+   - Remove `refs/notes/<thread>` attestation plumbing from `sharp/bin/check`.
+2. **Uniform rebase-and-push flow for any target branch `<target>`:**
+   - Builder rebases onto `origin/<target>` (`git fetch origin <target> && git rebase origin/<target>`).
+   - Builder runs the full verification suite (`sharp/bin/check` and tests) on the rebased commit; no check is skipped for docs-only changes.
+   - Orchestrator reviews and accepts the proof.
+   - Builder fast-forward pushes directly to `<target>` (`git push origin HEAD:<target>`).
+3. **CI triggers:**
+   - `sharp.yml` and `completes.yml` run on `push` to `master` and active integration branches (using the branch's parent commit for `BASE`, never hardcoding `origin/master` for non-master branches).
 
 ## Ways
 
-- **CURRENT (`master` only):** Refuses every native integration branch.
-- **Rebase native branch onto `master` on every small change:** High conflict churn across 4 active lanes.
-- **`--onto <branch>` with `land/<target>/<thread>-<sha>` (picked):** Stateless, zero config files, reuses existing `land/**` CI triggers, and keeps `master` lands 100% unchanged.
+- **CURRENT (`sharp/bin/land`):** Hardcoded to `master`, slow custom merge queue, breaks on integration branches.
+- **Rev 1 (`sharp/bin/land --onto <branch>`):** Patches a bespoke script that should not exist. Replaced.
+- **GitHub Pull Requests (`gh pr create`):** Blocked by repository rules banning PRs on own repos. Rejected.
+- **Trunk-based rebase + full check + fast-forward push (picked, rev 2):** Zero custom landing script, zero merge queue, works identically on `master` and integration branches, keeps full suite and orchestrator proof acceptance.
 
 ## User's perspective
 
-A builder runs `sharp/bin/land --onto native-integration <thread> "<title>"`, watches the exact same Linux and Mac CI run, and runs the printed merge command targeting `native-integration`.
+Builders rebase onto `origin/<target>`, run the full check suite, get proof acceptance, and run `git push origin HEAD:<target>`. No `sharp/bin/land`, no `git notes`, no `land/**` branches.
 
 ## UX
 
 ```sh
-# Master land (unchanged)
-sharp/bin/land <thread> "<title>"
-
-# Target branch land
-sharp/bin/land --onto native-integration <thread> "<title>"
+git fetch origin master && git rebase origin/master
+sharp/bin/check
+# after orchestrator accepts proof:
+git push origin HEAD:master
 ```
+
+The exact same three commands work for any integration branch by substituting the branch name for `master`.
 
 ## Architecture
 
-Only two files change: `sharp/bin/land` (parses optional `--onto <branch>`, parameterizes `target`, encodes `<target>` in `land/<target>/<thread>-<sha>`) and `.github/workflows/completes.yml` (derives `BASE` from `<target>` when present in the ref name).
+Pure deletion and simplification:
+- Deleted: `sharp/bin/land`, `.github/workflows/landed.yml`, `land/**` workflow triggers, and `git notes` attestation code.
+- Updated: `sharp.yml` and `completes.yml` run on `push` to `master` and integration branches; repository `CLAUDE.md` and builder docs describe the rebase-and-push flow.
 
 ## sharp, `sharp/mago`
 
 ### Capabilities
 
-No user-facing `sharp` capability changes; internal developer landing tooling supports non-master target branches.
+No user-facing `sharp` capability changes; internal developer delivery shifts from a custom land queue to fast trunk-based push.
 
 ```diff
   # Capabilities
@@ -194,7 +198,8 @@ No user-facing `sharp` capability changes; internal developer landing tooling su
 ### Precedent
 
 ```diff
-  - Pre-submit landing: Google-style presubmit branch (`land/**`) generalized to any target branch via `--onto <branch>`.
+- - Pre-submit landing: custom bash `sharp/bin/land` + `land/**` branches + `landed.yml`.
++ - Delivery: standard trunk-based development (rebase onto target, run full suite, fast-forward push after proof acceptance).
 ```
 
 ### API
@@ -207,25 +212,27 @@ No user-facing `sharp` capability changes; internal developer landing tooling su
 
 ### Depends on
 
-Unchanged (`git`, `gh`, `sharp.yml`, `completes.yml`).
+Standard `git` and GitHub Actions `on: push`.
 
 ## Related work
 
-Unblocks landing native fallback and native compiler slices onto the native integration branch with full Linux and Mac CI verification.
+Consolidates the fast rebase-and-push alignment work into this single design.
 
 ## Overlaps
 
-Touches only `sharp/bin/land` and `.github/workflows/completes.yml`.
+Touches only `sharp/bin/land` (deleted), `sharp/bin/check`, `.github/workflows/` (`landed.yml` deleted, `sharp.yml`/`completes.yml`/`llvm.yml` updated), and `CLAUDE.md`.
 
 ## Verification
 
-1. Unit/script tests for `sharp/bin/land` argument parsing (`--onto` vs default `master`), branch naming (`land/<target>/<thread>-<sha>` vs `land/<thread>-<sha>`), and `completes.yml` `BASE` extraction.
-2. Run `sharp/bin/land --onto native-integration` on the native fallback branch, verify Linux and Mac CI pass cleanly, and verify a normal `master` land still works unchanged.
+1. `sharp/bin/land` and `.github/workflows/landed.yml` no longer exist, and `git grep 'sharp/bin/land\|land/' .github/ sharp/ CLAUDE.md` finds no stale references.
+2. A verified commit on the native integration branch pushes cleanly via `git push origin HEAD:<target>` and runs Linux and Mac CI.
+3. A verified commit on `master` pushes cleanly via `git push origin HEAD:master` and runs the full suite with no checks skipped.
 
 ## Done when
 
-`sharp/bin/land --onto native-integration` checks the native fallback branch on Linux and Mac CI, prints the merge command targeting `native-integration`, and `master` lands behave identically to today.
+`sharp/bin/land`, `.github/workflows/landed.yml`, `land/**` triggers, and `git notes` plumbing are removed, and both `master` and integration-branch commits deliver via rebase, full-suite proof acceptance, and fast-forward push.
 
 ## Revisions
 
-- 1: First revision.
+- 2: Shift-left reset deleting `sharp/bin/land` and `landed.yml` in favor of fast trunk-based rebase + full-suite check + orchestrator proof acceptance + fast-forward push.
+- 1: Added `--onto <branch>` to `sharp/bin/land` (replaced).
