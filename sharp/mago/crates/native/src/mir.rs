@@ -303,9 +303,20 @@ pub struct Flat {
     pub class: usize,
     /// The type of each field, none of any type.
     pub fields: &'static [Type],
+    /// Whether the last field says that there is an object at all, which has no place in the class. A value that is all
+    /// zeros is null then.
+    pub nullable: bool,
 }
 
 impl Flat {
+    /// The same fields with one after them that says whether there is an object.
+    #[must_use]
+    pub fn or_null(self) -> Self {
+        let fields = self.fields.iter().copied().chain([Type::Bool]).collect();
+
+        Self { fields: Vec::leak(fields), nullable: true, ..self }
+    }
+
     /// The words of 8 bytes the fields take, one after another and each at a multiple of its own size, with a bit for
     /// each word that is a counted reference.
     #[must_use]

@@ -29,6 +29,7 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::mir::Unary;
 use crate::sums::Sums;
 use crate::walk::Child;
 use crate::walk::children;
@@ -81,6 +82,8 @@ struct Known {
     leaves: bool,
     /// The value comes from code that is not known.
     arrives: bool,
+    /// The value can be null.
+    nullable: bool,
 }
 
 /// What the code does with a `Map` or a `Set` says of its entries.
@@ -563,6 +566,7 @@ impl Flattens {
             known.pinned |= taken.pinned;
             known.leaves |= taken.leaves;
             known.arrives |= taken.arrives;
+            known.nullable |= taken.nullable;
             for class in taken.classes {
                 if !known.classes.contains(&class) {
                     known.classes.push(class);
@@ -604,6 +608,13 @@ impl Flattens {
     fn pin(&mut self, node: Option<Node>) {
         if let Some(node) = node.filter(|_| !self.writes) {
             self.know(node).pinned = true;
+        }
+    }
+
+    /// The value of the node can be null.
+    fn may_be_null(&mut self, node: Option<Node>) {
+        if let Some(node) = node.filter(|_| !self.writes) {
+            self.know(node).nullable = true;
         }
     }
 
@@ -885,7 +896,10 @@ impl Flattens {
                 if let Some(flat) = self.held(node) {
                     self.changes += 1;
                     let from = (!made).then(|| Box::new(std::mem::replace(&mut **object, Expression::Int(0))));
-                    *expression = Expression::Fields(flat, from, std::mem::take(values));
+                    *expression = match from {
+                        Some(from) => Expression::Fields(flat, Some(from), std::mem::take(values)),
+                        None => new_of(flat, std::mem::take(values)),
+                    };
                 }
 
                 node
@@ -895,7 +909,7 @@ impl Flattens {
                 if let Some(flat) = self.held(node) {
                     self.changes += 1;
                     let values = self.values.get(&(class.0, *case)).cloned().unwrap_or_default();
-                    *expression = Expression::Fields(flat, None, values);
+                    *expression = new_of(flat, values);
                 }
 
                 node
@@ -1003,6 +1017,20 @@ impl Flattens {
                     return None;
                 }
                 let node = self.element(list);
+                self.write(node, kind);
+
+                node
+            }
+            Expression::Find(list, index, kind) => {
+                let list = self.expression(list);
+                self.expression(index);
+                if !is_followed(*kind) {
+                    self.pin(list);
+
+                    return None;
+                }
+                let node = self.element(list);
+                self.may_be_null(node);
                 self.write(node, kind);
 
                 node
@@ -1152,21 +1180,22 @@ impl Flattens {
                 {
                     self.know(node).table = Some(Table::of(*values));
                 }
-                // A `List` and a table stay references, which can be null.
-                if !matches!(kind, Type::List(_) | Type::Table { .. } | Type::Packed(_)) {
-                    self.pin(Some(node));
-                }
+                self.may_be_null(Some(node));
                 self.write(Some(node), kind);
 
                 (self.writes || is_followed(*kind)).then_some(node)
             }
             Expression::IsNull(value) => {
                 let node = self.expression(value);
-                if let Some(node) = node.filter(|_| !self.writes)
-                    && self.know(node).element.is_none()
-                    && self.know(node).table.is_none()
-                {
-                    self.pin(Some(node));
+                if let Some(flat) = self.held(node) {
+                    let value = std::mem::replace(value, Box::new(Expression::Int(0)));
+                    *expression = if flat.nullable {
+                        let is_there = Expression::Part(value, flat.fields.len() - 1);
+
+                        Expression::Unary(Unary::Not, Box::new(is_there))
+                    } else {
+                        Expression::Then(value, Box::new(Expression::Bool(false)))
+                    };
                 }
 
                 None
@@ -1505,6 +1534,10 @@ impl Flattens {
     }
 
     /// The class of the objects of the node, where each can be held as its fields.
+    fn is_nullable(&self, node: Node) -> bool {
+        self.known[self.root(node)].nullable
+    }
+
     fn class_of(&self, node: Node) -> Option<usize> {
         let known = &self.known[self.root(node)];
         let kept = known.pinned || known.leaves || known.arrives || known.element.is_some();
@@ -1526,12 +1559,15 @@ impl Flattens {
         within.push(class);
         let mut fields = classes[class].fields.clone();
         for (kind, node) in fields.iter_mut().zip(&self.fields[class]) {
-            if let Some(held) = node.and_then(|node| self.class_of(node)) {
-                *kind = Type::Struct(self.flat(classes, held, within)?);
+            if let Some(node) = node
+                && let Some(held) = self.class_of(*node)
+            {
+                let flat = self.flat(classes, held, within)?;
+                *kind = Type::Struct(if self.is_nullable(*node) { flat.or_null() } else { flat });
             }
         }
         within.pop();
-        let flat = Flat { class, fields: Vec::leak(fields) };
+        let flat = Flat { class, fields: Vec::leak(fields), nullable: false };
         let (words, counted) = flat.words();
 
         if words <= WORDS && counted.count_ones() <= COUNTED { Ok(flat) } else { Err(class) }
@@ -1569,7 +1605,8 @@ impl Flattens {
         }
         let (key, keyed, leads) = match table.key.unwrap_or(Type::Int) {
             Type::Object => {
-                let class = self.class_of(known.element?)?;
+                let element = known.element.filter(|element| !self.is_nullable(*element))?;
+                let class = self.class_of(element)?;
                 let (equals, hash) = classes[class].keyed?;
                 let flat = flats[class]?;
 
@@ -1612,6 +1649,7 @@ impl Flattens {
             if self.parents[node] == node
                 && let Some(flat) = self.class_of(node).and_then(|class| flats[class])
             {
+                let flat = if self.is_nullable(node) { flat.or_null() } else { flat };
                 self.decided.insert(node, Type::Struct(flat));
             }
         }
@@ -1652,6 +1690,15 @@ impl Table {
     const fn of(values: Element) -> Self {
         Self { key: None, values, is_map: false, texts: false, value: None }
     }
+}
+
+/// A new object that is its fields.
+fn new_of(flat: Flat, mut values: Vec<(usize, Expression)>) -> Expression {
+    if flat.nullable {
+        values.push((flat.fields.len() - 1, Expression::Bool(true)));
+    }
+
+    Expression::Fields(flat, None, values)
 }
 
 /// The runtime's function for a `List` of fields in the place of the one of the symbol, for one of references.

@@ -3074,8 +3074,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
         let mut value = self.builder.build_load(held, slot, "")?;
         self.retain(value)?;
-        // A value of any type that is all zero is null already.
-        if !value.is_pointer_value() && kind != Type::Mixed {
+        // A value of any type and the fields of an object that are all zeros are null already.
+        if !value.is_pointer_value() && !matches!(kind, Type::Mixed | Type::Struct(_)) {
             value = self.some(value)?;
         }
         let found_end = self.current()?;
@@ -5282,6 +5282,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.returned(mark)?;
         let mut fields = value_type(self.context, Type::Struct(flat)).into_struct_type().get_undef();
         for (index, kind) in flat.fields.iter().enumerate() {
+            if flat.nullable && index + 1 == flat.fields.len() {
+                fields = self.with_field(fields, index, self.context.bool_type().const_all_ones().into())?;
+                break;
+            }
             let slot = self.slot(object, class, index)?;
             let kind = value_type(self.context, *kind);
             let value = Memory::Field(index, kind).read(self.context, self.builder.build_load(kind, slot, "")?)?;
