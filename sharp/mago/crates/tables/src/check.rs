@@ -95,6 +95,9 @@ struct Checker<'tables> {
     this: TypeId,
     returns: TypeId,
     lambda: Option<TypeId>,
+    /// The target an assignment writes, and the read `??` guards.
+    writing: Option<At>,
+    quiet: Option<At>,
     report: Report,
 }
 
@@ -122,6 +125,8 @@ pub fn check(tables: &mut Tables) -> Report {
         this: ANY,
         returns: VOID,
         lambda: None,
+        writing: None,
+        quiet: None,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     for class in 1..checker.declarations.classes.len() as u32 {
@@ -153,6 +158,15 @@ impl Checker<'_> {
         self.short.insert(full, short);
 
         short
+    }
+
+    /// Reports what reads `of` though it may hold `null`, or holds nothing else.
+    fn nullable(&mut self, of: TypeId, at: At, possibly: &'static str, always: &'static str) {
+        if of == NULL {
+            self.found(always, at);
+        } else if self.types.holds(of, NULL) {
+            self.found(possibly, at);
+        }
     }
 
     fn unknown(&mut self, why: &'static str) -> TypeId {
@@ -948,13 +962,21 @@ impl Checker<'_> {
         for atom in &atoms {
             for known in &self.known {
                 if known.local == atom.local && known.test == atom.test {
-                    let code = if known.holds == atom.holds { "redundant-condition" } else { "impossible-condition" };
-                    self.report.found.push(Found {
-                        file: condition.file,
-                        row: condition.row,
-                        code,
-                        note: String::new(),
-                    });
+                    let always = known.holds == atom.holds;
+                    let null = atom.test < 1 << 32 && self.text(atom.test as u32) == b"null";
+                    match self.kind(condition) {
+                        NodeKind::Binary => self.found("redundant-comparison", condition),
+                        NodeKind::Is => {
+                            if !always {
+                                self.found("impossible-type-comparison", condition);
+                            }
+                            if null {
+                                self.found("redundant-comparison", condition);
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.found(if always { "redundant-condition" } else { "impossible-condition" }, condition);
 
                     return;
                 }
@@ -995,7 +1017,7 @@ impl Checker<'_> {
     fn condition(&mut self, at: At) {
         let value = self.value(at, BOOL);
         if !self.fits(value, BOOL) {
-            self.found("condition-type", at);
+            self.found("invalid-operand", at);
         }
         self.paradox(at);
     }
@@ -1033,7 +1055,12 @@ impl Checker<'_> {
                             self.found("invalid-return-statement", at);
                         } else {
                             let returns = self.returns;
+                            let before = self.report.found.len();
                             self.take(value, returns, at, "invalid-return-statement", "nullable-return-statement");
+                            let added = self.report.found.get(before);
+                            if added.is_some_and(|found| found.code == "nullable-return-statement") {
+                                self.found("invalid-return-statement", at);
+                            }
                         }
                     }
                     None if self.returns != VOID && self.lambda.is_none() => {
@@ -1205,9 +1232,7 @@ impl Checker<'_> {
                 NodeKind::ForBody | NodeKind::WhileBody | NodeKind::Block => body = Some(part),
                 _ if self.kind(at) == NodeKind::ForOf => {
                     let over = self.value(part, ANY);
-                    if self.types.holds(over, NULL) {
-                        self.found("possible-null-access", part);
-                    }
+                    self.nullable(over, part, "possibly-null-iterator", "null-iterator");
                     let over = self.types.without(over, NULL);
                     let element = self.element(over, part);
                     if let Some(target) = self.child(at, NodeKind::ForOfTarget) {
@@ -1276,7 +1301,7 @@ impl Checker<'_> {
                 self.unknown("an element of a class")
             }
             Shape::Int | Shape::Float | Shape::Bool | Shape::Null => {
-                self.found("not-iterable", at);
+                self.found("invalid-iterator", at);
 
                 ANY
             }
@@ -1348,7 +1373,7 @@ impl Checker<'_> {
                 if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
                     return self.unknown("a class the sources do not declare");
                 }
-                self.found("undefined-variable", at);
+                self.found("non-existent-constant", at);
 
                 ANY
             }
@@ -1359,24 +1384,33 @@ impl Checker<'_> {
             NodeKind::Instantiation => self.instantiation(at, &parts, wanted),
             NodeKind::ArrayAccess if parts.len() == 2 => {
                 let mut of = self.value(parts[0], ANY);
-                if self.types.holds(of, NULL) {
-                    self.found("possible-null-access", at);
-                    of = self.types.without(of, NULL);
+                let quiet = self.quiet == Some(at);
+                if quiet {
+                    self.quiet = Some(parts[0]);
+                } else {
+                    self.nullable(of, at, "possibly-null-array-access", "null-array-access");
                 }
+                of = self.types.without(of, NULL);
                 match self.types.shape(of) {
                     Shape::List => {
                         let index = self.value(parts[1], INT);
-                        self.take(index, INT, parts[1], "invalid-index", "invalid-index");
+                        self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
 
                         self.types.argument(of, 0)
                     }
                     Shape::Map => {
                         let key = self.types.argument(of, 0);
                         let index = self.value(parts[1], key);
-                        self.take(index, key, parts[1], "invalid-index", "invalid-index");
+                        self.take(index, key, parts[1], "mismatched-array-index", "mismatched-array-index");
                         let held = self.types.argument(of, 1);
+                        if quiet {
+                            return self.types.unite(held, NULL);
+                        }
+                        if self.writing != Some(at) {
+                            self.found("possibly-undefined-array-index", at);
+                        }
 
-                        self.types.unite(held, NULL)
+                        held
                     }
                     Shape::Tuple if self.kind(parts[1]) == NodeKind::LiteralInteger => {
                         let number =
@@ -1408,13 +1442,15 @@ impl Checker<'_> {
                     b"(array)" | b"(object)" => ANY,
                     b"!" => {
                         if !self.fits(value, BOOL) {
-                            self.found("condition-type", parts[1]);
+                            self.found("invalid-operand", parts[1]);
                         }
 
                         BOOL
                     }
                     b"-" | b"++" | b"--" => {
-                        if !matches!(value, INT | FLOAT | ANY) {
+                        if value == TEXT {
+                            self.found("possibly-invalid-operand", at);
+                        } else if !matches!(value, INT | FLOAT | ANY) {
                             self.found("invalid-operand", at);
                         }
 
@@ -1514,21 +1550,26 @@ impl Checker<'_> {
         let operator = self.text(self.name(parts[1])).to_vec();
         let (wanted, local) = match self.read(target) {
             Some(local) => (self.locals[local].declared, Some(local)),
-            None => (self.value(target, ANY), None),
+            None => {
+                self.writing = Some(target);
+                let wanted = self.value(target, ANY);
+                self.writing = None;
+
+                (wanted, None)
+            }
         };
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
         } else {
-            "assignment-type"
+            "invalid-local-assignment-value"
         };
         match operator.as_slice() {
             b"=" | b"??=" => self.take(got, wanted, value, code, code),
             _ => {
                 let current = local.map_or(wanted, |local| self.now.types[local]);
-                if self.types.holds(current, NULL) || self.types.holds(got, NULL) {
-                    self.found("invalid-operand", value);
-                }
+                let both = self.types.unite(current, got);
+                self.nullable(both, value, "possibly-null-operand", "null-operand");
             }
         }
         if let Some(local) = local {
@@ -1565,7 +1606,9 @@ impl Checker<'_> {
                 BOOL
             }
             b"??" => {
+                self.quiet = Some(parts[0]);
                 let left = self.value(parts[0], wanted);
+                self.quiet = None;
                 let left = self.types.without(left, NULL);
                 let right = self.value(parts[2], if wanted == ANY { left } else { wanted });
 
@@ -1575,7 +1618,8 @@ impl Checker<'_> {
                 let left = self.value(parts[0], ANY);
                 let right = self.value(parts[2], ANY);
                 if self.types.holds(left, NULL) || self.types.holds(right, NULL) {
-                    self.found("invalid-operand", at);
+                    let both = self.types.unite(left, right);
+                    self.nullable(both, at, "possibly-null-operand", "null-operand");
 
                     return ANY;
                 }
@@ -1783,7 +1827,11 @@ impl Checker<'_> {
         let guarded = guarded || self.skips(before);
         if nullable {
             if !guarded {
-                self.found("possible-null-access", at);
+                if matches!(self.kind(at), NodeKind::MethodCall | NodeKind::NullSafeMethodCall) {
+                    self.nullable(of, at, "possible-method-access-on-null", "method-access-on-null");
+                } else {
+                    self.nullable(of, at, "possibly-null-property-access", "null-property-access");
+                }
             }
             of = self.types.without(of, NULL);
         }
@@ -1811,7 +1859,7 @@ impl Checker<'_> {
         let called = self.name(parts[1]);
         let Some((member, given)) = self.find(of, called) else {
             if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
-                self.found(if named { "non-existent-constant" } else { "non-existent-property" }, at);
+                self.found("non-existent-property", at);
 
                 return ANY;
             }
@@ -1819,8 +1867,12 @@ impl Checker<'_> {
             return self.unknown("a property of another type");
         };
         let owner = self.declarations.members[member as usize].class;
-        if self.declarations.members[member as usize].private && !self.shares(owner) {
-            self.found("private-member", at);
+        let sort = self.declarations.members[member as usize].sort;
+        if !named && sort == Sort::Const {
+            self.found("non-existent-property", at);
+        } else if self.declarations.members[member as usize].private && !self.shares(owner) && sort != Sort::Const {
+            let code = if self.writing == Some(at) { "invalid-property-write" } else { "invalid-property-read" };
+            self.found(code, at);
         }
         let mut value = self.value_of(member);
         if self.declarations.members[member as usize].sort == Sort::Method {
@@ -1946,7 +1998,7 @@ impl Checker<'_> {
         let owner = &self.declarations.members[member as usize];
         let (private, class, sort) = (owner.private, owner.class, owner.sort);
         if private && !self.shares(class) {
-            self.found("private-member", at);
+            self.found("invalid-method-access", at);
         }
         if sort != Sort::Method && sort != Sort::Case {
             let value = self.value_of(member);
