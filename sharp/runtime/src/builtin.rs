@@ -748,6 +748,47 @@ mod text {
         if let [byte] = rest[..length] { Text::of_byte(byte) } else { Text::cut(rest, length) }
     }
 
+    /// As [`sharp_text_next_character`], which gives the character as one number: its bytes, the first of them lowest,
+    /// and how many they are from bit 32 on.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_next(place: &mut i64, text: Taken) -> i64 {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+        let length = rest.first().map_or(0, |&byte| mbstring::character_length(byte).min(rest.len()).min(4));
+        *place = if length == rest.len() { -1 } else { *place + length as i64 };
+        let bytes = rest[..length].iter().rev().fold(0, |bytes, &byte| bytes << 8 | i64::from(byte));
+
+        bytes | (length as i64) << 32
+    }
+
+    /// The bytes of a character that is one number, and how many they are.
+    fn letter(letter: i64) -> ([u8; 8], usize) {
+        ((letter & 0xFFFF_FFFF).to_le_bytes(), (letter >> 32) as usize)
+    }
+
+    /// The character that is one number, as a `string`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_text(character: i64) -> Text {
+        match letter(character) {
+            (bytes, 1) => Text::of_byte(bytes[0]),
+            (bytes, length) => Text::copied(&bytes[..length]),
+        }
+    }
+
+    /// As [`sharp_text_first_point`], of a character that is one number.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_point(character: i64) -> i64 {
+        let (bytes, length) = letter(character);
+        let bytes = &bytes[..length];
+        if bytes.is_empty() || std::str::from_utf8(bytes).is_err() { -1 } else { point_of(bytes).0 }
+    }
+
+    /// Adds a character that is one number at the end of the text.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_append(text: &mut Text, character: i64) {
+        let (bytes, length) = letter(character);
+        text.push_word(u64::from_le_bytes(bytes), length);
+    }
+
     /// Where a walk over the code points of the text starts, below 0 for a text that has none, and -2 for one that is
     /// not UTF-8.
     #[unsafe(no_mangle)]

@@ -85,8 +85,7 @@ fn called(expression: &Expression) -> Option<FunctionId> {
 fn never_wait(functions: &[Function]) -> Vec<bool> {
     let mut never: Vec<bool> = functions.iter().map(|held| held.asynchronous && held.yields.is_none()).collect();
     loop {
-        let waits: Vec<usize> =
-            (0..functions.len()).filter(|&at| never[at] && waits(&functions[at], &never)).collect();
+        let waits: Vec<usize> = (0..functions.len()).filter(|&at| never[at] && waits(&functions[at], &never)).collect();
         if waits.is_empty() {
             return never;
         }

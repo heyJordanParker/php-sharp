@@ -82,6 +82,7 @@ mod goto;
 mod keys;
 mod known;
 mod layouts;
+mod letters;
 mod loops;
 mod parse;
 mod ready;
@@ -388,7 +389,7 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
-    let program = &known::with_copies(&ready::with_ready(program));
+    let program = &known::with_copies(&ready::with_ready(&letters::with_letters(program.clone())));
     let runs = known::run_by_slot(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
@@ -3833,10 +3834,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         {
             return Ok(false);
         }
+        let slot = self.locals[local.0];
+        if let [part] = added
+            && self.append_one(slot, part)?
+        {
+            return Ok(true);
+        }
         let mark = self.kept.len();
         let [words, count, ints] = self.parts(added)?;
         let owned = self.kept.split_off(mark);
-        let slot = self.locals[local.0];
         let moved = self.give_slot(slot)?;
         let append = self.runtime.append;
         self.builder.build_call(append, &[moved.into(), words.into(), count.into(), ints.into()], "")?;
@@ -3892,12 +3898,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.retain(text)?;
             self.keep(text);
         }
+        let given = self.room(pointer.into())?;
+        self.builder.build_store(given, text)?;
+        if quiet
+            && let [part] = added
+            && self.append_one(given, part)?
+        {
+            self.kept.truncate(mark);
+            let longer = self.builder.build_load(pointer, given, "")?;
+            self.tag_store(self.builder.build_store(slot, longer)?, memory)?;
+            self.flag_write(object.into_pointer_value(), class, index)?;
+            self.let_go(object, lent)?;
+
+            return Ok(true);
+        }
         let from = self.kept.len();
         let [words, count, ints] = self.parts(added)?;
         let owned = self.kept.split_off(from);
         self.kept.truncate(mark);
-        let given = self.room(pointer.into())?;
-        self.builder.build_store(given, text)?;
         let changed = if quiet {
             None
         } else {
@@ -4628,6 +4646,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
+            Expression::Runtime(letters::POINT, _, arguments) => {
+                let [letter] = arguments.as_slice() else {
+                    return Err(Failure::new("the code point of other than one character"));
+                };
+                self.letter_point(letter)?
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -4719,6 +4743,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.crossed_when(self.builder.build_int_compare(IntPredicate::EQ, tag, null, "")?)?;
                 }
                 return Ok(result);
+            }
+            Expression::Mutate(symbol, place, arguments, _) if *symbol == letters::NEXT => {
+                let [text] = arguments.as_slice() else {
+                    return Err(Failure::new("a walk over other than one text"));
+                };
+                self.next_letter(place, text)?
             }
             Expression::Mutate(symbol, place, arguments, returns) => {
                 let (object, slot, arguments) = match place.as_ref() {

@@ -1,0 +1,455 @@
+//! Holds the character a loop over a text's characters reads as one number, where the loop mostly asks what it is or
+//! adds it to a text. It takes no memory and has no holders, as Rust's `char`.
+//!
+//! The number is the character's bytes, the first of them lowest, and how many they are from bit 32 on, so it says
+//! each character that a text can hold, one that is not UTF-8 too.
+
+use mago_hash::HashMap;
+
+use inkwell::AddressSpace;
+use inkwell::IntPredicate;
+use inkwell::types::BasicType;
+use inkwell::values::BasicValueEnum;
+use inkwell::values::FunctionValue;
+use inkwell::values::IntValue;
+use inkwell::values::PointerValue;
+
+use super::Failure;
+use super::Writer;
+use super::borrow::Node;
+use super::borrow::each_in;
+use super::borrow::each_written;
+use super::borrow::without_site;
+use super::layouts;
+use super::value_type;
+use crate::mir::Binary;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::Local;
+use crate::mir::Place;
+use crate::mir::Program;
+use crate::mir::Statement;
+use crate::mir::Type;
+use crate::walk;
+use crate::walk::Change;
+
+const NEXT_TEXT: &str = "sharp_text_next_character";
+pub(super) const NEXT: &str = "sharp_letter_next";
+pub(super) const POINT: &str = "sharp_letter_point";
+const TEXT: &str = "sharp_letter_text";
+const APPEND: &str = "sharp_letter_append";
+
+/// Where the number says how many bytes the character takes.
+const LENGTH: u64 = 32;
+
+/// The number of the character the text is, or none for a text of no one character.
+fn number(text: &[u8]) -> Option<i64> {
+    let mut characters = std::str::from_utf8(text).ok()?.chars();
+    characters.next()?;
+    if characters.next().is_some() {
+        return None;
+    }
+    let bytes = text.iter().rev().fold(0, |bytes, &byte| (bytes << 8) | i64::from(byte));
+
+    Some(bytes | (i64::try_from(text.len()).ok()? << LENGTH))
+}
+
+pub(super) fn with_letters(mut program: Program) -> Program {
+    for function in &mut program.functions {
+        hold(function);
+    }
+
+    program
+}
+
+fn hold(function: &mut Function) {
+    let mut writes = vec![0usize; function.locals.len()];
+    let mut characters = Vec::new();
+    each_in(&function.body, &mut |node| {
+        each_written(node, &mut |local| writes[local.0] += 1);
+        if let Node::Statement(Statement::Set(local, value)) = node
+            && let Some(place) = place_of(value)
+        {
+            characters.push((*local, place));
+        }
+    });
+    let mut letters: Letters = characters
+        .into_iter()
+        .filter(|(local, _)| local.0 >= function.parameters && writes[local.0] == 1)
+        .map(|(local, place)| (local, Uses { place, cheap: 0, others: 0 }))
+        .collect();
+    if letters.is_empty() {
+        return;
+    }
+    walk::statements(&mut function.body, &mut Count(&mut letters));
+    letters.retain(|_, uses| uses.cheap > 0 && uses.cheap >= uses.others);
+    for local in letters.keys() {
+        function.locals[local.0] = Type::Int;
+    }
+    walk::statements(&mut function.body, &mut Numbers(&letters));
+}
+
+type Letters = HashMap<Local, Uses>;
+
+/// How many places read the character for what its number says, and how many need the `string`.
+struct Uses {
+    /// The local that holds how far its loop has read the text, which no other loop uses.
+    place: Local,
+    cheap: usize,
+    others: usize,
+}
+
+/// The place the expression reads the next character of a text at.
+fn place_of(value: &Expression) -> Option<Local> {
+    match without_site(value) {
+        Expression::Mutate(symbol, place, ..) if *symbol == NEXT_TEXT => match **place {
+            Place::Local(place) => Some(place),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The local, when it is a letter.
+fn letter(value: &Expression, letters: &Letters) -> Option<Local> {
+    match without_site(value) {
+        Expression::Local(local) if letters.contains_key(local) => Some(*local),
+        _ => None,
+    }
+}
+
+/// The letter whose first code point the expression reads, as the front end writes `letter.codePoints()[0]`.
+fn point_of(found: &Expression, letters: &Letters) -> Option<Local> {
+    let Expression::Then(first, second) = found else {
+        return None;
+    };
+    let (Expression::Assign(text, source), Expression::Conditional(none, ..)) = (&**first, &**second) else {
+        return None;
+    };
+    let Expression::Binary(Binary::Less, Type::Int, point, _) = &**none else {
+        return None;
+    };
+    let Expression::Assign(_, point) = &**point else {
+        return None;
+    };
+    let reads = matches!(&**point, Expression::Runtime("sharp_text_first_point", _, values)
+        if matches!(values.as_slice(), [value] if *without_site(value) == Expression::Local(*text)));
+
+    letter(source, letters).filter(|_| reads)
+}
+
+/// The numbers of the two sides of a comparison, when one is a letter and the other a letter or a character the source
+/// writes.
+fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
+    let Expression::Binary(Binary::Equal | Binary::NotEqual, Type::Text, left, right) = found else {
+        return None;
+    };
+    let side = |value: &Expression| match without_site(value) {
+        Expression::Text(text) => number(text).map(Expression::Int),
+        value => letter(value, letters).map(Expression::Local),
+    };
+    letter(left, letters).or_else(|| letter(right, letters))?;
+
+    Some([side(left)?, side(right)?])
+}
+
+struct Count<'letters>(&'letters mut Letters);
+
+impl Count<'_> {
+    fn cheap(&mut self, letter: Local) {
+        if let Some(uses) = self.0.get_mut(&letter) {
+            uses.cheap += 1;
+        }
+    }
+}
+
+impl Change for Count<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        if let Some(local) = point_of(found, self.0) {
+            self.cheap(local);
+            return true;
+        }
+        if let Some(sides) = compared(found, self.0) {
+            for side in sides {
+                if let Expression::Local(local) = side {
+                    self.cheap(local);
+                }
+            }
+            return true;
+        }
+        match found {
+            Expression::Join(parts) => {
+                for part in parts {
+                    match letter(part, self.0) {
+                        Some(local) => self.cheap(local),
+                        None => walk::expression(part, self),
+                    }
+                }
+
+                true
+            }
+            Expression::Local(local) => {
+                if let Some(uses) = self.0.get_mut(local) {
+                    uses.others += 1;
+                }
+
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+struct Numbers<'letters>(&'letters Letters);
+
+impl Change for Numbers<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        if let Some(local) = point_of(found, self.0) {
+            let Expression::Then(first, second) = std::mem::replace(found, Expression::Bool(false)) else {
+                return false;
+            };
+            let mut second = *second;
+            if let (Expression::Assign(text, _), Expression::Conditional(none, other, _)) = (*first, &mut second) {
+                if let Expression::Binary(.., point, _) = &mut **none
+                    && let Expression::Assign(_, point) = &mut **point
+                {
+                    **point = Expression::Runtime(POINT, Type::Int, vec![Expression::Local(local)]);
+                }
+                let read = std::mem::replace(&mut **other, Expression::Bool(false));
+                let held = Expression::Assign(text, Box::new(text_of(local)));
+                **other = Expression::Then(Box::new(held), Box::new(read));
+            }
+            *found = second;
+
+            return true;
+        }
+        if let Some([left, right]) = compared(found, self.0)
+            && let Expression::Binary(operator, ..) = found
+        {
+            *found = Expression::Binary(*operator, Type::Int, Box::new(left), Box::new(right));
+
+            return true;
+        }
+        if let Expression::Local(local) = found
+            && self.0.contains_key(local)
+        {
+            *found = text_of(*local);
+
+            return true;
+        }
+        if let Some(place) = place_of(found)
+            && self.0.values().any(|uses| uses.place == place)
+            && let Expression::Mutate(symbol, _, _, returns) = found
+        {
+            *symbol = NEXT;
+            *returns = Some(Type::Int);
+        }
+
+        false
+    }
+}
+
+fn text_of(letter: Local) -> Expression {
+    Expression::Runtime(TEXT, Type::Text, vec![Expression::Local(letter)])
+}
+
+/// The number of the letter that the part of a text is.
+fn part(value: &Expression) -> Option<&Expression> {
+    match without_site(value) {
+        Expression::Runtime(TEXT, _, values) => values.first(),
+        _ => None,
+    }
+}
+
+impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The next character of the text at the place, which one of one byte is read as where it lies.
+    pub(super) fn next_letter(
+        &mut self,
+        place: &'body Place,
+        text: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let Place::Local(local) = place else {
+            return Err(Failure::new("a walk over a text whose place is no local"));
+        };
+        let integer = self.context.i64_type();
+        let byte = self.context.i8_type();
+        let (text, lent) = self.lend_beside(text, &[], false)?;
+        let [start, length] = self.held_text(text.into_pointer_value())?;
+        let at = self.load(local.0)?.into_int_value();
+        // SAFETY: the loop goes on while the place is one of the text's.
+        let start = unsafe { self.builder.build_in_bounds_gep(byte, start.into_pointer_value(), &[at], "")? };
+        let first = self.builder.build_load(byte, start, "")?.into_int_value();
+        let short = self.builder.build_int_compare(IntPredicate::SGE, first, byte.const_zero(), "")?;
+        let (one, more, after) = (self.block("one"), self.block("more"), self.block("after"));
+        self.expect(short, one, more)?;
+
+        self.builder.position_at_end(one);
+        let next = self.builder.build_int_nsw_add(at, integer.const_int(1, false), "")?;
+        let ends = self.builder.build_int_compare(IntPredicate::EQ, next, length.into_int_value(), "")?;
+        let next = self.builder.build_select(ends, integer.const_all_ones(), next, "")?;
+        self.store(self.locals[local.0], next)?;
+        let bytes = self.builder.build_int_z_extend(first, integer, "")?;
+        let whole = self.builder.build_or(bytes, integer.const_int(1 << LENGTH, false), "")?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(more);
+        let slot = self.locals[local.0];
+        let moved = self.give_slot(slot)?;
+        let function = self.letter_function(NEXT, &[moved.into(), text], Some(Type::Int));
+        let read = self.called(function, &[moved.into(), text.into()])?.into_int_value();
+        self.take_slot(slot, moved)?;
+        let more = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(integer, "")?;
+        phi.add_incoming(&[(&whole, one), (&read, more)]);
+        self.let_go(text, lent)?;
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// The code point of the character that is one number, or below 0 for one that is not UTF-8.
+    pub(super) fn letter_point(&mut self, letter: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let letter = self.value(letter)?.into_int_value();
+        let point = self.builder.build_xor(letter, integer.const_int(1 << LENGTH, false), "")?;
+        let short = self.builder.build_int_compare(IntPredicate::ULT, point, integer.const_int(0x80, false), "")?;
+        let (from, more, after) = (self.current()?, self.block("more"), self.block("after"));
+        self.expect(short, after, more)?;
+        self.builder.position_at_end(more);
+        let function = self.letter_function(POINT, &[letter.into()], Some(Type::Int));
+        let read = self.called(function, &[letter.into()])?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(integer, "")?;
+        phi.add_incoming(&[(&point, from), (&read, more)]);
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// Adds the character that is one number at the end of the text in the slot, where it lies when it has the room.
+    fn append_letter(&mut self, slot: PointerValue<'context>, letter: IntValue<'context>) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = layouts::grown_string(self.context);
+        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let grown = self.module.get_global("sharp_grown_text").unwrap_or_else(|| {
+            let grown = self.module.add_global(layouts::table(self.context), None, "sharp_grown_text");
+            grown.set_constant(true);
+
+            grown
+        });
+        let table = self.table_of(text)?;
+        let has_room = self.builder.build_int_compare(IntPredicate::EQ, table, grown.as_pointer_value(), "")?;
+        let alone = self.held_alone(text)?;
+        let (asks, writes) = (self.block("asks"), self.block("writes"));
+        let (calls, after) = (self.block("calls"), self.block("after"));
+        self.expect(self.builder.build_and(has_room, alone, "")?, asks, calls)?;
+
+        self.builder.position_at_end(asks);
+        let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
+        let length = self.builder.build_load(integer, field(3)?, "")?.into_int_value();
+        let room = self.builder.build_load(integer, field(5)?, "")?.into_int_value();
+        let left = self.builder.build_int_sub(room, length, "")?;
+        let fits = self.builder.build_int_compare(IntPredicate::UGE, left, integer.const_int(8, false), "")?;
+        self.expect(fits, writes, calls)?;
+
+        self.builder.position_at_end(writes);
+        let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
+        // SAFETY: the room goes on for a word past the last byte.
+        let end = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), start, &[length], "")? };
+        let bytes = self.builder.build_int_truncate(letter, self.context.i32_type(), "")?;
+        let written = self.builder.build_store(end, bytes)?;
+        written.set_alignment(1).map_err(|_| Failure::new("LLVM refuses an alignment of 1"))?;
+        let more = self.builder.build_right_shift(letter, integer.const_int(LENGTH, false), false, "")?;
+        self.builder.build_store(field(3)?, self.builder.build_int_add(length, more, "")?)?;
+        self.builder.build_store(field(4)?, integer.const_zero())?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(calls);
+        let moved = self.give_slot(slot)?;
+        let function = self.letter_function(APPEND, &[moved.into(), letter.into()], None);
+        self.builder.build_call(function, &[moved.into(), letter.into()], "")?;
+        self.take_slot(slot, moved)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+
+        Ok(())
+    }
+
+    /// Adds the part at the end of the text in the slot, where it is one text that is no `int`'s and no long one the
+    /// source writes, and says whether it did.
+    pub(super) fn append_one(
+        &mut self,
+        slot: PointerValue<'context>,
+        part: &'body Expression,
+    ) -> Result<bool, Failure> {
+        if let Some(letter) = self::part(part) {
+            let letter = self.value(letter)?.into_int_value();
+            self.append_letter(slot, letter)?;
+
+            return Ok(true);
+        }
+        match without_site(part) {
+            Expression::Text(text) => {
+                let Some(letter) = number(text) else {
+                    return Ok(false);
+                };
+                let letter = self.context.i64_type().const_int(letter.cast_unsigned(), false);
+                self.append_letter(slot, letter)?;
+            }
+            Expression::IntToText(_) => return Ok(false),
+            _ => self.append_part(slot, part)?,
+        }
+
+        Ok(true)
+    }
+
+    /// Adds the text that the part gives at the end of the text in the slot, one of a single byte as a character.
+    fn append_part(&mut self, slot: PointerValue<'context>, part: &'body Expression) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let (added, lent) = self.lend_beside(part, &[], false)?;
+        let [start, length] = self.held_text(added.into_pointer_value())?;
+        let one = integer.const_int(1, false);
+        let short = self.builder.build_int_compare(IntPredicate::EQ, length.into_int_value(), one, "")?;
+        let (single, longer, after) = (self.block("single"), self.block("longer"), self.block("after"));
+        self.builder.build_conditional_branch(short, single, longer)?;
+
+        self.builder.position_at_end(single);
+        let byte = self.builder.build_load(self.context.i8_type(), start.into_pointer_value(), "")?;
+        let byte = self.builder.build_int_z_extend(byte.into_int_value(), integer, "")?;
+        let letter = self.builder.build_or(byte, integer.const_int(1 << LENGTH, false), "")?;
+        self.append_letter(slot, letter)?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(longer);
+        let word = self.builder.build_ptr_to_int(added.into_pointer_value(), integer, "")?;
+        let words = self.array(integer.into(), &[word.into()])?;
+        let moved = self.give_slot(slot)?;
+        let append = self.runtime.append;
+        self.builder.build_call(append, &[moved.into(), words.into(), one.into(), integer.const_zero().into()], "")?;
+        self.take_slot(slot, moved)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+
+        self.let_go(added, lent)
+    }
+
+    fn letter_function(
+        &self,
+        symbol: &str,
+        values: &[BasicValueEnum<'context>],
+        returns: Option<Type>,
+    ) -> FunctionValue<'context> {
+        self.module.get_function(symbol).unwrap_or_else(|| {
+            let takes: Vec<_> = values.iter().map(|value| value.get_type().into()).collect();
+            let signature = match returns {
+                Some(returns) => value_type(self.context, returns).fn_type(&takes, false),
+                None => self.context.void_type().fn_type(&takes, false),
+            };
+
+            self.module.add_function(symbol, signature, None)
+        })
+    }
+}

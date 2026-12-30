@@ -3315,6 +3315,7 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
         layout::TABLE,
         layout::HANDLES,
         layout::STRING,
+        layout::GROWN_STRING,
         layout::LIST,
         layout::KEYED,
         layout::ENTRY,

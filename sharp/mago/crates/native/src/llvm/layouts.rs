@@ -30,11 +30,12 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     let (_, machine) = super::machine()?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
-    let objects: [(&'static str, BasicTypeEnum<'_>); 11] = [
+    let objects: [(&'static str, BasicTypeEnum<'_>); 12] = [
         ("header", header(&context).into()),
         ("table", table(&context).into()),
         ("handles", handles(&context).into()),
         ("string", string(&context).into()),
+        ("string with room", grown_string(&context).into()),
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
         ("Map's entry", entry(&context).into()),
@@ -238,6 +239,14 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let [count, table] = start(context);
 
     context.struct_type(&[count, table, pointer.into(), integer.into(), integer.into()], false)
+}
+
+/// A `string` with room for more: as [`string`], and then how many bytes its room takes.
+pub(super) fn grown_string(context: &Context) -> StructType<'_> {
+    let mut slots = string(context).get_field_types();
+    slots.push(context.i64_type().into());
+
+    context.struct_type(&slots, false)
 }
 
 /// A `List`, which compiled code reads: its elements, their number, and how many it has room for.

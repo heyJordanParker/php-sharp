@@ -801,10 +801,24 @@ pub const STRING: Layout = Layout {
     size: Some(size_of::<Object<Hashed>>()),
 };
 
+pub const GROWN_STRING: Layout = Layout {
+    name: "string with room",
+    offsets: &[
+        offset_of!(Object<Grown>, header.holders),
+        offset_of!(Object<Grown>, header.table),
+        offset_of!(Object<Grown>, body.held.bytes.start),
+        offset_of!(Object<Grown>, body.held.bytes.length),
+        offset_of!(Object<Grown>, body.held.hash),
+        offset_of!(Object<Grown>, body.capacity),
+    ],
+    size: Some(size_of::<Object<Grown>>()),
+};
+
 /// A text whose bytes follow it in its own memory, up to a whole word. Its hash follows them where it keeps one.
 static INLINE: Table = text_table(free_inline);
 
-/// A text whose bytes are a `Vec`'s, with room for more.
+/// A text whose bytes are a `Vec`'s, with room for more. Compiled code adds a character to one where it lies.
+#[unsafe(export_name = "sharp_grown_text")]
 static GROWN: Table = text_table(free_grown);
 
 /// A text whose bytes are part of another's.
@@ -985,10 +999,15 @@ impl Text {
     /// did.
     #[inline]
     fn add_short(&mut self, part: &Self) -> bool {
-        if part.len() > WORD || !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
+        part.len() <= WORD && self.add_word(|| word_of(part, 0), part.len())
+    }
+
+    /// Adds the first `length` bytes of the word, as [`Self::add_short`] does.
+    #[inline]
+    fn add_word(&mut self, word: impl FnOnce() -> u64, length: usize) -> bool {
+        if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
             return false;
         }
-        let word = word_of(part, 0);
         // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
         let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
         let bytes = &mut grown.held.bytes;
@@ -996,11 +1015,20 @@ impl Text {
             return false;
         }
         // SAFETY: the buffer has room for a word past the last byte.
-        unsafe { bytes.start.add(bytes.length).cast::<u64>().write_unaligned(word) };
-        bytes.length += part.len();
+        unsafe { bytes.start.add(bytes.length).cast::<u64>().write_unaligned(word()) };
+        bytes.length += length;
         grown.held.hash = AtomicU64::new(0);
 
         true
+    }
+
+    /// Adds the first `length` bytes of the word at the end, at most 8.
+    pub(crate) fn push_word(&mut self, word: u64, length: usize) {
+        if !self.add_word(|| word, length) {
+            let bytes = word.to_le_bytes();
+            // SAFETY: the word has the bytes.
+            unsafe { self.append(length, |room| room.copy_from_nonoverlapping(bytes.as_ptr(), length)) };
+        }
     }
 
     /// Adds the bytes `write` writes at the end, `more` in number. No other holder sees the change.
