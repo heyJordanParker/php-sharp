@@ -1032,6 +1032,8 @@ pub struct Tables {
     hashes: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    /// The function that runs the web app's front controller on a context, which a test of a web project calls.
+    front: Option<mir::FunctionId>,
     /// The class of a web app's singletons, what builds them, and what disposes them.
     worker: Option<(mir::ClassId, mir::Function, mir::Function)>,
     /// The function of each binding's expression that the program builds a service from.
@@ -1832,6 +1834,7 @@ impl Tables {
         let mut holds = Vec::new();
         let mut equality_functions = Vec::new();
         let mut entry_point = None;
+        let mut front_point = None;
         let mut tested = Vec::new();
         let mut next = 0;
         let mut expressions = HashMap::default();
@@ -1969,6 +1972,7 @@ impl Tables {
             methods.sort_by(|left, right| left.name.cmp(&right.name));
             let mut constructor = None;
             let mut main = None;
+            let mut front_main = None;
             for method in methods {
                 if method.is_abstract {
                     continue;
@@ -2009,6 +2013,14 @@ impl Tables {
                         && (exits || matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int)))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static, exits));
+                    }
+                    // A test of a web project runs the app's front controller, which `TestServer` gives a context.
+                    if tests
+                        && template.file == web::ENTRY.as_bytes()
+                        && method.name == PROGRAM_ENTRY.as_bytes()
+                        && !exits
+                    {
+                        front_main = Some((function, taken.gives, taken.returns, method.is_static));
                     }
                     if tests && let Some(runs) = &method.test {
                         for argument in runs {
@@ -2067,6 +2079,9 @@ impl Tables {
             }
             if let (Some(main), Some(_)) = (main, constructor) {
                 entry_point = Some((instance.clone(), main));
+            }
+            if let (Some(main), Some(_)) = (front_main, constructor) {
+                front_point = Some((instance.clone(), main));
             }
             let implemented = closure(&interfaces, &template.implements, &arguments);
             for ((interface, name), slot) in &ordered {
@@ -2399,6 +2414,58 @@ impl Tables {
             }
             _ => None,
         };
+        let mut front = None;
+        if let Some((instance, (main, gives, returns, is_static))) = front_point {
+            let mut container = Container {
+                bindings,
+                templates: &templates,
+                interfaces: &interfaces,
+                signatures: &signatures,
+                classes: &classes,
+                kept: None,
+                starting: false,
+                keeping: None,
+                // The context the call gives is the function's one parameter.
+                locals: vec![Type::Object],
+                built: HashMap::default(),
+                choices: 0,
+                test: None,
+                disposed: Vec::new(),
+                expressions: &mut expressions,
+                next: &mut next,
+            };
+            let context = mir::Local(0);
+            let mut receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+            let asks = inheritance::implementation(&templates, &signatures, &instance, PROGRAM_ENTRY.as_bytes())
+                .is_some_and(|main| !main.parameters.is_empty());
+            if asks {
+                receiver.push(mir::Expression::Local(context));
+            }
+            // The route the front controller's `main` matched runs once `main` returns, spec section 29.
+            let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
+            let dispatched = asks
+                .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
+                .flatten()
+                .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
+            let call = mir::Expression::Call(main, receiver);
+            let mut function = match gives {
+                Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                None => start_of(call, returns),
+            };
+            let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+            let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
+            function.body = disposing(std::mem::take(&mut function.body), disposed);
+            function.locals = std::mem::take(&mut container.locals);
+            function.parameters = 1;
+            function.name = b"front".to_vec();
+            if let Some((dispatch, gives)) = dispatched {
+                dispatching(&mut function, context, mir::Expression::Local(context), dispatch, gives);
+            }
+            let id = mir::FunctionId(next);
+            next += 1;
+            equality_functions.push((id, function));
+            front = Some(id);
+        }
         let start = if tests {
             let mut container = Container {
                 bindings,
@@ -2587,6 +2654,7 @@ impl Tables {
             hashes,
             equality_functions,
             start,
+            front,
             worker,
             expressions,
             added: Mutex::default(),
@@ -12637,6 +12705,16 @@ impl<'program, 'check> Front<'program, 'check> {
                 && let [Argument::Positional(of), Argument::Positional(given)] = arguments.arguments.as_slice()
             {
                 return self.generic_type(body, of.value, given.value);
+            }
+            // `TestServer` runs the app's front controller on a context it made.
+            if self.names_internal(object)
+                && name.value == b"runFront"
+                && let [Argument::Positional(_), Argument::Positional(context)] = arguments.arguments.as_slice()
+                && let Some(front) = tables.front
+            {
+                let context = self.expression(body, context.value)?;
+
+                return Ok(mir::Expression::Call(front, vec![context]));
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
