@@ -359,12 +359,7 @@ fn removing(element: Type) -> &'static str {
 }
 
 /// What `called`, a decode, read. Text it read none of throws what `error` says, where `failed` says so.
-fn decoded(
-    body: &mut Body<'_>,
-    called: mir::Expression,
-    failed: &'static str,
-    error: &'static str,
-) -> mir::Expression {
+fn decoded(body: &mut Body<'_>, called: mir::Expression, failed: &'static str, error: &'static str) -> mir::Expression {
     let held = body.temporary(Type::Mixed);
     let why = mir::Expression::Runtime(error, Type::Text, Vec::new());
     let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));

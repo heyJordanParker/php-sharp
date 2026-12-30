@@ -30,7 +30,10 @@ fn an_alias_stands_for_its_anchors_value() {
 fn a_refusal_names_the_line_and_column() {
     assert_eq!(refused("a: 1\n---\nb: 2\n"), "2:1: a second document starts here, and one is read");
     assert_eq!(refused("? [a]\n: 1\n"), "1:3: a key that is a list or a map");
-    assert_eq!(refused("a: !!binary aGk=\n"), "1:4: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema");
+    assert_eq!(
+        refused("a: !!binary aGk=\n"),
+        "1:4: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema"
+    );
     assert_eq!(refused("a: 1\na: 2\n"), "2:1: the key 'a' is written twice");
 }
 
