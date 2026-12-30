@@ -1,0 +1,12 @@
+namespace App;
+
+import Vendor.Mail.Courier;
+
+// The new check is right here: v0.24.255 refuses one of these two files, and each of them when it is alone.
+internal class Twin
+{
+    public void main(Courier courier)
+    {
+        courier.locate(); // expect: missing-extern
+    }
+}

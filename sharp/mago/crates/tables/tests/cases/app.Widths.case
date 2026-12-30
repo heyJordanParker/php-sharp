@@ -6,9 +6,17 @@ public class Counter // expect: too-wide-member
     public int total { get; set; } = 0; // expect: too-wide-member
     public void open() => this.shut(); // expect: too-wide-member
     public void shut() {} // expect: too-wide-member
+    // A known difference: v0.24.255 refuses this one, since it types the object plain PHP calls it on.
+    public void quiet() => this.quiet();
     protected void kept() {}
     internal void near() {}
     private void own() => this.own();
+}
+
+public class Stocked
+{
+    public int held = 0; // expect: semantics
+    protected int kept = 0;
 }
 
 public class Teller
