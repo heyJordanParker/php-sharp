@@ -138,9 +138,29 @@ impl Checker<'_> {
         }
     }
 
+    /// What the method at `at` writes after `when`: the one part of it that is an expression.
+    pub(super) fn condition_of(&mut self, at: At) -> Option<At> {
+        self.parts(at).into_iter().find(|&part| {
+            !matches!(
+                self.kind(part),
+                NodeKind::AttributeList
+                    | NodeKind::Modifier
+                    | NodeKind::FunctionLikeReturnTypeHint
+                    | NodeKind::LocalIdentifier
+                    | NodeKind::TypeParameterList
+                    | NodeKind::FunctionLikeParameterList
+                    | NodeKind::BinaryOperator
+                    | NodeKind::On
+                    | NodeKind::Uses
+                    | NodeKind::ConstructorInitializer
+                    | NodeKind::MethodBody
+            )
+        })
+    }
+
     /// The `when` of the method at `at`: a test with no effect, which its body starts from.
     pub(super) fn when(&mut self, at: At) {
-        let Some(condition) = self.child(at, NodeKind::Parenthesized) else {
+        let Some(condition) = self.condition_of(at) else {
             return;
         };
         let (pure, building) = (self.effects.pure, self.effects.building);

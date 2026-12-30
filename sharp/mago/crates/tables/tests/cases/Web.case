@@ -337,4 +337,21 @@ public class Guarded
     public void changes(int n) when (this.bump()) {} // expect: invalid-condition
 
     public void prints(Printer printer) when (printer.print("") == null) {} // expect: invalid-condition
+
+    public void bare(int n) when this.bump() {} // expect: invalid-condition
+
+    public Guarded(int n) when this.ready(n) && n > 0 {}
+
+    public List<int> returns(int n) when this.bump() => [n]; // expect: invalid-condition
+}
+
+public interface Checked
+{
+    bool moved();
+
+    bool bumps(List<int> all);
+
+    void fine(int n) when n > 0;
+
+    void prints(Printer printer) when printer.print("") == null; // expect: invalid-condition
 }

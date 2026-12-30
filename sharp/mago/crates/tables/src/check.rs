@@ -894,7 +894,7 @@ impl Checker<'_> {
         };
         // A method with no body still states its `when`.
         let abstracted = self.kind(inner) == NodeKind::MethodAbstractBody;
-        if abstracted && self.child(at, NodeKind::Parenthesized).is_none() {
+        if abstracted && self.condition_of(at).is_none() {
             return;
         }
         let member = self.declarations.by_row.get(&(at.file, at.row)).copied().unwrap_or(u32::MAX);
