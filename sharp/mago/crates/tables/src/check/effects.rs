@@ -129,6 +129,8 @@ pub(super) struct Effects {
     declared: HashMap<u32, Vec<u32>>,
     /// Whether each class asked about is an effect.
     effect_classes: HashMap<u32, bool>,
+    /// The effect of the standard library each short name asked about names.
+    standard: HashMap<Name, Option<u32>>,
     /// The number of the body being walked, when it may have no effect, with what holds it to that.
     pub(super) pure: Option<(u32, Held)>,
     /// Whether the body being walked builds an object, which its writes of `this` are part of.
@@ -299,6 +301,16 @@ impl Checker<'_> {
     /// The effect of the standard library called `called`, which a file names without importing it from whichever of
     /// its namespaces holds it, spec section 29.
     pub(super) fn standard_effect(&mut self, called: Name) -> Option<u32> {
+        if let Some(&known) = self.effects.standard.get(&called) {
+            return known;
+        }
+        let found = self.standard_search(called);
+        self.effects.standard.insert(called, found);
+
+        found
+    }
+
+    fn standard_search(&mut self, called: Name) -> Option<u32> {
         let short = self.text(called).to_vec();
         (1..self.declarations.classes.len() as u32).find(|&class| {
             let full = self.text(self.declarations.classes[class as usize].name);
