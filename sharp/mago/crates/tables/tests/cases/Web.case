@@ -239,5 +239,16 @@ public class Spread
         all.parallel().map(one => { this.total = one; return one; }); // expect: parallel-shared-write
         all.parallel().map(other); // expect: parallel-unknown-call
         all.parallel().map(one => at); // expect: parallel-not-copied
+        all.parallel().map(async one => one); // expect: parallel-effect
+        all.parallel().map(this.twice);
+        all.parallel().map(this.grow); // expect: parallel-shared-write
+    }
+
+    public int twice(int one) => one * 2;
+
+    public int grow(int one)
+    {
+        this.total = this.total + one;
+        return one;
     }
 }
