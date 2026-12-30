@@ -88,6 +88,7 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
             class.base = Some(base);
         }
     }
+    compute_abstract_fields(templates);
     for key in base_first(templates) {
         let class = &templates[&key];
         let Some(above) = class.base.as_ref().map(|base| &templates[base]) else {
@@ -133,6 +134,32 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
     }
 
     Ok(())
+}
+
+/// Has a class that declares an `abstract` property hold no field for it where the classes that extend it work it out: the
+/// property is an `abstract` method then, which each of them overrides.
+fn compute_abstract_fields(templates: &mut HashMap<Vec<u8>, Declared>) {
+    let mut computed = Vec::new();
+    for class in templates.values() {
+        for name in &class.abstract_fields {
+            let mut below = templates.iter().filter(|(key, _)| **key != class.key && is_a(templates, key, &class.key));
+            let stores = |other: &Declared| other.fields.iter().any(|(field, _)| field == name);
+            let body = |other: &Declared| other.methods.iter().find(|method| method.name == *name).cloned();
+            if below.clone().any(|(_, other)| stores(other)) {
+                continue;
+            }
+            if let Some(method) = below.find_map(|(_, other)| body(other)) {
+                computed.push((class.key.clone(), DeclaredMethod { is_abstract: true, is_virtual: true, ..method }));
+            }
+        }
+    }
+    for (key, method) in computed {
+        if let Some(class) = templates.get_mut(&key) {
+            class.fields.retain(|(name, _)| *name != method.name);
+            class.abstract_fields.retain(|name| *name != method.name);
+            class.methods.push(method);
+        }
+    }
 }
 
 /// Numbers the slot of each `virtual` or `abstract` method, after the slots of the interfaces, and names it by every
