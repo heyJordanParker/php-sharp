@@ -55,6 +55,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Int => 2,
             Type::Float => 3,
             Type::Text => COUNTED_TAG,
+            Type::Object => COUNTED_TAG + 2,
             _ => return Err(Failure::new("a value of any type has no test for this type")),
         };
         let value = self.value(value)?;
@@ -139,16 +140,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
-        let [word, _] = self.words(value)?;
+        let [word, tag] = self.words(value)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
 
-        Ok(match kind {
+        let held = match kind {
+            Type::MaybeInt => Some(Type::Int),
+            Type::MaybeFloat => Some(Type::Float),
+            Type::MaybeBool => Some(Type::Bool),
+            _ => None,
+        };
+        let there = match held {
+            Some(_) => Some(self.builder.build_int_compare(IntPredicate::NE, tag, tag.get_type().const_zero(), "")?),
+            None => None,
+        };
+        let read: BasicValueEnum<'context> = match held.unwrap_or(kind) {
             Type::Bool => self.builder.build_int_truncate(word, self.context.bool_type(), "")?.into(),
             Type::Int => word.into(),
             Type::Float => self.builder.build_bit_cast(word, self.context.f64_type(), "")?,
             Type::Text | Type::Object => self.builder.build_int_to_ptr(word, pointer, "")?.into(),
             _ => return Err(Failure::new("a value of any type is not read as this type")),
-        })
+        };
+        let Some(there) = there else {
+            return Ok(read);
+        };
+        let kind = self.context.struct_type(&[read.get_type(), self.context.bool_type().into()], false);
+        let held = self.builder.build_insert_value(kind.get_undef(), read, 0, "")?.into_struct_value();
+        let held = self.builder.build_insert_value(held, there, 1, "")?.into_struct_value();
+
+        Ok(held.into())
     }
 }
 
@@ -159,7 +178,9 @@ pub(super) fn described<'context>(
     layout: &Layout<'context>,
     json: Option<&mir::Json<mir::JsonRead>>,
     writes: Option<mir::FunctionId>,
-    functions: &[FunctionValue<'context>],
+    functions: &dyn Fn(mir::FunctionId) -> FunctionValue<'context>,
+    releases: FunctionValue<'context>,
+    copy: PointerValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -172,8 +193,8 @@ pub(super) fn described<'context>(
 
         [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
     };
-    let call = |function: mir::FunctionId| read_into(context, module, functions[function.0]);
-    let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool| -> Result<_, Failure> {
+    let call = |function: mir::FunctionId| read_into(context, module, functions(function), releases);
+    let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool, sealed: &[u8]| -> Result<_, Failure> {
         let (offset, shape, read) = match held {
             mir::JsonRead::Slot(slot, shape) => {
                 let index =
@@ -190,26 +211,38 @@ pub(super) fn described<'context>(
         let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
         let omits_null = integer.const_int(u64::from(omits_null), false);
 
-        let parts = [key, key_length, shape, shape_length, offset.into(), omits_null.into(), read.into()];
+        let [sealed, sealed_length]: [BasicValueEnum<'context>; 2] = words(sealed);
+        let parts = [
+            key,
+            key_length,
+            shape,
+            shape_length,
+            offset.into(),
+            omits_null.into(),
+            read.into(),
+            sealed,
+            sealed_length,
+        ];
 
         Ok(context.const_struct(&parts, false))
     };
     let (value, tag, fields) = match json {
         // A class that only writes itself has no field to fall back on.
         None => (1, None, Vec::new()),
-        Some(mir::Json::Value(held)) => (1, None, vec![field(b"", held, false)?]),
+        Some(mir::Json::Value(held)) => (1, None, vec![field(b"", held, false, b"")?]),
+        Some(mir::Json::Secret(held)) => (2, None, vec![field(b"", held, false, b"")?]),
         Some(mir::Json::Object { tag, fields }) => (
             0,
             tag.as_ref(),
             fields
                 .iter()
-                .map(|(key, held, omits_null)| field(key, held, *omits_null))
+                .map(|member| field(&member.key, &member.held, member.omits_null, &member.sealed))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
     };
     let empty: (&[u8], &[u8]) = (b"", b"");
     let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
-    let kinds: [BasicTypeEnum<'context>; 7] = [
+    let kinds: [BasicTypeEnum<'context>; 9] = [
         pointer.into(),
         integer.into(),
         pointer.into(),
@@ -217,6 +250,8 @@ pub(super) fn described<'context>(
         integer.into(),
         integer.into(),
         pointer.into(),
+        pointer.into(),
+        integer.into(),
     ];
     let each = context.struct_type(&kinds, false);
     let held = each.const_array(&fields);
@@ -239,6 +274,7 @@ pub(super) fn described<'context>(
             count.into(),
             list.as_pointer_value().into(),
             writes.into(),
+            copy.into(),
         ],
         false,
     );
@@ -256,6 +292,7 @@ fn read_into<'context>(
     context: &'context Context,
     module: &Module<'context>,
     function: FunctionValue<'context>,
+    releases: FunctionValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
@@ -267,6 +304,8 @@ fn read_into<'context>(
     let out = written.get_nth_param(1).ok_or_else(missing)?.into_pointer_value();
     let given = builder.build_call(function, &[object.into()], "")?.try_as_basic_value().basic();
     let given = given.ok_or_else(missing)?.into_struct_value();
+    // The runtime gives the object a holder, which the function only borrows.
+    builder.build_call(releases, &[object.into()], "")?;
     let value = builder.build_extract_value(given, 0, "")?;
     builder.build_store(out, value)?;
     let thrown = builder.build_extract_value(given, 1, "")?;

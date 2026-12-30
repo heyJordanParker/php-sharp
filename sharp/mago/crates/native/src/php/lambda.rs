@@ -5,11 +5,13 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 
 use super::Body;
 use super::Declared;
+use super::Enclosing;
 use super::Field;
 use super::Front;
 use super::Used;
@@ -35,6 +37,8 @@ static NUMBER: AtomicUsize = AtomicUsize::new(0);
 pub(super) struct Lambda {
     pub class: mir::ClassId,
     pub invoke: mir::FunctionId,
+    /// The body of a closure with `yield`, which `invoke` gives a generator of.
+    pub body: Option<mir::FunctionId>,
     pub name: Vec<u8>,
     pub taken: Vec<mir::Taken>,
 }
@@ -45,6 +49,28 @@ fn numbered(text: bool) -> Vec<u8> {
     let kind = if text { "text" } else { "" };
 
     format!("Closure@{kind}{}", NUMBER.fetch_add(1, Ordering::Relaxed)).into_bytes()
+}
+
+/// Where each `static` variable of the code stands, not looking into the closures it writes.
+fn static_variables(node: Node<'_, '_>, found: &mut Vec<u32>) {
+    if let Node::Closure(_) = node {
+        return;
+    }
+    if let Node::Static(declared) = node {
+        found.extend(declared.items.iter().map(|item| item.variable().span.start.offset));
+    }
+    node.visit_children(&mut |child| static_variables(child, found));
+}
+
+/// Whether the closure or arrow function holds a `yield` of its own.
+fn closure_yields(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::ArrowFunction(arrow) => super::generator::yields(Node::Expression(arrow.expression)),
+        Expression::Closure(closure) => {
+            closure.body.statements.iter().any(|statement| super::generator::yields(Node::Statement(statement)))
+        }
+        _ => false,
+    }
 }
 
 impl Front<'_> {
@@ -142,6 +168,7 @@ impl Front<'_> {
                 text: 0,
                 public: false,
                 private: true,
+                writers: 0,
                 declared_by: CLOSURE,
                 check: None,
                 written: Vec::new(),
@@ -149,7 +176,21 @@ impl Front<'_> {
             })
         });
         let class = mir::ClassId(self.used.len());
-        let properties = fields.collect();
+        let mut properties: Vec<_> = fields.collect();
+        // Each closure object keeps its own `static` variables, in fields that follow what it takes.
+        let mut statics = Vec::new();
+        if let Expression::Closure(closure) = expression
+            && !self.script
+        {
+            for statement in closure.body.statements.iter() {
+                static_variables(Node::Statement(statement), &mut statics);
+            }
+        }
+        let mut kept = HashMap::default();
+        for offset in statics {
+            kept.insert(offset, (class, properties.len()));
+            properties.push(super::scope::kept(CLOSURE));
+        }
         self.used.push(Used {
             declared: place,
             properties,
@@ -163,14 +204,25 @@ impl Front<'_> {
         let name = numbered(self.script);
         let mut defaults = Vec::with_capacity(parameters.parameters.len());
         for parameter in parameters.parameters.iter() {
-            let default = match &parameter.default_value {
+            let mut default = match &parameter.default_value {
                 Some(default) => Some(self.value_of(&mut Body::default(), default.value, Type::Mixed)?),
                 None => None,
             };
-            let taken = parameter.variable.name.to_vec();
+            let mut taken = parameter.variable.name.to_vec();
+            // A call by name gathers the arguments of a variadic parameter, and gives it none as an empty array.
+            if parameter.ellipsis.is_some() {
+                let none = mir::Expression::ArrayOf(Vec::new());
+                default = Some(mir::Expression::Boxed(Type::Array, Box::new(none)));
+                taken.splice(0..0, *b"...");
+            }
             defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default, object: None });
         }
-        self.lambdas.push(Lambda { class, invoke, name: name.clone(), taken: defaults });
+        // A closure with `yield` is a method that gives a generator of another, and both take what a call by name gives.
+        let body = (!self.script && closure_yields(expression)).then(|| {
+            let hidden = [super::YIELDS, &name, b"\x03", INVOKE].concat();
+            self.function_of(place, &hidden)
+        });
+        self.lambdas.push(Lambda { class, invoke, body, name: name.clone(), taken: defaults });
         if !self.script {
             (self.runs_text, self.raises) = (true, true);
         }
@@ -196,11 +248,31 @@ impl Front<'_> {
         };
         self.closures.insert(make.0 - self.first, maker);
 
-        let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
+        let mut inner = Body { returns: Some((Type::Mixed, None)), kept, ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
-        let mut statements = Vec::new();
+        let outer = self.enclosing.clone();
+        let line = self.line_of(expression);
+        let within = if outer.written.is_empty() { self.file.as_bytes() } else { &outer.written };
+        let named = [b"{closure:".as_slice(), within, format!(":{line}}}").as_bytes()].concat();
+        let bound = outer.bound
+            && match expression {
+                Expression::ArrowFunction(arrow) => arrow.r#static.is_none(),
+                Expression::Closure(closure) => closure.r#static.is_none(),
+                _ => false,
+            };
+        let shown = match outer.class.as_slice() {
+            b"" => named.clone(),
+            class => [class, b"::", &named].concat(),
+        };
+        self.enclosing = Enclosing { class: outer.class.clone(), bound, written: named };
+        let mut statements = vec![mir::Statement::Shown(shown)];
+        if bound {
+            statements.push(mir::Statement::Instance);
+        }
         self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
+        let passed = (1..=parameters.parameters.len()).map(mir::Local).collect();
+        self.take_arguments(&mut inner, Node::Expression(expression), None, passed, &mut statements);
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
             let local = if referenced.contains(name) {
                 let holder = inner.temporary(*kind);
@@ -213,13 +285,10 @@ impl Front<'_> {
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Set(local, mir::Expression::Field(object, class, at)));
         }
-        let generator = match expression {
-            Expression::ArrowFunction(arrow) => super::generator::yields(Node::Expression(arrow.expression)),
-            Expression::Closure(closure) => {
-                closure.body.statements.iter().any(|statement| super::generator::yields(Node::Statement(statement)))
-            }
-            _ => false,
-        };
+        let generator = closure_yields(expression);
+        // A compiled closure with `yield` gives a `Generator` of a body that is a method of its own.
+        let suspends = generator && !self.script;
+        inner.suspends = suspends;
         if !generator {
             inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
             if inner.checked.is_some() {
@@ -232,6 +301,8 @@ impl Front<'_> {
         }
         match expression {
             Expression::ArrowFunction(arrow) => {
+                let line = self.line_of(arrow.expression);
+                statements.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line }));
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
                     given = self.check(mask, given, super::UNTOLD);
@@ -250,7 +321,48 @@ impl Front<'_> {
             }
             _ => {}
         }
+        self.enclosing = outer;
         let null = mir::Expression::Null(Type::Mixed);
+        if suspends {
+            let hidden = [super::YIELDS, &name, b"\x03", INVOKE].concat();
+            let taking = parameters.parameters.len();
+            let locals = inner.locals[..=taking].to_vec();
+            let body = self.function_of(place, &hidden);
+            let shown = [&name, b"::".as_slice(), &hidden].concat();
+            let written = super::script::scripted(&shown, count, inner, statements, null);
+            self.closures.insert(body.0 - self.first, written);
+            (self.runs_text, self.raises) = (true, true);
+            let taken = |at: usize| {
+                let value = mir::Expression::Local(mir::Local(at));
+                if locals[at] == Type::Mixed { value } else { super::boxed(locals[at], value) }
+            };
+            let callee =
+                [mir::Item::Next(taken(0)), mir::Item::Next(super::boxed(Type::Text, mir::Expression::Text(hidden)))];
+            let passed = (1..=taking).map(|at| {
+                if parameters.parameters.iter().nth(at - 1).is_some_and(|parameter| parameter.ellipsis.is_some()) {
+                    mir::Item::Spread(taken(at))
+                } else {
+                    mir::Item::Next(taken(at))
+                }
+            });
+            let passed = vec![
+                super::boxed(Type::Array, mir::Expression::ArrayOf(callee.into())),
+                super::boxed(Type::Array, mir::Expression::ArrayOf(passed.collect())),
+            ];
+            let started = mir::Expression::Runtime("sharp_generator", Type::Mixed, passed);
+            let visible = mir::Function {
+                yields: None,
+                asynchronous: false,
+                name: [&name, b"::".as_slice(), INVOKE].concat(),
+                parameters: locals.len(),
+                locals,
+                returns: Some(Type::Mixed),
+                body: vec![mir::Statement::Return(Some(started))],
+            };
+            self.closures.insert(invoke.0 - self.first, visible);
+
+            return Ok((mir::Expression::New(class, make, held), Type::Object));
+        }
         let written =
             super::script::scripted(&[&name, b"::".as_slice(), INVOKE].concat(), count, inner, statements, null);
         self.closures.insert(invoke.0 - self.first, written);
@@ -274,6 +386,8 @@ impl Front<'_> {
             (self.runs_text, self.raises) = (true, true);
         }
 
-        Ok((mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed), Type::Mixed))
+        let ran = mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed);
+
+        Ok((self.located(callee, ran), Type::Mixed))
     }
 }

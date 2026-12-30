@@ -1,0 +1,38 @@
+namespace Tests;
+
+import Demo.Odometer;
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// PHP# throws OverflowException when ++, --, += or **= overflows a property of an object.
+public class OverflowObjectProperty
+{
+    public OverflowObjectProperty(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.attempt(() => Odometer.increment(new Odometer(Int.MAX - 1)));
+        this.attempt(() => Odometer.increment(new Odometer(Int.MAX)));
+        this.attempt(() => Odometer.decrement(new Odometer(Int.MIN)));
+        this.attempt(() => Odometer.add(new Odometer(Int.MAX)));
+        this.attempt(() => Odometer.power(new Odometer(3037000500)));
+
+        const meter = new Odometer(Int.MAX);
+        this.attempt(() => Odometer.increment(meter));
+        this.console.writeLine(`int(${meter.value})`);
+    }
+
+    private void attempt(Function<int()> call)
+    {
+        try {
+            this.console.writeLine(`int(${call()})`);
+        } catch (Throwable error) {
+            const file = Path.fileName(error.getFile());
+            this.console.writeLine(
+                `${Class.of(error).name()}: ${error.getMessage()} in ${file} on line ${error.getLine()}`,
+            );
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! `sharp debug native`, which compiles a project's classes under `app/` to a native executable. Only a build with the `native`
 //! feature holds it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,6 +22,7 @@ use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
+use mago_native::link::Library;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
@@ -39,9 +41,6 @@ use crate::commands::analyze::server_settings;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
-
-/// The functions PHP answers from ICU. A program that names one links ICU, and no other does.
-const INTL: &str = include_str!("../../../runtime/intl/names.txt");
 
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
@@ -63,6 +62,10 @@ pub struct NativeCommand {
     #[arg(long, value_name = "CLASS")]
     pub records: Option<String>,
 
+    /// The file whose class's `main` method the program runs in place of app/Commands.sharp, for `sharp/bin/spec`.
+    #[arg(long, value_name = "FILE")]
+    pub program: Option<String>,
+
     /// Writes the program that runs the project's tests, as `sharp test` reads it.
     #[arg(long)]
     pub tests: bool,
@@ -78,16 +81,28 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
         compile_library(&mut database, self.tests);
-        // Only a musl program links ICU yet, so elsewhere these functions are as PHP's without `intl`.
-        let intl = (cfg!(target_os = "linux") && names_intl(&database)).then(|| self.runtime.with_file_name("intl"));
+        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
+        let libraries: Vec<Library> = Library::ALL
+            .into_iter()
+            .filter(|library| cfg!(target_os = "linux") && names_one_of(&database, library.functions()))
+            .collect();
+        // The packages the project installs, which the PHP compiler writes for each class the program names.
+        let packages: Vec<(String, Vec<u8>)> = database
+            .files()
+            .filter(|file| {
+                file.name.ends_with(b".php") && (file.file_type == FileType::Vendored || file.name.starts_with(b"app/"))
+            })
+            .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
+            .collect();
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources =
             |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
+        let effects = server.effects();
         let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
-            let classes = front::declare(checked, codebase, self.tests)?;
+            let classes = front::declare(checked, codebase, self.tests, effects)?;
 
             Ok::<_, front::Unsupported>((classes, front::bindings(checked, codebase, self.tests)?))
         };
@@ -101,16 +116,43 @@ impl NativeCommand {
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
         }
+        // A class of plain PHP that a class of the program extends gives its fields first to the objects of each below.
+        let mut plain = mago_hash::HashMap::default();
+        let parents = front::plain_bases(&declared);
+        if !parents.is_empty() {
+            let sources: Vec<(&str, &[u8])> =
+                packages.iter().map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+            let calls: Vec<(&[u8], &[u8])> = parents.iter().map(|parent| (parent.as_slice(), b"".as_slice())).collect();
+            let outside = front::plain_outside(&declared);
+            let lowered = match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
+                Ok(lowered) => lowered,
+                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
+            };
+            for parent in &parents {
+                let found = lowered.classes.iter().find(|class| class.name.eq_ignore_ascii_case(parent));
+                if let Some(found) = found {
+                    plain.insert(parent.clone(), front::Plain { name: parent.clone(), fields: found.fields.clone() });
+                }
+            }
+        }
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = loop {
-            let tables =
-                match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings, self.tests) {
-                    Ok(tables) => tables,
-                    Err(message) => return Ok(refuse(&message)),
-                };
+        let (program, plain, children) = loop {
+            let tables = match front::Tables::new(
+                declared.clone(),
+                &used,
+                self.program.as_deref(),
+                self.records.as_deref(),
+                &bindings,
+                self.tests,
+                plain.clone(),
+            ) {
+                Ok(tables) => tables,
+                Err(message) => return Ok(refuse(&message)),
+            };
             let mut functions = Vec::new();
+            let mut plain = BTreeSet::new();
             let mut found = used.clone();
             for file in
                 server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
@@ -119,18 +161,44 @@ impl NativeCommand {
                     Ok(Ok(lowered)) => {
                         functions.extend(lowered.functions);
                         found.extend(lowered.used);
+                        plain.extend(lowered.plain);
                     }
                     Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                     Err(issues) => return Ok(refuse_all(&issues)),
                 }
             }
             if found == used {
-                break tables.program(functions);
+                let children = tables.plain_children();
+                break (tables.program(functions), plain, children);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
             }
             used = found;
+        };
+
+        let program = if plain.is_empty() {
+            program
+        } else {
+            let stubs: Vec<(String, Vec<u8>)> = children
+                .iter()
+                .map(|child| (format!("stub {}", String::from_utf8_lossy(&child.name)), stub_source(child)))
+                .collect();
+            let sources: Vec<(&str, &[u8])> =
+                packages.iter().chain(&stubs).map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+            let calls: Vec<(&[u8], &[u8])> =
+                plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
+            let mut outside = front::plain_outside(&declared);
+            outside.stubs = children
+                .iter()
+                .map(|child| (child.name.clone(), program.classes[child.class.0].name.clone()))
+                .collect();
+            match mago_native::php::lower_linked(&sources, &[], &calls, &outside, 0) {
+                Ok(linked) => {
+                    mago_native::package::join(program, linked.classes, linked.functions, &linked.slots, &children)
+                }
+                Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
+            }
         };
 
         let system = if cfg!(target_os = "macos") {
@@ -145,15 +213,15 @@ impl NativeCommand {
             mago_native::llvm::write_object(&program, &object)
         };
         let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, intl.as_deref(), &system, &self.executable));
+            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
 }
 
-/// Whether a file of the project or of its packages names a function of [`INTL`], as code or in a string.
-fn names_intl(database: &Database<'_>) -> bool {
-    let names: Vec<&[u8]> = INTL.lines().map(str::as_bytes).collect();
+/// Whether a file of the project or of its packages names one of `functions`, as code or in a string.
+fn names_one_of(database: &Database<'_>, functions: &str) -> bool {
+    let names: Vec<&[u8]> = functions.lines().map(str::as_bytes).collect();
 
     database.files().filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin).any(|file| {
         let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
@@ -218,7 +286,7 @@ impl Named {
             });
             self.bound.extend(bound);
         }
-        // What a class names after `:`, whose interfaces and abstract classes the program compiles too.
+        // What a class names after `:`, which the program compiles with it, its base class included.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
                 inheritance
@@ -232,7 +300,7 @@ impl Named {
             ),
             _ => None,
         });
-        self.extended.extend(heritage.into_iter().flatten());
+        self.made.extend(heritage.into_iter().flatten());
         // A library method may call an interface it takes, whose implementers the program compiles none of.
         let taken = Node::Program(program).filter_map(|node| match node {
             Node::FunctionLikeParameter(parameter) if !members => match parameter.hint.as_ref() {
@@ -244,16 +312,22 @@ impl Named {
         self.extended.extend(taken);
         // A call's type argument, as of `Json.parse<JsonValue>`, names a class the call makes.
         let lists = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) if members => call.type_arguments.as_ref(),
+            Node::MethodCall(call) => call.type_arguments.as_ref(),
             _ => None,
         });
         for list in lists {
             let hints = Node::TypeArgumentList(list).filter_map(|node| match node {
-                Node::Hint(Hint::Identifier(name)) => Some(names.get(name).to_ascii_lowercase()),
+                Node::Hint(Hint::Identifier(name)) => names.resolve(name).map(<[u8]>::to_ascii_lowercase),
                 _ => None,
             });
             self.made.extend(hints);
         }
+        // An attribute of the app's is made where reflection reads it, which may be in the library alone.
+        let attributes = Node::Program(program).filter_map(|node| match node {
+            Node::Attribute(attribute) if members => names.resolve(&attribute.name).map(<[u8]>::to_ascii_lowercase),
+            _ => None,
+        });
+        self.made.extend(attributes);
         // `toBytes` of an extension gives a `Bytes`, which the app may never name.
         let bytes = Node::Program(program).filter_map(|node| match node {
             Node::MethodCall(call) if members => match &call.method {
@@ -277,7 +351,7 @@ impl Named {
             self.made.insert(b"sharp\\enumcase".to_vec());
         }
         let constructors = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) if members => match &call.method {
+            Node::MethodCall(call) => match &call.method {
                 ClassLikeMemberSelector::Identifier(name) if name.value == b"constructor" => Some(()),
                 _ => None,
             },
@@ -287,7 +361,7 @@ impl Named {
             let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
-        let reflecting: [(&str, &[u8]); 11] = [
+        let reflecting: [(&str, &[u8]); 12] = [
             ("properties", b"sharp\\property"),
             ("fields", b"sharp\\field"),
             ("property", b"sharp\\property"),
@@ -299,10 +373,11 @@ impl Named {
             ("parameters", b"sharp\\parameter"),
             ("constants", b"sharp\\constant"),
             ("attributeData", b"sharp\\attributedata"),
+            ("tupleElements", b"sharp\\tupleelement"),
         ];
         for (member, class) in reflecting {
             let calls = Node::Program(program).filter_map(|node| match node {
-                Node::MethodCall(call) if members => match &call.method {
+                Node::MethodCall(call) => match &call.method {
                     ClassLikeMemberSelector::Identifier(name) if name.value == member.as_bytes() => Some(()),
                     _ => None,
                 },
@@ -310,6 +385,51 @@ impl Named {
             });
             if !calls.is_empty() {
                 self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
+            }
+        }
+        // `Json.schema` reads its type by reflection in the library, which names none of what that reads.
+        let schemas = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"schema" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !schemas.is_empty() {
+            let classes: [&[u8]; 7] = [
+                b"sharp\\attributedata",
+                b"sharp\\constructor",
+                b"sharp\\enumcase",
+                b"sharp\\field",
+                b"sharp\\parameter",
+                b"sharp\\property",
+                b"sharp\\visibility",
+            ];
+            self.made.extend(classes.map(<[u8]>::to_vec));
+        }
+        // A library method that narrows a value to a class reads its members, as of a `Duration` the app never names.
+        let narrowed = Node::Program(program).filter_map(|node| match node {
+            Node::TypePattern(pattern) if !members => match &pattern.hint {
+                Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+                _ => None,
+            },
+            _ => None,
+        });
+        self.made.extend(narrowed);
+        // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
+        // one that takes a query's lambda, which the compiler makes an `Expression`.
+        if !members {
+            let held = Node::Program(program).filter_map(|node| match node {
+                Node::Hint(Hint::Identifier(name)) => names.resolve(name),
+                Node::Hint(Hint::Generic(generic)) => names.resolve(&generic.name),
+                _ => None,
+            });
+            for class in held.into_iter().map(<[u8]>::to_ascii_lowercase) {
+                if reflecting.iter().any(|(_, reflected)| *reflected == class) {
+                    self.made.extend([class, b"sharp\\visibility".to_vec()]);
+                } else if mago_analyzer::query_lambda::is_expression(&class) {
+                    self.made.insert(class);
+                }
             }
         }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
@@ -384,7 +504,7 @@ impl Named {
         binds
     }
 
-    /// The standard library's files of these classes: of each class it names after `:`, only an interface's or an
+    /// The standard library's files of these classes: of each type a library method takes, only an interface's or an
     /// abstract class's.
     fn files(&self, database: &Database<'_>) -> Vec<File> {
         // A library class's file sits at its name under the library's folder.
@@ -455,6 +575,31 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     // A library class the program compiles brings the classes it makes, reads, calls and names after `:`.
     let mut read = BTreeSet::new();
     let mut binds = false;
+    // The library's files a native program compiles its own version of.
+    let replaced: [(&[u8], &[u8]); 3] = [
+        (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
+        (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
+        (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
+    ];
+    let own: Vec<_> = database
+        .files()
+        .filter(|file| file.is_standard_library)
+        .filter_map(|file| {
+            let name = file.name.to_ascii_lowercase();
+            let (_, contents) = replaced.iter().find(|(path, _)| name.ends_with(path))?;
+
+            Some((file.id, *contents))
+        })
+        .collect();
+    for (id, contents) in own {
+        database.update(id, Cow::Borrowed(contents));
+    }
+    if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
+        // The start of each request calls the first, which no code of the app writes. The app reads the body it made
+        // without naming `Bytes`, and the response's cookies read a `Duration`.
+        let requested: [&[u8]; 3] = [mago_native::web::FEATURE.as_bytes(), b"sharp\\bytes", b"sharp\\time\\duration"];
+        named.called.extend(requested.map(<[u8]>::to_vec));
+    }
     loop {
         let taken = named.taken.len();
         if let Some(module) = &module {
@@ -469,14 +614,17 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
             break;
         }
         for file in &found {
-            named.read(file, false, &app);
+            // `Json.schema` reflects on the app's classes, so what its file calls is made as the app's own calls are.
+            named.read(file, file.name.ends_with(b"/JsonSchema.sharp"), &app);
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        // The last two are the enums those members' parameters default to.
-        let extensions: [&[u8]; 7] = [
+        // `ListMembers.parallel` makes a `ParallelList`, and the last two are the enums those members' parameters default
+        // to.
+        let extensions: [&[u8]; 8] = [
             b"sharp\\listmembers",
+            b"sharp\\parallellist",
             b"sharp\\text\\stringmembers",
             b"sharp\\int",
             b"sharp\\float",
@@ -550,4 +698,15 @@ fn refuse(message: &str) -> ExitCode {
     eprintln!("error: {message}");
 
     ExitCode::FAILURE
+}
+
+/// The class of the packages' files that stands for a class of the program, as an empty subclass of the plain PHP
+/// class it extends.
+fn stub_source(child: &front::PlainChild) -> Vec<u8> {
+    let name = String::from_utf8_lossy(&child.name);
+    let parent = String::from_utf8_lossy(&child.parent);
+    let (space, short) = name.rsplit_once('\\').unwrap_or(("", &name));
+    let space = if space.is_empty() { String::new() } else { format!("namespace {space};\n") };
+
+    format!("<?php\n{space}class {short} extends \\{parent} {{}}\n").into_bytes()
 }

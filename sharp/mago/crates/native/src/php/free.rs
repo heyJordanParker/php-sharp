@@ -10,12 +10,15 @@ use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Declared;
+use super::Enclosing;
 use super::Front;
 use super::Kind;
 use super::UNTOLD;
 use super::Unit;
+use super::after;
 use super::builtin;
 use super::full_name;
+use super::kept;
 use super::reference;
 use super::scope;
 use super::told_argument;
@@ -77,7 +80,7 @@ fn walk<'program>(node: Node<'program, 'program>, found: &mut Vec<&'program Func
     }
 }
 
-impl Front<'_> {
+impl<'program> Front<'program> {
     /// Reaches every declared function, where the program may call one by a string.
     pub(super) fn reach_functions_by_name(&mut self) {
         if !self.runs_text {
@@ -85,7 +88,9 @@ impl Front<'_> {
         }
         for place in 0..self.free.len() {
             let Free { full, class, .. } = self.free[place];
-            self.function_of(class, full);
+            if !self.never.contains(&self.classes[class].unit) {
+                self.function_of(class, full);
+            }
         }
     }
 
@@ -126,8 +131,21 @@ impl Front<'_> {
         let variadic = parameters.iter().last().filter(|last| last.ellipsis.is_some());
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
+        let counts = self.counts(full);
+        // A spread tells the function what it gives once it runs.
+        let counted = counts && variadic.is_none() && !super::parameters::spreads(written);
+        let past = if counted { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
-        let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
+        if super::parameters::spreads(if counts && variadic.is_none() { written } else { first }) {
+            let list = &function.parameter_list;
+            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written, counts)?;
+            let call = mir::Expression::Call(self.function_of(class, full), passed);
+
+            return Ok(Some((call, returns)));
+        }
+        let (arguments, hoisted) = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
+        let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut passed = Vec::with_capacity(kinds.len());
         let from = body.back.len();
         for (position, (argument, parameter)) in arguments.into_iter().zip(parameters.iter()).enumerate() {
@@ -135,7 +153,11 @@ impl Front<'_> {
             if let Some(argument) = argument {
                 let told = told_argument(full, parameter, position);
                 passed.push(match parameter.ampersand {
-                    Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
+                    Some(_) => {
+                        let reached = vec![(&function.parameter_list, function.body.statements.as_slice())];
+                        let kept = self.keeps(reached, position);
+                        self.referenced_argument(body, parameter, argument, kept, &told)?
+                    }
                     None => self.value_as(body, argument, kind, &told)?,
                 });
                 continue;
@@ -156,16 +178,31 @@ impl Front<'_> {
             passed.push(value?);
         }
         if let Some(last) = variadic {
-            // The parameter's type reads names as the function's own file does.
-            let outer = self.enter((class, class));
-            let rest = self.variadic(body, last, rest, |position| told_argument(full, last, fixed + position));
-            self.enter(outer);
-            passed.push(rest?);
+            let rest = self
+                .variadic(body, last, rest, (class, class), |position| told_argument(full, last, fixed + position))?;
+            passed.push(rest);
         }
+
+        if !hoisted.is_empty() {
+            let referenced =
+                |position: usize| parameters.iter().nth(position).is_some_and(|one| one.ampersand.is_some());
+            self.hoisted(body, expression, &mut passed, &hoisted, &kinds, referenced)?;
+        }
+        let told = if counts {
+            let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
+            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past, variadic.is_some())?)
+        } else {
+            None
+        };
 
         let call = mir::Expression::Call(self.function_of(class, full), passed);
 
-        Ok(Some((Self::written_back(body, from, call), returns)))
+        Ok(Some((after(told, Self::written_back(body, from, call)), returns)))
+    }
+
+    /// Whether a function of the name, in lower case, asks for its arguments by `asks`.
+    pub(super) fn free_asks(&self, name: &[u8], asks: impl Fn(&Function<'_>) -> bool) -> bool {
+        self.free.iter().any(|free| free.full.eq_ignore_ascii_case(name) && asks(free.function))
     }
 
     /// The parameter types and the return type of the function, none for `void`.
@@ -190,6 +227,17 @@ impl Front<'_> {
         Ok((parameters?, returns?))
     }
 
+    /// The plain functions of the name, in any namespace.
+    pub(super) fn free_reached(&self, name: &[u8]) -> Vec<kept::Reached<'program>> {
+        self.free
+            .iter()
+            .filter(|free| {
+                free.full.rsplit(|&byte| byte == b'\\').next().is_some_and(|last| last.eq_ignore_ascii_case(name))
+            })
+            .map(|free| (&free.function.parameter_list, free.function.body.statements.as_slice()))
+            .collect()
+    }
+
     /// The compiled function of the declaration of the name.
     pub(super) fn free_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         let found = self.free.iter().find(|free| free.class == class && free.full.eq_ignore_ascii_case(name));
@@ -200,24 +248,36 @@ impl Front<'_> {
         let mut body = Body { returns, ..Body::default() };
         let mut statements = Vec::new();
         let parameters = function.parameter_list.parameters.iter().zip(&kinds);
+        let mut taken = Vec::new();
         for (position, (parameter, kind)) in parameters.enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             Self::referenced_parameter(&mut body, parameter, local);
+            taken.push(local);
             if let Some(mask) = self.parameter_check(parameter) {
                 let told = told_argument(full, parameter, position);
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
+        }
+        // A widened parameter takes a local of its own, after the ones the parameters are passed in.
+        for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
+        self.enclosing = Enclosing { class: Vec::new(), bound: false, written: [full, b"()".as_slice()].concat() };
+        self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
+        self.declare_unsettled(&mut body, &mut statements);
+        self.declare_named(&mut body, Node::Function(function), &mut statements);
+        reference::declare_kept(&mut body, &self.kept, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {
             body.told = told_return(full, hint);
         }
         self.scoped = scope::runs_text(Node::Function(function));
+        self.unsettle_listed(Node::Function(function))?;
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
+            reference::declare_statics(&mut body, function.body.statements.as_slice(), &mut statements);
         } else {
             let block = function.body.statements.as_slice();
             reference::declare_shared(&mut body, block, &mut statements);
@@ -242,6 +302,36 @@ impl Front<'_> {
         })
     }
 
+    /// The function as one that throws where it runs, for what this program does not compile yet.
+    pub(super) fn refused_free_function(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        unsupported: Unsupported,
+    ) -> Result<mir::Function, Unsupported> {
+        let found = self.free.iter().find(|free| free.class == class && free.full.eq_ignore_ascii_case(name));
+        let Some(Free { full, function, .. }) = found.copied() else {
+            return Err(unsupported);
+        };
+        let (kinds, returns) = self.function_signature(class, function)?;
+        let mut body = Body { returns, ..Body::default() };
+        for kind in &kinds {
+            body.temporary(*kind);
+        }
+        let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", full, b"."].concat();
+        let thrown = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Text(message)));
+
+        Ok(mir::Function {
+            asynchronous: false,
+            name: [b"::", full].concat(),
+            parameters: kinds.len(),
+            locals: body.locals,
+            returns: returns.map(|kind| kind.0),
+            yields: None,
+            body: vec![mir::Statement::Throw(thrown)],
+        })
+    }
+
     /// The class that holds what each function takes of a call by name: one with no name, which no code asks for.
     pub(super) fn functions_taken(&mut self) -> Result<Option<mir::Class>, Unsupported> {
         let mut signatures = Vec::new();
@@ -257,13 +347,18 @@ impl Front<'_> {
             let written = self.classes[class].full.to_vec();
             let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
-            signatures.push((mir::FunctionId(self.first + held), taken?));
+            match taken {
+                Ok(found) => signatures.push((mir::FunctionId(self.first + held), found)),
+                Err(_) if self.stubs => {}
+                Err(unsupported) => return Err(unsupported),
+            }
         }
         if signatures.is_empty() {
             return Ok(None);
         }
 
         Ok(Some(mir::Class {
+            keyed: None,
             name: Vec::new(),
             fields: Vec::new(),
             late: Vec::new(),
@@ -279,9 +374,11 @@ impl Front<'_> {
             inherited: Vec::new(),
             parent: Vec::new(),
             above: Vec::new(),
+            destructs: false,
             interface: true,
             restricted: Vec::new(),
             signatures,
+            uses: Vec::new(),
         }))
     }
 }

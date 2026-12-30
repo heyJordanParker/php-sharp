@@ -13,6 +13,11 @@ use argon2::PasswordHasher;
 use argon2::PasswordVerifier;
 use argon2::Version;
 use argon2::password_hash::phc::PasswordHash;
+use chacha20poly1305::KeyInit;
+use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::XNonce;
+use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::Payload;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -29,6 +34,8 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use bigdecimal::BigDecimal;
+use bigdecimal::RoundingMode as Rounding;
 use email_address::EmailAddress;
 use indexmap::IndexMap;
 use percent_encoding::AsciiSet;
@@ -224,10 +231,48 @@ fn json_cases() {
         };
         answered!("json_encode", size, |v| v.unwrap().into_bytes(), serde_json::to_string(black_box(&value)));
         case("json_decode", size, None, || serde_json::from_str::<serde_json::Value>(black_box(&text)));
+        case("storedValue", size, None, || serde_json::to_value(black_box(&value)));
         answered!("json_validate", size, |v| flag(v).to_vec(), {
             serde_json::from_str::<IgnoredAny>(black_box(&text)).is_ok()
         });
     }
+}
+
+fn process_cases() {
+    let folder = format!("/tmp{}", "/../tmp".repeat(30));
+    for (size, folder, value) in [("short", "/tmp".to_owned(), "a".to_owned()), ("long", folder, "a".repeat(100))] {
+        answered!("chdir", size, |v| flag(v).to_vec(), std::env::set_current_dir(black_box(&folder)).is_ok());
+        case("putenv", size, Some(flag(true)), || {
+            // SAFETY: a benchmark runs one thread.
+            unsafe { std::env::set_var("BENCH_SET", black_box(&value)) }
+        });
+    }
+    case("gethostname", "short", None, || {
+        let mut name = [0u8; 256];
+        // SAFETY: the call writes at most the buffer's length.
+        let got = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
+        let length = name.iter().position(|&byte| byte == 0).unwrap_or_default();
+
+        (got == 0).then(|| name[..length].to_vec())
+    });
+}
+
+fn zone_cases() {
+    let at = jiff::Timestamp::from_second(1_798_113_600).unwrap_or_default();
+    for (size, name) in [("short", "UTC"), ("long", "America/Argentina/Buenos_Aires")] {
+        answered!("timezone_offset_get", size, |v| text(i64::from(v)), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .map(|zone| zone.to_offset(black_box(at)).seconds())
+                .unwrap_or_default()
+        });
+        answered!("timezone_transitions_get", size, |v| flag(v).to_vec(), {
+            jiff::tz::TimeZone::get(black_box(name))
+                .is_ok_and(|zone| zone.following(jiff::Timestamp::MIN).next().is_some())
+        });
+    }
+    answered!("timezone_identifiers_list", "short", |v| joined(&v), {
+        jiff::tz::db().available().map(|name| name.as_str().as_bytes().to_vec()).collect::<Vec<_>>()
+    });
 }
 
 fn date_cases() {
@@ -431,11 +476,54 @@ fn title_cased(text: &str) -> String {
     titled
 }
 
+const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
+const FIELD: &[u8] = b"App.User.token";
+
+/// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. Each names a class, and one a
+/// property of it, by text. Rust reads neither by itself, so its twin is what its reflection crates do: a registry that
+/// finds a class by its name, and a property's place by its name in the class.
+fn compiled_cases() {
+    let properties = |names: &[&str]| names.iter().enumerate().map(|(at, name)| ((*name).to_owned(), at)).collect();
+    let fields: Vec<String> = (0..20).map(|at| format!("field{at}")).collect();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let classes: HashMap<&str, HashMap<String, usize>> =
+        [("App\\Few", properties(&["id", "name"])), ("App\\Many", properties(&fields))].into_iter().collect();
+    let backings: HashMap<&str, &str> = [("App\\Id", "int"), ("App\\Email", "string")].into_iter().collect();
+    let few = ["App\\FewKind0".to_owned(), "App\\FewKind1".to_owned()];
+    let many: Vec<String> = (0..20).map(|at| format!("App\\ManyKind{at}")).collect();
+    let families: HashMap<&str, Vec<&str>> = [
+        ("App\\Few", few.iter().map(String::as_str).collect()),
+        ("App\\Many", many.iter().map(String::as_str).collect()),
+    ]
+    .into_iter()
+    .collect();
+    let mut values = [7i64; 20];
+    for (size, class, property, backed) in
+        [("short", "App\\Few", "id", "App\\Id"), ("long", "App\\Many", "field19", "App\\Email")]
+    {
+        let place = || classes.get(black_box(class)).and_then(|class| class.get(black_box(property))).copied();
+        case("readProperty", size, None, || place().map(|at| black_box(&values)[at]));
+        let mut written = 0;
+        case("fill", size, None, || {
+            written += 1;
+            if let Some(at) = place() {
+                black_box(&mut values)[at] = written;
+            }
+        });
+        case("backingType", size, None, || backings.get(black_box(backed)).copied());
+        case("variants", size, None, || families.get(black_box(class)).cloned());
+    }
+}
+
 fn main() {
+    compiled_cases();
     stream_cases();
     file_cases();
     text_cases();
     date_cases();
+    zone_cases();
+    process_cases();
     json_cases();
     converters();
     named_cases();
@@ -490,6 +578,17 @@ fn main() {
             |v| flag(v).to_vec(),
             argon2.verify_password(black_box(data), &hashed).is_ok()
         );
+        let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+        let message = |msg| Payload { msg, aad: FIELD };
+        let sealed = cipher.encrypt(&XNonce::from(*NONCE), message(data)).expect("the input is encrypted");
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_encrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.encrypt(&XNonce::from(*NONCE), message(black_box(data))).expect("the input is encrypted")
+        });
+        answered!("sodium_crypto_aead_xchacha20poly1305_ietf_decrypt", size, |v| v, {
+            let cipher = XChaCha20Poly1305::new(&(*KEY).into());
+            cipher.decrypt(&XNonce::from(*NONCE), message(black_box(&sealed))).expect("the input is decrypted")
+        });
         answered!("strlen", size, |v| text(v), black_box(data).len());
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));
@@ -585,6 +684,12 @@ fn main() {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
         answered!("ltrim", size, |v| v.to_vec(), black_box(data).trim_ascii_start());
         answered!("str_repeat", size, |v| v, black_box(data).repeat(4));
+        let (padded, length) = if size == "short" { (&b"7"[..], 9) } else { (data, data.len() + 4096) };
+        answered!("str_pad", size, |v| v, {
+            let mut text = black_box(padded).to_vec();
+            text.resize(black_box(length), b'0');
+            text
+        });
         answered!("strcasecmp", size, |v| text(v as i8), {
             let lowered = |data: &[u8]| black_box(data).to_ascii_lowercase();
             lowered(data).cmp(&lowered(data))
@@ -782,6 +887,17 @@ fn main() {
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v as i8), bccomp(black_box(one), black_box(two)));
     }
+    for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
+        let read = |number: &str| BigDecimal::from_str(black_box(number)).expect("the input is a number");
+        case("numberNew", size, None, || read(one).to_plain_string());
+        case("numberAdd", size, None, || (read(one) + read(two)).to_plain_string());
+        case("numberSub", size, None, || (read(one) - read(two)).to_plain_string());
+        case("numberMul", size, None, || (read(one) * read(two)).to_plain_string());
+        case("numberDiv", size, None, || (read(one) / read(two)).with_scale(10).to_plain_string());
+        case("numberMod", size, None, || (read(one) % read(two)).to_plain_string());
+        case("numberPow", size, None, || (0..4).fold(read(one), |power, _| power * read(one)).to_plain_string());
+        case("numberRound", size, None, || read(one).with_scale_round(0, Rounding::HalfEven).to_plain_string());
+    }
     let start = Instant::now();
     for size in ["short", "long"] {
         case("time", size, None, || SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()));
@@ -834,6 +950,9 @@ fn main() {
     });
     for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || black_box(value).sqrt());
+        case("atan2", size, None, || black_box(value).atan2(black_box(3.5)));
+        case("ceil", size, None, || black_box(value).ceil());
+        answered!("is_nan", size, |v| flag(v).to_vec(), black_box(value).is_nan());
         case("sin", size, None, || black_box(value).sin());
         for (name, function) in [
             ("acos", f64::acos as fn(f64) -> f64),

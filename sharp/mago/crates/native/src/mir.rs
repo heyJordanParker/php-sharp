@@ -14,6 +14,12 @@ pub struct Program {
     pub worker: Option<Worker>,
 }
 
+/// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.
+#[must_use]
+pub fn text_hash(value: &[u8]) -> u64 {
+    value.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// What one class's declaration states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -27,6 +33,8 @@ pub struct Facts {
     pub family: Option<Vec<u8>>,
     pub tag: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
+    /// The name and the text of each variant of a family, in the order of their names.
+    pub variants: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
@@ -65,7 +73,19 @@ pub enum Json<F> {
     Value(F),
     /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
     /// without one that `[Key(omitNull: true)]` marks and that holds null.
-    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<Member<F>> },
+    /// A `Secret`, which writes its value's field encrypted.
+    Secret(F),
+}
+
+/// A field of a JSON object [`Json`] writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member<F> {
+    pub key: Vec<u8>,
+    pub held: F,
+    pub omits_null: bool,
+    /// The name a `Secret` it holds is encrypted for, or empty when its type holds none.
+    pub sealed: Vec<u8>,
 }
 
 impl<F> Json<F> {
@@ -73,15 +93,57 @@ impl<F> Json<F> {
     pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
         Some(match self {
             Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Secret(field) => Json::Secret(resolve(field)?),
             Json::Object { tag, fields } => Json::Object {
                 tag: tag.clone(),
                 fields: fields
                     .iter()
-                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .map(|member| {
+                        let held = resolve(&member.held)?;
+                        let (key, sealed) = (member.key.clone(), member.sealed.clone());
+
+                        Some(Member { key, held, omits_null: member.omits_null, sealed })
+                    })
                     .collect::<Option<_>>()?,
             },
         })
     }
+}
+
+/// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
+/// run, unset while its flag is false.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unset {
+    pub field: usize,
+    /// The `Bool` field that a write of a static sets.
+    pub flag: Option<usize>,
+    /// What a read throws, and its message.
+    pub exception: Exception,
+    pub message: String,
+    /// What a write into the value of a static throws, as an element of its `List`, while it is unset.
+    pub by_reference: Option<String>,
+}
+
+/// A field of a PHP class as the program finds it by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub name: Vec<u8>,
+    /// Who reads it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it.
+    pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
+    /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
+    pub word: Option<FunctionId>,
+    /// The function that writes it for the object, as plain PHP's code holds it, where no field holds it as it does.
+    pub set: Option<FunctionId>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
+    /// Who may write it, as `sharp/runtime`'s writers number them.
+    pub writers: u8,
 }
 
 /// A class as its objects are laid out: one slot for each field.
@@ -92,14 +154,16 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
-    /// The place of each `late` field, with what a read of it throws before its first write.
-    pub late: Vec<(usize, String)>,
+    /// Each field a read may find unset.
+    pub late: Vec<Unset>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
     pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether the class has a `__destruct`, which an object runs before it is freed.
+    pub destructs: bool,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
@@ -107,11 +171,12 @@ pub struct Class {
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
     /// `Json.encode` writes for it.
     pub writes: Option<FunctionId>,
+    /// The `==` and the `hash()` of a class whose objects key a `Map` or a `Set` by them, spec section 19.
+    pub keyed: Option<(FunctionId, FunctionId)>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each field of a PHP class, in the order of the fields.
+    pub properties: Vec<Property>,
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
@@ -124,6 +189,8 @@ pub struct Class {
     pub restricted: Vec<(FunctionId, u8)>,
     /// What each method function of the class and the ones above it takes of a call by name.
     pub signatures: Vec<(FunctionId, Vec<Taken>)>,
+    /// The traits `class_uses` finds for the class, and for each trait it uses: the name and the traits it uses.
+    pub uses: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
 }
 
 /// A parameter a call by name fills.
@@ -303,6 +370,14 @@ pub enum Statement {
     Goto(Vec<u8>),
     /// Where the statement after it is written, which what that statement throws says.
     Line(Site),
+    /// The function is a method of an object, as a trace writes it with `->`.
+    Instance,
+    /// The name a trace lists the function by, where it is not the function's own, as a closure's.
+    Shown(Vec<u8>),
+    /// Keeps what the function was called with, its object and its arguments, for the traces the program reads.
+    Frame(Expression, Expression),
+    /// Keeps the arguments again, after a parameter was written to.
+    Reframe(Expression),
     Set(Local, Expression),
     /// The locals of a PHP function or script that are the globals of these names, until it returns.
     Global(Vec<(Vec<u8>, Local)>),
@@ -377,6 +452,8 @@ pub enum Place {
     Local(Local),
     /// The field of an object of the class, by its index.
     Field(Expression, ClassId, usize),
+    /// The slot of the `List` at the index of the `List` of `List`s at the place, which the index is inside.
+    Element(Box<Place>, Box<Expression>),
 }
 
 /// One `catch` of a `try`.
@@ -405,6 +482,10 @@ pub enum Exception {
     Error,
     /// PHP's `TypeError`.
     Type,
+    /// PHP's `ArgumentCountError`.
+    ArgumentCount,
+    /// PHP's `PDOException`, which a database's driver throws.
+    Database,
 }
 
 impl Exception {
@@ -420,7 +501,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 10] = [
+    pub const ALL: [Exception; 12] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -431,6 +512,8 @@ impl Exception {
         Exception::Base,
         Exception::Error,
         Exception::Type,
+        Exception::ArgumentCount,
+        Exception::Database,
     ];
 
     #[must_use]
@@ -446,6 +529,8 @@ impl Exception {
             Exception::Base => "Exception",
             Exception::Error => "Error",
             Exception::Type => "TypeError",
+            Exception::ArgumentCount => "ArgumentCountError",
+            Exception::Database => "PDOException",
         }
     }
 }
@@ -516,6 +601,9 @@ pub enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
+    /// Calls the function with the values and each index below the count, on every core, and gives the `List` of the
+    /// `List`s the calls gave, in the indexes' order.
+    Parallel(FunctionId, Vec<Expression>, Box<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.
@@ -536,6 +624,24 @@ pub enum Expression {
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
+    /// Pauses the running call until the time sharp/runtime's clock reads has come.
+    Wait(Box<Expression>),
+    /// Pauses the running call until some call can go on. Gives `true`.
+    Pause,
+    /// Marks the `Async` as running, and throws `InvalidOperationException` for one that has run. Gives `true`.
+    Begin(Box<Expression>),
+    /// Runs a begun `Async` to its next pause, and gives whether it is at its end.
+    Poll(Box<Expression>),
+    /// Whether an `Async` at its end threw.
+    Failed(Box<Expression>),
+    /// The value of the type an `Async` at its end gave, or none. Throws what it threw.
+    Taken(Box<Expression>, Option<Type>),
+    /// Stops a paused `Async` where it stands, which runs its `finally` blocks. Gives `true`.
+    Cancel(Box<Expression>),
+    /// The `Async` of the first operand, once it keeps the object of the second, which [`Expression::Origin`] reads.
+    Kept(Box<Expression>, Box<Expression>),
+    /// The object [`Expression::Kept`] stored in an `Async`, or null where it stored none.
+    Origin(Box<Expression>),
     /// Whether the paused body the local holds stands at a value.
     Valid(Local),
     /// The value of the type the paused body the local holds stands at.
@@ -616,6 +722,12 @@ pub enum Expression {
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
+    /// The expression, which calls by name from PHP's code at the site. What it throws with no line of its own, as
+    /// an `Error` the runtime raises has none, gets the site's.
+    Called(Site, Box<Expression>),
+    /// A text's call of its own function that leaves defaults to it, with how many arguments the source gives, which
+    /// is what a trace lists.
+    Gave(usize, Box<Expression>),
     IntToFloat(Box<Expression>),
     /// A PHP array of the values, each of any type.
     ArrayOf(Vec<Item>),

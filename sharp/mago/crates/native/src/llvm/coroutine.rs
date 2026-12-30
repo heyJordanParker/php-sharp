@@ -52,11 +52,13 @@ use crate::mir::Local;
 use crate::mir::Type;
 
 /// The slots of an `Async` object, after its count and table. A `void` one has no [`VALUE`]. The values the call gave
-/// follow the last slot.
+/// follow the last slot. [`SOURCE`] holds the object a method with `yield` was made from, such as the `Iterable` of a
+/// `List`, so a test of the `Iterable` can ask what it was made from.
 const FRAME: u32 = 2;
 const RAN: u32 = 3;
 const THROWN: u32 = 4;
-const VALUE: u32 = 5;
+const SOURCE: u32 = 5;
+const VALUE: u32 = 6;
 
 /// What [`RAN`] holds of a method with `yield`: how far it was read, in its low two bits, and then these.
 const AT_FIRST: u64 = 1;
@@ -93,7 +95,8 @@ impl Frame<'_> {
 fn layout<'context>(context: &'context Context, gives: Option<Type>, taken: &[Type]) -> StructType<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (count, ran) = (context.i64_type().into(), context.i8_type().into());
-    let mut slots: Vec<BasicTypeEnum<'_>> = vec![count, pointer.into(), pointer.into(), ran, pointer.into()];
+    let mut slots: Vec<BasicTypeEnum<'_>> =
+        vec![count, pointer.into(), pointer.into(), ran, pointer.into(), pointer.into()];
     slots.extend(gives.into_iter().chain(taken.iter().copied()).map(|kind| value_type(context, kind)));
 
     context.struct_type(&slots, false)
@@ -148,10 +151,6 @@ impl<'context> Writer<'context, '_, '_> {
 
     /// The frame and the object of a method with `yield` that gives values of the type, and holds `locals`.
     pub(super) fn generator(&self, gives: Type, locals: &[Type]) -> Result<Frame<'context>, Failure> {
-        if gives == Type::Mixed {
-            return Err(Failure::new("a `yield` of an `Any`"));
-        }
-
         self.frame(Some(gives), locals, true)
     }
 
@@ -185,7 +184,11 @@ impl<'context> Writer<'context, '_, '_> {
             _ => self.table_of_asyncs(gives, taken)?,
         };
         self.builder.build_store(table, entries)?;
-        let close = gives.and_then(|gives| self.module.get_function(&format!("close.generator.{gives:?}.{taken:?}")));
+        let source = self.builder.build_struct_gep(layout, object, SOURCE, "")?;
+        self.builder.build_store(source, self.context.ptr_type(AddressSpace::default()).const_null())?;
+        let owner = self.side();
+        let close =
+            gives.and_then(|gives| self.module.get_function(&format!("close.generator.{owner}{gives:?}.{taken:?}")));
         let close = close.filter(|_| generator);
         let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
         // SAFETY: `llvm.coro.begin` gives a pointer.
@@ -356,10 +359,15 @@ impl<'context> Writer<'context, '_, '_> {
         Ok(value)
     }
 
+    /// What names the tables of this writer: a copy's count atomically, so they are its own.
+    fn side(&self) -> &'static str {
+        if self.shared { "shared." } else { "" }
+    }
+
     /// The table of the objects of a method with `yield`. Its body releases its locals itself, as it ends or as the
     /// frame is destroyed.
     fn table_of_generators(&self, gives: Type, locals: &[Type]) -> Result<PointerValue<'context>, Failure> {
-        let kind = format!("{gives:?}.{locals:?}");
+        let kind = format!("{}{gives:?}.{locals:?}", self.side());
         let name = format!("table.generator.{kind}");
         if let Some(table) = self.module.get_global(&name) {
             return Ok(table.as_pointer_value());
@@ -390,13 +398,16 @@ impl<'context> Writer<'context, '_, '_> {
         closing.position_at_end(returns);
         closing.build_return(None)?;
         builder.build_call(close, &[held.into()], "")?;
-        let value = gives.is_counted().then_some(VALUE);
-        for slot in value.into_iter().chain([THROWN]) {
+        if gives == Type::Mixed {
+            self.counting.release_any(&builder, layout, held, VALUE)?;
+        }
+        let value = (gives.is_counted() && gives != Type::Mixed).then_some(VALUE);
+        for slot in value.into_iter().chain([THROWN, SOURCE]) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
             let owned = builder.build_load(pointer, slot, "")?;
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
-        let fields: Vec<Type> = [Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
+        let fields: Vec<Type> = [Type::Object, Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
         let visit = if fields[1..].iter().copied().any(Type::may_hold_objects) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
             self.counting.visit(&format!("generator.{kind}"), layout, THROWN, &fields)?
@@ -406,7 +417,8 @@ impl<'context> Writer<'context, '_, '_> {
         builder.build_call(self.counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
         let none = pointer.const_null();
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), visit, none, none, none]);
+        let drop = drop.as_global_value().as_pointer_value();
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -507,7 +519,7 @@ impl<'context> Writer<'context, '_, '_> {
     /// The table of the `Async` objects of the type, whose one function destroys the frame and releases what the
     /// object holds.
     fn table_of_asyncs(&self, gives: Option<Type>, taken: &[Type]) -> Result<PointerValue<'context>, Failure> {
-        let kind = format!("{gives:?}.{taken:?}");
+        let kind = format!("{}{gives:?}.{taken:?}", self.side());
         let name = format!("table.async.{kind}");
         if let Some(table) = self.module.get_global(&name) {
             return Ok(table.as_pointer_value());
@@ -521,8 +533,16 @@ impl<'context> Writer<'context, '_, '_> {
         let layout = layout(self.context, gives, taken);
         let frame = builder.build_struct_gep(layout, held, FRAME, "")?;
         let frame = builder.build_load(pointer, frame, "")?;
+        let (runs, destroyed) =
+            (self.context.append_basic_block(drop, "runs"), self.context.append_basic_block(drop, "destroyed"));
+        let none = builder.build_is_null(frame.into_pointer_value(), "")?;
+        builder.build_conditional_branch(none, destroyed, runs)?;
+        builder.position_at_end(runs);
         intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
-        let value = gives.filter(|kind| kind.is_counted()).map(|_| VALUE);
+        builder.build_unconditional_branch(destroyed)?;
+        builder.position_at_end(destroyed);
+        // A value of any type is two words, released as one below.
+        let value = gives.filter(|kind| kind.is_counted() && *kind != Type::Mixed).map(|_| VALUE);
         let first = VALUE + u32::from(gives.is_some());
         if gives == Some(Type::Mixed) {
             self.counting.release_any(&builder, layout, held, VALUE)?;
@@ -533,7 +553,8 @@ impl<'context> Writer<'context, '_, '_> {
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
         // What the call gave and what the body gave or threw follow one another, from what it threw.
-        let fields: Vec<Type> = std::iter::once(Type::Object).chain(gives).chain(taken.iter().copied()).collect();
+        let fields: Vec<Type> =
+            [Type::Object, Type::Object].into_iter().chain(gives).chain(taken.iter().copied()).collect();
         let mut held_types = gives.into_iter().chain(taken.iter().copied());
         let visit = if held_types.any(|kind| kind == Type::Mixed || kind.may_hold_objects()) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
@@ -544,7 +565,8 @@ impl<'context> Writer<'context, '_, '_> {
         builder.build_call(self.counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
         let none = pointer.const_null();
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), visit, none, none, none]);
+        let drop = drop.as_global_value().as_pointer_value();
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -584,28 +606,140 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
-    /// Runs the `Async` to its end, and gives its value once what it threw is thrown on.
+    /// Runs the `Async` to its end, and gives its value once what it threw is thrown on. A call that pauses it pauses
+    /// the call this one stands in.
     pub(super) fn awaited(
         &mut self,
         operand: &'body Expression,
         gives: Option<Type>,
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = layout(self.context, gives, &[]);
         let object = self.value(operand)?.into_pointer_value();
         let mark = self.kept.len();
         self.keep(object.into());
-        let ran = self.builder.build_struct_gep(layout, object, RAN, "")?;
+        self.begin(object)?;
+        let (runs, waits, ended) = (self.block("runs"), self.block("waits"), self.block("ended"));
+        self.builder.build_unconditional_branch(runs)?;
+        self.builder.position_at_end(runs);
+        let done = self.poll(object)?;
+        self.builder.build_conditional_branch(done, ended, waits)?;
+        self.builder.position_at_end(waits);
+        self.pause()?;
+        self.builder.build_unconditional_branch(runs)?;
+        self.builder.position_at_end(ended);
+        self.kept.truncate(mark);
+        let value = self.take(object, gives)?;
+        self.release(object.into())?;
+        self.rethrow(value.1)?;
+
+        Ok(value.0)
+    }
+
+    /// Stops the running call until it is resumed. Code outside every `async` method sleeps instead, until the soonest
+    /// time a paused call asked for, as does a `finally` of a call that is being stopped.
+    fn pause(&mut self) -> Result<(), Failure> {
+        let frame = self.coroutine.filter(|frame| !frame.generator && !self.closing);
+        let Some(frame) = frame else {
+            let nothing = self.context.void_type().fn_type(&[], false);
+            let wait = self.module.get_function("sharp_wait");
+            let wait = wait.unwrap_or_else(|| self.module.add_function("sharp_wait", nothing, None));
+            self.builder.build_call(wait, &[], "")?;
+            if !self.closing {
+                // A web request that waited past `request-timeout` ends where it waits.
+                self.end_if_timed_out()?;
+            }
+
+            return Ok(());
+        };
+        let (resumed, stopped) = (self.block("resumed"), self.block("stopped"));
+        self.suspend(frame, false, resumed, stopped)?;
+        // The frame is destroyed where it stands: each call it awaits stops first, then its own `finally` blocks run.
+        self.builder.position_at_end(stopped);
+        for value in self.kept.clone().into_iter().rev() {
+            self.release(value)?;
+        }
+        self.run_open_finally()?;
+        self.release_locals()?;
+        self.builder.build_unconditional_branch(frame.frees)?;
+        self.builder.position_at_end(resumed);
+
+        Ok(())
+    }
+
+    pub(super) fn waited(&mut self, time: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let time = self.value(time)?;
+        let boolean = self.context.bool_type();
+        let asked = boolean.fn_type(&[self.context.i64_type().into()], false);
+        let over = self.module.get_function("sharp_wait_over");
+        let over = over.unwrap_or_else(|| self.module.add_function("sharp_wait_over", asked, None));
+        let (asks, waits, ended) = (self.block("asks"), self.block("waits"), self.block("ended"));
+        self.builder.build_unconditional_branch(asks)?;
+        self.builder.position_at_end(asks);
+        let answer = self.builder.build_call(over, &[time.into()], "")?.try_as_basic_value().basic();
+        let answer = answer.ok_or(Failure::new("a wait gives no answer"))?.into_int_value();
+        self.builder.build_conditional_branch(answer, ended, waits)?;
+        self.builder.position_at_end(waits);
+        self.pause()?;
+        self.builder.build_unconditional_branch(asks)?;
+        self.builder.position_at_end(ended);
+
+        Ok(boolean.const_int(1, false).into())
+    }
+
+    pub(super) fn paused_for_any(&mut self) -> Result<BasicValueEnum<'context>, Failure> {
+        self.pause()?;
+
+        Ok(self.context.bool_type().const_int(1, false).into())
+    }
+
+    /// Marks the `Async` as running, once.
+    fn begin(&self, object: PointerValue<'context>) -> Result<(), Failure> {
+        let ran = self.builder.build_struct_gep(layout(self.context, None, &[]), object, RAN, "")?;
         let again = self.builder.build_load(self.context.i8_type(), ran, "")?.into_int_value();
         let again = self.builder.build_int_compare(IntPredicate::NE, again, again.get_type().const_zero(), "")?;
         let message = "An Async runs once, and this one has run or is running.";
         self.throw_if(again, (Exception::InvalidOperation, message))?;
         self.builder.build_store(ran, self.context.i8_type().const_int(1, false))?;
-        let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
-        let frame = self.builder.build_load(pointer, frame, "")?;
-        intrinsic(&self.builder, self.module, c"llvm.coro.resume", &mut [], &mut [frame.as_value_ref()])?;
-        self.kept.truncate(mark);
 
+        Ok(())
+    }
+
+    /// Runs the begun `Async` to its next pause, unless it is at its end, and gives whether it is at its end now.
+    fn poll(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let frame = self.builder.build_struct_gep(layout(self.context, None, &[]), object, FRAME, "")?;
+        let frame = self.builder.build_load(pointer, frame, "")?;
+        let (runs, after) = (self.block("runs"), self.block("after"));
+        let before = self.current()?;
+        let done = self.done(frame)?;
+        self.builder.build_conditional_branch(done, after, runs)?;
+        self.builder.position_at_end(runs);
+        intrinsic(&self.builder, self.module, c"llvm.coro.resume", &mut [], &mut [frame.as_value_ref()])?;
+        let now = self.done(frame)?;
+        let resumed = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let ended = self.builder.build_phi(self.context.bool_type(), "")?;
+        ended.add_incoming(&[(&done, before), (&now, resumed)]);
+
+        Ok(ended.as_basic_value().into_int_value())
+    }
+
+    /// Whether the coroutine of the frame is at its end.
+    fn done(&self, frame: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
+        let done = intrinsic(&self.builder, self.module, c"llvm.coro.done", &mut [], &mut [frame.as_value_ref()])?;
+
+        // SAFETY: `llvm.coro.done` gives an `i1`.
+        Ok(unsafe { IntValue::new(done) })
+    }
+
+    /// The value the `Async` gave, and what it threw, each held for the caller.
+    fn take(
+        &self,
+        object: PointerValue<'context>,
+        gives: Option<Type>,
+    ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = layout(self.context, gives, &[]);
         let thrown = self.builder.build_struct_gep(layout, object, THROWN, "")?;
         let thrown = self.builder.build_load(pointer, thrown, "")?.into_pointer_value();
         self.retain(thrown.into())?;
@@ -618,9 +752,98 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             None => None,
         };
+
+        Ok((value, thrown))
+    }
+
+    pub(super) fn begun(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let object = self.value(operand)?.into_pointer_value();
+        self.begin(object)?;
+        self.release(object.into())?;
+
+        Ok(self.context.bool_type().const_int(1, false).into())
+    }
+
+    pub(super) fn polled(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let object = self.value(operand)?.into_pointer_value();
+        let done = self.poll(object)?;
+        self.release(object.into())?;
+
+        Ok(done.into())
+    }
+
+    pub(super) fn failed(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let object = self.value(operand)?.into_pointer_value();
+        let thrown = self.builder.build_struct_gep(layout(self.context, None, &[]), object, THROWN, "")?;
+        let thrown = self.builder.build_load(pointer, thrown, "")?.into_pointer_value();
+        let fine = self.builder.build_is_null(thrown, "")?;
+        self.release(object.into())?;
+
+        Ok(self.builder.build_not(fine, "")?.into())
+    }
+
+    pub(super) fn taken(
+        &mut self,
+        operand: &'body Expression,
+        gives: Option<Type>,
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let object = self.value(operand)?.into_pointer_value();
+        let (value, thrown) = self.take(object, gives)?;
         self.release(object.into())?;
         self.rethrow(thrown)?;
 
         Ok(value)
+    }
+
+    pub(super) fn cancelled(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let object = self.value(operand)?.into_pointer_value();
+        let slot = self.builder.build_struct_gep(layout(self.context, None, &[]), object, FRAME, "")?;
+        let frame = self.builder.build_load(pointer, slot, "")?;
+        let (held, stops, after) = (self.block("held"), self.block("stops"), self.block("after"));
+        let none = self.builder.build_is_null(frame.into_pointer_value(), "")?;
+        self.builder.build_conditional_branch(none, after, held)?;
+        self.builder.position_at_end(held);
+        let done = self.done(frame)?;
+        self.builder.build_conditional_branch(done, after, stops)?;
+        self.builder.position_at_end(stops);
+        self.builder.build_store(slot, pointer.const_null())?;
+        intrinsic(&self.builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        self.release(object.into())?;
+
+        Ok(self.context.bool_type().const_int(1, false).into())
+    }
+
+    /// The `Async` of `operand`, once it keeps the object of `source`.
+    pub(super) fn kept_origin(
+        &mut self,
+        operand: &'body Expression,
+        source: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let object = self.value(operand)?;
+        let mark = self.kept.len();
+        self.keep(object);
+        let held = self.value(source)?;
+        self.kept.truncate(mark);
+        let slot =
+            self.builder.build_struct_gep(layout(self.context, None, &[]), object.into_pointer_value(), SOURCE, "")?;
+        self.store(slot, held)?;
+
+        Ok(object)
+    }
+
+    /// The object the `Async` of `operand` keeps, or null.
+    pub(super) fn origin(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let object = self.value(operand)?.into_pointer_value();
+        let slot = self.builder.build_struct_gep(layout(self.context, None, &[]), object, SOURCE, "")?;
+        let held = self.builder.build_load(pointer, slot, "")?;
+        self.retain(held)?;
+        self.release(object.into())?;
+
+        Ok(held)
     }
 }

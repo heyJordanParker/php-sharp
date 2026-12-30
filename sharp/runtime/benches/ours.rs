@@ -30,6 +30,7 @@ use sharp_runtime::ini_file;
 use sharp_runtime::json;
 use sharp_runtime::library;
 use sharp_runtime::math;
+use sharp_runtime::math::RoundingMode;
 use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -41,8 +42,10 @@ use sharp_runtime::number;
 use sharp_runtime::pack;
 use sharp_runtime::password;
 use sharp_runtime::pcre;
+use sharp_runtime::process;
 use sharp_runtime::random;
 use sharp_runtime::scan;
+use sharp_runtime::secret;
 use sharp_runtime::sort;
 use sharp_runtime::stream;
 use sharp_runtime::string;
@@ -123,6 +126,12 @@ fn json_cases() {
         let again = json::json_encode(&value, 0, json::DEPTH).unwrap_or_default();
         case("json_decode", size, Some(&again), || json::json_decode(black_box(text.as_bytes()), json::DEPTH));
         answered!("json_validate", size, |v| flag(v).to_vec(), json::json_validate(black_box(text.as_bytes()), 512));
+        answered!(
+            "storedValue",
+            size,
+            |v| json::json_encode(&v.unwrap(), 0, json::DEPTH).unwrap_or_default(),
+            json::json_stored(black_box(&value))
+        );
     }
 }
 
@@ -132,6 +141,47 @@ fn date_cases() {
     for (size, format) in [("short", r"D, d M Y H:i:s \G\M\T"), ("long", long.as_str())] {
         answered!("gmdate", size, |v| v, date::gmdate(black_box(format.as_bytes()), black_box(1_798_113_600)));
     }
+}
+
+/// What `Sharp.Time.TimeZone` asks of a zone, one of the shortest name and one of a long one, and every name.
+fn zone_cases() {
+    for (size, zone) in [("short", &b"UTC"[..]), ("long", &b"America/Argentina/Buenos_Aires"[..])] {
+        answered!(
+            "timezone_offset_get",
+            size,
+            |v| text(v.unwrap().offset),
+            date::zone_of(black_box(zone), black_box(1_798_113_600))
+        );
+        answered!(
+            "timezone_transitions_get",
+            size,
+            |v| flag(v.unwrap().changes).to_vec(),
+            date::zone_of(black_box(zone), black_box(1_798_113_600))
+        );
+    }
+    let names = || date::timezone_identifiers_list(black_box(false));
+    answered!(
+        "timezone_identifiers_list",
+        "short",
+        |v| joined(&v.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>()),
+        names()
+    );
+}
+
+/// The same folder by a short and a long name, a variable of one byte and of 100, and the host's name.
+fn process_cases() {
+    let folder = format!("/tmp{}", "/../tmp".repeat(30));
+    for (size, folder, value) in [("short", "/tmp".to_owned(), "a".to_owned()), ("long", folder, "a".repeat(100))] {
+        answered!("chdir", size, |v| flag(v).to_vec(), file::chdir(black_box(folder.as_bytes())));
+        let assignment = format!("BENCH_SET={value}");
+        answered!(
+            "putenv",
+            size,
+            |v| flag(v.unwrap_or_default()).to_vec(),
+            process::putenv(black_box(assignment.as_bytes()))
+        );
+    }
+    case("gethostname", "short", None, process::gethostname);
 }
 
 /// A short and a long record and path.
@@ -176,11 +226,17 @@ fn stream_cases() {
     });
 }
 
+const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
+const FIELD: &[u8] = b"App.User.token";
+
 fn main() {
     stream_cases();
     file_cases();
     text_cases();
     date_cases();
+    zone_cases();
+    process_cases();
     json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
@@ -215,6 +271,19 @@ fn main() {
             size,
             |v| flag(v).to_vec(),
             hash::password_verify(black_box(data), hashed.as_bytes())
+        );
+        let sealed = secret::seal(KEY, NONCE, data, FIELD);
+        answered!(
+            "sodium_crypto_aead_xchacha20poly1305_ietf_encrypt",
+            size,
+            |v| v,
+            secret::seal(KEY, NONCE, black_box(data), FIELD)
+        );
+        answered!(
+            "sodium_crypto_aead_xchacha20poly1305_ietf_decrypt",
+            size,
+            |v| v.unwrap(),
+            secret::open(KEY, NONCE, black_box(&sealed), FIELD)
         );
         answered!("strlen", size, |v| text(v), string::strlen(black_box(data)));
         answered!("substr", size, |v| v.to_vec(), string::substr(black_box(data), 7, length));
@@ -283,6 +352,8 @@ fn main() {
     for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
         answered!("ltrim", size, |v| v.to_vec(), string::ltrim(black_box(data), None, &mut |_| {}));
         answered!("str_repeat", size, |v| v.unwrap(), string::str_repeat(black_box(data), 4));
+        let (padded, length) = if size == "short" { (&b"7"[..], 9) } else { (data, data.len() as i64 + 4096) };
+        answered!("str_pad", size, |v| v.unwrap(), string::str_pad(black_box(padded), length, b"0", 1));
         answered!("strcasecmp", size, |v| text(v), string::strcasecmp(black_box(data), black_box(data)));
         answered!("strncmp", size, |v| text(v.unwrap()), string::strncmp(black_box(data), black_box(data), 1 << 20));
         answered!("strspn", size, |v| text(v), string::strspn(black_box(data), b"Hello, PHP# wrd!", 0, None));
@@ -375,6 +446,19 @@ fn main() {
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v.unwrap()), bcmath::bccomp(black_box(one.as_bytes()), two.as_bytes(), 2));
     }
+    // What a native program runs for each member of a `BcMath\Number`, with the scales the numbers give it.
+    for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
+        let (first, second) = (one.as_bytes(), two.as_bytes());
+        answered!("numberNew", size, |v| v.unwrap(), bcmath::number(black_box(first)));
+        answered!("numberAdd", size, |v| v.unwrap(), bcmath::bcadd(black_box(first), second, 2));
+        answered!("numberSub", size, |v| v.unwrap(), bcmath::bcsub(black_box(first), second, 2));
+        answered!("numberMul", size, |v| v.unwrap(), bcmath::bcmul(black_box(first), second, 4));
+        answered!("numberDiv", size, |v| v.unwrap(), bcmath::bcdiv(black_box(first), second, 10));
+        answered!("numberMod", size, |v| v.unwrap(), bcmath::bcmod(black_box(first), second, 0));
+        answered!("numberPow", size, |v| v.unwrap(), bcmath::bcpow(black_box(first), b"5", 10));
+        let mode = RoundingMode::HalfEven;
+        answered!("numberRound", size, |v| v.unwrap(), bcmath::bcround_by(black_box(first), 0, mode));
+    }
     for size in ["short", "long"] {
         case("time", size, None, clock::time);
         case("hrtime", size, None, clock::hrtime);
@@ -421,6 +505,9 @@ fn main() {
     }
     for (size, value) in [("short", 0.5), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || math::sqrt(black_box(value)));
+        case("atan2", size, None, || math::atan2(black_box(value), black_box(3.5)));
+        case("ceil", size, None, || math::ceil(black_box(value)));
+        answered!("is_nan", size, |v| flag(v).to_vec(), math::is_nan(black_box(value)));
         case("sin", size, None, || math::sin(black_box(value)));
         for (name, function) in [
             ("acos", math::acos as fn(f64) -> f64),

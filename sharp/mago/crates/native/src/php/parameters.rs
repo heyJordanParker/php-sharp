@@ -2,6 +2,7 @@
 
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
@@ -17,15 +18,22 @@ use super::reference;
 use crate::mir;
 use crate::mir::Type;
 
+/// The expression each parameter takes, none where the call leaves it to its default, and the positions of those that
+/// run code, in the order the call wrote them, where it wrote them out of order.
+type Placed<'argument> = (Vec<Option<&'argument Expression<'argument>>>, Vec<usize>);
+
 impl Front<'_> {
     /// What the function holds the parameter as: an array of the arguments left over, for a variadic one.
     pub(super) fn parameter_kind(&self, parameter: &FunctionLikeParameter<'_>) -> Result<Kind, Unsupported> {
         if parameter.ampersand.is_some() {
-            if parameter.ellipsis.is_some() || parameter.modifiers.iter().next().is_some() {
-                return self.refuse(parameter, "A variadic or a promoted parameter by reference");
+            if parameter.modifiers.iter().next().is_some() {
+                return self.refuse(parameter, "A promoted parameter by reference");
             }
-            // The function takes the shared value the caller's variable is passed in.
-            return Ok((Type::Object, None));
+            // The function takes the shared value the caller's variable is passed in. A variadic one takes an array,
+            // whose entries are those values.
+            if parameter.ellipsis.is_none() {
+                return Ok((Type::Object, None));
+            }
         }
         let kind = self.kind(parameter, parameter.hint.as_ref())?;
         // A text's functions are called by name too, which gathers nothing.
@@ -46,7 +54,7 @@ impl Front<'_> {
 
     /// Holds a parameter by reference as the shared value its local takes.
     pub(super) fn referenced_parameter(body: &mut Body, parameter: &FunctionLikeParameter<'_>, local: mir::Local) {
-        if parameter.ampersand.is_some() {
+        if parameter.ampersand.is_some() && parameter.ellipsis.is_none() {
             let name = parameter.variable.name.to_vec();
             body.names.remove(&name);
             body.shared.insert(name, local);
@@ -54,20 +62,29 @@ impl Front<'_> {
     }
 
     /// The shared value a parameter by reference takes: the variable's own, or one that the variable is written back
-    /// from when the call ends.
+    /// from when the call ends. A call that keeps the reference takes the variable's own.
     pub(super) fn referenced_argument(
         &mut self,
         body: &mut Body,
         parameter: &FunctionLikeParameter<'_>,
         argument: &Expression<'_>,
+        kept: bool,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let Expression::Variable(Variable::Direct(variable)) = argument else {
-            return self.referenced_part(body, parameter, argument, told);
+            return if kept {
+                self.kept_part(body, parameter, argument, told)
+            } else {
+                self.referenced_part(body, parameter, argument, told)
+            };
         };
         if let Some(&holder) = body.shared.get(variable.name) {
             body.set.insert(variable.name.to_vec());
             return Ok(mir::Expression::Local(holder));
+        }
+        if kept {
+            self.kept.insert(variable.name.to_vec());
+            return self.refuse(argument, "A variable whose reference the call keeps");
         }
         // A text's function checks what it takes itself.
         let element = if self.script { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
@@ -78,7 +95,13 @@ impl Front<'_> {
                     self.widened.insert(variable.name.to_vec());
                     return self.refuse(argument, assign::CHANGES);
                 }
-                (boxed(element.0, self.value_as(body, argument, element, told)?), local)
+                // A call takes a variable that holds nothing by reference with no warning.
+                let value = if self.is_unsettled(variable.name) && element.0 == Type::Mixed {
+                    mir::Expression::Local(local)
+                } else {
+                    self.value_as(body, argument, element, told)?
+                };
+                (boxed(element.0, value), local)
             }
             None => {
                 let local = self.store(body, argument, variable.name, (Type::Mixed, None))?;
@@ -137,6 +160,73 @@ impl Front<'_> {
         Ok(mir::Expression::Assign(holder, Box::new(made)))
     }
 
+    /// The entry's own shared value, for a call that keeps the reference.
+    fn kept_part(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        argument: &Expression<'_>,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Access(held @ Access::Property(_)) = argument {
+            // A property some call passes where the reference is kept holds a shared value, which the call takes.
+            let (object, class, index, field) = self.property(body, held)?;
+            if !self.celled(&field) {
+                return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
+            }
+
+            return Ok(mir::Expression::Field(Box::new(object), class, index));
+        }
+        let Expression::ArrayAccess(access) = argument else {
+            return self.refuse(argument, "A property passed by reference to a call that keeps the reference");
+        };
+        if !steady(argument) {
+            return self.refuse(argument, "An entry passed by reference to a call that keeps the reference");
+        }
+        let mut checked = None;
+        if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+            let Some(value) = self.quiet_read(body, argument)? else {
+                return self.refuse(argument, "A value passed by reference that is not a variable");
+            };
+            let mut value = self.check(mask, value, told);
+            if let mir::Expression::Checked(.., classes) = &mut value {
+                *classes = self.script_classes(parameter.hint.as_ref())?;
+            }
+            checked = Some(mir::Statement::Evaluate(value));
+        }
+        let shared = match reference::part_of_shared(body, argument) {
+            None => self.entry_shared(body, access)?,
+            // The array is taken from the shared value, and given back with the entry's reference in it.
+            Some(name) => {
+                let mut before = Vec::new();
+                let holder = body.temporary((Type::Object, None));
+                self.with_shared(body, name, false, &mut before, |front, body, before| {
+                    let made = front.entry_shared(body, access)?;
+                    before.push(mir::Statement::Set(holder, made));
+
+                    Ok(())
+                })?;
+
+                mir::Expression::Around(before, Box::new(mir::Expression::Local(holder)), Vec::new())
+            }
+        };
+
+        Ok(match checked {
+            Some(checked) => mir::Expression::Around(vec![checked], Box::new(shared), Vec::new()),
+            None => shared,
+        })
+    }
+
+    /// The entry of the array a variable or a property holds, made a shared value.
+    fn entry_shared(&mut self, body: &mut Body, access: &ArrayAccess<'_>) -> Result<mir::Expression, Unsupported> {
+        let place = self.array_place(body, access.array)?;
+        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+        let key = self.value_of(body, access.index, Type::Mixed)?;
+        let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+
+        Ok(mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object)))
+    }
+
     /// The shared value a parameter by reference takes when the call leaves it out, which starts as its default.
     pub(super) fn referenced_default(default: mir::Expression, kind: Type) -> mir::Expression {
         mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![boxed(kind, default)])
@@ -158,8 +248,25 @@ impl Front<'_> {
         parameter: &FunctionLikeParameter<'_>,
         source: &Expression<'_>,
         told: &[u8],
+        scope: (usize, usize),
     ) -> Result<mir::Expression, Unsupported> {
         let source = self.value_of(body, source, Type::Mixed)?;
+        // The parameter's type reads names as the function's own file does.
+        let caller = self.enter(scope);
+        let checked = self.spread_checked(body, parameter, source, told);
+        self.enter(caller);
+
+        checked
+    }
+
+    /// The array, each of its values checked against the parameter's type.
+    fn spread_checked(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        source: mir::Expression,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
         let Some(mask) = self.check_of(parameter.hint.as_ref()) else {
             return Ok(source);
         };
@@ -182,6 +289,166 @@ impl Front<'_> {
         Ok(mir::Expression::Around(walk, Box::new(left), Vec::new()))
     }
 
+    /// The array of every argument of a call that spreads one, with its string keys as PHP's unpacking keeps them.
+    pub(super) fn spread_arguments(
+        &mut self,
+        body: &mut Body,
+        arguments: &[Argument<'_>],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut items = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            items.push(match argument {
+                Argument::Positional(one) => {
+                    let value = self.value_of(body, one.value, Type::Mixed)?;
+                    if one.ellipsis.is_none() { mir::Item::Next(value) } else { mir::Item::Spread(value) }
+                }
+                Argument::Named(one) => {
+                    let name = boxed(Type::Text, mir::Expression::Text(one.name.value.to_vec()));
+                    mir::Item::At(name, self.value_of(body, one.value, Type::Mixed)?)
+                }
+            });
+        }
+
+        Ok(mir::Expression::ArrayOf(items))
+    }
+
+    /// A call by name of a value, whose spread arguments the runtime puts in the order of what it calls.
+    pub(super) fn spread_call(
+        &mut self,
+        body: &mut Body,
+        callee: mir::Expression,
+        arguments: &[Argument<'_>],
+    ) -> Result<mir::Expression, Unsupported> {
+        let spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let from = self.classes.get(self.class).map_or(b"".as_slice(), |class| class.full).to_vec();
+        (self.runs_text, self.raises) = (true, true);
+        let passed = vec![callee, spread, mir::Expression::Text(from)];
+
+        Ok(mir::Expression::Runtime("sharp_call_spread", Type::Mixed, passed))
+    }
+
+    /// What a call that spreads an array into parameters gives each of them: the runtime puts the arguments in the
+    /// parameters' order, and each parameter it gives none takes its default.
+    pub(super) fn spread_passed(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        list: &FunctionLikeParameterList<'_>,
+        kinds: &[Kind],
+        written: &[u8],
+        names: (usize, usize),
+        arguments: &[Argument<'_>],
+        // Whether what it calls reads its arguments, and so is told them.
+        counts: bool,
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let mut signature = written.to_vec();
+        for parameter in list.parameters.iter() {
+            if parameter.ampersand.is_some() {
+                return self.refuse(node, "A spread argument into a parameter by reference");
+            }
+            signature.push(b'\n');
+            if parameter.ellipsis.is_some() {
+                signature.extend_from_slice(b"...");
+            }
+            signature.extend_from_slice(parameter.variable.name);
+            let optional = parameter.default_value.is_some() || parameter.ellipsis.is_some();
+            signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
+        }
+        let spread = self.spread_arguments(body, arguments)?;
+        // What is spread is read for the parameters' order, and again to tell a function that reads its arguments.
+        let held = body.temporary((Type::Array, None));
+        let given = body.temporary((Type::Mixed, None));
+        self.raises = true;
+        let ordered = vec![mir::Expression::Text(signature), boxed(Type::Array, mir::Expression::Local(held))];
+        let ordered = mir::Expression::Runtime("sharp_spread", Type::Mixed, ordered);
+        let mut setup = vec![mir::Statement::Set(held, spread), mir::Statement::Set(given, ordered)];
+        let mut values = Vec::with_capacity(kinds.len());
+        for (position, (parameter, &(kind, class))) in list.parameters.iter().zip(kinds).enumerate() {
+            let at = i64::try_from(position).map_err(|_| self.unsupported("This many parameters"))?;
+            let read = |symbol, returns| {
+                let taken = vec![mir::Expression::Local(given), mir::Expression::Int(at)];
+                mir::Expression::Runtime(symbol, returns, taken)
+            };
+            let told = super::told_argument(written, parameter, position);
+            let outer = self.enter(names);
+            let value = if parameter.ellipsis.is_some() {
+                let rest = read("sharp_spread_get", Type::Mixed);
+                let rest = mir::Expression::Cast(Type::Array, Box::new(rest));
+                self.spread_checked(body, parameter, rest, &told)
+            } else {
+                let one = read("sharp_spread_get", Type::Mixed);
+                let one = match (self.check_of(parameter.hint.as_ref()), kind, class) {
+                    (_, Type::Object, Some(wanted)) => self.instance(wanted, one, &told),
+                    (Some(mask), Type::Mixed, _) => Ok(self.check(mask, one, &told)),
+                    _ => self.coerced(node, (one, Type::Mixed), kind, &told),
+                };
+                match (&parameter.default_value, one) {
+                    (Some(default), Ok(one)) => {
+                        let otherwise = self.value_as(body, default.value, (kind, class), super::UNTOLD);
+                        let there = Box::new(read("sharp_spread_has", Type::Bool));
+                        otherwise
+                            .map(|otherwise| mir::Expression::Conditional(there, Box::new(one), Box::new(otherwise)))
+                    }
+                    (_, one) => one,
+                }
+            };
+            self.enter(outer);
+            values.push(value?);
+        }
+        if counts && let Some(last) = values.pop() {
+            let variadic = list.parameters.iter().any(|parameter| parameter.ellipsis.is_some());
+            let fixed = values.len() + usize::from(!variadic);
+            let fixed = i64::try_from(fixed).map_err(|_| self.unsupported("This many parameters"))?;
+            let told = vec![
+                mir::Expression::Local(held),
+                mir::Expression::Local(given),
+                mir::Expression::Int(fixed),
+                mir::Expression::Bool(variadic),
+            ];
+            let told = mir::Expression::Runtime("sharp_arguments_give_spread", Type::Bool, told);
+            // It is said once the last parameter has its value, since a default may call a function that is told too.
+            values.push(mir::Expression::Around(Vec::new(), Box::new(last), vec![mir::Statement::Evaluate(told)]));
+        }
+        let Some(first) = values.first_mut() else {
+            return self.refuse(node, "A spread argument into a call that takes none");
+        };
+        let value = std::mem::replace(first, mir::Expression::Int(0));
+        *first = mir::Expression::Around(std::mem::take(&mut setup), Box::new(value), Vec::new());
+
+        Ok(values)
+    }
+
+    /// Works out each argument that runs code in the order the call wrote them, where it wrote them out of order, and
+    /// gives the parameters their values from what that held.
+    pub(super) fn hoisted(
+        &self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        values: &mut [mir::Expression],
+        order: &[usize],
+        kinds: &[Kind],
+        referenced: impl Fn(usize) -> bool,
+    ) -> Result<(), Unsupported> {
+        let mut setup = Vec::with_capacity(order.len());
+        for &position in order {
+            if referenced(position) {
+                return self.refuse(node, "A named argument by reference, out of order");
+            }
+            let (Some(value), Some(&kind)) = (values.get_mut(position), kinds.get(position)) else {
+                continue;
+            };
+            let held = body.temporary(kind);
+            setup.push(mir::Statement::Set(held, std::mem::replace(value, mir::Expression::Local(held))));
+        }
+        let Some(first) = values.first_mut() else {
+            return Ok(());
+        };
+        let value = std::mem::replace(first, mir::Expression::Int(0));
+        *first = mir::Expression::Around(setup, Box::new(value), Vec::new());
+
+        Ok(())
+    }
+
     /// The expression a call gives each of the parameters, in their order, or none where it leaves one to its default.
     /// An argument written out of order is taken only where its value is what it was at any other moment of the call.
     pub(super) fn placed<'argument>(
@@ -190,10 +457,11 @@ impl Front<'_> {
         parameters: Option<&FunctionLikeParameterList<'_>>,
         count: usize,
         arguments: &'argument [Argument<'argument>],
-    ) -> Result<Vec<Option<&'argument Expression<'argument>>>, Unsupported> {
+    ) -> Result<Placed<'argument>, Unsupported> {
         let mut placed = vec![None; count];
         let mut last = 0;
         let mut ordered = true;
+        let mut written_at = Vec::with_capacity(arguments.len());
         for (written, argument) in arguments.iter().enumerate() {
             let (position, value) = match argument {
                 Argument::Positional(one) if one.ellipsis.is_none() => (written, one.value),
@@ -212,20 +480,25 @@ impl Front<'_> {
                 Argument::Positional(_) => return self.refuse(argument, "A spread argument of no variadic parameter"),
             };
             let Some(place) = placed.get_mut(position) else {
+                // An argument no parameter takes is read by nothing, so only one that runs code is a call's to make.
+                if matches!(argument, Argument::Positional(_)) && reads_no_code(value) {
+                    continue;
+                }
+
                 return self.refuse(node, "A call with more arguments than parameters");
             };
             ordered &= position >= last;
             last = position;
+            written_at.push(position);
             *place = Some(value);
         }
         let steady = |value: Option<&Expression<'_>>| {
             value.is_none_or(|value| matches!(value, Expression::Literal(_) | Expression::Variable(_)))
         };
-        if !ordered && !placed.iter().all(|value| steady(*value)) {
-            return self.refuse(node, "A named argument out of order whose value runs code");
-        }
+        // Values that run code are worked out in the order the call wrote them, and then placed.
+        let hoisted = if ordered || placed.iter().all(|value| steady(*value)) { Vec::new() } else { written_at };
 
-        Ok(placed)
+        Ok((placed, hoisted))
     }
 
     /// The array a variadic parameter takes: each argument left over as the parameter's type, and each array the call
@@ -235,9 +508,20 @@ impl Front<'_> {
         body: &mut Body,
         parameter: &FunctionLikeParameter<'_>,
         arguments: &[Argument<'_>],
+        scope: (usize, usize),
         told: impl Fn(usize) -> Vec<u8>,
     ) -> Result<mir::Expression, Unsupported> {
-        let element = self.kind(parameter, parameter.hint.as_ref())?;
+        if parameter.ampersand.is_some() {
+            let caller = self.enter(scope);
+            let array = self.referenced_variadic(body, parameter, arguments, told);
+            self.enter(caller);
+
+            return array;
+        }
+        let caller = self.enter(scope);
+        let element = self.kind(parameter, parameter.hint.as_ref());
+        self.enter(caller);
+        let element = element?;
         let mut items = Vec::with_capacity(arguments.len());
         for (position, argument) in arguments.iter().enumerate() {
             items.push(match argument {
@@ -246,14 +530,77 @@ impl Front<'_> {
                     mir::Item::Next(boxed(element.0, value))
                 }
                 Argument::Positional(one) => {
-                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position))?)
+                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position), scope)?)
                 }
-                Argument::Named(_) => return self.refuse(argument, "A named argument of a variadic parameter"),
+                // A name no other parameter has is a string key of the array.
+                Argument::Named(one) => {
+                    let value = self.value_as(body, one.value, element, &told(position))?;
+                    let name = boxed(Type::Text, mir::Expression::Text(one.name.value.to_vec()));
+                    mir::Item::At(name, boxed(element.0, value))
+                }
             });
         }
 
         Ok(mir::Expression::ArrayOf(items))
     }
+
+    /// The array a variadic parameter by reference takes, whose entry for each argument is the shared value the
+    /// argument is passed in. A spread array shares each of its own entries.
+    fn referenced_variadic(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        arguments: &[Argument<'_>],
+        told: impl Fn(usize) -> Vec<u8>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let list = body.temporary((Type::Array, None));
+        let mut setup = vec![mir::Statement::Set(list, mir::Expression::ArrayOf(Vec::new()))];
+        let mut at = 0;
+        for (position, argument) in arguments.iter().enumerate() {
+            let Argument::Positional(one) = argument else {
+                return self.refuse(argument, "A named argument of a variadic parameter");
+            };
+            let written = mir::Place::Local(list);
+            if one.ellipsis.is_some() {
+                if !matches!(one.value, Expression::Variable(Variable::Direct(_))) {
+                    return self.refuse(parameter, "A spread value by reference that is not a variable");
+                }
+                let place = self.array_place(body, one.value)?;
+                let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+                let symbol = if any { "sharp_mixed_share_all" } else { "sharp_array_share_all" };
+                let shared = mir::Expression::Mutate(symbol, Box::new(place), Vec::new(), None);
+                setup.push(mir::Statement::Evaluate(shared));
+                let value = self.value_as(body, one.value, (Type::Array, None), &told(position))?;
+                let value = vec![boxed(Type::Array, value)];
+                let added = mir::Expression::Mutate("sharp_array_bind_all", Box::new(written), value, None);
+                setup.push(mir::Statement::Evaluate(added));
+                continue;
+            }
+            let passed = self.referenced_argument(body, parameter, one.value, false, &told(position))?;
+            let held = body.temporary((Type::Object, None));
+            setup.push(mir::Statement::Set(held, passed));
+            let entry = vec![boxed(Type::Int, mir::Expression::Int(at)), mir::Expression::Local(held)];
+            let bound = mir::Expression::Mutate("sharp_array_bind", Box::new(written), entry, None);
+            setup.push(mir::Statement::Evaluate(bound));
+            at += 1;
+        }
+
+        Ok(mir::Expression::Around(setup, Box::new(mir::Expression::Local(list)), Vec::new()))
+    }
+}
+
+/// Whether reading the value runs no code of the program: a literal, a variable, or a constant of a class.
+fn reads_no_code(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::Literal(_) | Expression::Variable(_) => true,
+        Expression::Access(Access::ClassConstant(access)) => !super::computed::held_by_value(access.class),
+        _ => false,
+    }
+}
+
+/// Whether one of the arguments spreads an array.
+pub(super) fn spreads(arguments: &[Argument<'_>]) -> bool {
+    arguments.iter().any(|argument| matches!(argument, Argument::Positional(one) if one.ellipsis.is_some()))
 }
 
 /// Whether naming the place runs no code, whenever it is named.

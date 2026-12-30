@@ -13,6 +13,7 @@ pub mod front;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod mir;
+pub mod package;
 pub mod php;
 pub mod web;
 

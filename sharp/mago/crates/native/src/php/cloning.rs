@@ -8,9 +8,13 @@ use super::Body;
 use super::Front;
 use super::Value;
 use super::boxed;
+use super::guarded;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
+
+/// The name no PHP method has, under which a class registers how its objects are copied.
+const COPIES: &[u8] = b"\x03copy";
 
 impl Front<'_> {
     pub(super) fn cloned(
@@ -35,11 +39,18 @@ impl Front<'_> {
 
                 return Ok((mir::Expression::Runtime("sharp_date_copy", Type::Mixed, held), Type::Mixed));
             }
-            return self.refuse(object, "A `clone` of a value of no known class");
+            // Each class registers how its objects are copied, and the runtime finds the object's.
+            (self.clones_any, self.raises) = (true, true);
+            self.named.insert(b"__clone".to_vec());
+            let from = mir::Expression::Text(guarded::shown(self.classes[self.class].full).to_vec());
+            let passed = vec![boxed(kind, value), from];
+
+            return Ok((mir::Expression::Runtime("sharp_clone_object", Type::Mixed, passed), Type::Mixed));
         };
-        let mut classes: Vec<usize> = (0..self.classes.len())
-            .filter(|&below| !self.is_interface(below) && self.closure(below).contains(&class))
-            .filter(|&below| !self.is_abstract(below))
+        let mut classes: Vec<usize> = self
+            .below(class)
+            .into_iter()
+            .filter(|&below| !self.is_interface(below) && !self.is_abstract(below))
             .collect();
         // A class is asked about before the one it extends, whose instance it also is.
         classes.sort_by_key(|&below| std::cmp::Reverse(self.closure(below).len()));
@@ -64,6 +75,36 @@ impl Front<'_> {
         ran.insert(0, mir::Statement::Set(held, value));
 
         Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(made)), Vec::new()), Type::Object))
+    }
+
+    /// The function that copies an object of each class that can have one, which a `clone` of a value of no known class
+    /// finds by the object's class.
+    pub(super) fn copiers(&self) -> Vec<mir::Function> {
+        if !self.clones_any {
+            return Vec::new();
+        }
+        let copier = |(id, used): (usize, &super::Used<'_>)| {
+            let declared = used.declared;
+            let copied = used.statics.is_none()
+                && !self.is_interface(declared)
+                && !self.is_abstract(declared)
+                && !self.thrown_class(declared)
+                && self.classes[declared].enumeration.is_none();
+            copied.then(|| mir::Function {
+                name: [self.classes[declared].full, b"::", COPIES].concat(),
+                parameters: 1,
+                locals: vec![Type::Object],
+                returns: Some(Type::Object),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(mir::Expression::Copy(
+                    mir::ClassId(id),
+                    Box::new(mir::Expression::Local(mir::Local(0))),
+                )))],
+            })
+        };
+
+        self.used.iter().enumerate().filter_map(copier).collect()
     }
 
     /// Makes `made` a copy of `held`, an object of the class.

@@ -14,6 +14,7 @@ use memchr::memmem;
 use memchr::memrchr;
 use memchr::memrchr_iter;
 
+use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::value::Text;
@@ -294,10 +295,10 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
 #[must_use]
 pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
     if !(0..=255).contains(&value) {
-        warn(
-            "chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in \
+        warn(&format!(
+            "{DEPRECATION}chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in \
              the [0, 255] interval. The value used will be constrained using % 256",
-        );
+        ));
     }
 
     (value & 0xFF) as u8
@@ -1307,12 +1308,14 @@ pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8
     if padded.try_reserve_exact(text.len() + added).is_err() {
         crate::throw::sharp_out_of_memory();
     }
+    // Each copy after the first doubles what is written, which stays whole pads until the last.
     let fill = |padded: &mut Vec<u8>, count: usize| {
-        let end = padded.len() + count;
-        while padded.len() + pad.len() <= end {
-            padded.extend_from_slice(pad);
+        let (start, end) = (padded.len(), padded.len() + count);
+        padded.extend_from_slice(&pad[..count.min(pad.len())]);
+        while padded.len() < end {
+            let written = padded.len() - start;
+            padded.extend_from_within(start..start + written.min(end - padded.len()));
         }
-        padded.extend_from_slice(&pad[..end - padded.len()]);
     };
     fill(&mut padded, left);
     padded.extend_from_slice(text);

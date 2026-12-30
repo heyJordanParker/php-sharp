@@ -28,8 +28,12 @@ public struct Url : string
                 "": `\`Url.parse\` reads an absolute URL, such as "https://example.com/path", and "${text}" is not one.`,
             ]));
 
-    private static bool runsScript(string scheme) =>
-        global.in_array(global.strtolower(scheme), ["javascript", "data", "vbscript"], true);
+    private static bool runsScript(string scheme)
+    {
+        const List<string> scripts = ["javascript", "data", "vbscript"];
+
+        return scripts.contains(global.strtolower(scheme));
+    }
 
     private static Url? read(string text)
     {
@@ -40,7 +44,7 @@ public struct Url : string
         return new Url(
             Url.part(parts, "scheme") ?? "",
             Url.part(parts, "host") ?? "",
-            parts.get("port") is int port ? port : null,
+            Url.number(parts, "port"),
             Url.part(parts, "path") ?? "",
             Url.part(parts, "query"),
             Url.part(parts, "fragment"),
@@ -51,6 +55,9 @@ public struct Url : string
 
     private static string? part(Map<string, int|string> parts, string name) =>
         parts.get(name) is string text ? text : null;
+
+    private static int? number(Map<string, int|string> parts, string name) =>
+        parts.get(name) is int number ? number : null;
 
     public Map<int|string, Any?> queryValues() => Query.values(this.query ?? "");
 
