@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Node
+{
+    internal Node? next { get; set; } = null;
+
+    public Node(
+        internal int value { get; },
+    ) {}
+}
