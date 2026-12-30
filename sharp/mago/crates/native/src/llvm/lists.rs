@@ -271,11 +271,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok((object, unsafe { self.builder.build_in_bounds_gep(pointer, start, &[index], "")? }))
     }
 
+    /// Writes the element, and gives the value with a holder of its own where the code `reads` it.
     pub(super) fn set_element(
         &mut self,
         place: &'body Place,
         index: &'body Expression,
         value: &'body Expression,
+        reads: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (object, slot) = self.place(place)?;
         let mark = self.kept.len();
@@ -300,7 +302,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let element = unsafe { self.builder.build_in_bounds_gep(pointer, start, &[index], "")? };
             let longer = self.grow(element, Some(Memory::Element(pointer.into())), &grown)?;
             self.grew(grown)?;
-            self.retain(longer)?;
+            if reads {
+                self.retain(longer)?;
+            }
             if let Some(object) = object {
                 self.release(object)?;
             }
@@ -320,7 +324,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // SAFETY: the index is one the list has.
         let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
         // The list holds the value, and so does what reads the assignment.
-        self.retain(value)?;
+        if reads {
+            self.retain(value)?;
+        }
         if held_as(value).is_flat {
             let before = self.load_element(value.get_type(), element)?;
             self.store_element(element, value)?;
@@ -413,12 +419,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Whether the list has one holder, always or as the loop around the statement took care of.
-    fn is_owned(&self, place: &Place) -> bool {
+    pub(super) fn is_owned(&self, place: &Place) -> bool {
         matches!(place, Place::Local(local) if self.owned.contains(local)) || self.lists.holds(place, &self.alone)
     }
 
     /// The list in the slot, once it has one holder, and `room` for one more element. `owned` says it has one holder.
-    fn changing(
+    pub(super) fn changing(
         &self,
         slot: PointerValue<'context>,
         element: Held,
@@ -498,7 +504,7 @@ fn is_same_again(first: &Expression, second: &Expression) -> bool {
 
 /// How the runtime names the lists of an element, and whether each is its fields.
 #[derive(Clone, Copy)]
-struct Held {
+pub(super) struct Held {
     name: &'static str,
     is_flat: bool,
 }
@@ -508,7 +514,7 @@ fn held_by(element: Element) -> Held {
 }
 
 /// How a list holds the value.
-fn held_as(value: BasicValueEnum<'_>) -> Held {
+pub(super) fn held_as(value: BasicValueEnum<'_>) -> Held {
     if fields_of(value.get_type()).is_some() {
         return Held { name: "fields", is_flat: true };
     }

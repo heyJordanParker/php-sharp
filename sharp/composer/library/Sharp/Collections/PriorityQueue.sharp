@@ -28,10 +28,12 @@ public class PriorityQueue<TElement, TPriority>
         }
         let at = end;
         while (at != place) {
-            this.heap[at] = this.heap[(at - 1) / 2];
-            at = (at - 1) / 2;
+            const above = (at - 1) / 2;
+            const lower = this.heap[above];
+            this.heap[above] = this.heap[at];
+            this.heap[at] = lower;
+            at = above;
         }
-        this.heap[place] = [element, priority];
     }
 
     public TElement peek() =>

@@ -97,6 +97,7 @@ mod declared;
 mod direct;
 mod ends;
 mod entries;
+mod exchange;
 mod facts;
 mod glance;
 mod goto;
@@ -244,13 +245,20 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
 /// A write of a field: the object, its class, the field's index and the value.
 type FieldWrite<'body> = (&'body Expression, ClassId, usize, &'body Expression);
 
+/// Where the source writes the expression, and what is written there.
+fn placed(mut expression: &Expression) -> (Option<&Site>, &Expression) {
+    let mut found = None;
+    while let Expression::At(site, inner) = expression {
+        found = Some(site);
+        expression = inner;
+    }
+
+    (found, expression)
+}
+
 /// The write of a field that the statement is, and where it is written.
 fn written_field(expression: &Expression) -> Option<(Option<&Site>, FieldWrite<'_>)> {
-    let (mut inner, mut found) = (expression, None);
-    while let Expression::At(site, value) = inner {
-        found = Some(site);
-        inner = value;
-    }
+    let (found, inner) = placed(expression);
     let Expression::SetField(object, class, index, value) = inner else {
         return None;
     };
@@ -2067,6 +2075,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         let mut goes_on = true;
+        let (mut written, mut given) = (0, None);
         for (index, statement) in statements.iter().enumerate() {
             // Past a statement that leaves, only a `goto` to a label reaches what follows.
             if !goes_on && !matches!(statement, Statement::Label(_)) {
@@ -2076,17 +2085,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             }
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
-            goes_on = match statements.get(index + 1).and_then(|next| self.taken_from(statement, next)) {
-                Some((local, object, class, index)) => {
-                    self.take_field(local, object, class, index)?;
-                    true
-                }
-                None => self.statement(statement)?,
+            goes_on = if index < written {
+                true
+            } else if let Some(exchange) = self.exchanged(&statements[index..]) {
+                self.exchange(&exchange)?;
+                given = exchange.local();
+                written = index + exchange::STATEMENTS;
+                true
+            } else if let Some((local, object, class, index)) =
+                statements.get(index + 1).and_then(|next| self.taken_from(statement, next))
+            {
+                self.take_field(local, object, class, index)?;
+                true
+            } else {
+                self.statement(statement)?
             };
             self.mark = outer;
             let lets_go = goes_on && !self.closing && self.lets_go_in(statement);
             if goes_on && let Some(ended) = self.ends.after.get(&std::ptr::from_ref(statement)) {
-                for local in ended {
+                // What the local held before an exchange ends in the middle of it, and what it was given does not.
+                let ends = |local: &&Local| index + 1 >= written || Some(**local) != given;
+                for local in ended.iter().filter(ends) {
                     let nothing = self.kinds[local.0].const_zero();
                     self.store_local(*local, nothing)?;
                 }
@@ -2700,17 +2719,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Where the source writes an assignment whose value nothing reads, the local, which holds its value, and what it is
     /// given.
-    fn assigned(&self, mut expression: &'body Expression) -> Option<(Option<&'body Site>, Local, &'body Expression)> {
-        let mut site = self.site;
-        while let Expression::At(at, inner) = expression {
-            site = Some(at);
-            expression = inner;
-        }
-        let Expression::Assign(local, value) = expression else {
+    fn assigned(&self, expression: &'body Expression) -> Option<(Option<&'body Site>, Local, &'body Expression)> {
+        let (site, Expression::Assign(local, value)) = placed(expression) else {
             return None;
         };
 
-        Some((site, *local, value))
+        Some((site.or(self.site), *local, value))
     }
 
     /// Works the expression out for what it does. Nothing reads its value.
@@ -2723,6 +2737,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         } else if let Some((site, write)) = written_field(expression) {
             self.site = site.or(outer);
             self.set_field(write, false)?;
+            self.site = outer;
+        } else if let (site, Expression::SetElement(place, index, value)) = placed(expression) {
+            self.site = site.or(outer);
+            self.set_element(place, index, value, false)?;
             self.site = outer;
         } else if let Some(value) = self.expression(expression)? {
             self.release(value)?;
@@ -3680,7 +3698,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Sorted(order, element, list, by) => self.sorted(*order, *element, list, by)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
-            Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
+            Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
             Expression::Lookup(.., value) if let Some(slot) = self.found_before(expression) => {
