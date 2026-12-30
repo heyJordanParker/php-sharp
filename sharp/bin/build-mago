@@ -1837,6 +1837,9 @@ lay_out_standard_library() {
     | tar --ignore-zeros -C "$library.$$" -xf -
   rm -rf "$library"
   mv "$library.$$" "$library"
+  # What the library's tests call, which sharp show names, so no run reads a test's source.
+  (cd "$published/composer" && "$record" "record of the standard library's tests" -- \
+    "$built" --no-version-check --threads "$jobs" debug library-tests "$library/tests.tsv")
   # The engine finds the library beside its library-code, so each library-code above has a library beside it.
   ln -sfn "$library" "${MAGO_ENGINE:-$install}/bin/library"
   # The analysis SDK's code goes beside sharp alone, since only sharp's extension hosts run it.

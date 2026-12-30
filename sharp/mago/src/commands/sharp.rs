@@ -29,6 +29,7 @@ use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
 use crate::commands::guide::GuideCommand;
 use crate::commands::init::InitCommand;
+use crate::commands::library_tests::LibraryTestsCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
@@ -304,6 +305,10 @@ pub enum DebugSubcommand {
     /// Print a PHP# machine's graph as a Mermaid state diagram.
     #[command(name = "machine")]
     Machine(MachineCommand),
+
+    /// Record what the standard library's tests call, for PHP#'s build.
+    #[command(name = "library-tests", hide = true)]
+    LibraryTests(LibraryTestsCommand),
 
     /// Check each `extern` line's `uses` against what a test run's calls ran.
     #[command(name = "effects")]

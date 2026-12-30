@@ -301,6 +301,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         }
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::LibraryTests(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Extension(cmd) => cmd.execute(configuration),
