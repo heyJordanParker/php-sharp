@@ -1,0 +1,14 @@
+namespace App;
+
+internal enum Change
+{
+    case Kept(string line);
+    case Added(string line);
+    case Removed(string line);
+
+    public string toString() => match (this) {
+        Change.Kept(string line) => `  ${line}`,
+        Change.Added(string line) => `+ ${line}`,
+        Change.Removed(string line) => `- ${line}`,
+    };
+}
