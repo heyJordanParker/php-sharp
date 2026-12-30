@@ -11,3 +11,4 @@ curl_copy_handle
 curl_strerror
 curl_escape
 curl_unescape
+curl_version

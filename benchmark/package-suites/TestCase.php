@@ -9,8 +9,117 @@ class AssertionFailedError extends \Exception
 {
 }
 
+/** How many calls a mocked method expects. */
+final class Times
+{
+    public function __construct(public readonly int $count)
+    {
+    }
+}
+
+/** What an argument of a mocked call has to equal. */
+final class EqualTo
+{
+    public function __construct(public readonly mixed $value)
+    {
+    }
+}
+
+final class Expectation
+{
+    public string $method = '';
+    public array $with = [];
+    public mixed $returns = null;
+    public int $calls = 0;
+
+    public function __construct(public readonly int $expected)
+    {
+    }
+
+    public function method(string $method): self
+    {
+        $this->method = $method;
+
+        return $this;
+    }
+
+    public function with(EqualTo ...$with): self
+    {
+        $this->with = $with;
+
+        return $this;
+    }
+
+    public function willReturn(mixed $returns): self
+    {
+        $this->returns = $returns;
+
+        return $this;
+    }
+}
+
+/** What each mock class of a package's mocks does with a call. */
+trait Mocked
+{
+    private array $expectations = [];
+
+    public function expects(Times $times): Expectation
+    {
+        $expectation = new Expectation($times->count);
+        $this->expectations[] = $expectation;
+
+        return $expectation;
+    }
+
+    public function verify(): void
+    {
+        foreach ($this->expectations as $expectation) {
+            if ($expectation->calls !== $expectation->expected) {
+                throw new AssertionFailedError(
+                    $expectation->method . '() was called ' . $expectation->calls . ' times, not ' . $expectation->expected,
+                );
+            }
+        }
+    }
+
+    private function called(string $method, array $arguments): mixed
+    {
+        foreach ($this->expectations as $expectation) {
+            if ($expectation->method !== $method) {
+                continue;
+            }
+            $expectation->calls++;
+            foreach ($expectation->with as $place => $constraint) {
+                if ($constraint->value != $arguments[$place]) {
+                    throw new AssertionFailedError('argument ' . $place . ' of ' . $method . '() is another one');
+                }
+            }
+
+            return $expectation->returns;
+        }
+        throw new AssertionFailedError($method . '() was not expected');
+    }
+}
+
+final class MockBuilder
+{
+    public function __construct(private readonly TestCase $test, private readonly string $class)
+    {
+    }
+
+    public function getMock(): object
+    {
+        return $this->test->createMock($this->class);
+    }
+}
+
 abstract class TestCase
 {
+    private ?string $expected = null;
+    private ?string $expectedMessage = null;
+    private ?int $expectedCode = null;
+    private array $mocks = [];
+
     protected function setUp(): void
     {
     }
@@ -26,7 +135,68 @@ abstract class TestCase
 
     public function after(): void
     {
+        foreach ($this->mocks as $mock) {
+            $mock->verify();
+        }
         $this->tearDown();
+    }
+
+    /** The test returned, which is a failure where it expected to throw. */
+    public function returned(): void
+    {
+        if ($this->expected !== null || $this->expectedMessage !== null) {
+            self::fail('nothing was thrown');
+        }
+    }
+
+    /** Whether the test expected to throw this. */
+    public function threw(\Throwable $error): bool
+    {
+        if ($this->expected === null && $this->expectedMessage === null || $error instanceof AssertionFailedError) {
+            return false;
+        }
+
+        return ($this->expected === null || $error instanceof $this->expected)
+            && ($this->expectedMessage === null || str_contains($error->getMessage(), $this->expectedMessage))
+            && ($this->expectedCode === null || $error->getCode() === $this->expectedCode);
+    }
+
+    public function expectException(string $class): void
+    {
+        $this->expected = $class;
+    }
+
+    public function expectExceptionMessage(string $message): void
+    {
+        $this->expectedMessage = $message;
+    }
+
+    public function expectExceptionCode(int $code): void
+    {
+        $this->expectedCode = $code;
+    }
+
+    public function createMock(string $class): object
+    {
+        $mock = \Harness\Mocks::make($class);
+        $this->mocks[] = $mock;
+
+        return $mock;
+    }
+
+    public function getMockBuilder(string $class): MockBuilder
+    {
+        return new MockBuilder($this, $class);
+    }
+
+    public function exactly(int $count): Times
+    {
+        return new Times($count);
+    }
+
+    public function equalTo(mixed $value): EqualTo
+    {
+        return new EqualTo($value);
     }
 
     public static function fail(string $message = ''): void
@@ -91,5 +261,33 @@ abstract class TestCase
             }
         }
         self::fail('not contained: ' . $message);
+    }
+
+    public static function assertInstanceOf(string $class, $actual, string $message = ''): void
+    {
+        if (!$actual instanceof $class) {
+            self::fail('not a ' . $class . ': ' . $message);
+        }
+    }
+
+    public static function assertCount(int $count, $haystack, string $message = ''): void
+    {
+        if (count($haystack) !== $count) {
+            self::fail('not ' . $count . ' entries: ' . $message);
+        }
+    }
+
+    public static function assertEmpty($value, string $message = ''): void
+    {
+        if (!empty($value)) {
+            self::fail('not empty: ' . $message);
+        }
+    }
+
+    public static function assertNotEmpty($value, string $message = ''): void
+    {
+        if (empty($value)) {
+            self::fail('empty: ' . $message);
+        }
     }
 }
