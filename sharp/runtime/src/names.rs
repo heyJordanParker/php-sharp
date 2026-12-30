@@ -2890,21 +2890,19 @@ fn compiled_throwable(value: Mixed) -> Option<Mixed> {
 ///
 /// # Safety
 ///
-/// `object` is one holder of an exception object, and `name` is a method's name.
+/// `object` points at the value of an exception object, which the caller keeps, and `name` is a method's name.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_throwable_method(object: Words, name: Text) -> Words {
+pub unsafe extern "C" fn sharp_throwable_method(object: &Words, name: Text) -> Words {
     let name = std::mem::ManuallyDrop::new(name);
     let class = {
         let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
         names.tables.contains_key(&table(object.word as *const c_void))
     };
     if class {
-        return call_method(&name, &[object], b"");
+        return call_method(&name, &[Words::new(object.value())], b"");
     }
-    // SAFETY: an object that is of no class is an exception `Sharp` throws, and its holder is this call's.
+    // SAFETY: an object that is of no class is an exception `Sharp` throws.
     let answer = unsafe { (*(object.word as *const crate::throw::Exception)).answered(&name) };
-    // SAFETY: the caller gives one holder of the object.
-    drop(unsafe { object.take() });
 
     Words::new(answer.unwrap_or(Mixed::Null))
 }
