@@ -5522,9 +5522,6 @@ impl<'program> Front<'program> {
         if let Some(called) = self.foreign_new(body, new)? {
             return Ok(called);
         }
-        if let Some(thrown) = self.missing(new.class)? {
-            return Ok((thrown, Type::Mixed));
-        }
         if self.stubs
             && let Expression::Identifier(class) = new.class
             && self.class_at(class).is_none()
@@ -5543,6 +5540,9 @@ impl<'program> Front<'program> {
             let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
 
             return Ok((mir::Expression::At(site, Box::new(made)), Type::Mixed));
+        }
+        if let Some(thrown) = self.missing(new.class)? {
+            return Ok((thrown, Type::Mixed));
         }
         let class = self.class_of_name(new.class)?;
         if self.stub_of(class).is_some() {
