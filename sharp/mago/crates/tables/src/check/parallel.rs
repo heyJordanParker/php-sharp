@@ -6,8 +6,9 @@ use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
-use super::effects::CHANGE;
 use super::effects::EFFECT;
+use super::effects::OWN;
+use super::effects::Writes;
 use super::effects::called;
 use crate::declarations::At;
 use crate::declarations::Sort;
@@ -219,14 +220,15 @@ impl Checker<'_> {
     }
 
     /// Refuses each site for the first thing its function may not do, once `has` says which members reach an effect,
-    /// and `writes` and `own_writes` which write what was there before them, other than their `this` or their `this`.
-    pub(super) fn refuse_sites(&mut self, has: &[bool], writes: &[bool], own_writes: &[bool]) {
+    /// and `writes` which write what was there before them.
+    pub(super) fn refuse_sites(&mut self, has: &[bool], writes: &Writes) {
         for site in std::mem::take(&mut self.sites) {
             let reaches = |all: &[bool], entry: u32| all.get(called(entry).0 as usize) == Some(&true);
             // What the function calls on anything may write what it is given or a static, and what it calls on what
             // was there before may write that too.
-            let changes = site.ran.iter().any(|&entry| entry == CHANGE || reaches(writes, entry))
-                || site.shared.iter().any(|&member| reaches(writes, member) || reaches(own_writes, member));
+            // A write the function makes itself is in `writes` of the site, and here is what it calls.
+            let changes = site.ran.iter().any(|&entry| writes.changes(entry | OWN))
+                || site.shared.iter().any(|&member| writes.on_shared(member));
             let code = if site.has_effect || site.ran.iter().any(|&entry| entry == EFFECT || reaches(has, entry)) {
                 "parallel-effect"
             } else if site.writes || changes {
@@ -240,5 +242,10 @@ impl Checker<'_> {
             };
             self.found(code, site.at);
         }
+    }
+
+    /// Where the locals of the innermost function every core runs start.
+    pub(super) fn floor(&self) -> usize {
+        self.sites_open.last().map_or(0, |site| site.before)
     }
 }

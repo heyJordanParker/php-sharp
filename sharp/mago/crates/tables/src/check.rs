@@ -88,8 +88,8 @@ struct Local {
     declared: TypeId,
     /// Set for a `let` local.
     kept: Option<locals::Kept>,
-    /// Whether the value it holds is one the code made, so writing into it changes nothing from before.
-    made: bool,
+    /// Where the value it holds came from.
+    origin: owned::Origin,
 }
 
 /// The namespace of the engine's own functions.
@@ -805,6 +805,7 @@ impl Checker<'_> {
         let builds = property.is_some_and(|member| !self.declarations.members[member as usize].is_static);
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let mut row = at.row + 1;
+        let mut sets = false;
         while row < end {
             let one = At { file: at.file, row };
             match self.kind(one) {
@@ -821,9 +822,15 @@ impl Checker<'_> {
                         }
                     }
                 }
+                NodeKind::PropertyHook => {
+                    let named = self.child(one, NodeKind::LocalIdentifier);
+                    sets = named.is_some_and(|name| self.text(self.name(name)) != b"get");
+                    row += 1;
+                    continue;
+                }
                 NodeKind::PropertyHookConcreteExpressionBody => {
                     self.start(class, u32::MAX);
-                    self.hold(effects::Held::Builds);
+                    self.hold(if sets { effects::Held::Builds } else { effects::Held::Getter });
                     self.report.bodies += 1;
                     for part in self.parts(one) {
                         self.value(part, held);
@@ -831,7 +838,7 @@ impl Checker<'_> {
                 }
                 NodeKind::Block => {
                     self.start(class, u32::MAX);
-                    self.hold(effects::Held::Builds);
+                    self.hold(if sets { effects::Held::Builds } else { effects::Held::Getter });
                     self.report.bodies += 1;
                     self.returns = held;
                     self.statement(one);
@@ -861,11 +868,11 @@ impl Checker<'_> {
             if self.kind(inner) == NodeKind::MethodAbstractBody {
                 continue;
             }
-            self.start(class, u32::MAX);
-            self.hold(effects::Held::Builds);
-            self.report.bodies += 1;
             let sets =
                 self.child(accessor, NodeKind::LocalIdentifier).is_some_and(|one| self.text(self.name(one)) == b"set");
+            self.start(class, u32::MAX);
+            self.hold(if sets { effects::Held::Builds } else { effects::Held::Getter });
+            self.report.bodies += 1;
             if let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) {
                 for parameter in self.parts(list) {
                     let hint = self.child(parameter, NodeKind::Hint);
@@ -915,12 +922,14 @@ impl Checker<'_> {
             let called = self.declarations.classes[class as usize].receiver;
             if called != 0 {
                 self.declare(called, self.this, self.this);
+                self.given_to_the_method();
             }
         }
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let taken = self.parameter_of(member, number);
             self.declare(called, taken, taken);
+            self.given_to_the_method();
         }
         self.when(at);
         if abstracted {
@@ -999,7 +1008,8 @@ impl Checker<'_> {
                 let start = self.effects.made.len();
                 self.given(member, arguments, &mut given, at);
                 // The constructor this one calls writes the object being built.
-                self.ran(at, false, member | effects::OWN, start);
+                let takes = self.takes(arguments);
+                self.ran(at, false, member | effects::OWN | takes, start);
             }
             None => self.loose(arguments),
         }
@@ -1030,7 +1040,7 @@ impl Checker<'_> {
     // ---- locals
 
     fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
-        self.locals.push(Local { name: called, declared, kept: None, made: false });
+        self.locals.push(Local { name: called, declared, kept: None, origin: owned::Origin::Other });
         self.now.types.push(now);
         self.now.ranges.push(ranges::ALL);
     }
@@ -1438,7 +1448,7 @@ impl Checker<'_> {
         if let (Some(wanted), Some((value, got))) = (wanted, got) {
             self.take(got, wanted, value, "assignment-type", "assignment-type");
         }
-        let made = value.is_some_and(|value| self.made(value));
+        let origin = value.map_or(owned::Origin::Other, |value| self.origin(value));
         let got = got.map_or(NEVER, |one| one.1);
         let declared = wanted.unwrap_or(got);
         let Some(target) = target else {
@@ -1457,7 +1467,7 @@ impl Checker<'_> {
             let called = self.name(named);
             self.declare(called, declared, if value.is_some() { got } else { declared });
             if let Some(local) = self.locals.last_mut() {
-                local.made = made;
+                local.origin = origin;
             }
             if !fixed && let Some(local) = self.locals.last_mut() {
                 local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
@@ -1516,9 +1526,9 @@ impl Checker<'_> {
                     // A later turn sees what this assignment leaves.
                     if self.kind(one) == NodeKind::Assignment
                         && let Some(&value) = self.parts(one).get(2)
-                        && !self.made(value)
                     {
-                        self.locals[local].made = false;
+                        let origin = self.origin(value);
+                        self.locals[local].origin = self.locals[local].origin.or(origin);
                     }
                 }
             }
@@ -1957,10 +1967,9 @@ impl Checker<'_> {
             self.change(holder);
         }
         self.parallel_write(target);
-        if let Some(local) = local
-            && !self.made(value)
-        {
-            self.locals[local].made = false;
+        if let Some(local) = local {
+            let origin = self.origin(value);
+            self.locals[local].origin = self.locals[local].origin.or(origin);
         }
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
@@ -2612,7 +2621,8 @@ impl Checker<'_> {
         if self.reads_attributes(member, &given) {
             self.effects.made.truncate(start);
         } else {
-            let entry = if reached == effects::EFFECT { reached } else { reached | receiver_kind };
+            let takes = self.takes(arguments);
+            let entry = if reached == effects::EFFECT { reached } else { reached | receiver_kind | takes };
             self.ran(at, maps, entry, start);
         }
         let mut value = self.apply(returned, &given);
@@ -2809,7 +2819,8 @@ impl Checker<'_> {
         match self.find(instance, named) {
             Some((constructor, _)) => {
                 self.given(constructor, arguments, &mut given, at);
-                let entry = if externed { effects::EFFECT } else { constructor | effects::OWN };
+                let takes = self.takes(arguments);
+                let entry = if externed { effects::EFFECT } else { constructor | effects::OWN | takes };
                 self.ran(at, false, entry, start);
             }
             None => {

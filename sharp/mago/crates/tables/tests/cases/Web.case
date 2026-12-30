@@ -355,3 +355,110 @@ public interface Checked
 
     void prints(Printer printer) when printer.print("") == null; // expect: invalid-condition
 }
+
+public class Dial
+{
+    private int count = 0;
+
+    public void turn()
+    {
+        this.count = this.count + 1;
+    }
+
+    public static void reset(Gauge gauge)
+    {
+        gauge.clear();
+    }
+
+    public static void zero(Dial dial)
+    {
+        dial.count = 0;
+    }
+}
+
+public class Gauge
+{
+    private int reads = 0;
+    private Dial dial = new Dial();
+    private List<int> seen = [];
+
+    public void clear()
+    {
+        this.reads = 0;
+    }
+
+    public int direct
+    {
+        get
+        {
+            this.reads = this.reads + 1; // expect: getter-writes-this
+            return this.reads;
+        }
+    }
+
+    public int called
+    {
+        get
+        {
+            this.clear(); // expect: getter-writes-this
+            return this.reads;
+        }
+    }
+
+    public int listed
+    {
+        get
+        {
+            this.seen.add(1); // expect: getter-writes-this
+            return 1;
+        }
+    }
+
+    public int held
+    {
+        get
+        {
+            this.dial.turn();
+            return 1;
+        }
+    }
+
+    public int passed
+    {
+        get
+        {
+            Dial.reset(this); // expect: getter-writes-this
+            return 1;
+        }
+    }
+
+    public int aliased
+    {
+        get
+        {
+            const me = this;
+            me.clear(); // expect: getter-writes-this
+            return 1;
+        }
+    }
+
+    public int local
+    {
+        get
+        {
+            const dial = new Dial();
+            Dial.zero(dial);
+            dial.turn();
+            return 1;
+        }
+    }
+
+    public static int made()
+    {
+        const dial = new Dial();
+        Dial.zero(dial);
+        return 1;
+    }
+
+    law own() => Gauge.made() == 1;
+}

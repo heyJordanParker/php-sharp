@@ -10,6 +10,7 @@ use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
+use super::owned::Origin;
 use crate::declarations::At;
 use crate::types::NULL;
 use crate::types::Shape;
@@ -24,14 +25,51 @@ pub(super) const CHANGE: u32 = u32::MAX - 1;
 /// The callee a write of `this` stands for, which changes only what the caller's receiver is.
 const CHANGE_THIS: u32 = u32::MAX - 2;
 
-/// On a callee: it is called on `this`, or on an object the caller made, so what it writes of `this` is the caller's
-/// `this`, or nothing from before.
+/// The callee a write of a parameter stands for.
+const CHANGE_GIVEN: u32 = u32::MAX - 3;
+
+/// What the flags on a callee say of the call: on what it is made, and what it is given. A callee called on `this`, or
+/// on an object the caller made, writes its `this` in the caller's `this`, or in nothing from before.
 const THIS: u32 = 1 << 30;
 pub(super) const OWN: u32 = 1 << 31;
+const ON_GIVEN: u32 = 1 << 29;
+const TAKES_THIS: u32 = 1 << 28;
+const TAKES_GIVEN: u32 = 1 << 27;
+const TAKES_OTHER: u32 = 1 << 26;
+const FLAGS: u32 = THIS | OWN | ON_GIVEN | TAKES_THIS | TAKES_GIVEN | TAKES_OTHER;
 
-/// The member an entry calls, and on what it calls it.
+/// The member an entry calls, and the flags on the call.
 pub(super) fn called(entry: u32) -> (u32, u32) {
-    if entry >= CHANGE_THIS { (entry, 0) } else { (entry & !(THIS | OWN), entry & (THIS | OWN)) }
+    if entry >= CHANGE_GIVEN { (entry, 0) } else { (entry & !FLAGS, entry & FLAGS) }
+}
+
+/// Which members write what existed before their call: something else than these two, their `this`, and what they are
+/// given.
+#[derive(Default)]
+pub(super) struct Writes {
+    other: Vec<bool>,
+    this: Vec<bool>,
+    given: Vec<bool>,
+}
+
+impl Writes {
+    /// Whether running `entry` writes anything that existed before it.
+    pub(super) fn changes(&self, entry: u32) -> bool {
+        let (callee, flags) = called(entry);
+        let is = |all: &[bool]| all.get(callee as usize) == Some(&true);
+
+        matches!(entry, CHANGE | CHANGE_THIS | CHANGE_GIVEN)
+            || is(&self.other)
+            || (flags & OWN == 0 && is(&self.this))
+            || (flags & (TAKES_THIS | TAKES_GIVEN | TAKES_OTHER) != 0 && is(&self.given))
+    }
+
+    /// Whether calling `member` on what was there before writes it, or anything else.
+    pub(super) fn on_shared(&self, member: u32) -> bool {
+        let is = |all: &[bool]| all.get(member as usize) == Some(&true);
+
+        is(&self.other) || is(&self.this)
+    }
 }
 
 /// What holds a body to having no effect.
@@ -39,6 +77,8 @@ pub(super) fn called(entry: u32) -> (u32, u32) {
 pub(super) enum Held {
     /// It builds a value.
     Builds,
+    /// It is a getter, which never writes `this` either.
+    Getter,
     /// It is a law, which changes nothing either.
     Law,
     /// It is a `when`, which changes nothing either.
@@ -211,27 +251,55 @@ impl Checker<'_> {
         if self.owned(at, 0) {
             return;
         }
-        let this = self.of_this(at);
-        // A constructor's writes of `this` are how it builds it.
-        if !(this && self.effects.building) {
-            let start = self.effects.made.len();
-            self.ran(at, false, if this { CHANGE_THIS } else { CHANGE }, start);
-        }
+        let callee = match self.written(at) {
+            // A constructor's writes of `this` are how it builds it.
+            Origin::This if self.effects.building => return,
+            Origin::This => CHANGE_THIS,
+            Origin::Given => CHANGE_GIVEN,
+            Origin::Made | Origin::Other => CHANGE,
+        };
+        let start = self.effects.made.len();
+        self.ran(at, false, callee, start);
     }
 
     /// What a call is made on, for what its writes of `this` change.
     pub(super) fn receiver_kind(&mut self, receiver: Option<At>) -> u32 {
-        match receiver {
-            Some(receiver) if self.of_this(receiver) => {
-                if self.effects.building {
-                    OWN
-                } else {
-                    THIS
-                }
-            }
-            Some(receiver) if self.owned(receiver, 0) => OWN,
-            _ => 0,
+        let Some(receiver) = receiver else {
+            return 0;
+        };
+        match self.written(receiver) {
+            Origin::This if self.effects.building => OWN,
+            Origin::This => THIS,
+            _ if self.owned(receiver, 0) => OWN,
+            Origin::Given => ON_GIVEN,
+            Origin::Made | Origin::Other => 0,
         }
+    }
+
+    /// What a call is given, for what its writes of its parameters change.
+    pub(super) fn takes(&mut self, arguments: Option<At>) -> u32 {
+        let Some(arguments) = arguments else {
+            return 0;
+        };
+        // Inside a function every core runs, what was there before the function is not its own.
+        let floor = self.floor();
+        let mut takes = 0;
+        for argument in self.parts(arguments) {
+            let Some(&value) = self.parts(argument).last() else {
+                continue;
+            };
+            if !self.gives(value, floor) {
+                continue;
+            }
+            takes |= match self.origin(value) {
+                Origin::This if self.effects.building => 0,
+                Origin::This => TAKES_THIS,
+                Origin::Given => TAKES_GIVEN,
+                Origin::Made | Origin::Other => TAKES_OTHER,
+            };
+        }
+
+        takes
     }
 
     /// Keeps what the method just walked calls.
@@ -260,25 +328,34 @@ impl Checker<'_> {
         }
     }
 
-    /// Which members write what existed before their call other than their `this`, and which write their `this`.
-    fn reaching_change(&self) -> (Vec<bool>, Vec<bool>) {
+    /// Which members write what existed before their call, and what of it.
+    fn reaching_change(&self) -> Writes {
         let count = self.declarations.members.len();
-        let (mut other, mut this) = (vec![false; count], vec![false; count]);
+        let mut writes = Writes { other: vec![false; count], this: vec![false; count], given: vec![false; count] };
         loop {
             let mut more = false;
             for &(caller, entry) in &self.effects.calls {
                 let caller = caller as usize;
-                let (reached, on) = called(entry);
-                let writes = other.get(reached as usize) == Some(&true);
-                let writes_this = this.get(reached as usize) == Some(&true);
-                let gives_other = entry == CHANGE || writes || (on == 0 && writes_this);
-                let gives_this = entry == CHANGE_THIS || (on == THIS && writes_this);
-                more |= (gives_other && !other[caller]) || (gives_this && !this[caller]);
-                other[caller] |= gives_other;
-                this[caller] |= gives_this;
+                let (reached, flags) = called(entry);
+                let is = |all: &[bool]| all.get(reached as usize) == Some(&true);
+                let (other, this, given) = (is(&writes.other), is(&writes.this), is(&writes.given));
+                let gives_other = entry == CHANGE
+                    || other
+                    || (flags & (THIS | OWN | ON_GIVEN) == 0 && this)
+                    || (flags & TAKES_OTHER != 0 && given);
+                let gives_this =
+                    entry == CHANGE_THIS || (flags & THIS != 0 && this) || (flags & TAKES_THIS != 0 && given);
+                let gives_given =
+                    entry == CHANGE_GIVEN || (flags & ON_GIVEN != 0 && this) || (flags & TAKES_GIVEN != 0 && given);
+                for (all, gives) in
+                    [(&mut writes.other, gives_other), (&mut writes.this, gives_this), (&mut writes.given, gives_given)]
+                {
+                    more |= gives && !all[caller];
+                    all[caller] |= gives;
+                }
             }
             if !more {
-                return (other, this);
+                return writes;
             }
         }
     }
@@ -293,35 +370,45 @@ impl Checker<'_> {
             return;
         }
         let has = self.reaching_effect();
-        let (writes, own_writes) = self.reaching_change();
-        self.refuse_sites(&has, &writes, &own_writes);
+        let writes = self.reaching_change();
+        self.refuse_sites(&has, &writes);
         let effect = |entry: u32| entry == EFFECT || has.get(called(entry).0 as usize) == Some(&true);
-        let mut first: HashMap<u32, (Held, At)> = HashMap::default();
+        let mut first: HashMap<(u32, &'static str), At> = HashMap::default();
         for (body, holds, at, ran) in held {
-            let changes = |entry: u32| {
-                let (callee, on) = called(entry);
-                let callee = callee as usize;
+            // A getter never writes `this`, and may change what else it is given.
+            let writes_this = |entry: u32| {
+                let (callee, flags) = called(entry);
+                let is = |all: &[bool]| all.get(callee as usize) == Some(&true);
 
-                entry == CHANGE
-                    || entry == CHANGE_THIS
-                    || writes.get(callee) == Some(&true)
-                    || (on != OWN && own_writes.get(callee) == Some(&true))
+                entry == CHANGE_THIS
+                    || (flags & THIS != 0 && is(&writes.this))
+                    || (flags & TAKES_THIS != 0 && is(&writes.given))
             };
-            if ran.iter().any(|&entry| effect(entry) || (holds != Held::Builds && changes(entry))) {
-                let kept = first.entry(body).or_insert((holds, at));
-                if at.row < kept.1.row {
-                    kept.1 = at;
+            let code = if ran.iter().any(|&entry| effect(entry)) {
+                Some(match holds {
+                    Held::Builds | Held::Getter => "incompatible-effects",
+                    Held::Law => "impure-law",
+                    Held::Condition => "invalid-condition",
+                })
+            } else {
+                None
+            };
+            let changed = match holds {
+                Held::Builds => None,
+                Held::Getter => ran.iter().any(|&entry| writes_this(entry)).then_some("getter-writes-this"),
+                Held::Law => ran.iter().any(|&entry| writes.changes(entry)).then_some("impure-law"),
+                Held::Condition => ran.iter().any(|&entry| writes.changes(entry)).then_some("invalid-condition"),
+            };
+            for code in [code, changed].into_iter().flatten() {
+                let kept = first.entry((body, code)).or_insert(at);
+                if at.row < kept.row {
+                    *kept = at;
                 }
             }
         }
-        let mut first: Vec<(u32, (Held, At))> = first.into_iter().collect();
-        first.sort_unstable_by_key(|&(body, _)| body);
-        for (_, (holds, at)) in first {
-            let code = match holds {
-                Held::Builds => "incompatible-effects",
-                Held::Law => "impure-law",
-                Held::Condition => "invalid-condition",
-            };
+        let mut first: Vec<((u32, &'static str), At)> = first.into_iter().collect();
+        first.sort_unstable_by_key(|&(key, _)| key);
+        for ((_, code), at) in first {
             self.found(code, at);
         }
         let mut refused = HashSet::default();

@@ -8,15 +8,62 @@ use crate::declarations::At;
 use crate::types::Shape;
 use crate::types::TypeId;
 
+/// Where the value a local holds came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    /// The code made it, so writing into it changes nothing from before.
+    Made,
+    /// It is `this`.
+    This,
+    /// It is a parameter, which a write changes for the caller.
+    Given,
+    Other,
+}
+
+impl Origin {
+    /// What a local holds that may hold either.
+    pub(super) fn or(self, other: Self) -> Self {
+        match (self, other) {
+            _ if self == other => self,
+            (Self::This, _) | (_, Self::This) => Self::This,
+            (Self::Given, _) | (_, Self::Given) => Self::Given,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl Checker<'_> {
-    /// Whether the value at `at` is an object the code makes there, or one a local of its own holds.
-    pub(super) fn made(&mut self, at: At) -> bool {
+    /// Says the local just declared holds what the method was given.
+    pub(super) fn given_to_the_method(&mut self) {
+        if let Some(local) = self.locals.last_mut() {
+            local.origin = Origin::Given;
+        }
+    }
+
+    /// Where the value at `at` came from.
+    pub(super) fn origin(&mut self, at: At) -> Origin {
         let parts = self.parts(at);
         match self.kind(at) {
-            NodeKind::Instantiation => true,
-            NodeKind::Parenthesized => parts.first().is_some_and(|&one| self.made(one)),
-            NodeKind::Conditional if parts.len() == 3 => self.made(parts[1]) && self.made(parts[2]),
-            _ => self.read(at).is_some_and(|local| self.locals[local].made),
+            NodeKind::Instantiation => Origin::Made,
+            NodeKind::Parenthesized => parts.first().map_or(Origin::Other, |&one| self.origin(one)),
+            NodeKind::Conditional if parts.len() == 3 => {
+                let then = self.origin(parts[1]);
+
+                then.or(self.origin(parts[2]))
+            }
+            _ => match self.read(at) {
+                Some(local) => self.locals[local].origin,
+                None if self.is_this(at) => Origin::This,
+                None => Origin::Other,
+            },
+        }
+    }
+
+    /// Where the object came from that changing the value at `at` changes.
+    pub(super) fn written(&mut self, at: At) -> Origin {
+        match self.holder(at) {
+            Some(holder) => self.written(holder),
+            None => self.origin(at),
         }
     }
 
@@ -26,7 +73,7 @@ impl Checker<'_> {
         if let Some(local) = self.read(at) {
             let held = self.now.types[local];
 
-            return local >= floor && (self.copied_value(held) || self.locals[local].made);
+            return local >= floor && (self.copied_value(held) || self.locals[local].origin == Origin::Made);
         }
         let parts = self.parts(at);
         match self.kind(at) {
@@ -36,16 +83,36 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the value at `at` is `this`, or a value `this` holds.
-    pub(super) fn of_this(&mut self, at: At) -> bool {
-        if self.kind(at) == NodeKind::ConstantAccess {
-            let full = self.parts(at).first().map_or(0, |&one| self.name(one));
-            let short = self.short_name(full);
-
-            return self.local(short).is_none() && self.text(short) == b"this";
+    /// Whether `at` names `this`.
+    fn is_this(&mut self, at: At) -> bool {
+        if self.kind(at) != NodeKind::ConstantAccess {
+            return false;
         }
+        let full = self.parts(at).first().map_or(0, |&one| self.name(one));
+        let short = self.short_name(full);
 
-        self.holder(at).is_some_and(|holder| self.of_this(holder))
+        self.local(short).is_none() && self.text(short) == b"this"
+    }
+
+    /// Whether giving the value at `at` to a call gives it an object that existed before the locals from `floor` on did.
+    pub(super) fn gives(&mut self, at: At, floor: usize) -> bool {
+        let read = matches!(
+            self.kind(at),
+            NodeKind::ConstantAccess
+                | NodeKind::PropertyAccess
+                | NodeKind::NullSafePropertyAccess
+                | NodeKind::ArrayAccess
+                | NodeKind::MethodCall
+                | NodeKind::NullSafeMethodCall
+                | NodeKind::StaticMethodCall
+                | NodeKind::FunctionCall
+        );
+        if !read || self.owned(at, floor) {
+            return false;
+        }
+        let held = self.type_at(at);
+
+        !self.copied_value(held)
     }
 
     /// What holds the value at `at`, when `at` names a collection or a struct inside it.
@@ -69,7 +136,7 @@ impl Checker<'_> {
         }
         let parts = self.parts(at);
         match (self.kind(at), parts.as_slice()) {
-            (NodeKind::ConstantAccess, _) if self.of_this(at) => self.this,
+            (NodeKind::ConstantAccess, _) if self.is_this(at) => self.this,
             (NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess, &[before, after]) => {
                 let of = self.type_at(before);
                 let of = self.types.without(of, crate::types::NULL);
