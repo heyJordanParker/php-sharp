@@ -48,7 +48,7 @@ lines += [
 ]
 for number, (class_name, method, takes, provider) in enumerate(calls):
     label = (class_name[1:] + "::" + method).replace("\\", "\\\\")
-    failed = "            echo '%s: ', $error->getMessage(), \"\\n\";" % label
+    failed = "            echo '%s: ', get_class($error), ' ', $error->getMessage(), \"\\n\";" % label
     row = ""
     if provider:
         lines += [
