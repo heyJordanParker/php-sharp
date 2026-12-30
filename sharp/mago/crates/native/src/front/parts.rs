@@ -127,11 +127,13 @@ impl Front<'_, '_> {
         }
     }
 
+    /// A loop over the parts of a text, or over their entries where `is_numbered` says so.
     pub(super) fn each_part(
         &self,
         body: &mut Body<'_>,
         each: &ForOf<'_>,
         cut: Cut,
+        is_numbered: bool,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         let [text, start, end] = [Type::Text, Type::Int, Type::Int].map(|kind| body.temporary(kind));
@@ -170,7 +172,10 @@ impl Front<'_, '_> {
         };
         let part = asked("sharp_text_part", Type::Text, vec![local(text), local(start), local(end)]);
         let mut turn = vec![mir::Statement::Set(end, ends)];
-        self.bind(body, each, vec![(Type::Text, part.clone())], &mut turn)?;
+        let number = is_numbered.then(|| body.temporary(Type::Int));
+        let mut values: Vec<_> = number.into_iter().map(|number| (Type::Int, local(number))).collect();
+        values.push((Type::Text, part.clone()));
+        self.bind(body, each, values, &mut turn)?;
         let mut run = self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?;
         body.scopes.pop();
         if let Some(mir::Statement::Set(held, mir::Expression::Runtime(symbol, _, taken))) = turn.last_mut() {
@@ -193,12 +198,14 @@ impl Front<'_, '_> {
         // No part starts after the last one.
         let zero = Box::new(mir::Expression::Int(0));
         let condition = mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, Box::new(local(start)), zero);
-        written.push(mir::Statement::Loop {
-            condition,
-            body: turn,
-            step: vec![mir::Statement::Set(start, after)],
-            test_first: true,
-        });
+        let mut step = vec![mir::Statement::Set(start, after)];
+        if let Some(number) = number {
+            let one = Box::new(mir::Expression::Int(1));
+            let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(local(number)), one);
+            written.push(mir::Statement::Set(number, mir::Expression::Int(0)));
+            step.push(mir::Statement::Set(number, next));
+        }
+        written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
         Ok(())
     }

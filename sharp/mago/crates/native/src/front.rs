@@ -3544,8 +3544,8 @@ impl Tables {
         Some(self.written("order", 2, vec![tuple, tuple, Type::Int], Type::Int, body))
     }
 
-    /// The function of a `sortedBy` whose keys `order` orders: it takes the list and the function, pairs each value with
-    /// its key, sorts the pairs by their keys and gives the values.
+    /// The function of a `sortedBy` whose keys `order` orders: it takes the list and the function, pairs the key of each
+    /// value with where the value is, sorts the pairs by their keys and gives the values.
     fn sort_by_order(
         &self,
         element: Type,
@@ -3554,8 +3554,8 @@ impl Tables {
         order: mir::FunctionId,
         descending: bool,
     ) -> mir::FunctionId {
-        let pair = tuple_type(vec![held, element]);
-        let class = self.add_class(b"tuple", vec![held, element], None);
+        let pair = tuple_type(vec![held, Type::Int]);
+        let class = self.add_class(b"tuple", vec![held, Type::Int], None);
         let part = |tuple: mir::Expression, index| mir::Expression::Field(Box::new(tuple), class, index);
         let sort = self.merged(pair, Type::Int, |left, right| {
             let (left, right) = if descending { (right, left) } else { (left, right) };
@@ -3583,13 +3583,14 @@ impl Tables {
         let paired = mir::Expression::Initialize(
             Box::new(mir::Expression::Allocate(class)),
             class,
-            vec![(0, answer), (1, *read(value))],
+            vec![(0, answer), (1, *read(index))],
         );
         let pairing = vec![
             mir::Statement::Set(value, mir::Expression::Index(read(list), read(index), element)),
             mir::Statement::Append(mir::Place::Local(pairs), paired),
         ];
         let sorted = part(mir::Expression::Index(read(pairs), read(index), pair), 1);
+        let sorted = mir::Expression::Index(read(list), Box::new(sorted), element);
         let taking = vec![mir::Statement::Append(mir::Place::Local(result), sorted)];
         let whole = Type::List(element.element());
         let held_pairs = Type::List(pair.element());
@@ -8597,6 +8598,20 @@ impl<'program, 'check> Front<'program, 'check> {
         let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
         body.scopes.push(HashMap::default());
+        // `list.entries()` is read from the list itself, with no `Map` of it.
+        let entries = match each.expression.unparenthesized() {
+            Expression::Call(Call::Method(call))
+                if matches!(&call.method, ClassLikeMemberSelector::Identifier(name) if name.value == b"entries")
+                    && self.table_of(body, call.object)?.is_none()
+                    && self.class_of(body, call.object).is_none() =>
+            {
+                let element = self.element_of(body, call.object)?;
+
+                (table == Some((Type::Int, Some(element)))).then_some((call.object, element))
+            }
+            _ => None,
+        };
+        let table = table.filter(|_| entries.is_none());
         // An `int|string` key is held as a value of any type, which an entry holds as neither of its words.
         if let Some((key, value)) = table.filter(|(key, _)| *key != Type::Mixed) {
             return self.each_entry(body, each, (key, value), written);
@@ -8606,6 +8621,16 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut nulls = None;
         // The lists a turn reads one element of each from, and what its elements are.
         let lists = match table {
+            _ if let Some((list, element)) = entries => {
+                let list = self.expression(body, list)?;
+                if element == Type::Text
+                    && let Some(cut) = self.cut_of(body, &list)
+                {
+                    return self.each_part(body, each, cut, true, written);
+                }
+
+                vec![(element, list)]
+            }
             Some((key, None)) => {
                 let set = self.expression(body, each.expression)?;
 
@@ -8643,7 +8668,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 if element == Type::Text
                     && let Some(cut) = self.cut_of(body, &list)
                 {
-                    return self.each_part(body, each, cut, written);
+                    return self.each_part(body, each, cut, false, written);
                 }
 
                 vec![(element, list)]
@@ -8662,6 +8687,9 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(count) = count else {
             return self.refuse(each.expression, "A loop over nothing");
         };
+        if entries.is_some() {
+            values.insert(0, (Type::Int, *read(index)));
+        }
         if let Some((map, key, value)) = nulls
             && let Some((_, held)) = values.first()
         {
