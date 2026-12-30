@@ -19,7 +19,7 @@ use crate::types::TypeId;
 pub(super) const EFFECT: u32 = u32::MAX;
 
 /// The callee a write of what existed before a body stands for.
-const CHANGE: u32 = u32::MAX - 1;
+pub(super) const CHANGE: u32 = u32::MAX - 1;
 
 #[derive(Default)]
 pub(super) struct Effects {
@@ -229,12 +229,13 @@ impl Checker<'_> {
     pub(super) fn refuse_effects(&mut self) {
         let after = std::mem::take(&mut self.effects.after);
         let held = std::mem::take(&mut self.effects.held);
-        if after.is_empty() && held.is_empty() {
+        if after.is_empty() && held.is_empty() && self.sites.is_empty() {
             return;
         }
         let has = self.reaching(EFFECT);
         let reaches = |has: &[bool], callee: u32| callee == EFFECT || has.get(callee as usize) == Some(&true);
         let changes = self.reaching(CHANGE);
+        self.refuse_sites(&has, &changes);
         let mut first: HashMap<u32, (bool, At)> = HashMap::default();
         for (body, law, at, ran) in held {
             let writes = |callee: u32| callee == CHANGE || changes.get(callee as usize) == Some(&true);

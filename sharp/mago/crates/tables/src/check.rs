@@ -8,6 +8,7 @@ mod effects;
 mod entity;
 mod locals;
 mod mcp;
+mod parallel;
 mod php;
 mod query;
 mod ranges;
@@ -100,6 +101,9 @@ struct Checker<'tables> {
     outside: HashMap<u32, Word>,
     /// The names of each named tuple type's elements.
     tuples: Vec<Vec<Name>>,
+    /// The calls of `parallel()` being walked, and those walked.
+    sites_open: Vec<parallel::Site>,
+    sites: Vec<parallel::Site>,
     /// The prelude's constants, decoded when code first reads one.
     constants: Option<HashMap<Word, TUnion>>,
     /// What a parameter left out of a call stands for.
@@ -153,6 +157,8 @@ pub fn check(tables: &mut Tables) -> Report {
         prelude: &prelude,
         outside: HashMap::default(),
         tuples: Vec::new(),
+        sites_open: Vec::new(),
+        sites: Vec::new(),
         constants: None,
         defaults: HashMap::default(),
         tables,
@@ -1655,6 +1661,7 @@ impl Checker<'_> {
                 let short = self.short_name(full);
                 if let Some(local) = self.local(short) {
                     self.set_read(local, true);
+                    self.parallel_read(Some(local), self.now.types[local]);
 
                     return self.now.types[local];
                 }
@@ -1778,6 +1785,9 @@ impl Checker<'_> {
             }
             NodeKind::UnaryPostfix => {
                 let value = parts.first().map_or(ANY, |&one| self.value(one, ANY));
+                if let Some(&one) = parts.first() {
+                    self.parallel_write(one);
+                }
                 match parts.first().and_then(|&one| self.read(one)) {
                     Some(local) => self.assigned(local),
                     None => self.change(at),
@@ -1914,6 +1924,7 @@ impl Checker<'_> {
         if local.is_none() && indexed.is_none() {
             self.change(target);
         }
+        self.parallel_write(target);
         let got = self.value(value, wanted);
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
@@ -2355,6 +2366,12 @@ impl Checker<'_> {
             self.effects.made.push(member);
         }
         let value = self.apply(value, &given);
+        if !named && sort == Sort::Property && self.kind(before) == NodeKind::ConstantAccess {
+            let root = self.read(before);
+            if root.is_none() {
+                self.parallel_read(None, value);
+            }
+        }
 
         if optional { self.types.unite(value, NULL) } else { value }
     }
@@ -2506,8 +2523,11 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
-        if receiver.is_none() && alone && self.declarations.members[member as usize].mutates {
-            self.change(at);
+        if alone && self.declarations.members[member as usize].mutates {
+            if receiver.is_none() {
+                self.change(at);
+            }
+            self.parallel_write(before);
         }
         if let Some((local, read)) = receiver
             && alone
@@ -2539,7 +2559,15 @@ impl Checker<'_> {
         if wanted != ANY && named {
             self.learn(returned, wanted, &mut given);
         }
+        self.parallel_call((!named).then_some(before), member);
+        let parallel = self.parallel_start(member, of, arguments);
         self.given(member, arguments, &mut given, at);
+        if parallel {
+            let mapped = self.text(called) == b"map";
+            let result = self.apply(returned, &given);
+            let item = (mapped && self.types.shape(result) == Shape::List).then(|| self.types.argument(result, 0));
+            self.parallel_end(item);
+        }
         self.data_call(member, &given, at);
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
         let reached = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
@@ -2573,6 +2601,7 @@ impl Checker<'_> {
         if let Some(local) = self.local(short) {
             let value = self.now.types[local];
             self.loose(arguments);
+            self.parallel_value_call(local);
 
             return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
         }
@@ -2785,6 +2814,8 @@ impl Checker<'_> {
                 body = Some(part);
             }
         }
+        let asynchronous = parts.iter().any(|&part| self.text(self.name(part)) == b"async");
+        self.parallel_own(asynchronous);
         let returns = if typed { self.types.argument(wanted, 0) } else { ANY };
         if let Some(body) = body {
             if self.kind(body) == NodeKind::Block {

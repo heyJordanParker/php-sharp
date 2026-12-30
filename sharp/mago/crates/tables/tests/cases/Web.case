@@ -222,3 +222,22 @@ public class Weighed // expect: impure-law, impure-law, impure-law, impure-law
 
     public int hash() => this.grams;
 }
+
+public class Spread
+{
+    private int total = 0;
+
+    public void run(Printer printer, List<int> all, Function<int(int)> other, DateTimeImmutable at)
+    {
+        let sum = 0;
+        all.parallel().map(one => one * 2);
+        all.parallel().filter(one => one > sum);
+        all.parallel().map(one => {
+            printer.print(""); return one; }); // expect: parallel-effect
+        all.parallel().map(one => {
+            sum = sum + one; return one; }); // expect: parallel-shared-write
+        all.parallel().map(one => { this.total = one; return one; }); // expect: parallel-shared-write
+        all.parallel().map(other); // expect: parallel-unknown-call
+        all.parallel().map(one => at); // expect: parallel-not-copied
+    }
+}
