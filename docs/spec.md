@@ -12731,6 +12731,20 @@ sharp show App.Shop.Order.total
 - **`sharp rename <name> <new name>` renames a declaration and every use of it.** The name is written as for `sharp show`, and `"Order.total(currency)"` names a parameter. It changes the declaration, each use, each override, a call that names a renamed parameter, and the file of a class named after it, and prints "Renamed App.Shop.Order.total to grandTotal: 23 uses in 9 files.". It makes the change in memory first and writes no file unless the result brings no new error and each use still names the declaration. It refuses a name the class, or one above or below it, already declares, a method another type asks for, whose name is renamed instead, a declaration of a package or the library, and a PHP# line, or a file that doesn't parse, that may use the declaration. Plain PHP on a value whose type is unknown is printed as left alone, and so is a name in a string. A renamed struct field or table property says which attribute keeps its stored name. `sharp move` makes the same check before it writes. Two edits at once take turns.
 - **A use is in any file that can reach the declaration,** for `sharp show`, `sharp rename` and `sharp move`: the project's `app/` and `tests/`, and in a workspace the `app/` and `tests/` of each project that uses this one as a `path` package, directly or through another. A rename or a move changes them all. A test that declares a moved namespace takes the new one and stays in `tests/`.
 
+### `sharp read`, `sharp search` and `sharp graph`
+
+Run `sharp read <target>...` for whole files, `sharp search <pattern>...` for the lines that hold a pattern, and `sharp graph <symbol>...` for what surrounds a declaration.
+
+```sh
+sharp graph Checkout
+sharp read Order app/Shop/Invoice.sharp
+sharp search "charge\(" --read
+```
+
+- **`sharp read <target>...` prints each target's whole file, with its line numbers, once.** A target is a path, or a name as `sharp show` takes it, where a class stands before a member of the same name. A name two declarations end in prints their full names and exits 1, and the other targets are still read. Paths alone compile nothing. `--paths` prints each file's path alone, one per line, instead of the file.
+- **`sharp search <pattern>...` prints each line of the project that holds one of the patterns,** as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, in the order of the paths. A pattern is a regular expression, or text as written when it is none. The files `.gitignore` names, hidden files, `vendor/` and, without `--include-tests`, `tests/` are not searched. `--files-only` prints the paths alone, and `--read` prints each `.sharp` file among them whole after them. With no line it exits 1.
+- **`sharp graph <symbol>...` prints what surrounds each declaration,** then its whole file: the files that use it, the project's classes its file reaches in at most `--depth` steps, 1 unless given, each with the path of its file, the listeners of the events among them, each `on` method and each `[Listen]` method that takes the event, the tests that use it, one of those events or one of their listeners, and after `Nearest test:` the test file that shares the most folders with its own, counted below `app/` and `tests/`. A service a module binds reaches what the binding builds it from. `--no-entry` leaves the file out, and `--no-tests` the tests.
+
 ### The standard library, lone files and app folders
 
 Import from `Sharp` with no package to install.

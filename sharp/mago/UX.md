@@ -193,6 +193,21 @@ Goes to: the shell.
 Sees: a name two declarations end in prints both full names. An unknown name prints the nearest ones. Both exit 1.
 Goes to: the shell.
 
+## Read several files
+Sees: `sharp read Order app/Shop/Invoice.sharp` prints each file whole, once, under `=== app/Shop/Order.sharp (10 lines) ===`, with line numbers, and exits 0. A name two declarations end in prints both full names, the other targets print, and it exits 1.
+Sees: with `--paths`, each file's path alone, one per line, as `app/Shop/Order.sharp`.
+Goes to: the shell.
+
+## Search the project
+Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each `.sharp` file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
+Goes to: the shell.
+
+## See what surrounds a declaration
+Sees: `sharp graph Checkout` prints "# Graph: App.Shop.Checkout (depth=1)", then "Incoming:", "Downstream:", "Events:", "Related tests:" and "Nearest test:", each only when it has something, then the declaration's file whole, and exits 0.
+Sees: "Downstream:" names each class with its file, as `Payments (app/Shop/Payments.sharp)`, one step from the declaration's file unless `--depth` says more.
+Sees: "Related tests:" names the test files that use the declaration, or an event or a listener under "Events:". "Nearest test:" names the one test file in the folder nearest to the declaration's.
+Goes to: the shell.
+
 ## Draw a machine
 Sees: `sharp debug machine App.New.Door` prints a Mermaid state diagram, and exits 0.
 Goes to: the shell.

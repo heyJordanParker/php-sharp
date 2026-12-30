@@ -6,6 +6,7 @@ mod compile;
 mod connection_pool;
 mod convert;
 mod cst;
+mod explore;
 mod external_analyzer_entry_points;
 mod external_analyzer_invocation;
 mod external_analyzer_lifecycle;
