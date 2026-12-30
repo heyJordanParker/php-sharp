@@ -6,6 +6,7 @@
 - Laws: Dafny. The verifier runs inside the compiler on every build.
 - How the law checker starts: Lean's compacted regions. Its loaded library is one file, mapped into memory.
 - How a watch learns of a change: Syncthing. It listens to the file system's events, and compares at intervals for the ones that never come.
+- How runs share compiled work: Go's build cache. A result is keyed by the hash of its inputs and written once by a rename, and no run takes a lock. Deviation: an entry lives while a ref or a live run reaches it, not 5 days.
 - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
 - What each word is: the semantic token types of the Language Server Protocol.
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
