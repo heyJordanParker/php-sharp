@@ -288,6 +288,15 @@ impl<'program> Front<'program, '_> {
         Ok(Some(mir::Expression::Unboxed(Type::Object, Box::new(made))))
     }
 
+    /// The text a plain class's object shows as, which its `toString` gives.
+    pub(super) fn plain_text(&self, class: &[u8], object: mir::Expression) -> mir::Expression {
+        self.plain_called(class, b"toString");
+        let values = vec![mir::Expression::Text(class.to_vec()), mir::Expression::Text(b"toString".to_vec()), object];
+        let called = mir::Expression::Runtime("plain call", Type::Mixed, values);
+
+        mir::Expression::Unboxed(Type::Text, Box::new(called))
+    }
+
     /// The call of `name` on the object, or on the class `object` names, when plain PHP declares the class.
     pub(super) fn plain_call(
         &self,

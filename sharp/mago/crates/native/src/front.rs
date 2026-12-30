@@ -9469,6 +9469,14 @@ impl<'program, 'check> Front<'program, 'check> {
                         // An object shows what its `toString()` gives.
                         Type::Object => {
                             let tables = body.tables;
+                            if let Some(instance) = self.class_of(body, value)
+                                && self.is_plain(body, &instance.class)
+                            {
+                                let held = self.expression(body, value)?;
+
+                                parts.push(mir::Part::Value(self.plain_text(&instance.class, held)));
+                                continue;
+                            }
                             let found = self.class_of(body, value).and_then(|instance| {
                                 let shown = self.accessor(tables, &instance, b"toString")?;
 

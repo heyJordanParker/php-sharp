@@ -486,7 +486,16 @@ fn plain_call(mut values: Vec<Expression>, links: &[Linked]) -> Expression {
         Some(Expression::Text(text)) => text.to_ascii_lowercase(),
         _ => Vec::new(),
     };
-    let wanted = [text(0), b"::".to_vec(), text(1)].concat();
+    let mut wanted = [text(0), b"::".to_vec(), text(1)].concat();
+    // A plain class's `__toString` is its `toString` in a program of PHP#.
+    let own = |name: &[u8]| links.iter().any(|held| held.name == name);
+    if text(1) == b"tostring" && !own(&wanted) {
+        let shown = [text(0), b"::__tostring".to_vec()].concat();
+        if own(&shown) {
+            wanted = shown;
+            values[1] = Expression::Text(b"__toString".to_vec());
+        }
+    }
     let overloaded = [wanted.clone(), vec![0]].concat();
     let mut found = links.iter().filter(|held| held.name == wanted || held.name.starts_with(&overloaded));
     let linked = found.next().filter(|held| held.direct && found.next().is_none());

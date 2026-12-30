@@ -404,6 +404,15 @@ fn lower_reached(
                         }
                     }
                 }
+                // A plain class's `__toString` is its `toString` in a program of PHP#.
+                let method = if method.eq_ignore_ascii_case(b"toString")
+                    && front.method_of(class, method).is_none()
+                    && front.method_of(class, b"__toString").is_some()
+                {
+                    b"__toString".as_slice()
+                } else {
+                    method
+                };
                 if !method.is_empty() {
                     // The program calls it by its name, so each class below the one that declares it runs it by that name too.
                     front.named.insert(method.to_ascii_lowercase());
