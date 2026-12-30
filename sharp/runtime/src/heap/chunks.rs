@@ -1,8 +1,8 @@
 //! The memory that pieces are cut from, in chunks of one size each.
 //!
 //! A program that is done with many pieces of one size may need another size next. So before the lists take a new
-//! chunk, those of whose pieces none is in use are found, once enough memory is free to be worth it. Neither taking a
-//! piece nor giving it back does anything for it.
+//! chunk, those of whose pieces none is in use are found, once enough memory is free to be worth it. The kernel takes
+//! their memory back before large memory is mapped. Neither taking a piece nor giving it back does anything for it.
 
 use std::ptr::NonNull;
 use std::ptr::null_mut;
@@ -17,10 +17,13 @@ use super::Free;
 use super::HANDED;
 use super::HELD;
 use super::KEPT;
+use super::MOST;
 use super::SIZES;
 use super::area_of;
 use super::count;
 use super::hand_on;
+use super::pages::PAGE;
+use super::pages::give_to_kernel;
 use super::signed;
 use super::size_of_bin;
 
@@ -32,6 +35,9 @@ const HEAD: usize = 64;
 
 /// The least memory that is free before chunks are looked for.
 const WORTH: usize = 1024 * 1024;
+
+/// What a chunk whose memory the kernel took back has in place of its pieces.
+const GIVEN: usize = usize::MAX;
 
 /// The start of a chunk.
 #[repr(C)]
@@ -115,7 +121,12 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
         },
         |chunk| {
             // SAFETY: the chunk is this thread's now.
-            unsafe { chunk.write(Head { pieces, free: 0, next: null_mut() }) };
+            unsafe {
+                if (*chunk).pieces == GIVEN {
+                    count(signed(CHUNK - PAGE));
+                }
+                chunk.write(Head { pieces, free: 0, next: null_mut() });
+            }
 
             chunk
         },
@@ -140,6 +151,13 @@ fn empty() -> Option<*mut Head> {
     if let Some(chunk) = taken() {
         return Some(chunk);
     }
+    look_where_worth();
+
+    taken()
+}
+
+/// Looks for chunks that are in no use where enough memory is free.
+fn look_where_worth() {
     let own: usize = BINS.with(|bins| {
         // SAFETY: a list's piece is free.
         bins.iter().enumerate().map(|(index, bin)| unsafe { (*bin.free.get()).count } * size_of_bin(index)).sum()
@@ -147,12 +165,32 @@ fn empty() -> Option<*mut Head> {
     let free = LISTED.load(Ordering::Relaxed) + own;
     let held = usize::try_from(HELD.load(Ordering::Relaxed)).unwrap_or_default();
     if free.saturating_sub(LOOKED.load(Ordering::Relaxed)) < WORTH.max(held / 4) {
-        return None;
+        return;
     }
     look();
     LOOKED.store(LISTED.load(Ordering::Relaxed), Ordering::Relaxed);
+}
 
-    taken()
+/// Has the kernel take the memory of the chunks in no use back, where the program never held as much as it will with
+/// `more` bytes.
+pub(super) fn give_empty(more: usize) {
+    if HELD.load(Ordering::Relaxed).saturating_add(signed(more)) <= MOST.load(Ordering::Relaxed) {
+        return;
+    }
+    look_where_worth();
+    let empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut chunk = empty.0;
+    // SAFETY: the chunks are in no use, and the list is this thread's while it holds the lock.
+    unsafe {
+        // The last ones come first, so the kernel has the memory of all that follow one it has.
+        while !chunk.is_null() && (*chunk).pieces != GIVEN {
+            // The first page says which chunk is next, so it stays.
+            give_to_kernel(chunk as usize + PAGE, CHUNK - PAGE);
+            count(-signed(CHUNK - PAGE));
+            (*chunk).pieces = GIVEN;
+            chunk = (*chunk).next;
+        }
+    }
 }
 
 /// Finds the chunks none of whose pieces is in use. A piece in the list of another thread counts as used.

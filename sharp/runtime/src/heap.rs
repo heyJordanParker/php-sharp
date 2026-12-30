@@ -491,6 +491,7 @@ unsafe impl GlobalAlloc for Heap {
                 pages::take(pages)
             }
             Source::Mapping(size) => {
+                chunks::give_empty(size);
                 count(signed(layout.size()));
                 give_spare();
 
@@ -529,10 +530,11 @@ unsafe impl GlobalAlloc for Heap {
             }
             #[cfg(target_os = "linux")]
             (Source::Mapping(old), Source::Mapping(new)) => {
-                count(signed(size) - signed(layout.size()));
                 if new > old {
                     give_spare();
+                    chunks::give_empty(new - old);
                 }
+                count(signed(size) - signed(layout.size()));
                 // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
                 let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
 
@@ -570,6 +572,7 @@ fn larger(layout: Layout) -> *mut u8 {
             pages::take(pages).0
         }
         Source::Mapping(size) => {
+            chunks::give_empty(size);
             count(signed(layout.size()));
 
             mapped(size).map_or(null_mut(), NonNull::as_ptr)

@@ -40,7 +40,7 @@ struct Run {
 /// What the pages of a run hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-enum State {
+pub(super) enum State {
     Used,
     /// The run is free, and all zeros.
     Zeros,
@@ -250,7 +250,7 @@ impl Free {
 /// # Safety
 ///
 /// Nothing reads what the pages hold.
-unsafe fn give_to_kernel(start: usize, size: usize) -> State {
+pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> State {
     let zeros = cfg!(target_os = "linux");
     let advice = if zeros { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     // SAFETY: the caller's contract above.
