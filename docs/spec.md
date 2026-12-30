@@ -895,7 +895,7 @@ namespace App;
 public class Note
 {
     public late string? text { get; set; }
-    public string? label { get; set; }
+    public string? label { get; set; } = null;
 
     public string shown() => this.text ?? "none";
 
@@ -9175,6 +9175,8 @@ public class Store
     public static string pick(string table = Self.TABLE) => table;   // the TABLE of the class pick was called on
     public static bool holds(string value) => value is Self.TABLE;   // tests the TABLE of the class holds was called on
     public static string key() => Self.KEY;                  // compile error: a subclass has no private KEY: write Store.KEY
+    public string name() => Self.TABLE;                      // the TABLE of the object's own class
+    public static string describe(Store store) => store.name();
 }
 ```
 
@@ -9186,6 +9188,8 @@ namespace App.Tables;
 public class OrderStore : Store
 {
     public const string TABLE = "orders";
+
+    public static string viaSuper() => super.table();        // Self stays OrderStore through super
 }
 ```
 
@@ -9196,6 +9200,8 @@ App\Tables\OrderStore::table();   // "orders": plain PHP called it on the subcla
 App\Tables\Store::$opened;        // 2
 App\Tables\OrderStore::pick();    // "orders"
 App\Tables\OrderStore::holds("orders");   // true
+App\Tables\Store::describe(new App\Tables\OrderStore());   // "orders": a Store reference holds an OrderStore
+App\Tables\OrderStore::viaSuper();       // "orders"
 ```
 
 ### `required` constructors
