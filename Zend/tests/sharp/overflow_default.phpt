@@ -22,4 +22,4 @@ attempt(fn () => new Demo\Overflow());
 int(5)
 Sharp\OverflowException: Integer overflow in Overflow.sharp on line 121
 Parameter #0 [ <optional> int $a = \Sharp\Int::MAX + 1 ]
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 281
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 278
