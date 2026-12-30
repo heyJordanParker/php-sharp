@@ -9,11 +9,8 @@ public static class StringMembers
     private static string folded(string text, bool ignoreCase) =>
         ignoreCase ? global.mb_convert_case(text, global.MB_CASE_FOLD_SIMPLE, "UTF-8") : text;
 
-    private static int? matched(string text, string characterClass) =>
-        global.preg_match(`/\\A[${characterClass}]+\\z/u`, text) is int found ? found : null;
-
     private static bool isEach(string text, string characterClass, string member) =>
-        StringMembers.matched(text, characterClass) is int found
+        global.preg_match(`/\\A[${characterClass}]+\\z/u`, text) is int found
             ? found == 1
             : throw new ArgumentException(`\`${member}\` reads UTF-8 text, and the text is not.`);
 

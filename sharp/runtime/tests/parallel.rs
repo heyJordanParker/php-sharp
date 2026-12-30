@@ -37,7 +37,7 @@ fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
 
 #[test]
 fn the_first_item_that_throws_is_what_the_caller_catches() {
-    let thrown: Vec<Text> = (0..ITEMS).map(|index| Text::new(index.to_string().into_bytes())).collect();
+    let thrown: Vec<Text> = (0..ITEMS).map(|index| Text::new(format!("{index:02}").into_bytes())).collect();
 
     let item = |index: usize| {
         if index % 1000 == 999 {

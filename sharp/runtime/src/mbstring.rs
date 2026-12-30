@@ -39,6 +39,8 @@ pub const MB_CASE_UPPER: i64 = 0;
 pub const MB_CASE_LOWER: i64 = 1;
 pub const MB_CASE_TITLE: i64 = 2;
 pub const MB_CASE_FOLD: i64 = 3;
+pub const MB_CASE_UPPER_SIMPLE: i64 = 4;
+pub const MB_CASE_LOWER_SIMPLE: i64 = 5;
 pub const MB_CASE_FOLD_SIMPLE: i64 = 7;
 const CASE_MODES: i64 = 8;
 
@@ -984,8 +986,10 @@ where
         // ASCII changes byte by byte.
         if valid.is_ascii() {
             match mode {
-                MB_CASE_UPPER | 4 => return text.to_ascii_uppercase(),
-                MB_CASE_LOWER | 5 | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => return text.to_ascii_lowercase(),
+                MB_CASE_UPPER | MB_CASE_UPPER_SIMPLE => return text.to_ascii_uppercase(),
+                MB_CASE_LOWER | MB_CASE_LOWER_SIMPLE | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => {
+                    return text.to_ascii_lowercase();
+                }
                 _ => {}
             }
         }

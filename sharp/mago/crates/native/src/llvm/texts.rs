@@ -1,8 +1,12 @@
 //! How a program puts a `string` together, which the runtime does in one step from the parts.
 
 use inkwell::AddressSpace;
+use inkwell::IntPredicate;
+use inkwell::types::FunctionType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::FunctionValue;
+use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
 
 use super::Failure;
@@ -23,6 +27,14 @@ struct Parts<'context> {
     /// Where the bytes of the only one start and how many there are, unless it is an `int`.
     only: Option<[BasicValueEnum<'context>; 2]>,
     owned: Vec<BasicValueEnum<'context>>,
+}
+
+/// A part as it is worked out.
+enum Value<'context> {
+    Text(PointerValue<'context>),
+    /// Where the bytes start, and how many there are.
+    Bytes([BasicValueEnum<'context>; 2]),
+    Int(BasicValueEnum<'context>),
 }
 
 /// The parts that a text in a slot grows by.
@@ -136,37 +148,163 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// The bytes of a text that are read where they are, with no object made of them: where they start and how many
+    /// there are. They are those of a literal, or of a part of a text that a loop holds.
+    fn in_place(&mut self, text: &'body Expression) -> Result<Option<[BasicValueEnum<'context>; 2]>, Failure> {
+        Ok(match bare(text) {
+            Expression::Text(bytes) => {
+                let (start, length) = self.constant_bytes(bytes);
+
+                Some([start.into(), length.into()])
+            }
+            Expression::Runtime("sharp_text_part", _, taken) if let [text, start, end] = taken.as_slice() => {
+                if !matches!(text, Expression::Local(_)) || !self.is_at_hand(text) {
+                    return Ok(None);
+                }
+                let (text, _) = self.glance(text)?;
+                let [start, end] = [self.value(start)?.into_int_value(), self.value(end)?.into_int_value()];
+                let [bytes, _] = self.text_words(text.into_pointer_value())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let bytes = self.builder.build_int_to_ptr(bytes.into_int_value(), pointer, "")?;
+                // SAFETY: the part is inside the text.
+                let first = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), bytes, &[start], "")? };
+
+                Some([first.into(), self.builder.build_int_nuw_sub(end, start, "")?.into()])
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether both texts hold the same bytes, where those of one are read in place.
+    pub(super) fn equals_in_place(
+        &mut self,
+        one: &'body Expression,
+        other: &'body Expression,
+    ) -> Result<Option<IntValue<'context>>, Failure> {
+        // Reading bytes in place does nothing else, so it can come after the other text is worked out.
+        let is_literal = |text: &Expression| matches!(bare(text), Expression::Text(_));
+        let is_part = |text: &Expression| matches!(bare(text), Expression::Runtime("sharp_text_part", _, taken) if matches!(taken[0], Expression::Local(_)) && self.is_at_hand(&taken[0]));
+        let (read, text) = match (is_literal(one) || is_part(one), is_literal(other) || is_part(other)) {
+            (true, true) => {
+                let [Some([one, first]), Some([other, second])] = [self.in_place(one)?, self.in_place(other)?] else {
+                    return Err(Failure::new("a text is not read in place"));
+                };
+
+                return self.same_bytes([one, other], [first, second]).map(Some);
+            }
+            (true, false) => (one, other),
+            (false, true) => (other, one),
+            (false, false) => return Ok(None),
+        };
+        let (value, lent) = if self.is_at_hand(text) { self.glance(text)? } else { self.lend(text)? };
+        let Some([start, length]) = self.in_place(read)? else {
+            return Err(Failure::new("a text is not read in place"));
+        };
+        let equal = if is_literal(read) {
+            let object = value.into_pointer_value();
+            let is_there = self.builder.build_is_not_null(object, "")?;
+            let (before, there) = (self.current()?, self.block("there"));
+            let after = self.block("after");
+            self.builder.build_conditional_branch(is_there, there, after)?;
+            self.builder.position_at_end(there);
+            let [bytes, held] = self.text_words(object)?;
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let bytes = self.builder.build_int_to_ptr(bytes.into_int_value(), pointer, "")?;
+            let same = self.same_bytes([bytes.into(), start], [held, length])?;
+            let last = self.current()?;
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(after);
+            let equal = self.builder.build_phi(self.context.bool_type(), "")?;
+            equal.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&same, last)]);
+
+            equal.as_basic_value().into_int_value()
+        } else {
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let signature = self
+                .context
+                .bool_type()
+                .fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
+            let is = self.runtime_function("sharp_text_is", signature);
+
+            self.called(is, &[value.into(), start.into(), length.into()])?.into_int_value()
+        };
+        self.let_go(value, lent)?;
+
+        Ok(Some(equal))
+    }
+
+    /// Whether as many bytes stand at both places, and are the same.
+    fn same_bytes(
+        &self,
+        starts: [BasicValueEnum<'context>; 2],
+        lengths: [BasicValueEnum<'context>; 2],
+    ) -> Result<IntValue<'context>, Failure> {
+        let [first, second] = lengths.map(BasicValueEnum::into_int_value);
+        let as_long = self.builder.build_int_compare(IntPredicate::EQ, first, second, "")?;
+        let before = self.current()?;
+        let (reads, after) = (self.block("reads"), self.block("after"));
+        self.builder.build_conditional_branch(as_long, reads, after)?;
+        self.builder.position_at_end(reads);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let word = self.context.i32_type();
+        let signature = word.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
+        let compare = self.runtime_function("bcmp", signature);
+        let length = if first.is_const() { first } else { second };
+        let order = self.called(compare, &[starts[0].into(), starts[1].into(), length.into()])?.into_int_value();
+        let same = self.builder.build_int_compare(IntPredicate::EQ, order, word.const_zero(), "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let equal = self.builder.build_phi(self.context.bool_type(), "")?;
+        equal.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&same, reads)]);
+
+        Ok(equal.as_basic_value().into_int_value())
+    }
+
+    fn runtime_function(&self, name: &str, signature: FunctionType<'context>) -> FunctionValue<'context> {
+        self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None))
+    }
+
     fn parts(&mut self, leaves: &[&'body Expression]) -> Result<Parts<'context>, Failure> {
         let integer = self.context.i64_type();
         let mark = self.kept.len();
         let mut values = Vec::with_capacity(leaves.len());
+        let reads =
+            |leaf: &Expression| matches!(leaf, Expression::Text(_) | Expression::Runtime("sharp_text_part", ..));
         let glances = leaves.iter().all(|leaf| match leaf {
             Expression::IntToText(number) => self.is_quiet(number),
-            leaf => self.is_quiet(leaf),
+            leaf => reads(leaf) || self.is_quiet(leaf),
         });
         for leaf in leaves {
             if let Expression::IntToText(number) = leaf {
-                values.push(self.value(number)?);
+                values.push(Value::Int(self.value(number)?));
+                continue;
+            }
+            if let Some(bytes) = self.in_place(leaf)? {
+                values.push(Value::Bytes(bytes));
                 continue;
             }
             let (value, lent) = if glances { self.glance(leaf)? } else { self.lend(leaf)? };
             if !lent {
                 self.keep(value);
             }
-            values.push(value);
+            values.push(Value::Text(value.into_pointer_value()));
         }
         let owned = self.kept.split_off(mark);
         // A text's bytes stay where they are until it is let go of, so they are read once every part is worked out.
         let mut words = Vec::with_capacity(values.len() * 2);
         for value in &values {
-            match value {
-                BasicValueEnum::PointerValue(text) => words.extend(self.text_words(*text)?),
-                value => words.extend([*value, integer.const_int(INT, false).into()]),
+            match *value {
+                Value::Text(text) => words.extend(self.text_words(text)?),
+                Value::Bytes([start, length]) => {
+                    let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
+                    words.extend([start.into(), length]);
+                }
+                Value::Int(value) => words.extend([value, integer.const_int(INT, false).into()]),
             }
         }
 
         let only = match (words.as_slice(), values.as_slice()) {
-            (&[start, length], [BasicValueEnum::PointerValue(_)]) => Some([start, length]),
+            (&[start, length], [Value::Text(_) | Value::Bytes(_)]) => Some([start, length]),
             _ => None,
         };
 

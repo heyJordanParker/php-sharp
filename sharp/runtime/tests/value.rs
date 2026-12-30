@@ -25,13 +25,13 @@ fn a_view_shares_the_buffer_and_keeps_it() {
 
 #[test]
 fn texts_join_into_one_of_their_own() {
-    let text = Text::new(b"a".to_vec());
+    let text = Text::new(b"ab".to_vec());
     let part = [text.as_ptr() as u64, text.len() as u64];
     let int = |value: i64| [value.cast_unsigned(), u64::MAX];
     let parts = [part, int(i64::MIN), int(0), part, int(1234567)];
     // SAFETY: the array holds its parts.
     let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
-    assert_eq!(&*joined, b"a-92233720368547758080a1234567");
+    assert_eq!(&*joined, b"ab-92233720368547758080ab1234567");
     assert_eq!((text.holders(), joined.holders()), (1, 1));
     assert_eq!(&*sharp_text_int(-70), b"-70");
     let same = Text::new(joined.to_vec());
@@ -61,7 +61,7 @@ fn a_text_grows_in_place_until_somebody_else_holds_it() {
 
 #[test]
 fn a_list_holds_its_texts_until_its_last_holder_goes() {
-    let text = Text::new(b"a".to_vec());
+    let text = Text::new(b"ab".to_vec());
     let list = List::new(vec![text.clone(), text.clone()]);
     let held = list.clone();
     assert_eq!((list.holders(), text.holders()), (2, 3));
@@ -73,7 +73,7 @@ fn a_list_holds_its_texts_until_its_last_holder_goes() {
 
 #[test]
 fn a_list_of_any_values_takes_the_values_of_another_and_holds_them_too() {
-    let text = Text::new(b"a".to_vec());
+    let text = Text::new(b"ab".to_vec());
     let mut list = List::<Held>::new(Vec::new());
     let mut more = List::<Held>::new(Vec::new());
     for value in [Mixed::String(text.clone()), Mixed::Int(2)] {
@@ -110,7 +110,7 @@ fn a_closure_runs_its_function_with_what_it_captured() {
 
 #[test]
 fn a_list_that_others_hold_is_copied_before_it_grows() {
-    let mut list = List::new(vec![Text::new(b"a".to_vec())]);
+    let mut list = List::new(vec![Text::new(b"ab".to_vec())]);
     let held = list.clone();
 
     list.add(Text::new(b"b".to_vec()));
@@ -119,7 +119,7 @@ fn a_list_that_others_hold_is_copied_before_it_grows() {
     let grown = list.clone();
     list.set(0, Text::new(b"d".to_vec()));
 
-    assert_eq!((&*list[0], &*grown[0]), (b"d".as_slice(), b"a".as_slice()));
+    assert_eq!((&*list[0], &*grown[0]), (b"d".as_slice(), b"ab".as_slice()));
     assert_eq!((list.len(), held.len()), (3, 1));
     assert_eq!((list.holders(), held.holders(), held[0].holders()), (1, 1, 2));
 }

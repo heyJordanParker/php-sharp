@@ -7497,14 +7497,25 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"Digits", b"at") => Some(("sharp_text_digits_at", Type::MaybeInt)),
             (b"Digits", b"from") => Some(("sharp_text_digits_from", Type::Int)),
             (b"Digits", b"isMarked") => Some(("sharp_text_is_marked", Type::Bool)),
-            (b"StringMembers", b"matched") => Some(("sharp_text_matched", Type::MaybeInt)),
             (b"StringMembers", b"codePoints") => Some(("sharp_code_points", Type::List(mir::Element::Word))),
             (b"StringMembers", b"characters") => Some(("sharp_characters", Type::List(mir::Element::Counted))),
             _ => None,
         };
+        // The kinds of characters the text may be of, as the runtime numbers those of one byte. The method's own body
+        // reads a text with any other character.
+        let kinds = match method.name {
+            b"isUppercase" => Some(0b1),
+            b"isLowercase" => Some(0b10),
+            b"isLetter" => Some(0b11),
+            b"isDigit" => Some(0b100),
+            b"isLetterOrDigit" => Some(0b111),
+            b"isWhitespace" => Some(0b1000),
+            _ => None,
+        };
+        let kinds = kinds.filter(|_| owner == b"StringMembers" && self.checked.file().is_standard_library);
         let native = zone.or(query.map(|returns| ("sharp_parse_query", returns))).or(number);
         let native = native.filter(|_| self.checked.file().is_standard_library);
-        let statements = match method.body {
+        let mut statements = match method.body {
             _ if let Some((symbol, gives)) = native => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
                 let given = mir::Expression::Runtime(symbol, gives, values);
@@ -7600,6 +7611,25 @@ impl<'program, 'check> Front<'program, 'check> {
                 ))]
             }
         };
+        if let Some(kinds) = kinds {
+            let found = body.temporary(Type::Int);
+            let number = |value| Box::new(mir::Expression::Int(value));
+            let compare = |operator, value| {
+                let found = Box::new(mir::Expression::Local(found));
+
+                mir::Expression::Binary(operator, Type::Int, found, number(value))
+            };
+            let text = mir::Expression::Local(mir::Local(0));
+            let asked =
+                mir::Expression::Runtime("sharp_text_kinds", Type::Int, vec![text, mir::Expression::Int(kinds)]);
+            let known = mir::Statement::Return(Some(compare(mir::Binary::Equal, 1)));
+            let is_known = compare(mir::Binary::GreaterOrEqual, 0);
+            let ahead = [
+                mir::Statement::Set(found, asked),
+                mir::Statement::If { condition: is_known, then: vec![known], otherwise: Vec::new() },
+            ];
+            statements.splice(..0, ahead);
+        }
         let name = [owner, b"::", method.name, method.suffix].concat();
         if method.watched {
             let watcher = self.accessor(tables, instance, &will_setter(method.name));

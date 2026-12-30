@@ -7,9 +7,9 @@
 #![expect(clippy::little_endian_bytes, reason = "zeros after a word's bytes are its high ones")]
 
 use std::cell::Cell;
-use std::cell::OnceCell;
 use std::hash::BuildHasher;
 use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::Range;
@@ -40,7 +40,10 @@ static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
-const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+/// Set with [`UTF8_VALID`] where each character is one byte.
+const ASCII: u64 = 1 << 54;
+const UTF8_ASCII: u64 = UTF8_VALID | ASCII;
+const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID | ASCII;
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
@@ -78,15 +81,10 @@ impl Chars for Text {
         let kept = &self.bytes().hash;
         match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
             // SAFETY: the mark is set below, on these bytes, which never change.
-            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
+            UTF8_VALID | UTF8_ASCII => Some(unsafe { std::str::from_utf8_unchecked(self) }),
             UTF8_INVALID => None,
-            _ => {
-                let checked = std::str::from_utf8(self).ok();
-                let known = kept.load(Ordering::Relaxed);
-                kept.store(known | if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
-
-                checked
-            }
+            // SAFETY: as above.
+            _ => (self.checked() != UTF8_INVALID).then(|| unsafe { std::str::from_utf8_unchecked(self) }),
         }
     }
 }
@@ -221,7 +219,50 @@ const fn folded(one: u64, other: u64) -> u64 {
 /// The shortest text that takes room for more when something is added to it.
 const GROWS: usize = 64;
 
+/// The text of each byte, which no holder ever frees, so a program that goes over a text byte by byte makes none.
+#[repr(C)]
+struct One {
+    object: Object<Bytes>,
+    word: [u8; 8],
+}
+
+struct Ones([One; 256]);
+
+// SAFETY: compiled code and `Header::count` leave the count of a lasting object alone while threads share it.
+unsafe impl Sync for Ones {}
+
+static ONES: Ones = Ones({
+    let mut ones = [const { MaybeUninit::<One>::uninit() }; 256];
+    let mut byte = 0;
+    while byte < ones.len() {
+        // SAFETY: the byte is below 256.
+        let start =
+            unsafe { (&raw const ONES).cast::<One>().cast_mut().add(byte).cast::<u8>().add(offset_of!(One, word)) };
+        ones[byte].write(One {
+            object: Object {
+                header: Header { holders: Cell::new(1 << 62), table: Cell::new(&WHOLE) },
+                // SAFETY: a static has an address.
+                body: Bytes { start: unsafe { NonNull::new_unchecked(start) }, length: 1, hash: AtomicU64::new(0) },
+            },
+            word: [byte as u8, 0, 0, 0, 0, 0, 0, 0],
+        });
+        byte += 1;
+    }
+
+    // SAFETY: each was written above.
+    unsafe { std::mem::transmute::<[MaybeUninit<One>; 256], [One; 256]>(ones) }
+});
+
 impl Text {
+    /// The text of the byte alone.
+    #[must_use]
+    #[inline]
+    pub fn of_byte(byte: u8) -> Self {
+        let one = Self(Reference(NonNull::from(&ONES.0[usize::from(byte)].object).cast()));
+
+        ManuallyDrop::new(one).deref().clone()
+    }
+
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
         if bytes.len() <= WHOLE_MOST {
@@ -248,6 +289,9 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn of(bytes: &[u8]) -> Self {
+        if let [byte] = *bytes {
+            return Self::of_byte(byte);
+        }
         // SAFETY: `write` fills the room, which is as long as the bytes and apart from them.
         unsafe {
             Self::written(bytes.len(), |room| {
@@ -294,19 +338,6 @@ impl Text {
         }
     }
 
-    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
-    /// `ZSTR_CHAR`.
-    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
-        thread_local! {
-            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
-        }
-
-        // The thread's table is found once for them all.
-        MADE.with(|made| {
-            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::of(&[byte])).clone())).collect()
-        })
-    }
-
     /// The bytes of `range`: a copy of a few, and else a part of this text's.
     ///
     /// # Panics
@@ -342,6 +373,37 @@ impl Text {
         }
 
         self.view_of(part)
+    }
+
+    /// A text of one-byte characters with each letter in the case: this one where they all are.
+    pub(crate) fn in_case(&self, is_upper: bool) -> Self {
+        let bytes: &[u8] = self;
+        let changes = if is_upper { u8::is_ascii_lowercase } else { u8::is_ascii_uppercase };
+        if !bytes.iter().fold(false, |found, byte| found | changes(byte)) {
+            return self.clone();
+        }
+
+        // SAFETY: each byte is written.
+        unsafe {
+            Self::written(bytes.len(), |to| {
+                for (at, byte) in bytes.iter().enumerate() {
+                    to.add(at).write(if is_upper { byte.to_ascii_uppercase() } else { byte.to_ascii_lowercase() });
+                }
+            })
+        }
+    }
+
+    /// The text with the byte `missing` times before it, or after it.
+    pub(crate) fn padded(&self, byte: u8, missing: usize, is_before: bool) -> Self {
+        let (padding, text) = if is_before { (0, missing) } else { (self.len(), 0) };
+
+        // SAFETY: the padding and the text are as long as the whole.
+        unsafe {
+            Self::written(self.len() + missing, |to| {
+                to.add(padding).write_bytes(byte, missing);
+                std::ptr::copy_nonoverlapping(self.as_ptr(), to.add(text), self.len());
+            })
+        }
     }
 
     /// A text with a copy of the bytes, however many there are.
@@ -401,6 +463,29 @@ impl Text {
         } else {
             self
         }
+    }
+
+    /// Whether each character is one byte, which is worked out once for each text.
+    #[inline]
+    pub(crate) fn has_one_byte_each(&self) -> bool {
+        match self.bytes().hash.load(Ordering::Relaxed) & UTF8_CHECKED {
+            0 => self.checked() & ASCII != 0,
+            known => known & ASCII != 0,
+        }
+    }
+
+    /// Says whether the bytes are UTF-8 and whether each character is one, and keeps it.
+    #[inline(never)]
+    fn checked(&self) -> u64 {
+        let found = match std::str::from_utf8(self) {
+            Ok(text) if text.is_ascii() => UTF8_ASCII,
+            Ok(_) => UTF8_VALID,
+            Err(_) => UTF8_INVALID,
+        };
+        let kept = &self.bytes().hash;
+        kept.store(kept.load(Ordering::Relaxed) | found, Ordering::Relaxed);
+
+        found
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
@@ -599,13 +684,25 @@ static PAIRS: [[u8; 2]; 100] = {
 /// `length` is what [`digits_of`] gives, and there is room for as many bytes.
 #[inline]
 unsafe fn write_int(value: i64, length: usize, to: *mut u8) {
-    let mut left = value.unsigned_abs();
-    // SAFETY: the number has as many digits as there are places before `end`.
+    // SAFETY: the number has as many digits as there are places before its end.
     unsafe {
         if value < 0 {
             to.write(b'-');
         }
-        let mut end = to.add(length);
+        write_digits(value.unsigned_abs(), to.add(length));
+    }
+}
+
+/// Writes the number in decimal, so that it ends before `end`.
+///
+/// # Safety
+///
+/// There is room before `end` for its digits.
+#[inline]
+unsafe fn write_digits(value: u64, end: *mut u8) {
+    let (mut left, mut end) = (value, end);
+    // SAFETY: the caller's contract above.
+    unsafe {
         while left >= 100 {
             end = end.sub(2);
             end.cast::<[u8; 2]>().write(PAIRS[(left % 100) as usize]);
@@ -768,15 +865,78 @@ pub extern "C" fn sharp_text_after(text: ManuallyDrop<Text>, end: i64, length: i
     if end as usize >= text.len() { -1 } else { end + length }
 }
 
-/// Where the character of `text` that starts at `start` ends.
+/// The text as characters are read out of it: itself where it is UTF-8, and else one with U+FFFD for what is not.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_readable(text: ManuallyDrop<Text>) -> Text {
+    match text.utf8() {
+        Some(_) => text.deref().clone(),
+        None => Text::new(String::from_utf8_lossy(&text).into_owned().into_bytes()),
+    }
+}
+
+/// Where the character that starts at `start` ends in a text that is UTF-8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
-    let mut end = start as usize + 1;
-    while text.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
-        end += 1;
+    // SAFETY: the character starts inside the text.
+    let first = unsafe { *text.bytes().start.as_ptr().add(start as usize) };
+
+    start
+        + match first {
+            0..0xc0 => 1,
+            0xc0..0xe0 => 2,
+            0xe0..0xf0 => 3,
+            0xf0.. => 4,
+        }
+}
+
+/// What each character of one byte is: 1 for an uppercase letter, 2 for a lowercase one, 4 for a digit, and 8 for white
+/// space.
+static KINDS: [u8; 128] = {
+    let mut kinds = [0; 128];
+    let mut byte = 0;
+    while byte < kinds.len() {
+        kinds[byte] = match byte as u8 {
+            b'A'..=b'Z' => 1,
+            b'a'..=b'z' => 2,
+            b'0'..=b'9' => 4,
+            b'\t'..=b'\r' | 0x1c..=0x1f | b' ' => 8,
+            _ => 0,
+        };
+        byte += 1;
     }
 
-    end as i64
+    kinds
+};
+
+/// Whether every character of the text is of one of the `kinds`, 1 or 0, or -1 where one takes more than a byte. An
+/// empty text is of none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_kinds(text: ManuallyDrop<Text>, kinds: i64) -> i64 {
+    let is_of = |byte: u8| KINDS.get(usize::from(byte)).map_or(-1, |kind| i64::from(kind & kinds as u8 != 0));
+    if let [byte] = **text {
+        return is_of(byte);
+    }
+
+    text.iter().map(|byte| is_of(*byte)).fold(i64::from(!text.is_empty()), i64::min)
+}
+
+/// Whether the text is as many bytes as stand at `start`. Null is none.
+///
+/// # Safety
+///
+/// `length` bytes can be read from `start` on.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_is(text: ManuallyDrop<Option<Text>>, start: *const u8, length: usize) -> bool {
+    let Some(text) = text.as_ref().filter(|text| text.len() == length) else {
+        return false;
+    };
+    if length == 1 {
+        // SAFETY: both have one byte.
+        return unsafe { *text.bytes().start.as_ptr() == *start };
+    }
+
+    // SAFETY: the caller's contract above.
+    **text == *unsafe { std::slice::from_raw_parts(start, length) }
 }
 
 /// Where the line of `text` that starts at `start` ends.
@@ -827,41 +987,18 @@ pub extern "C" fn sharp_text_next_part(
     sharp_text_part(text, start, end)
 }
 
-/// [`sharp_text_next_part`] of one character, which most often is one byte as the last one was.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_next_character(
-    text: ManuallyDrop<Text>,
-    start: i64,
-    end: i64,
-    last: ManuallyDrop<Option<Text>>,
-) -> Text {
-    if let Some(last) = &*last
-        && end - start == 1
-        && last.len() == 1
-        && last.is_whole()
-        && last.holders() == 1
-    {
-        // SAFETY: the part is inside the text, and the last one has one holder, which gives it up, and a word of room.
-        unsafe {
-            let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
-            object.add(1).cast::<u64>().write(u64::from(*text.bytes().start.as_ptr().add(start as usize)));
-            *(*object).body.hash.get_mut() = 0;
-        }
-
-        return last.clone();
-    }
-
-    next_character(text, start, end, last)
-}
-
-#[inline(never)]
-fn next_character(text: ManuallyDrop<Text>, start: i64, end: i64, last: ManuallyDrop<Option<Text>>) -> Text {
-    sharp_text_next_part(text, start, end, last)
-}
-
 /// The bytes of `text` from `start` to `end`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_part(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
+    if end - start == 1 {
+        return Text::of_byte(text[start as usize]);
+    }
+
+    part_of(text, start, end)
+}
+
+#[inline(never)]
+fn part_of(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
     // A copy of a few bytes takes no more memory than a view, and lets go of the whole text.
     const FEW: usize = 64;
     let part = start as usize..end as usize;

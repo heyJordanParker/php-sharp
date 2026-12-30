@@ -9,6 +9,11 @@ use super::Instance;
 use super::Unsupported;
 use crate::mir;
 use crate::mir::Type;
+use crate::walk::Child;
+use crate::walk::Node;
+use crate::walk::children;
+use crate::walk::each_in;
+use crate::walk::parts;
 
 /// What a loop reads the parts of, and how it finds where each of them ends.
 pub(super) struct Cut {
@@ -22,6 +27,75 @@ enum End {
     Line,
     /// Nothing, since each part is one character.
     Character,
+}
+
+/// How a turn reads its part.
+#[derive(Default)]
+struct Reads {
+    all: usize,
+    /// How often it only compares the part, or adds it to a text, which reads the bytes where they are.
+    in_place: usize,
+    /// Whether a loop inside the turn reads it otherwise.
+    again: bool,
+}
+
+impl Reads {
+    fn of(turn: &[mir::Statement], held: mir::Local) -> Self {
+        let mut found = Self::default();
+        let mut depth = 0usize;
+        let is_held = |mut value: &mir::Expression| {
+            while let mir::Expression::At(_, inner) = value {
+                value = inner;
+            }
+
+            usize::from(*value == mir::Expression::Local(held))
+        };
+        each_in(turn, &mut |node| match node {
+            Node::Entered => depth += 1,
+            Node::Left => depth -= 1,
+            Node::Expression(mir::Expression::Local(local)) if *local == held => {
+                found.all += 1;
+                found.again |= depth > 0;
+            }
+            Node::Expression(mir::Expression::Join(parts)) => {
+                found.in_place += parts.iter().map(is_held).sum::<usize>()
+            }
+            Node::Expression(mir::Expression::Binary(
+                mir::Binary::Equal | mir::Binary::NotEqual,
+                Type::Text,
+                one,
+                other,
+            )) => found.in_place += is_held(one) + is_held(other),
+            _ => {}
+        });
+
+        found
+    }
+
+    /// Whether the turn needs the part as a text of its own at most so often.
+    const fn are_few(&self, most: usize) -> bool {
+        self.all == self.in_place || !self.again && self.all - self.in_place <= most
+    }
+}
+
+/// Has the turn read the part where it stands in the text it is cut from.
+fn put(child: Child<'_>, held: mir::Local, part: &mir::Expression) {
+    match child {
+        Child::Expression(expression) if *expression == mir::Expression::Local(held) => *expression = part.clone(),
+        Child::Expression(expression) => children(expression, &mut |child| put(child, held, part)),
+        Child::Place(mir::Place::Field(object, ..)) => put(Child::Expression(object), held, part),
+        Child::Place(mir::Place::Element(outer, index)) => {
+            put(Child::Place(outer), held, part);
+            put(Child::Expression(index), held, part);
+        }
+        Child::Place(mir::Place::Local(_)) => {}
+        Child::Statement(statement) => parts(statement, &mut |child| put(child, held, part)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                parts(statement, &mut |child| put(child, held, part));
+            }
+        }
+    }
 }
 
 impl Front<'_, '_> {
@@ -75,8 +149,8 @@ impl Front<'_, '_> {
             }
             _ => mir::Expression::Int(0),
         };
-        let next =
-            if matches!(cut.ends, End::Character) { "sharp_text_next_character" } else { "sharp_text_next_part" };
+        let is_character = matches!(cut.ends, End::Character);
+        let whole = if is_character { asked("sharp_text_readable", Type::Text, vec![cut.text]) } else { cut.text };
         let (ends, after) = match cut.ends {
             End::Delimiter(delimiter) => {
                 let length = mir::Expression::Int(delimiter.len() as i64);
@@ -96,15 +170,25 @@ impl Front<'_, '_> {
         };
         let part = asked("sharp_text_part", Type::Text, vec![local(text), local(start), local(end)]);
         let mut turn = vec![mir::Statement::Set(end, ends)];
-        self.bind(body, each, vec![(Type::Text, part)], &mut turn)?;
-        // The part of the turn before goes, and where nobody kept it, the next one takes its place.
-        if let Some(mir::Statement::Set(held, mir::Expression::Runtime(symbol, _, taken))) = turn.last_mut() {
-            *symbol = next;
-            taken.push(mir::Expression::Replace(*held, Box::new(mir::Expression::Null(Type::Text))));
-        }
-        turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
+        self.bind(body, each, vec![(Type::Text, part.clone())], &mut turn)?;
+        let mut run = self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?;
         body.scopes.pop();
-        written.push(mir::Statement::Set(text, cut.text));
+        if let Some(mir::Statement::Set(held, mir::Expression::Runtime(symbol, _, taken))) = turn.last_mut() {
+            // The text of one byte is there already, so making it again costs nothing.
+            let most = if is_character { 3 } else { 1 };
+            if each.is_const() && Reads::of(&run, *held).are_few(most) {
+                for statement in &mut run {
+                    parts(statement, &mut |child| put(child, *held, &part));
+                }
+                turn.pop();
+            } else if !is_character {
+                // The part of the turn before goes, and where nobody kept it, the next one takes its place.
+                *symbol = "sharp_text_next_part";
+                taken.push(mir::Expression::Replace(*held, Box::new(mir::Expression::Null(Type::Text))));
+            }
+        }
+        turn.append(&mut run);
+        written.push(mir::Statement::Set(text, whole));
         written.push(mir::Statement::Set(start, first));
         // No part starts after the last one.
         let zero = Box::new(mir::Expression::Int(0));

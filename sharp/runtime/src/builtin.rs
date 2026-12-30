@@ -557,13 +557,27 @@ mod text {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
     }
 
+    /// Whether the encoding is UTF-8 and each character of the text is one byte, so its places are those of its bytes.
+    #[inline]
+    fn one_byte_each(text: &Text, encoding: &Text) -> bool {
+        **encoding == *b"UTF-8" && text.has_one_byte_each()
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
+        if one_byte_each(&text, &encoding) {
+            return text.len() as i64;
+        }
+
         quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
+        if one_byte_each(&text, &encoding) {
+            return text.part(string::substr(&text, start, Some(count)));
+        }
+
         Text::new(
             quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn))
                 .unwrap_or_default(),
@@ -572,9 +586,15 @@ mod text {
 
     /// The position PHP gives, or -1 where it gives `false`.
     macro_rules! positions {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident |$given:ident| $bytes:expr,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
+                if one_byte_each(&text, &encoding) && crate::value::Chars::utf8(&**needle).is_some() {
+                    let $given = offset;
+                    if let Some(found) = $bytes(&text, &needle) {
+                        return found;
+                    }
+                }
                 let found = quietly(|warn| mbstring::$function(&text[..], &needle, offset, Some(&encoding), warn));
 
                 found.ok().flatten().unwrap_or(-1)
@@ -583,19 +603,47 @@ mod text {
     }
 
     positions! {
-        sharp_mb_strpos mb_strpos,
-        sharp_mb_strrpos mb_strrpos,
+        sharp_mb_strpos mb_strpos |offset| |text: &[u8], needle: &[u8]| {
+            Some(string::strpos(text, needle, offset).ok().flatten().unwrap_or(-1))
+        },
+        sharp_mb_strrpos mb_strrpos |offset| |text: &[u8], needle: &[u8]| {
+            (offset == 0).then(|| string::strrpos(text, needle).unwrap_or(-1))
+        },
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_case(text: Taken, mode: i64, encoding: Taken) -> Text {
+        let to = match mode {
+            mbstring::MB_CASE_UPPER | mbstring::MB_CASE_UPPER_SIMPLE => Some(true),
+            mbstring::MB_CASE_LOWER
+            | mbstring::MB_CASE_LOWER_SIMPLE
+            | mbstring::MB_CASE_FOLD
+            | mbstring::MB_CASE_FOLD_SIMPLE => Some(false),
+            _ => None,
+        };
+        if let Some(is_upper) = to
+            && one_byte_each(&text, &encoding)
+        {
+            return text.in_case(is_upper);
+        }
+
         Text::new(quietly(|warn| mbstring::mb_convert_case(&text[..], mode, Some(&encoding), warn)).unwrap_or_default())
     }
 
     macro_rules! trims {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident $start:literal $end:literal,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
+                if characters.is_none() && text.has_one_byte_each() {
+                    let is_space = |byte: &u8| matches!(byte, b' ' | b'\t'..=b'\r' | 0);
+                    let start = if $start { text.iter().position(|byte| !is_space(byte)) } else { Some(0) };
+                    let end = if $end { text.iter().rposition(|byte| !is_space(byte)) } else { text.len().checked_sub(1) };
+
+                    return match (start, end) {
+                        (Some(start), Some(end)) => text.part(&text[start..=end]),
+                        _ => Text::of(b""),
+                    };
+                }
                 let characters = characters.as_ref().map(|characters| &**characters);
 
                 Text::new(quietly(|warn| mbstring::$function(&text[..], characters, None, warn)).unwrap_or_default())
@@ -604,29 +652,47 @@ mod text {
     }
 
     trims! {
-        sharp_mb_trim mb_trim,
-        sharp_mb_ltrim mb_ltrim,
-        sharp_mb_rtrim mb_rtrim,
+        sharp_mb_trim mb_trim true true,
+        sharp_mb_ltrim mb_ltrim true false,
+        sharp_mb_rtrim mb_rtrim false true,
     }
 
     macro_rules! cased {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident $whole:expr,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
+                if let Some(is_upper) = $whole
+                    && one_byte_each(&text, &encoding)
+                {
+                    return text.in_case(is_upper);
+                }
+
                 Text::new(quietly(|warn| mbstring::$function(&text[..], Some(&encoding), warn)).unwrap_or_default())
             }
         )* };
     }
 
     cased! {
-        sharp_mb_strtolower mb_strtolower,
-        sharp_mb_strtoupper mb_strtoupper,
-        sharp_mb_ucfirst mb_ucfirst,
-        sharp_mb_lcfirst mb_lcfirst,
+        sharp_mb_strtolower mb_strtolower Some(false),
+        sharp_mb_strtoupper mb_strtoupper Some(true),
+        sharp_mb_ucfirst mb_ucfirst None,
+        sharp_mb_lcfirst mb_lcfirst None,
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_pad(text: Taken, width: i64, pad: Taken, side: i64, encoding: Taken) -> Text {
+        if one_byte_each(&text, &encoding) {
+            let missing = usize::try_from(width).unwrap_or_default().saturating_sub(text.len());
+            if missing == 0 {
+                return Text::clone(&text);
+            }
+            if let (&[pad], 0 | 1) = (&**pad, side)
+                && pad.is_ascii()
+            {
+                return text.padded(pad, missing, side == 0);
+            }
+        }
+
         let padded = quietly(|warn| mbstring::mb_str_pad::<[u8]>(&text, width, &pad, side, Some(&encoding), warn));
 
         Text::new(padded.unwrap_or_default())
@@ -1023,29 +1089,6 @@ mod text {
         let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
 
         found.map_or(-1, i64::from)
-    }
-
-    /// Whether the text is characters of the class alone, `StringMembers.matched`, or null where it is not UTF-8. Each
-    /// character of most texts is one byte, whose class is known without a pattern.
-    #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_text_matched(text: Taken, class: Taken) -> super::MaybeInt {
-        let is_one: Option<fn(&u8) -> bool> = match &**class {
-            b"\\p{L}" => Some(u8::is_ascii_alphabetic),
-            b"\\p{Nd}" => Some(u8::is_ascii_digit),
-            b"\\p{L}\\p{Nd}" => Some(u8::is_ascii_alphanumeric),
-            b"\\p{Lu}" => Some(u8::is_ascii_uppercase),
-            b"\\p{Ll}" => Some(u8::is_ascii_lowercase),
-            _ => None,
-        };
-        if let Some(is_one) = is_one
-            && text.is_ascii()
-        {
-            return super::MaybeInt { int: i64::from(!text.is_empty() && text.iter().all(is_one)), there: true };
-        }
-        let pattern = [b"/\\A[", &**class, b"]+\\z/u"].concat();
-        let found = quietly(|warn| pcre::preg_match(&pattern, &text, warn).map(|found| found.is_some()));
-
-        super::MaybeInt { int: i64::from(matches!(found, Ok(true))), there: found.is_ok() }
     }
 
     thread_local! {

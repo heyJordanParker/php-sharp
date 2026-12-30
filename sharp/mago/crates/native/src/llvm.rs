@@ -2598,6 +2598,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Bytes that no code changes, and how many there are.
+    fn constant_bytes(&self, bytes: &[u8]) -> (PointerValue<'context>, IntValue<'context>) {
+        let [start, length] = self.text(bytes);
+
+        (start.into_pointer_value(), length.into_int_value())
+    }
+
     /// Where the bytes of the `string` `object` start, as a number, and how many there are.
     fn text_words(&self, object: PointerValue<'context>) -> Result<[BasicValueEnum<'context>; 2], Failure> {
         let integer = self.context.i64_type();
@@ -3794,6 +3801,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Unary::SquareRoot => self.square_root(operand.into_float_value())?.into(),
                 }
             }
+            Expression::Binary(operator @ (Binary::Equal | Binary::NotEqual), Type::Text, lhs, rhs)
+                if let Some(equal) = self.equals_in_place(lhs, rhs)? =>
+            {
+                if *operator == Binary::Equal {
+                    equal.into()
+                } else {
+                    self.builder.build_not(equal, "")?.into()
+                }
+            }
             Expression::Binary(operator, kind @ (Type::Object | Type::Text), lhs, rhs) => {
                 let [(lhs, first), (rhs, second)] = self.glance_at_both(lhs, rhs)?;
                 let value = match kind {
@@ -4018,8 +4034,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     // What the method takes is worked out before the slot, which a change of the outer `List` moves.
                     Place::Element(outer, index) => {
                         let index = self.value(index)?.into_int_value();
+                        let mark = self.kept.len();
                         let arguments = self.values(arguments)?;
                         let (object, slot) = self.element_slot(outer, index)?;
+                        self.kept.truncate(mark);
                         (object, slot, arguments)
                     }
                     _ => {
@@ -4034,10 +4052,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                 };
                 let removes = symbol.starts_with("sharp_list_remove_at_") && *symbol != "sharp_list_remove_at_mixed";
-                        let mark = self.kept.len();
                 let replaces = symbol.starts_with("sharp_list_set_") && *symbol != "sharp_list_set_mixed";
                 if removes || replaces || *symbol == flat::INSERT {
-                        self.kept.truncate(mark);
                     let missing = Failure::new("a change of a list takes too little");
                     let (Some(index), Some(kind)) = (arguments.first(), returns) else {
                         return Err(missing);
