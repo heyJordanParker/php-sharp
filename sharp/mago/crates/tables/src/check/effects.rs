@@ -11,6 +11,7 @@ use mago_syntax::cst::NodeKind;
 
 use super::Checker;
 use super::owned::Origin;
+use crate::Name;
 use crate::declarations::At;
 use crate::types::NULL;
 use crate::types::Shape;
