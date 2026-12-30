@@ -2229,7 +2229,7 @@ impl Checker<'_> {
     }
 
     /// The element the named tuple `of` calls `called`.
-    fn element_named(&mut self, of: TypeId, called: Name) -> Option<TypeId> {
+    fn element_named(&self, of: TypeId, called: Name) -> Option<TypeId> {
         let key = self.types.all[of as usize].key;
         if self.types.shape(of) != Shape::Tuple || key == 0 {
             return None;
