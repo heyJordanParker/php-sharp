@@ -263,9 +263,9 @@ impl Checker<'_> {
             let mut more = false;
             for &(caller, entry) in &self.effects.calls {
                 let caller = caller as usize;
-                let (callee, on) = called(entry);
-                let writes = other.get(callee as usize) == Some(&true);
-                let writes_this = this.get(callee as usize) == Some(&true);
+                let (reached, on) = called(entry);
+                let writes = other.get(reached as usize) == Some(&true);
+                let writes_this = this.get(reached as usize) == Some(&true);
                 let gives_other = entry == CHANGE || writes || (on == 0 && writes_this);
                 let gives_this = entry == CHANGE_THIS || (on == THIS && writes_this);
                 more |= (gives_other && !other[caller]) || (gives_this && !this[caller]);

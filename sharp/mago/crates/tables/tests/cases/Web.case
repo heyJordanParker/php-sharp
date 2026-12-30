@@ -278,7 +278,7 @@ public class Owned
             let b = new Tallied();
             b = one;
             b.count = 1;
-            return 1;
+            return b.count;
         });
         all.parallel().map(one => {
             const b = new Tallied();
