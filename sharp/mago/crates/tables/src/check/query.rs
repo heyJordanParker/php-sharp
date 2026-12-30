@@ -64,7 +64,7 @@ impl Checker<'_> {
     }
 
     /// The arguments of an attribute: each name it writes, or none, and its value as the source writes it.
-    fn attribute_arguments(&mut self, at: At) -> Vec<(Option<Name>, Vec<At>)> {
+    fn attribute_arguments(&self, at: At) -> Vec<(Option<Name>, Vec<At>)> {
         let Some(list) = self.child(at, NodeKind::PartialArgumentList) else {
             return Vec::new();
         };
@@ -94,7 +94,7 @@ impl Checker<'_> {
     }
 
     /// The class of the rows of `of`, when it is a query of them.
-    fn rows_of(&mut self, of: TypeId) -> Option<u32> {
+    fn rows_of(&self, of: TypeId) -> Option<u32> {
         if self.types.shape(of) != Shape::Class {
             return None;
         }
@@ -313,7 +313,7 @@ impl Checker<'_> {
     /// The columns each `match` of the lambda `build` names, or nothing when the lambda is not a chain of them.
     fn matched(&mut self, build: At) -> Option<Vec<Name>> {
         let (parameter, mut receiver) = self.lambda_of(build)?;
-        let mut names = Vec::new();
+        let mut matches = Vec::new();
         loop {
             let parts = self.parts(receiver);
             let (NodeKind::MethodCall, &[object, named, ..]) = (self.kind(receiver), parts.as_slice()) else {
@@ -334,14 +334,14 @@ impl Checker<'_> {
                 }
             }
             match columns.as_slice() {
-                &[target, source] if target == source => names.push(target),
+                &[target, source] if target == source => matches.push(target),
                 _ => return None,
             }
             receiver = object;
         }
         let ends = self.path(receiver, parameter).is_some_and(|path| path.is_empty());
 
-        (ends && !names.is_empty()).then_some(names)
+        (ends && !matches.is_empty()).then_some(matches)
     }
 
     /// Whether the primary key or a unique index of `class` holds exactly `names`.

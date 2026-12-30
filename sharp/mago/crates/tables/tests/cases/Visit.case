@@ -31,8 +31,8 @@ public class Visit
     [NotMapped]
     public int total { get; set; } = 0;
 
-    [NotMapped]
-    private int seen = 0; // expect: invalid-attribute-target
+    [NotMapped] // expect: invalid-attribute-target
+    private int seen = 0;
 
     public int read() => this.seen;
 }

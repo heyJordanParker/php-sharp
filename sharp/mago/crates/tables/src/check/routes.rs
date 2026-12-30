@@ -195,8 +195,7 @@ impl Checker<'_> {
                 self.found("invalid-argument", key);
                 continue;
             };
-            let given_twice =
-                pattern.split(|&byte| byte == b'/').any(|segment| segment_name(segment) == Some(&name[..]));
+            let given_twice = pattern.split(|&byte| byte == b'/').any(|segment| segment_name(segment) == Some(&*name));
             let interned = self.tables.names.intern(&name);
             let field = self.declarations.classes[route as usize].members.get(&interned).copied();
             let field = field.filter(|&member| {

@@ -422,7 +422,7 @@ impl Declarations {
                 let mut member = Self::blank(class, called, sort, at);
                 member.hint = shared.hint;
                 member.private = shared.private;
-                member.attributes = shared.attributes.clone();
+                member.attributes.clone_from(&shared.attributes);
                 member.field = shared.field;
                 member.is_static = shared.is_static || sort != Sort::Property;
                 if let Some(list) = data {
