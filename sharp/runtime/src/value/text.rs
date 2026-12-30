@@ -212,6 +212,38 @@ fn padded(bytes: &[u8]) -> u64 {
     }
 }
 
+/// Copies the bytes to `to`, with no call for as few as most pieces of a text have.
+///
+/// # Safety
+///
+/// There are `length` bytes at each place, and those at `to` are apart from the others.
+#[inline(always)]
+unsafe fn copy(from: *const u8, to: *mut u8, length: usize) {
+    /// Copies the first and the last bytes as two `Part`s, which meet or overlap.
+    #[inline(always)]
+    unsafe fn ends<Part>(from: *const u8, to: *mut u8, length: usize) {
+        let last = length - size_of::<Part>();
+        // SAFETY: both lie inside the bytes, by the caller's contract.
+        unsafe {
+            let (one, other) = (from.cast::<Part>().read_unaligned(), from.add(last).cast::<Part>().read_unaligned());
+            to.cast::<Part>().write_unaligned(one);
+            to.add(last).cast::<Part>().write_unaligned(other);
+        }
+    }
+
+    // SAFETY: the caller's contract above.
+    unsafe {
+        match length {
+            0 => {}
+            1 => to.write(from.read()),
+            2..=3 => ends::<u16>(from, to, length),
+            4..=7 => ends::<u32>(from, to, length),
+            8..=16 => ends::<u64>(from, to, length),
+            _ => std::ptr::copy_nonoverlapping(from, to, length),
+        }
+    }
+}
+
 /// Writes the bytes from `to` on, with zeros up to the end of the last word. It writes whole words, since a processor
 /// waits to read a word it just wrote in parts, as the hash of a text reads it.
 ///
@@ -763,7 +795,7 @@ impl Text {
             // SAFETY: `write` writes what follows the text's own bytes.
             return unsafe {
                 Self::written(total, |room| {
-                    std::ptr::copy_nonoverlapping(self.as_ptr(), room, length);
+                    copy(self.as_ptr(), room, length);
                     write(room.add(length));
                 })
             };
@@ -839,7 +871,7 @@ unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
             if part[1] == INT {
                 write_int(part[0].cast_signed(), length, to);
             } else {
-                std::ptr::copy_nonoverlapping(part[0] as *const u8, to, length);
+                copy(part[0] as *const u8, to, length);
             }
             to = to.add(length);
         }
@@ -970,7 +1002,7 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
             let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
             let before = held.bytes.length;
             if held.capacity - before >= length {
-                std::ptr::copy_nonoverlapping(start, held.bytes.start.as_ptr().add(before), length);
+                copy(start, held.bytes.start.as_ptr().add(before), length);
                 held.bytes.length = before + length;
                 held.bytes.hash = AtomicU64::new(0);
 
@@ -980,7 +1012,7 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
         if text.has_room(text.len() + length) {
             let total = text.len() + length;
 
-            return text.lengthened(total, |to| std::ptr::copy_nonoverlapping(start, to, length));
+            return text.lengthened(total, |to| copy(start, to, length));
         }
         append_with_room(text, start, length)
     }
@@ -993,10 +1025,11 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
 /// As there.
 #[inline(never)]
 unsafe fn append_with_room(text: Text, start: *const u8, length: usize) -> Text {
-    let part = [start.expose_provenance() as u64, length as u64];
+    // A text added to itself is read as it grows, so another holder keeps it as it is.
+    let _kept = text.as_ptr_range().contains(&start).then(|| text.clone());
 
     // SAFETY: the caller's contract above.
-    unsafe { sharp_text_append(text, &raw const part, 1) }
+    unsafe { text.longer(length, |room| copy(start, room, length)) }
 }
 
 /// Adds `value` in decimal to `out`, digit by digit where they end up.
