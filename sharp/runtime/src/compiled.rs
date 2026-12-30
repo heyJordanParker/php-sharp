@@ -543,6 +543,23 @@ fn refused(given: &Mixed, told: &[u8]) {
     assert!(crate::names::raise(b"typeerror", &why), "{why}");
 }
 
+/// The type of a value as a message names it, an object as its class with its type arguments in `\\` form.
+fn given_type(given: &Mixed) -> String {
+    let name = crate::names::type_name(given);
+    let Mixed::Object(object) = given else {
+        return name;
+    };
+    let name = name.replace('.', "\\");
+    let Some(value) = object.class_value() else {
+        return name;
+    };
+    let arguments: Vec<String> = crate::class_value::arguments(value)
+        .iter()
+        .map(|argument| String::from_utf8_lossy(argument).replace('.', "\\"))
+        .collect();
+    if arguments.is_empty() { name } else { format!("{name}<{}>", arguments.join(", ")) }
+}
+
 /// What PHP's `TypeError` says of the value, which goes where `told` holds a zero byte.
 #[must_use]
 pub fn refusal(given: &Mixed, told: &[u8]) -> String {
@@ -550,7 +567,7 @@ pub fn refusal(given: &Mixed, told: &[u8]) -> String {
     let before = parts.next().unwrap_or_default();
 
     match parts.next() {
-        Some(after) => format!("{before}{}{after}", crate::names::type_name(given)),
+        Some(after) => format!("{before}{}{after}", given_type(given)),
         None => before.into_owned(),
     }
 }
