@@ -252,12 +252,14 @@ impl Declarations {
             self.classes[number as usize] = class;
             return;
         }
-        // Every enum's cases have these, the value only where the enum is backed by one.
-        if what == NodeKind::Enum {
-            let backing = child(tables, at, NodeKind::EnumBackingTypeHint);
-            for (called, hint) in
-                [("name", None), ("value", backing.and_then(|one| child(tables, one, NodeKind::Hint)))]
-            {
+        // Every enum's cases have these, the value only where the enum is backed by one, and a backed struct the value.
+        let backing = child(tables, at, NodeKind::EnumBackingTypeHint);
+        if what == NodeKind::Enum || (what == NodeKind::Struct && backing.is_some()) {
+            let written = backing.and_then(|one| child(tables, one, NodeKind::Hint));
+            for (called, hint) in [("name", None), ("value", written)] {
+                if called == "name" && what == NodeKind::Struct {
+                    continue;
+                }
                 let called = tables.names.intern(called.as_bytes());
                 let mut member = Self::blank(number, called, Sort::Property, at);
                 member.hint = hint;
