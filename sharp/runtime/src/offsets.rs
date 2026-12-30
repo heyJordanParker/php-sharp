@@ -214,6 +214,12 @@ pub extern "C" fn sharp_offset_push(slot: &mut Slot, value_word: u64, value_tag:
     });
 }
 
+/// `unset` of an entry of what holds an `array` alone.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_unset(array: &mut Array, key_word: u64, key_tag: u64) {
+    array.remove(&key(&borrowed(&[key_word, key_tag])));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_unset(slot: &mut Slot, key_word: u64, key_tag: u64) {
     let at = borrowed(&[key_word, key_tag]);
