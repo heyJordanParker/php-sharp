@@ -232,10 +232,10 @@ public class Spread
         let sum = 0;
         all.parallel().map(one => one * 2);
         all.parallel().filter(one => one > sum);
-        all.parallel().map(one => {
-            printer.print(""); return one; }); // expect: parallel-effect
-        all.parallel().map(one => {
-            sum = sum + one; return one; }); // expect: parallel-shared-write
+        all.parallel().map(one => { // expect: parallel-effect
+            printer.print(""); return one; });
+        all.parallel().map(one => { // expect: parallel-shared-write
+            sum = sum + one; return one; });
         all.parallel().map(one => { this.total = one; return one; }); // expect: parallel-shared-write
         all.parallel().map(other); // expect: parallel-unknown-call
         all.parallel().map(one => at); // expect: parallel-not-copied
