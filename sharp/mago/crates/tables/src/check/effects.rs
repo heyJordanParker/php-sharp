@@ -262,7 +262,7 @@ impl Checker<'_> {
         found
     }
 
-    fn is_effect_class(&mut self, class: u32) -> bool {
+    pub(super) fn is_effect_class(&mut self, class: u32) -> bool {
         if let Some(&known) = self.effects.effect_classes.get(&class) {
             return known;
         }

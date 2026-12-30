@@ -51,6 +51,7 @@ impl Checker<'_> {
 
     /// Marks the use of `member` just recorded as a write.
     pub(super) fn wrote(&mut self, member: u32) {
+        self.wrote_static |= self.declarations.members[member as usize].is_static;
         if let Some(used) = self.uses.last_mut()
             && used.member == member
         {

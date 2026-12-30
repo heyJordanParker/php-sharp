@@ -16,6 +16,7 @@ mod ranges;
 mod routes;
 mod shape;
 mod stored;
+mod uses;
 mod values;
 
 use mago_hash::HashMap;
@@ -147,6 +148,8 @@ struct Checker<'tables> {
     values: values::Values,
     /// Each member reached while this is kept.
     noted: Option<Vec<u32>>,
+    /// Whether the last write was of a static property.
+    wrote_static: bool,
 }
 
 /// Checks every body of the program.
@@ -193,6 +196,7 @@ pub fn check(tables: &mut Tables) -> Report {
         effects: effects::Effects::default(),
         values: values::Values::default(),
         noted: None,
+        wrote_static: false,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
@@ -207,6 +211,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.family_keys();
     checker.declared_values();
     checker.imports();
+    checker.effect_declarations();
     checker.unused_members();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();
@@ -1971,6 +1976,7 @@ impl Checker<'_> {
             Some(local) => (self.locals[local].declared, Some(local)),
             None => {
                 self.writing = Some(target);
+                self.wrote_static = false;
                 self.compound = operator.as_slice() != b"=";
                 let wanted = self.value(target, ANY);
                 self.writing = None;
@@ -1994,7 +2000,11 @@ impl Checker<'_> {
             let origin = self.origin(value);
             self.locals[local].origin = self.locals[local].origin.or(origin);
         }
+        let into_static = local.is_none() && self.wrote_static;
         let got = self.value(value, wanted);
+        if into_static && self.holds_effect_object(got) {
+            self.found("effect-object-in-static", value);
+        }
         let code = if self.kind(target) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
         } else {
