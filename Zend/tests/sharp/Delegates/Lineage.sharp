@@ -16,7 +16,7 @@ extern Sub.later uses any;
 // the method, as the checker holds a call.
 public static class Lineage
 {
-    public static Method method(Class<Object> type, string name) => type.methods().first(method => method.name == name);
+    public static Method method<T>(Class<T> type, string name) => type.methods().first(method => method.name == name);
 
     public static Function<int(Sub)> inherited() =>
         Lineage.method(typeof(Sub), "run").createDelegate<Function<int(Sub)>>();
