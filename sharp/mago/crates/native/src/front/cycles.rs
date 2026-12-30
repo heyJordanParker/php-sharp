@@ -5,13 +5,16 @@
 //! before anything holds its object, so a cycle takes a field that is written later, or a constructor that hands `this`
 //! out. A tree whose nodes take their children as they are made is counted alone.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use super::Concrete;
 use super::Instance;
 use crate::mir::Class;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Statement;
@@ -66,8 +69,7 @@ fn reach_of(kind: Type) -> Reach {
 
 /// Whether each class can reach itself. `reaches` gives what each field of the first classes can hold, and the types of
 /// their fields say it for the rest.
-pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: &[Function]) -> Vec<bool> {
-    let written = Changed::of(classes, functions);
+pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], written: &Changed) -> Vec<bool> {
     // The classes, then any class of the program, then any object.
     let (program, any) = (classes.len(), classes.len() + 1);
     let mut edges: Vec<Vec<(usize, bool)>> = classes
@@ -105,6 +107,67 @@ pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], functions: 
     (0..classes.len()).map(|class| closes.iter().any(|&on| gets_to[class][on] && gets_to[on][class])).collect()
 }
 
+/// The statics of a class: the class that holds them, the function that gives them their first values, and what each can
+/// hold.
+#[derive(Debug, Clone)]
+pub(super) struct Statics {
+    pub class: ClassId,
+    pub function: FunctionId,
+    pub reaches: Vec<Reach>,
+}
+
+/// The statics that nothing changes once they have their first values, and nothing they lead to either.
+pub(super) fn unchanging<'statics>(
+    statics: &'statics [Statics],
+    reaches: &[Vec<Reach>],
+    classes: &[Class],
+    functions: &[Function],
+    written: &Changed,
+) -> Vec<&'statics Statics> {
+    let mut changing: BTreeSet<usize> = BTreeSet::new();
+    let own: BTreeMap<usize, usize> = statics.iter().map(|held| (held.class.0, held.function.0)).collect();
+    for (id, function) in functions.iter().enumerate() {
+        each_in(&function.body, &mut |node| {
+            let class = match node {
+                Node::Expression(Expression::SetField(_, class, ..) | Expression::Initialize(_, class, _)) => class.0,
+                _ => match place_of(node) {
+                    Some((_, class, _)) => class,
+                    None => return,
+                },
+            };
+            if own.get(&class).is_some_and(|&function| function != id) {
+                changing.insert(class);
+            }
+        });
+    }
+    let keeps = |held: &Statics| {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut pending: Vec<&Reach> = held.reaches.iter().collect();
+        while let Some(reach) = pending.pop() {
+            if reach.program || reach.any {
+                return false;
+            }
+            for &class in &reach.classes {
+                if !seen.insert(class) {
+                    continue;
+                }
+                let (layout, Some(fields)) = (&classes[class], reaches.get(class)) else {
+                    return false;
+                };
+                let changes = written.fields.range((class, 0)..(class + 1, 0)).next().is_some();
+                if changes || layout.destructs || layout.numbered || layout.exception.is_some() {
+                    return false;
+                }
+                pending.extend(fields);
+            }
+        }
+
+        true
+    };
+
+    statics.iter().filter(|held| !changing.contains(&held.class.0) && keeps(held)).collect()
+}
+
 /// The nodes a run along the edges gets to, `from` itself among them.
 fn from_one(edges: &[Vec<(usize, bool)>], from: usize) -> Vec<bool> {
     let mut seen = vec![false; edges.len()];
@@ -122,14 +185,14 @@ fn from_one(edges: &[Vec<(usize, bool)>], from: usize) -> Vec<bool> {
 }
 
 /// The fields code writes once something else can hold their object.
-struct Changed {
+pub(super) struct Changed {
     fields: BTreeSet<(usize, usize)>,
     /// The classes a constructor hands `this` of out.
     classes: BTreeSet<usize>,
 }
 
 impl Changed {
-    fn of(classes: &[Class], functions: &[Function]) -> Self {
+    pub(super) fn of(classes: &[Class], functions: &[Function]) -> Self {
         let mut made = Vec::new();
         let mut constructors: BTreeSet<usize> = BTreeSet::new();
         for function in functions {

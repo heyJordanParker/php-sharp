@@ -109,7 +109,7 @@ pub(crate) fn flatten(program: &mut Program) {
     let copied = copy_calls(program);
     let mut functions = std::mem::take(&mut program.functions);
     let mut flattens = Flattens::new(&program.classes, &functions, sums, safe, plain_keys);
-    let worker = program.worker.map(|worker| [worker.start.0, worker.stop.0]);
+    let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
     for function in std::iter::once(program.main.0).chain(worker.into_iter().flatten()) {
         flattens.called_from_outside(function);
     }

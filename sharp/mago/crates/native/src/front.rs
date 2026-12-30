@@ -928,6 +928,7 @@ pub struct Tables {
     layouts: Vec<mir::Class>,
     /// What each field of the first of them can hold, which says whether their objects can be in a cycle.
     reaches: Vec<Vec<cycles::Reach>>,
+    statics: Vec<cycles::Statics>,
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
     interfaces: HashMap<Vec<u8>, Declared>,
@@ -2334,6 +2335,21 @@ impl Tables {
         };
         let reaches =
             holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, made)).collect()).collect();
+        let statics = classes
+            .iter()
+            .filter_map(|(instance, info)| {
+                let held = info.statics.as_ref()?;
+                let written = &templates.get(&instance.class)?.statics;
+                let reaches =
+                    written.iter().map(|(_, written)| Some(cycles::reach(&written.with(&info.arguments)?, made)));
+
+                Some(cycles::Statics {
+                    class: held.class,
+                    function: held.function,
+                    reaches: reaches.collect::<Option<_>>()?,
+                })
+            })
+            .collect();
         layouts.append(&mut statics_layouts);
         let worker = worker.map(|(class, building, ending)| {
             layouts.push(class);
@@ -2433,6 +2449,7 @@ impl Tables {
             classes,
             layouts,
             reaches,
+            statics,
             signatures,
             interfaces,
             slots,
@@ -2652,18 +2669,36 @@ impl Tables {
         let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
         let main = mir::FunctionId(functions.len());
         functions.push(self.start.clone());
-        let worker = self.worker.as_ref().map(|(kept, building, ending)| {
+        let mut worker = self.worker.as_ref().map(|(kept, building, ending)| {
             let start = mir::FunctionId(functions.len());
             functions.extend([building.clone(), ending.clone()]);
 
-            mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
+            mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept, lasting: Vec::new() }
         });
 
         let mut classes: Vec<mir::Class> = self.layouts.iter().chain(&added.classes).cloned().collect();
-        for (index, cyclic) in cycles::taking_part(&self.reaches, &classes, &functions).into_iter().enumerate() {
+        let changed = cycles::Changed::of(&classes, &functions);
+        for (index, cyclic) in cycles::taking_part(&self.reaches, &classes, &changed).into_iter().enumerate() {
             classes[index].cyclic = cyclic;
         }
         let acyclic = classes.iter().all(|class| !class.cyclic);
+        if let Some(worker) = &mut worker {
+            for held in cycles::unchanging(&self.statics, &self.reaches, &classes, &functions, &changed) {
+                // The first values are all there once this runs, and a request that ends before starts them again.
+                let ready = mir::Expression::Runtime(
+                    "sharp_statics_ready",
+                    Type::Bool,
+                    vec![mir::Expression::Statics(held.class)],
+                );
+                for statement in &mut functions[held.function.0].body {
+                    if let mir::Statement::If { otherwise, .. } = statement {
+                        otherwise.push(mir::Statement::Evaluate(ready));
+                        worker.lasting.push(held.class);
+                        break;
+                    }
+                }
+            }
+        }
 
         mir::Program { classes, functions, main, worker, facts: self.facts.clone(), acyclic }
     }

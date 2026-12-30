@@ -294,6 +294,8 @@ struct Runtime<'context> {
     allocate: FunctionValue<'context>,
     /// Gives the running request its own copy of a class's statics.
     statics: FunctionValue<'context>,
+    /// Gives the running thread its own copy of a class's statics that nothing changes.
+    lasting: FunctionValue<'context>,
     free: FunctionValue<'context>,
     join: FunctionValue<'context>,
     append: FunctionValue<'context>,
@@ -342,6 +344,11 @@ fn emit<'context>(
         paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
         allocate: module.add_function("sharp_allocate", pointer.fn_type(&[integer.into()], false), None),
         statics: module.add_function("sharp_statics", pointer.fn_type(&[pointer.into(), integer.into()], false), None),
+        lasting: module.add_function(
+            "sharp_statics_lasting",
+            pointer.fn_type(&[pointer.into(), integer.into(), pointer.into()], false),
+            None,
+        ),
         free: module.add_function("sharp_free", nothing.fn_type(&[pointer.into(), integer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         append: module.add_function(
@@ -429,10 +436,19 @@ fn emit<'context>(
             case.set_initializer(&layout.object.const_named_struct(&fields));
             case.set_linkage(Linkage::Private);
             // Each thread that answers requests keeps its own singletons.
-            let kept = program.worker.is_some_and(|worker| worker.kept.0 == index);
+            let kept = program.worker.as_ref().is_some_and(|worker| worker.kept.0 == index);
             case.set_thread_local(kept);
             // A web program's other object of this kind holds a class's statics, which each request starts anew.
             layout.per_request = settings.is_some() && !kept;
+            let lasts = program.worker.as_ref().is_some_and(|worker| worker.lasting.contains(&ClassId(index)));
+            layout.lasting = lasts.then(|| {
+                let copy = module.add_global(pointer, None, "lasting");
+                copy.set_initializer(&pointer.const_null());
+                copy.set_linkage(Linkage::Internal);
+                copy.set_thread_local(true);
+
+                copy.as_pointer_value()
+            });
             layout.cases.push(case.as_pointer_value());
         }
     }
@@ -863,7 +879,7 @@ fn emit<'context>(
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
-        let thread = program.worker.map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
+        let thread = program.worker.as_ref().map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
 
         web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
 
@@ -1334,6 +1350,8 @@ struct Layout<'context> {
     cases: Vec<PointerValue<'context>>,
     /// Whether each request has its own copy of the object `Expression::Statics` reads.
     per_request: bool,
+    /// Where each thread has its own copy of that object, which all its requests read.
+    lasting: Option<PointerValue<'context>>,
 }
 
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
@@ -1627,6 +1645,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             table: pointer.const_null(),
             cases: Vec::new(),
             per_request: false,
+            lasting: None,
         })
     }
 }
@@ -4996,9 +5015,38 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(held);
         }
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
+        if let Some(lasting) = layout.lasting {
+            return self.lasting(lasting, held, size);
+        }
         let call = self.builder.build_call(self.runtime.statics, &[held.into(), size.into()], "")?;
 
         Ok(call.try_as_basic_value().unwrap_basic().into_pointer_value())
+    }
+
+    /// The thread's own copy of the statics at `held`, which `lasting` leads to once a request has asked for it.
+    fn lasting(
+        &self,
+        lasting: PointerValue<'context>,
+        held: PointerValue<'context>,
+        size: IntValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let here = self.builder.get_insert_block().ok_or(Failure::new("statics outside a block"))?;
+        let (makes, has) = (
+            self.context.append_basic_block(self.function, "makes"),
+            self.context.append_basic_block(self.function, "has"),
+        );
+        let found = self.builder.build_load(pointer, lasting, "")?.into_pointer_value();
+        self.builder.build_conditional_branch(self.builder.build_is_null(found, "")?, makes, has)?;
+        self.builder.position_at_end(makes);
+        let call = self.builder.build_call(self.runtime.lasting, &[held.into(), size.into(), lasting.into()], "")?;
+        let made = call.try_as_basic_value().unwrap_basic().into_pointer_value();
+        self.builder.build_unconditional_branch(has)?;
+        self.builder.position_at_end(has);
+        let object = self.builder.build_phi(pointer, "")?;
+        object.add_incoming(&[(&found, here), (&made, makes)]);
+
+        Ok(object.as_basic_value().into_pointer_value())
     }
 
     /// Gives the object at `object` a number of its own.

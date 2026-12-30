@@ -24,6 +24,8 @@ thread_local! {
     static GLOBALS: RefCell<Vec<Global>> = RefCell::default();
     static IN_FUNCTION: Cell<bool> = const { Cell::new(true) };
     static COPIED: RefCell<Vec<Copied>> = const { RefCell::new(Vec::new()) };
+    /// Each lasting statics object that has no first values yet, and what leads to it.
+    static STARTING: RefCell<Vec<(*mut *mut u8, *mut u8)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where the table has a global's value.
@@ -249,6 +251,32 @@ pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 
     copy
 }
 
+/// The thread's own copy of the statics the program holds at `held`, which nothing changes once they have their first
+/// values. `slot` leads to it from then on.
+///
+/// # Safety
+///
+/// `held` is an object of `size` bytes that no code writes, and `slot` is there as long as the thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_statics_lasting(held: *const u8, size: usize, slot: *mut *mut u8) -> *mut u8 {
+    let copy = crate::heap::sharp_allocate(size);
+    // SAFETY: the caller's contract above, and `copy` has room for `size` bytes.
+    unsafe { copy.copy_from_nonoverlapping(held, size) };
+    // SAFETY: the caller's contract above.
+    unsafe { slot.write(copy) };
+    STARTING.with_borrow_mut(|starting| starting.push((slot, copy)));
+
+    copy
+}
+
+/// Says that the lasting statics at `object` have all their first values.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_statics_ready(object: *const u8) -> bool {
+    STARTING.with_borrow_mut(|starting| starting.retain(|(_, copy)| copy.cast_const() != object));
+
+    true
+}
+
 /// The values the statics and globals of one request hold. The places of the globals' names are the code's.
 pub struct Statics {
     held: HashMap<Vec<u8>, Shared>,
@@ -282,4 +310,9 @@ pub fn forget() {
     drop(HELD.take());
     drop(GLOBALS.take());
     drop(COPIED.take());
+    // The request ended while they got their first values, so the next one starts them again.
+    for (slot, _) in STARTING.take() {
+        // SAFETY: `sharp_statics_lasting`'s caller gives a slot that is there as long as the thread.
+        unsafe { slot.write(std::ptr::null_mut()) };
+    }
 }

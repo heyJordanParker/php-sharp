@@ -53,7 +53,7 @@ pub(super) type Taken = Vec<Vec<bool>>;
 /// calls the compiler writes run it.
 pub(super) fn taken(program: &Program) -> Taken {
     let mut known = vec![true; program.functions.len()];
-    let worker = program.worker.map(|worker| [worker.start.0, worker.stop.0]);
+    let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
     let outside = program.classes.iter().flat_map(crate::flat::methods_of);
     for function in outside.chain(worker.into_iter().flatten()).chain([program.main.0]) {
         known[function] = false;

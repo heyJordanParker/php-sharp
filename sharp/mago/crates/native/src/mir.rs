@@ -41,11 +41,13 @@ pub struct Facts {
 
 /// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
 /// one object holds them, which each thread has its own of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
     pub start: FunctionId,
     pub stop: FunctionId,
     pub kept: ClassId,
+    /// The statics that nothing changes once they are set, which the thread keeps for all its requests.
+    pub lasting: Vec<ClassId>,
 }
 
 /// A function's place in [`Program::functions`].
