@@ -1,9 +1,0 @@
-namespace Sharp.Data;
-
-/// An answer's rows as lists, as a database that gives no other answer gives them. `EntityCode` reads an answer.
-internal final class ListRows
-{
-    internal ListRows(
-        internal List<List<Any?>> all { get; },
-    ) {}
-}
