@@ -5,6 +5,7 @@
 //! would copy it. Nothing looks at the entry before the write, so the read takes the list and leaves null.
 
 use crate::mir::Expression;
+use crate::mir::Function;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -19,6 +20,7 @@ use crate::walk::parts;
 
 /// Takes what each function of the program reads and writes back.
 pub(crate) fn take(program: &mut Program) {
+    let calm: Vec<bool> = program.functions.iter().map(only_writes_fields).collect();
     for function in &mut program.functions {
         let mut uses = vec![0; function.locals.len()];
         each_in(&function.body, &mut |node| {
@@ -26,25 +28,43 @@ pub(crate) fn take(program: &mut Program) {
                 uses[local.0] += 1;
             }
         });
-        block(&mut function.body, &uses, false);
+        block(&mut function.body, &uses, &calm, false);
     }
 }
 
-/// `uses` is how often each local is named, and `caught` says whether a `try` of the function can take what the
+/// Whether the function, as a constructor, writes fields of its object and does nothing else.
+fn only_writes_fields(function: &Function) -> bool {
+    let this = |object: &Expression| *bare(object) == Expression::Local(Local(0));
+    let mut calm = !function.asynchronous && function.yields.is_none();
+    each_in(&function.body, &mut |node| {
+        calm &= match node {
+            Node::Entered | Node::Left => true,
+            Node::Statement(statement) => {
+                matches!(statement, Statement::Line(_) | Statement::Evaluate(_) | Statement::Return(None))
+            }
+            Node::Expression(Expression::SetField(object, ..) | Expression::Initialize(object, ..)) => this(object),
+            Node::Expression(expression) => is_calm(expression),
+        };
+    });
+
+    calm
+}
+
+/// `uses` is how often each local is named, `calm` which constructors [`only_writes_fields`], and `caught` says whether a `try` of the function can take what the
 /// statements throw.
-fn block(statements: &mut [Statement], uses: &[usize], caught: bool) {
+fn block(statements: &mut [Statement], uses: &[usize], calm: &[bool], caught: bool) {
     for at in 0..statements.len() {
         let (before, after) = statements.split_at_mut(at + 1);
         if let Some(Statement::Set(local, value)) = before.last_mut()
             && let Some(found) = read(value, uses)
-            && is_written_back(after, *local, &found, caught)
+            && is_written_back(after, *local, &found, (calm, caught))
         {
             put(value, &found);
         }
         let caught = caught || matches!(&statements[at], Statement::Try { .. });
         parts(&mut statements[at], &mut |child| {
             if let Child::Statements(statements) = child {
-                block(statements, uses, caught);
+                block(statements, uses, calm, caught);
             }
         });
     }
@@ -99,7 +119,7 @@ fn read(value: &Expression, uses: &[usize]) -> Option<Read> {
 
 /// Whether the statements write what the local holds back to the place of the read, and nothing before that looks at
 /// the place or changes what says where it is.
-fn is_written_back(statements: &[Statement], local: Local, read: &Read, caught: bool) -> bool {
+fn is_written_back(statements: &[Statement], local: Local, read: &Read, (calm, caught): (&[bool], bool)) -> bool {
     let (mut names, mut reads_field) = (vec![], false);
     each(&read.key, &mut |node| match node {
         Node::Expression(Expression::Local(name)) => names.push(*name),
@@ -114,7 +134,7 @@ fn is_written_back(statements: &[Statement], local: Local, read: &Read, caught: 
     for (at, statement) in statements.iter().enumerate() {
         if writes_back(statement, local, read) {
             // A throw would leave the place empty, which nobody sees where the function's own local is the place.
-            return at > 0 && (is_own && !caught || !may_throw(&statements[..at], is_own));
+            return at > 0 && (is_own && !caught || !may_throw(&statements[..at], calm, is_own));
         }
         let mut stays = true;
         each_in(std::slice::from_ref(statement), &mut |node| {
@@ -183,11 +203,13 @@ fn writes_back(statement: &Statement, local: Local, read: &Read) -> bool {
 }
 
 /// Whether the statements can throw, or run code that can look at a field.
-fn may_throw(statements: &[Statement], is_own: bool) -> bool {
+fn may_throw(statements: &[Statement], calm: &[bool], is_own: bool) -> bool {
     let mut throws = false;
     each_in(statements, &mut |node| {
         throws |= match node {
             Node::Entered | Node::Left | Node::Statement(_) => false,
+            Node::Expression(Expression::New(_, constructor, _)) => !calm[constructor.0],
+            Node::Expression(Expression::Initialize(object, ..)) => !matches!(bare(object), Expression::Allocate(_)),
             Node::Expression(expression) => {
                 !is_calm(expression) || !is_own && matches!(expression, Expression::Call(..))
             }

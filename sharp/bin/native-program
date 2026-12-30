@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5605,6 +5605,128 @@ stopped at 28
 98890
 OUTPUT
 echo "a loop adds to its lists"
+}
+
+taken_lists() {
+# Lists that are taken out of their map to add to, and texts trimmed of given characters
+cd "$project"
+"$sharp" new console taken-lists-app
+cd taken-lists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const marks = new Marks();
+        List<Mark> early = [];
+        for (let index = 0; index < 100; index++) {
+            marks.add(`word ${index % 3}`, index);
+            if (index == 50) {
+                early = marks.of(`word ${0}`);
+            }
+        }
+        this.console.writeLine(marks.shown());
+        this.console.writeLine(`${early.count()} ${early.last().place}`);
+        for (let index = 0; index < 8; index++) {
+            try {
+                marks.addStrict(index % 2, index);
+            } catch (ArgumentException) {
+                this.console.writeLine(`${index} is refused`);
+            }
+        }
+        this.console.writeLine(marks.strictShown());
+
+        for (const word of ["..tea!", "tea", "?!.", "", "  tea.", "über.", "«tea»"]) {
+            this.console.writeLine(
+                `[${word.trim(".!?")}] [${word.trimStart(".!? ")}] [${word.trimEnd(".!?»")}] [${word.trim("")}] [${word.trim()}]`,
+            );
+        }
+    }
+}
+SHARP
+cat > app/Mark.sharp <<'SHARP'
+namespace App;
+
+internal struct Mark
+{
+    internal Mark(
+        internal string name { get; },
+        internal int place { get; },
+    ) {}
+}
+SHARP
+cat > app/Marks.sharp <<'SHARP'
+namespace App;
+
+internal class Marks
+{
+    private Map<string, List<Mark>> marks = [:];
+
+    private Map<int, List<Strict>> strict = [:];
+
+    internal void add(string word, int place)
+    {
+        let held = this.marks[word] ?? [];
+        held.add(new Mark(word, place));
+        this.marks[word] = held;
+    }
+
+    internal void addStrict(int key, int place)
+    {
+        let held = this.strict[key] ?? [];
+        held.add(new Strict(place));
+        this.strict[key] = held;
+    }
+
+    internal List<Mark> of(string word) => this.marks[word] ?? [];
+
+    internal string shown() =>
+        this.marks.map((List<Mark> held) => `${held[0].name} ${held.count()} ${held.last().place}`).join(", ");
+
+    internal string strictShown() =>
+        this.strict.map((List<Strict> held) => held.map((Strict one) => `${one.place}`).join("+")).join(", ");
+}
+SHARP
+cat > app/Strict.sharp <<'SHARP'
+namespace App;
+
+internal struct Strict
+{
+    internal int place { get; }
+
+    internal Strict(int place)
+    {
+        if (place == 5) {
+            throw new ArgumentException("five");
+        }
+        this.place = place;
+    }
+}
+SHARP
+"$sharp" debug native "$project/taken-lists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/taken-lists" > taken-lists.out
+diff - taken-lists.out <<'OUTPUT'
+word 0 34 99, word 1 33 97, word 2 33 98
+17 48
+5 is refused
+0+2+4+6, 1+3+7
+[tea] [tea!] [..tea] [..tea!] [..tea!]
+[tea] [tea] [tea] [tea] [tea]
+[] [] [] [?!.] [?!.]
+[] [] [] [] []
+[  tea] [tea.] [  tea] [  tea.] [tea.]
+[über] [über.] [über] [über.] [über.]
+[«tea»] [«tea»] [«tea] [«tea»] [«tea»]
+OUTPUT
+echo "a list is taken out of its map"
 }
 
 text_parse() {
