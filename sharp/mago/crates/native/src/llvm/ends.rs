@@ -246,11 +246,13 @@ struct Lives {
 }
 
 impl Lives {
-    /// Adds the local and each it borrows from.
+    /// Adds the local and each it borrows from, which a write may have taken out while the local stayed.
     fn reads(&self, local: usize, live: &mut Set) {
         let mut pending = vec![local];
+        let mut added = Set::default();
         while let Some(local) = pending.pop() {
-            if live.add(local) {
+            live.add(local);
+            if added.add(local) {
                 pending.extend(&self.from[local]);
             }
         }
