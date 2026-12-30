@@ -236,16 +236,8 @@ impl Front<'_> {
             statements.push(mir::Statement::Throw(thrown));
             return Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements));
         }
-        let Some(error) = self.class_named(b"ValueError") else {
-            return Err(self.unsupported("A class that no file declares"));
-        };
-        self.made.insert(error);
-        let thrown = self.use_class(error)?;
-        let maker = self.function_of(error, &[NEW, b" ", site].concat());
-        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
-        let thrown = mir::Expression::New(thrown, maker, arguments);
-        let at = mir::Site { file: self.file.to_owned(), line };
-        statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
+        let thrown = self.error_made(b"ValueError", line, message)?;
+        statements.push(mir::Statement::Throw(thrown));
 
         Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
     }

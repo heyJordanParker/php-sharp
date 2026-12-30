@@ -2861,6 +2861,26 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// An object of PHP's error class of the name, made on the line of this file, which a `catch` of a package takes.
+    fn error_made(
+        &mut self,
+        class: &[u8],
+        line: u32,
+        message: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some(error) = self.class_named(class) else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.made.insert(error);
+        let made = self.use_class(error)?;
+        let site = format!("{line} {}", self.file);
+        let maker = self.function_of(error, &[NEW, b" ", site.as_bytes()].concat());
+        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
+        let at = mir::Site { file: self.file.to_owned(), line };
+
+        Ok(mir::Expression::At(at, Box::new(mir::Expression::New(made, maker, arguments))))
+    }
+
     /// The method as a function that throws where it runs, for what this program does not compile yet. What makes an
     /// object is no such function, since a program needs the object it asks for.
     fn refused_function(
@@ -2898,8 +2918,8 @@ impl<'program> Front<'program> {
             b".",
         ]
         .concat();
-        let message = Box::new(mir::Expression::Text(message));
-        let thrown = mir::Expression::Exception(mir::Exception::Error, message);
+        let line = self.line_of(method);
+        let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
         let parameters = body.locals.len();
 
         Ok(self.written(class, name, parameters, body, returns, vec![mir::Statement::Throw(thrown)]))
