@@ -153,7 +153,7 @@ pub(super) fn ends(function: &Function, lender: &Lender<'_>, matters: bool) -> E
     let mut known = !function.asynchronous && function.yields.is_none() && owned.contains(&true);
     let mut from = vec![Vec::new(); owned.len()];
     let mut borrows = |local: &Local, value: &Expression| {
-        if lender.local(*local) {
+        if lender.local(*local) || lender.is_steady(*local) {
             each(value, &mut |node| {
                 if let Node::Expression(Expression::Local(lent)) = node {
                     from[local.0].push(lent.0);
@@ -244,7 +244,7 @@ impl Set {
 }
 
 /// The local the statement writes as the last thing it does, and what it is given.
-fn set_by(statement: &Statement) -> Option<(Local, &Expression)> {
+pub(super) fn set_by(statement: &Statement) -> Option<(Local, &Expression)> {
     match statement {
         Statement::Set(local, value) => Some((*local, value)),
         Statement::Evaluate(expression) => {
@@ -300,6 +300,24 @@ impl Lives {
 
     /// Adds what working the expression out reads, and what is read where it leaves a loop.
     fn expression(&self, expression: &Expression, live: &mut Set) {
+        if self.later.is_some() {
+            match expression {
+                Expression::At(_, value) => return self.expression(value, live),
+                Expression::Then(first, second) => {
+                    self.expression(second, live);
+
+                    return self.expression(first, live);
+                }
+                Expression::Assign(local, value) => {
+                    if !self.held.has(local.0) {
+                        live.remove(local.0);
+                    }
+
+                    return self.expression(value, live);
+                }
+                _ => {}
+            }
+        }
         each(expression, &mut |node| {
             self.node(node, live);
             if matches!(node, Node::Expression(Expression::Leave(..))) {
@@ -389,10 +407,12 @@ impl Lives {
                     self.loops.push((live.clone(), next.clone()));
                     let turn = self.block(body, next.clone());
                     self.loops.pop();
-                    let mut more = test.clone();
+                    let mut more = live.clone();
                     more.join(&turn);
                     // The condition can go on with the next turn.
                     more.join(&next);
+                    self.expression(condition, &mut more);
+                    more.join(&test);
                     if more == test {
                         live = if *test_first { test } else { turn };
                         break;

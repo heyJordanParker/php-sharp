@@ -2,8 +2,9 @@
 //!
 //! What the caller passes stays held until the function returns, and so does all that can be reached from there, until
 //! something writes a field or a list on the way. So a local that is only ever given what is read from there needs no
-//! holder, where it is not read again after such a write. [`super::borrow`] lends what no write of the function can
-//! take away at all, and this finds the locals whose reads all come before one.
+//! holder, where it is not read again after such a write. The same holds of what a local of the function holds, until
+//! that local is written. [`super::borrow`] lends what no write of the function can take away at all, and this finds the
+//! locals whose reads all come before one.
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -11,6 +12,7 @@ use mago_hash::HashSet;
 use super::borrow::Written;
 use super::borrow::changed_by;
 use super::ends::reads_after;
+use super::ends::set_by;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -18,6 +20,7 @@ use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
 use crate::mir::Unary;
 use crate::walk::Node;
 use crate::walk::each;
@@ -104,10 +107,10 @@ impl Kills {
                 | Statement::Continue(_)
                 | Statement::Line(_)
                 | Statement::Shown(_)
+                | Statement::Inline(_)
                 | Statement::Instance
                 | Statement::WriteLine(_)
                 | Statement::Respond(_)
-                | Statement::Inline(_)
                 | Statement::Try { .. } => false,
                 _ => true,
             },
@@ -164,25 +167,125 @@ pub(super) fn steady(function: &Function, lent: &[bool], kills: &Kills) -> HashS
     let reads = |(_, value): &&(Local, &Expression)| !matches!(value, Expression::Null(_));
     let some: HashSet<Local> = given.iter().filter(reads).map(|(local, _)| *local).collect();
     found.retain(|local| some.contains(local));
-    settle(&mut found, &held, &given);
+    settle(&mut found, &given);
     if found.is_empty() {
         return found;
     }
     for local in taken_away(function, kills) {
         found.remove(&local);
     }
-    settle(&mut found, &held, &given);
-
-    found
+    settle(&mut found, &given);
+    let changes = changes(function);
+    loop {
+        let others: Vec<Local> = found
+            .iter()
+            .copied()
+            .filter(|local| is_changed(*local, &function.locals, &found, &held, &given, &changes))
+            .collect();
+        if others.is_empty() {
+            return found;
+        }
+        for local in others {
+            found.remove(&local);
+        }
+        settle(&mut found, &given);
+    }
 }
 
-/// Leaves out each local that is given something else than what another of them, or the caller, leads to.
-fn settle(found: &mut HashSet<Local>, held: &HashSet<Local>, given: &[(Local, &Expression)]) {
+/// A statement that writes locals, and the locals that are read after it, or by it once it wrote.
+struct Change {
+    writes: HashSet<Local>,
+    read: HashSet<Local>,
+}
+
+fn changes(function: &Function) -> Vec<Change> {
+    let after = reads_after(function);
+    let mut changes = Vec::new();
+    each_in(&function.body, &mut |node| {
+        let Node::Statement(statement) = node else {
+            return;
+        };
+        let mut writes = HashSet::default();
+        let mut write = |local: Local| _ = writes.insert(local);
+        match statement {
+            Statement::If { condition, .. } | Statement::Loop { condition, .. } => {
+                each(condition, &mut |node| changed_by(node, &mut write));
+            }
+            Statement::Try { catches, .. } => catches.iter().filter_map(|caught| caught.local).for_each(write),
+            _ => each_in(std::slice::from_ref(statement), &mut |node| changed_by(node, &mut write)),
+        }
+        if writes.is_empty() {
+            return;
+        }
+        let mut read: HashSet<Local> =
+            after.get(&std::ptr::from_ref(statement)).into_iter().flatten().copied().collect();
+        // A statement that only sets one local has read all it reads by then.
+        if writes.len() > 1 || set_by(statement).is_none() {
+            each_in(std::slice::from_ref(statement), &mut |node| {
+                if let Node::Expression(Expression::Local(local)) = node {
+                    read.insert(*local);
+                }
+            });
+        }
+        changes.push(Change { writes, read });
+    });
+
+    changes
+}
+
+/// Whether the local is read after a local of the function that holds what it was given is written, or is only another
+/// name of such a one, which can hand its holder over.
+fn is_changed(
+    local: Local,
+    locals: &[Type],
+    found: &HashSet<Local>,
+    held: &HashSet<Local>,
+    given: &[(Local, &Expression)],
+    changes: &[Change],
+) -> bool {
+    let mut holders = HashSet::default();
+    let mut seen: HashSet<Local> = HashSet::from_iter([local]);
+    let mut pending = vec![local];
+    while let Some(of) = pending.pop() {
+        for (_, value) in given.iter().filter(|(to, _)| *to == of) {
+            each(value, &mut |node| {
+                if let Node::Expression(Expression::Local(from)) = node
+                    && locals[from.0].is_counted()
+                    && seen.insert(*from)
+                {
+                    if found.contains(from) {
+                        pending.push(*from);
+                    } else if !held.contains(from) {
+                        holders.insert(*from);
+                    }
+                }
+            });
+        }
+    }
+    let is_name = |value: &Expression| match bare(value) {
+        Expression::Local(from) => !found.contains(from) && !held.contains(from),
+        Expression::Null(_) => true,
+        _ => false,
+    };
+
+    given.iter().filter(|(to, _)| *to == local).all(|(_, value)| is_name(value))
+        || changes.iter().any(|change| change.read.contains(&local) && !change.writes.is_disjoint(&holders))
+}
+
+fn bare(mut value: &Expression) -> &Expression {
+    while let Expression::At(_, inner) = value {
+        value = inner;
+    }
+
+    value
+}
+
+/// Leaves out each local that is given something else than what another local leads to.
+fn settle(found: &mut HashSet<Local>, given: &[(Local, &Expression)]) {
     loop {
-        let leads = |local: Local| found.contains(&local) || held.contains(&local);
         let others: Vec<Local> = given
             .iter()
-            .filter(|(local, value)| found.contains(local) && !is_led_to(value, &leads))
+            .filter(|(local, value)| found.contains(local) && !is_led_to(value, &|_| true))
             .map(|(local, _)| *local)
             .collect();
         if others.is_empty() {
