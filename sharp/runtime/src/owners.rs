@@ -1,6 +1,6 @@
 //! Who holds what the threads of an app share, and which chain of calls waits for whom.
 //!
-//! A chain holds a class's statics while their first values run, a `static lazy` while its value is computed, and a
+//! A chain holds a class's statics while their first values run, a `lazy` property while its value is computed, and a
 //! `synchronized` object. One graph holds all of them, and no chain waits where that would close a cycle. Also the lock
 //! of a static's slot, held while a thread reads or writes it.
 
@@ -346,7 +346,7 @@ pub extern "C" fn sharp_synchronized_leave(object: *const u8) -> bool {
     true
 }
 
-/// Orders the value of a `static lazy` before the flag that says it is computed, as other threads see the two.
+/// Orders the value of a `lazy` property before the flag that says it is computed, as other threads see the two.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_publish() -> bool {
     std::sync::atomic::fence(Ordering::Release);
@@ -354,7 +354,7 @@ pub extern "C" fn sharp_publish() -> bool {
     true
 }
 
-/// Orders the reads of a computed `static lazy` after the read of its flag.
+/// Orders the reads of a computed `lazy` property after the read of its flag.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_acquire() -> bool {
     std::sync::atomic::fence(Ordering::Acquire);
@@ -362,19 +362,19 @@ pub extern "C" fn sharp_acquire() -> bool {
     true
 }
 
-/// The key of the `static lazy` in the slot of the statics.
-fn lazy(statics: *const u8, slot: i64) -> usize {
-    statics.addr() + 1 + usize::try_from(slot).unwrap_or(0)
+/// The key of the `lazy` property in the slot of the object.
+fn lazy(object: *const u8, slot: i64) -> usize {
+    object.addr() + 1 + usize::try_from(slot).unwrap_or(0)
 }
 
-/// What the read of a `static lazy` with no value yet does.
+/// What the read of a `lazy` property with no value yet does.
 ///
 /// 1, compute it, and then call [`sharp_lazy_leave`]; 2, throw,
 /// since the running chain computes it already, or another does and waits for what this one holds; 0, look again,
 /// which the caller does after it calls [`sharp_lazy_leave`].
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_lazy_enter(statics: *const u8, slot: i64, name: std::mem::ManuallyDrop<Text>) -> i64 {
-    match enter(lazy(statics, slot), || named(&name)) {
+pub extern "C" fn sharp_lazy_enter(object: *const u8, slot: i64, name: std::mem::ManuallyDrop<Text>) -> i64 {
+    match enter(lazy(object, slot), || named(&name)) {
         Entry::Taken => 1,
         Entry::Held => {
             DEADLOCK.set(format!("Deadlock: `{}` reads itself while it is computed.", named(&name)));
@@ -386,8 +386,8 @@ pub extern "C" fn sharp_lazy_enter(statics: *const u8, slot: i64, name: std::mem
 
 /// Ends what [`sharp_lazy_enter`] began.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_lazy_leave(statics: *const u8, slot: i64) -> bool {
-    leave(lazy(statics, slot));
+pub extern "C" fn sharp_lazy_leave(object: *const u8, slot: i64) -> bool {
+    leave(lazy(object, slot));
 
     true
 }
