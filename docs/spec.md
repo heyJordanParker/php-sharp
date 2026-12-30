@@ -900,16 +900,6 @@ public class Note
     public string shown() => this.text ?? "none";
 
     public string kind() => this.label == null ? "null" : "text";
-
-    public string unwritten()
-    {
-        Note other = new Note();
-        try {
-            return other.shown();
-        } catch (Throwable error) {
-            return error.getMessage();
-        }
-    }
 }
 ```
 
@@ -922,7 +912,7 @@ $note->text = 'ready';
 $note->shown();                      // "ready"
 $note->text = null;
 $note->shown();                      // "none": a written null is null, and no empty string
-$note->unwritten();                  // "App.Note.text is read before its first write."
+(new App\Note())->shown();            // throws: "App.Note.text is read before its first write."
 $note->label = null;
 $note->kind();                       // "null"
 $note->label = '';
