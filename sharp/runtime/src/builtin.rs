@@ -128,28 +128,6 @@ pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
     number::intval(&text, 10)
 }
 
-/// The decimals the canonical text of a number holds.
-fn scale_of(number: &[u8]) -> i64 {
-    memchr::memchr(b'.', number).map_or(0, |point| i64::try_from(number.len() - point - 1).unwrap_or(i64::MAX))
-}
-
-/// The answer of `work` over two numbers of few digits, or else of `slow` over their texts.
-fn of_few(
-    first: &Text,
-    second: &Text,
-    work: impl FnOnce(Few, Few) -> Option<Few>,
-    slow: impl FnOnce() -> Result<Vec<u8>, bcmath::Refused>,
-) -> Option<Text> {
-    let answer = Few::read(first).zip(Few::read(second)).and_then(|(first, second)| work(first, second));
-
-    answer.map_or_else(|| number(slow()), |answer| Some(answer.written(Text::copied)))
-}
-
-/// The answer of a `BcMath\Number`, which compiled code holds as its canonical text, or null where it throws.
-fn number(answer: Result<Vec<u8>, bcmath::Refused>) -> Option<Text> {
-    answer.ok().map(Text::new)
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
     first.max(second)
@@ -172,92 +150,6 @@ pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<T
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: i64) -> Text {
     Text::new(math::base_convert(&number, from, to, &mut |_| {}).unwrap_or_default())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
-    if bcmath::is_canonical(&text) {
-        return Some(Text::clone(&text));
-    }
-
-    number(bcmath::number(&text))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_scale(value: ManuallyDrop<Text>) -> i64 {
-    scale_of(&value)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_add(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    of_few(&first, &second, Few::plus, || bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_sub(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    of_few(&first, &second, Few::less, || bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_mul(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
-    of_few(&first, &second, Few::times, || {
-        bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second)))
-    })
-}
-
-/// Null on a divisor of zero.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
-    number(bcmath::bcdiv(&first, &second, scale))
-}
-
-/// Null on a divisor of zero. A `scale` below zero is one the call leaves out.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_mod(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
-    let scale = if scale < 0 { scale_of(&first).max(scale_of(&second)) } else { scale };
-
-    number(bcmath::bcmod(&first, &second, scale))
-}
-
-/// A `scale` below zero is one the call leaves out, of a positive `exponent`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_pow(base: ManuallyDrop<Text>, exponent: i64, scale: i64) -> Option<Text> {
-    let scale = if scale < 0 { scale_of(&base).saturating_mul(exponent) } else { scale };
-
-    number(bcmath::bcpow(&base, exponent.to_string().as_bytes(), scale))
-}
-
-/// `mode` is the case of PHP's `RoundingMode` in the order [`math::RoundingMode`] lists them.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_round(value: ManuallyDrop<Text>, precision: i64, mode: i64) -> Option<Text> {
-    use math::RoundingMode;
-
-    let mode = match mode {
-        0 => RoundingMode::HalfAwayFromZero,
-        1 => RoundingMode::HalfTowardsZero,
-        2 => RoundingMode::HalfEven,
-        3 => RoundingMode::HalfOdd,
-        4 => RoundingMode::TowardsZero,
-        5 => RoundingMode::AwayFromZero,
-        6 => RoundingMode::NegativeInfinity,
-        _ => RoundingMode::PositiveInfinity,
-    };
-
-    if let Some(rounded) = Few::read(&value).and_then(|value| value.rounded(precision, mode)) {
-        return Some(rounded.written(Text::copied));
-    }
-
-    number(bcmath::bcround_by(&value, precision, mode))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
-    if let Some(order) = Few::read(&first).zip(Few::read(&second)).and_then(|(first, second)| first.compare(second)) {
-        return order as i64;
-    }
-    let scale = scale_of(&first).max(scale_of(&second));
-
-    bcmath::bccomp(&first, &second, scale).unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]

@@ -5554,7 +5554,7 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         if let Some(object) = found.get_single_named_object() {
             if object.name.as_bytes().eq_ignore_ascii_case(number::NUMBER) {
-                return Some(Concrete::Value(Type::Text));
+                return Some(Concrete::Value(Type::Mixed));
             }
             if object.name.as_bytes().eq_ignore_ascii_case(number::MODE) {
                 return Some(Concrete::Value(Type::Int));
@@ -6367,7 +6367,11 @@ impl<'program, 'check> Front<'program, 'check> {
                         matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty());
                     constructor.optional = self.optional(method)?;
                     for parameter in &method.parameter_list.parameters {
-                        let written = self.parameter(parameter, &type_parameters)?;
+                        let written = if number::STRUCTS.contains(&self.key(class).as_slice()) {
+                            Written::Value(Type::Mixed)
+                        } else {
+                            self.parameter(parameter, &type_parameters)?
+                        };
                         if !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
                             fields.push((variable_name(parameter.variable.name), written.clone()));
                         }
@@ -7216,7 +7220,7 @@ impl<'program, 'check> Front<'program, 'check> {
             // A class value is held as its class's name, whatever class it names.
             Hint::Generic(generic) if generic.name.value == b"Class" => Written::Value(Type::Text),
             Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::NUMBER) => {
-                Written::Value(Type::Text)
+                Written::Value(Type::Mixed)
             }
             Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::MODE) => {
                 Written::Value(Type::Int)
@@ -7802,12 +7806,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
         let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
         let native = native.filter(|_| self.checked.file().is_standard_library);
+        let of_numbers = self.number_operator(body.tables, instance, method.name);
         let statements = match method.body {
             _ if let Some((symbol, gives)) = native => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
 
                 vec![mir::Statement::Return(Some(mir::Expression::Runtime(symbol, gives, values)))]
             }
+            _ if let Some(answer) = of_numbers => vec![mir::Statement::Return(Some(answer))],
             _ if initial => {
                 let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
                 let read = self.initial_read(body.tables, values, method.name == b"defaultValue");
@@ -8289,6 +8295,12 @@ impl<'program, 'check> Front<'program, 'check> {
             return mir::Expression::Unwrap(Box::new(written));
         }
         // An `Any` the checker proved is of one type, or of one or null, is read as that type.
+        if held == Type::Mixed
+            && let mir::Expression::Field(_, class, _) = &written
+            && self.holds_number_text(body.tables, *class)
+        {
+            return number::text_of(written);
+        }
         if held == Type::Mixed
             && let Some(found) = self.concrete(self.checked.types().expression_type(expression), body.arguments)
         {
@@ -10528,6 +10540,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     None if constructor.parameters.is_empty() => Vec::new(),
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
+                let of_number = self.holds_number_text(body.tables, class);
+                let values = if of_number { values.into_iter().map(number::made_of).collect() } else { values };
                 let new = mir::Expression::New(class, constructor.id, values);
                 let made = match &instantiation.initializer {
                     Some(initializer) => self.initialize(body, expression, new, initializer.values.iter())?,
@@ -13464,6 +13478,9 @@ impl<'program, 'check> Front<'program, 'check> {
             signature.variadic,
             &signature.optional,
         )?);
+        if let Some(number) = self.number_of_text(name.value, &values) {
+            return Ok(number);
+        }
         let function = match (written_back, signature.by_ref) {
             (Some((class, index)), Some(held)) => Self::through_cell(tables, &signature, held, class, index),
             _ => signature.id,

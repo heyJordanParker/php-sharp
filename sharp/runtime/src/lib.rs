@@ -30,6 +30,7 @@ mod curl;
 pub mod cycles;
 pub mod database;
 pub mod date;
+pub mod decimal;
 pub mod defined;
 pub mod destructors;
 mod email;

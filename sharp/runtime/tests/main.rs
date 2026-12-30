@@ -14,6 +14,7 @@ mod csv;
 mod cycles;
 mod database;
 mod date;
+mod decimal;
 mod file;
 mod filter;
 mod format;

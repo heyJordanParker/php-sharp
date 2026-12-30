@@ -530,23 +530,18 @@ impl Few {
         Some(Self { value: if negative { -value } else { value }, scale })
     }
 
+    pub(crate) fn of(value: i64, scale: u32) -> Self {
+        Self { value, scale }
+    }
+
+    /// The digits, and how many of them stand after the point.
+    pub(crate) fn parts(self) -> (i64, u32) {
+        (self.value, self.scale)
+    }
+
     /// The number with `scale` decimals, which is no fewer than it has.
     fn at(self, scale: u32) -> Option<i64> {
         self.value.checked_mul(10i64.checked_pow(scale - self.scale)?)
-    }
-
-    pub(crate) fn plus(self, other: Self) -> Option<Self> {
-        let scale = self.scale.max(other.scale);
-
-        Some(Self { value: self.at(scale)?.checked_add(other.at(scale)?)?, scale })
-    }
-
-    pub(crate) fn less(self, other: Self) -> Option<Self> {
-        self.plus(Self { value: -other.value, scale: other.scale })
-    }
-
-    pub(crate) fn times(self, other: Self) -> Option<Self> {
-        Some(Self { value: self.value.checked_mul(other.value)?, scale: self.scale + other.scale })
     }
 
     pub(crate) fn compare(self, other: Self) -> Option<Ordering> {
