@@ -2291,8 +2291,8 @@ impl Checker<'_> {
         self.given(member, arguments, &mut given, at);
         self.data_call(member, &given, at);
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
-        let callee = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
-        self.ran(at, Some(of), callee, start);
+        let reached = if self.externed(self.text(owner), self.text(called)) { effects::EFFECT } else { member };
+        self.ran(at, Some(of), reached, start);
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
@@ -2347,8 +2347,8 @@ impl Checker<'_> {
         let start = self.effects.made.len();
         self.given(member, arguments, &mut given, at);
         let short = self.short_name(called);
-        let callee = if self.externed(self.text(short), b"") { effects::EFFECT } else { member };
-        self.ran(at, None, callee, start);
+        let reached = if self.externed(self.text(short), b"") { effects::EFFECT } else { member };
+        self.ran(at, None, reached, start);
         let value = self.value_of(member);
         if value == NEVER {
             self.now.dead = true;

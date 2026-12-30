@@ -47,7 +47,7 @@ public effect class Printer
 
 public class Printed
 {
-    public Printed(Printer printer) {}
+    public Printed(private Printer printer) {}
 
     public string show(Page page) => page.slug;
 
@@ -63,10 +63,12 @@ public class Printed
     public void later(Routes routes)
     {
         routes.get(Paths.about, this.show);
-        const lines = [1].map((int line) => this.log()); // expect: invalid-effect
+        this.twice((int line) => this.log()); // expect: invalid-effect
     }
 
     private int count() => 1;
+
+    private void twice(Function<void(int)> body) {}
 
     private void log() => this.printer.print("");
 }
