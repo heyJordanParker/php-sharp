@@ -80,7 +80,7 @@ impl NativeProject {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let runtime = if self.web { "libsharp_web.a" } else { "libsharp_runtime.a" };
+        let runtime = if self.web && !tests { "libsharp_web.a" } else { "libsharp_runtime.a" };
         let command = NativeCommand {
             executable: executable.clone(),
             runtime: self.libraries.join(runtime),

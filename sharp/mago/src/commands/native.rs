@@ -238,7 +238,8 @@ impl NativeCommand {
             System::Musl { libraries: self.system }
         };
         let object = self.executable.with_extension("o");
-        let written = if mago_native::web::serves(&program) {
+        // A web project's test program runs tests and serves nothing.
+        let written = if !self.tests && mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
         } else {
             mago_native::llvm::write_object(&program, &object)
