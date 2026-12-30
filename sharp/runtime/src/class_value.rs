@@ -526,36 +526,6 @@ pub extern "C" fn sharp_is_collection_class(value: ManuallyDrop<Text>) -> bool {
     [b"List<".as_slice(), b"Map<", b"Set<"].iter().any(|start| value.starts_with(start))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::arguments;
-    use super::name;
-    use super::parameter;
-    use super::without_null;
-
-    #[test]
-    fn a_generic_class_is_named_without_its_type_arguments() {
-        assert_eq!(name(br"App\Square<App\Square<int>>"), b"App.Square");
-        assert_eq!(name(br"List<App\Square<int>>"), b"List<App.Square<int>>");
-        assert_eq!(name(br"App\Square<int>?"), b"App.Square<int>?");
-        assert_eq!(name(br"Sharp\Async<int>"), b"Sharp.Async<int>");
-        assert_eq!(name(b"int|string"), b"int|string");
-        assert_eq!(name(br"TItem : App\Shape"), b"TItem");
-        assert_eq!(name(br"App\Held<TItem : Any?>"), b"App.Held");
-    }
-
-    #[test]
-    fn a_type_gives_each_of_its_arguments_whole() {
-        let map: [&[u8]; 2] = [b"string", br"App\Box<int, [int, string]>?"];
-        assert_eq!(arguments(br"Map<string, App\Box<int, [int, string]>?>?"), map);
-        assert_eq!(arguments(b"Function<void(int, string)>"), [] as [&[u8]; 0]);
-        assert_eq!(arguments(b"[int, List<int>]"), [] as [&[u8]; 0]);
-        assert_eq!(without_null(b"(int|string)?"), b"int|string");
-        assert_eq!(parameter(b"TItem : Any?"), Some(&b"TItem"[..]));
-        assert_eq!(parameter(b"List<TItem : Any?>"), None);
-    }
-}
-
 /// The parts of a function type's text: its result, each parameter, and the effects it lists.
 struct FunctionType<'text> {
     returns: &'text [u8],
@@ -672,5 +642,35 @@ pub unsafe extern "C" fn sharp_function_is(value: *const Slot, wanted: ManuallyD
     match (function_type(&held), function_type(&wanted)) {
         (Some(held), Some(wanted)) => function_within(&held, &wanted),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arguments;
+    use super::name;
+    use super::parameter;
+    use super::without_null;
+
+    #[test]
+    fn a_generic_class_is_named_without_its_type_arguments() {
+        assert_eq!(name(br"App\Square<App\Square<int>>"), b"App.Square");
+        assert_eq!(name(br"List<App\Square<int>>"), b"List<App.Square<int>>");
+        assert_eq!(name(br"App\Square<int>?"), b"App.Square<int>?");
+        assert_eq!(name(br"Sharp\Async<int>"), b"Sharp.Async<int>");
+        assert_eq!(name(b"int|string"), b"int|string");
+        assert_eq!(name(br"TItem : App\Shape"), b"TItem");
+        assert_eq!(name(br"App\Held<TItem : Any?>"), b"App.Held");
+    }
+
+    #[test]
+    fn a_type_gives_each_of_its_arguments_whole() {
+        let map: [&[u8]; 2] = [b"string", br"App\Box<int, [int, string]>?"];
+        assert_eq!(arguments(br"Map<string, App\Box<int, [int, string]>?>?"), map);
+        assert_eq!(arguments(b"Function<void(int, string)>"), [] as [&[u8]; 0]);
+        assert_eq!(arguments(b"[int, List<int>]"), [] as [&[u8]; 0]);
+        assert_eq!(without_null(b"(int|string)?"), b"int|string");
+        assert_eq!(parameter(b"TItem : Any?"), Some(&b"TItem"[..]));
+        assert_eq!(parameter(b"List<TItem : Any?>"), None);
     }
 }
