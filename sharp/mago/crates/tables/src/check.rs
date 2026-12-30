@@ -1,10 +1,15 @@
 //! The one walk over a body's rows. It types every expression, follows the branches, and asks every rule of a node
 //! when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
+mod php;
+
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use mago_codex::metadata::CodebaseMetadata;
+use mago_prelude::Prelude;
 use mago_syntax::cst::NodeKind;
+use mago_word::Word;
 
 use crate::Name;
 use crate::Tables;
@@ -18,6 +23,7 @@ use crate::declarations::kind;
 use crate::declarations::name;
 use crate::types::ANY;
 use crate::types::BOOL;
+use crate::types::FALSE;
 use crate::types::FLOAT;
 use crate::types::INT;
 use crate::types::NEVER;
@@ -25,6 +31,7 @@ use crate::types::NULL;
 use crate::types::OBJECT;
 use crate::types::Shape;
 use crate::types::TEXT;
+use crate::types::TRUE;
 use crate::types::TypeId;
 use crate::types::Types;
 use crate::types::VOID;
@@ -69,6 +76,11 @@ struct Local {
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    prelude: &'tables CodebaseMetadata,
+    /// The classes taken from the prelude, by their name there.
+    outside: HashMap<u32, Word>,
+    /// What a parameter left out of a call stands for.
+    defaults: HashMap<(u32, u32), TypeId>,
     tables: &'tables mut Tables,
     declarations: Declarations,
     types: Types,
@@ -88,9 +100,13 @@ struct Checker<'tables> {
 }
 
 /// Checks every body of the program.
-pub fn check(tables: &mut Tables, first: u32) -> Report {
+pub fn check(tables: &mut Tables) -> Report {
     let declarations = Declarations::collect(tables);
+    let prelude = Prelude::decode(mago_prelude::ENCODED).expect("the embedded prelude decodes");
     let mut checker = Checker {
+        prelude: &prelude.metadata,
+        outside: HashMap::new(),
+        defaults: HashMap::new(),
         tables,
         declarations,
         types: Types::default(),
@@ -107,11 +123,8 @@ pub fn check(tables: &mut Tables, first: u32) -> Report {
         lambda: None,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
-    // The files before `first` only declare what the program may use.
     for class in 1..checker.declarations.classes.len() as u32 {
-        if checker.declarations.classes[class as usize].at.file >= first {
-            checker.class(class);
-        }
+        checker.class(class);
     }
     checker.report.types = checker.types.all.len();
 
@@ -171,33 +184,26 @@ impl Checker<'_> {
     /// The class `called` names in the file of the row `at`: as resolved, as imported there, or of `Sharp`.
     fn class_named(&mut self, called: Name, at: At) -> Option<u32> {
         let short = self.short_name(called);
-        // A row of a resolved name says which class it is, also when that class has no namespace.
-        if self.kind(at) == NodeKind::Identifier
-            && let Some(&class) = self.declarations.by_name.get(&called)
-        {
-            return Some(class);
-        }
-        // What the file imports under a name comes before a class of no namespace with that name.
-        if short == called
-            && let Some(full) = self.declarations.imports.get(&(at.file, short))
-        {
-            return self.declarations.by_name.get(full).copied();
-        }
-        if let Some(&class) = self.declarations.by_name.get(&called)
-            && short != called
-        {
-            return Some(class);
-        }
-        if let Some(full) = self.declarations.imports.get(&(at.file, short)) {
-            return self.declarations.by_name.get(full).copied();
-        }
-        if self.declarations.imports.iter().any(|(&(file, _), &full)| file == at.file && full == called) {
-            return self.declarations.by_name.get(&called).copied();
-        }
+        let resolved = self.kind(at) == NodeKind::Identifier || short != called;
+        let imported = self.declarations.imports.get(&(at.file, short)).copied();
         let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
         let prelude = self.tables.names.intern(&prelude);
+        // A resolved name says which class it is, and what a file imports under a short name comes before the rest.
+        let order = match imported {
+            Some(full) if !resolved => [Some(full), None, None],
+            Some(full) => [Some(called), Some(full), None],
+            None => [Some(called), Some(prelude), Some(short)],
+        };
+        for one in order.into_iter().flatten() {
+            if let Some(&class) = self.declarations.by_name.get(&one) {
+                return Some(class);
+            }
+            if let Some(class) = self.outside_class(one) {
+                return Some(class);
+            }
+        }
 
-        self.declarations.by_name.get(&prelude).or_else(|| self.declarations.by_name.get(&short)).copied()
+        None
     }
 
     /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
@@ -297,7 +303,7 @@ impl Checker<'_> {
     fn prelude(&mut self, full: &[u8]) -> Option<u32> {
         let called = self.tables.names.intern(full);
 
-        self.declarations.by_name.get(&called).copied()
+        self.declarations.by_name.get(&called).copied().or_else(|| self.outside_class(called))
     }
 
     fn awaited(&mut self, of: TypeId, promise: u32) -> TypeId {
@@ -318,6 +324,9 @@ impl Checker<'_> {
 
     /// Whether a class has one above it that the sources do not declare, whose members nothing here names.
     fn open(&mut self, class: u32) -> bool {
+        if self.outside_is_open(class) {
+            return true;
+        }
         let above = self.declarations.classes[class as usize].above.clone();
 
         above.into_iter().any(|hint| {
@@ -405,7 +414,7 @@ impl Checker<'_> {
             return of;
         }
         let shape = self.types.shape(of);
-        if shape == Shape::Parameter {
+        if shape == Shape::Parameter || shape == Shape::Variable {
             return given.iter().find(|one| one.0 == of).map_or(of, |one| one.1);
         }
         let arguments = self.types.all[of as usize].arguments.clone();
@@ -413,6 +422,11 @@ impl Checker<'_> {
             return of;
         }
         let applied: Vec<TypeId> = arguments.iter().map(|&one| self.apply(one, given)).collect();
+        if shape == Shape::Conditional {
+            let negated = self.types.all[of as usize].key == 1;
+
+            return self.condition_type(applied[0], applied[1], applied[2], applied[3], negated);
+        }
         if applied[..] == arguments[..] {
             return of;
         }
@@ -424,9 +438,38 @@ impl Checker<'_> {
         self.types.make(shape, key, &applied)
     }
 
+    /// Which of `then` and `otherwise` a tested value of `subject` gives.
+    fn condition_type(
+        &mut self,
+        subject: TypeId,
+        target: TypeId,
+        then: TypeId,
+        otherwise: TypeId,
+        negated: bool,
+    ) -> TypeId {
+        let shape = self.types.shape(subject);
+        if shape == Shape::Union {
+            let all = self.types.all[subject as usize].arguments.clone();
+
+            return all.iter().fold(NEVER, |sum, &one| {
+                let one = self.condition_type(one, target, then, otherwise, negated);
+                self.types.unite(sum, one)
+            });
+        }
+        // Either, where nothing says which.
+        let undecided = matches!(shape, Shape::Any | Shape::Variable | Shape::Parameter)
+            || (subject == BOOL && matches!(self.types.shape(target), Shape::Literal));
+        if undecided {
+            return self.types.unite(then, otherwise);
+        }
+
+        if self.fits(subject, target) != negated { then } else { otherwise }
+    }
+
     /// Whether a value of `value` goes where `wanted` is taken.
     fn fits(&mut self, value: TypeId, wanted: TypeId) -> bool {
-        if value == wanted || value == NEVER || value == ANY || wanted == ANY {
+        let follows = |of: TypeId| matches!(self.types.shape(of), Shape::Conditional | Shape::Variable);
+        if value == wanted || value == NEVER || value == ANY || wanted == ANY || follows(value) || follows(wanted) {
             return true;
         }
         if let Some(&answer) = self.fits.get(&(value, wanted)) {
@@ -454,6 +497,7 @@ impl Checker<'_> {
         }
         match (from, to) {
             (Shape::Int, Shape::Float) => true,
+            (Shape::Literal, Shape::Bool) => true,
             (Shape::Function, Shape::Class) => self.is_named(wanted, &[b"Closure"]),
             (Shape::Class, Shape::Text) => self.is_named(value, &[b"Sharp\\Bytes"]),
             (Shape::Class, Shape::Iterable)
@@ -465,6 +509,10 @@ impl Checker<'_> {
             (Shape::Class, Shape::Class | Shape::Iterable) => {
                 if from == to && self.types.all[value as usize].key == self.types.all[wanted as usize].key {
                     return taken.iter().zip(asked.iter()).all(|(&one, &other)| self.fits(one, other));
+                }
+                let (from, to) = (self.types.all[value as usize].key, self.types.all[wanted as usize].key);
+                if self.outside_is(from, to) {
+                    return true;
                 }
                 let above = self.above(value);
 
@@ -1649,7 +1697,8 @@ impl Checker<'_> {
             return None;
         }
         let class = self.types.all[of as usize].key;
-        if let Some(&member) = self.declarations.classes[class as usize].members.get(&called) {
+        let member = self.declarations.classes[class as usize].members.get(&called).copied();
+        if let Some(member) = member.or_else(|| self.outside_member(class, called)) {
             let mut given = Given::new();
             self.own(of, &mut given);
 
@@ -1809,6 +1858,13 @@ impl Checker<'_> {
             }
             let wanted = self.apply(parameter, given);
             let got = self.value(value, wanted);
+            let written = match self.text(self.name(value)) {
+                b"true" if self.kind(value) == NodeKind::Literal => TRUE,
+                b"false" if self.kind(value) == NodeKind::Literal => FALSE,
+                _ => got,
+            };
+            let variable = self.types.make(Shape::Variable, (member << 8) | slot as u32, &[]);
+            given.push((variable, written));
             self.learn(parameter, got, given);
             let wanted = self.apply(parameter, given);
             self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
@@ -1821,6 +1877,7 @@ impl Checker<'_> {
         if missing {
             self.found("too-few-arguments", at);
         }
+        self.defaults(member, &had, given);
     }
 
     /// Types the arguments of a call whose parameters nothing names.
@@ -1934,7 +1991,7 @@ impl Checker<'_> {
     /// A call of one of PHP's functions, as the prelude declares it.
     fn native_call(&mut self, called: At, arguments: Option<At>, at: At) -> TypeId {
         let called = self.name(called);
-        let Some(&member) = self.declarations.functions.get(&called) else {
+        let Some(member) = self.outside_global(called) else {
             self.loose(arguments);
 
             return self.unknown("a function nothing declares");

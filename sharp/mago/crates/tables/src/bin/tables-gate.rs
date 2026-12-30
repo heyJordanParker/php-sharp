@@ -12,23 +12,11 @@ use mimalloc::MiMalloc;
 static GLOBAL: MiMalloc = MiMalloc;
 
 fn main() -> std::io::Result<()> {
-    // The first folder declares what PHP has, and the rest are the program.
     let mut paths = Vec::new();
-    let mut declared = 0;
-    for (number, folder) in std::env::args_os().skip(1).enumerate() {
-        let extension = if number == 0 { "php" } else { "sharp" };
-        let start = paths.len();
-        find(Path::new(&folder), extension, &mut paths)?;
-        paths[start..].sort();
-        if number == 0 {
-            declared = paths.len();
-        }
+    for folder in std::env::args_os().skip(1) {
+        find(Path::new(&folder), &mut paths)?;
     }
-
-    if std::env::var_os("TABLES_PRELUDE").is_some() {
-        let prelude = mago_prelude::Prelude::decode(mago_prelude::ENCODED).expect("the embedded prelude decodes");
-        println!("{} symbols", prelude.metadata.function_likes.len());
-    }
+    paths.sort();
 
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
@@ -65,7 +53,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables, declared as u32);
+    let report = mago_tables::check::check(&mut tables);
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
         report.bodies,
@@ -105,12 +93,12 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-fn find(folder: &Path, wanted: &str, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn find(folder: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
         if path.is_dir() {
-            find(&path, wanted, paths)?;
-        } else if path.extension().is_some_and(|extension| extension == wanted) {
+            find(&path, paths)?;
+        } else if path.extension().is_some_and(|extension| extension == "sharp") {
             paths.push(path);
         }
     }

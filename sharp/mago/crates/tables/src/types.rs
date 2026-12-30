@@ -27,6 +27,12 @@ pub enum Shape {
     Union,
     /// Its key is the type parameter's number.
     Parameter,
+    /// The value `true` or `false` alone, by its key, where a type that follows an argument asks for it.
+    Literal,
+    /// The type of the argument a parameter takes. Its key is the member and the parameter's place.
+    Variable,
+    /// A type that follows an argument: what is tested, against what, and the two types. Its key is 1 when negated.
+    Conditional,
 }
 
 pub const NEVER: TypeId = 0;
@@ -38,6 +44,8 @@ pub const FLOAT: TypeId = 5;
 pub const TEXT: TypeId = 6;
 pub const ANY: TypeId = 7;
 pub const OBJECT: TypeId = 8;
+pub const TRUE: TypeId = 9;
+pub const FALSE: TypeId = 10;
 
 #[derive(Clone)]
 pub struct Type {
@@ -67,6 +75,8 @@ impl Default for Types {
         ] {
             types.make(shape, 0, &[]);
         }
+        types.make(Shape::Literal, 1, &[]);
+        types.make(Shape::Literal, 0, &[]);
 
         types
     }
