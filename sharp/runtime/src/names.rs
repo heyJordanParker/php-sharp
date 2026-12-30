@@ -2902,7 +2902,9 @@ pub unsafe extern "C" fn sharp_throwable_method(object: &Words, name: Text) -> W
         return call_method(&name, &[Words::new(object.value())], b"");
     }
     // SAFETY: an object that is of no class is an exception `Sharp` throws.
-    let answer = unsafe { (*(object.word as *const crate::throw::Exception)).answered(&name) };
+    let thrown = unsafe { &*(object.word as *const crate::throw::Exception) };
+    // SAFETY: the exception's file points at its bytes.
+    let answer = unsafe { thrown.answered(&name) };
 
     Words::new(answer.unwrap_or(Mixed::Null))
 }
