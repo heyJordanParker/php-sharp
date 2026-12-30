@@ -118,6 +118,21 @@ pub unsafe extern "C" fn sharp_shared_new(value: *const Words) -> Shared {
     Shared::new(unsafe { read(value) })
 }
 
+/// The shared value a parameter by reference takes: the one a call passes, or a new one that holds the value a call
+/// passes by value, as the value of any type.
+///
+/// # Safety
+///
+/// `value` points at the words of a value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_shared_of(value: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let value = unsafe { read(value) };
+    let shared = Shared::of_value(&value).unwrap_or_else(|| Shared::new(value));
+
+    Words::new(shared.into_value())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shared_get(shared: ManuallyDrop<Shared>) -> Words {
     Words::new(shared.get())

@@ -1379,6 +1379,7 @@ impl<'program> Front<'program> {
         list: &FunctionLikeParameterList<'_>,
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
+        let mut references = Vec::new();
         for (position, parameter) in list.parameters.iter().enumerate() {
             // Only a closure's call gathers the arguments of a variadic parameter, whose type no check reads yet.
             let closure = of == CLOSURE_PARAMETERS;
@@ -1387,22 +1388,8 @@ impl<'program> Front<'program> {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             if parameter.ampersand.is_some() {
-                let holder = body.temporary((mir::Type::Mixed, None));
-                // A call by name passes a value, which the function then holds a copy of.
-                let given = vec![mir::Expression::Local(holder)];
-                let shared = mir::Expression::Runtime("sharp_shared_of", mir::Type::Mixed, given);
-                statements.push(mir::Statement::Set(holder, shared));
-                body.shared.insert(parameter.variable.name.to_vec(), holder);
-                body.set.insert(parameter.variable.name.to_vec());
-                if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
-                    let told = super::told_argument(of, parameter, position);
-                    let classes = self.script_classes(parameter.hint.as_ref())?;
-                    self.raises = true;
-                    let held = vec![mir::Expression::Local(holder)];
-                    let value = mir::Expression::Runtime("sharp_shared_get", mir::Type::Mixed, held);
-                    let checked = mir::Expression::Checked(mask, Box::new(value), told, classes);
-                    statements.push(mir::Statement::Evaluate(checked));
-                }
+                // The register the argument comes in, which the shared value is made from once every parameter has one.
+                references.push((position, parameter, body.temporary((mir::Type::Mixed, None))));
                 continue;
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
@@ -1413,6 +1400,26 @@ impl<'program> Front<'program> {
                 let value = Box::new(mir::Expression::Local(local));
                 let checked = mir::Expression::Checked(mask, value, told, classes);
                 statements.push(mir::Statement::Set(local, checked));
+            }
+        }
+        for (position, parameter, incoming) in references {
+            // A call by name passes a value, which the function then holds a copy of, and a call of a closure that the
+            // code writes passes the shared value of its variable.
+            let holder = body.temporary((mir::Type::Object, None));
+            let given = vec![mir::Expression::Local(incoming)];
+            let shared = mir::Expression::Runtime("sharp_shared_of", mir::Type::Mixed, given);
+            let shared = mir::Expression::Unboxed(mir::Type::Object, Box::new(shared));
+            statements.push(mir::Statement::Set(holder, shared));
+            body.shared.insert(parameter.variable.name.to_vec(), holder);
+            body.set.insert(parameter.variable.name.to_vec());
+            if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
+                let told = super::told_argument(of, parameter, position);
+                let classes = self.script_classes(parameter.hint.as_ref())?;
+                self.raises = true;
+                let held = vec![mir::Expression::Local(holder)];
+                let value = mir::Expression::Runtime("sharp_shared_get", mir::Type::Mixed, held);
+                let checked = mir::Expression::Checked(mask, Box::new(value), told, classes);
+                statements.push(mir::Statement::Evaluate(checked));
             }
         }
 
