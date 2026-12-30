@@ -409,6 +409,7 @@ impl Front<'_> {
         arguments: &[&Expression<'_>],
         references: &[bool],
     ) -> Result<Value, Unsupported> {
+        let from = body.back.len();
         let mut passed = vec![self.value_of(body, callee, Type::Mixed)?];
         for (at, argument) in arguments.iter().enumerate() {
             if !references.get(at).is_some_and(|referenced| *referenced) {
@@ -421,8 +422,9 @@ impl Front<'_> {
             let shared = self.referenced_variable(body, variable.name, argument, (Type::Mixed, None), super::UNTOLD)?;
             passed.push(boxed(Type::Object, shared));
         }
+        let (ran, kind) = self.value_called(callee, passed)?;
 
-        self.value_called(callee, passed)
+        Ok((Self::written_back(body, from, ran), kind))
     }
 
     fn value_called(&mut self, callee: &Expression<'_>, passed: Vec<mir::Expression>) -> Result<Value, Unsupported> {
