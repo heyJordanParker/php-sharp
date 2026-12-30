@@ -1,0 +1,41 @@
+namespace Sharp.Planted;
+
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public struct Page
+{
+    public Page(
+        public string slug { get; },
+    ) {}
+}
+
+public static class Paths
+{
+    public static RoutePath<Page> about => new RoutePath<Page>("/about");
+
+    public static RoutePath<Page> page => new RoutePath<Page>("/pages/{slug}");
+
+    public static RoutePath<Page> beta => new RoutePath<Page>("/" + "beta"); // expect: invalid-argument
+}
+
+public class Web
+{
+    public string show(Page page) => page.slug;
+
+    public void main(Routes routes, string region)
+    {
+        routes.get(Paths.about, this.show, defaults: ["slug": "about"]);
+        routes.get(Paths.about, page => region); // expect: invalid-argument
+        routes.get(Paths.about, this.show, defaults: ["slg": "about"]); // expect: invalid-argument
+        routes.get(Paths.about, this.show, defaults: ["slug": 7]); // expect: invalid-argument
+        routes.get(Paths.page, this.show, defaults: ["slug": "about"]); // expect: invalid-argument
+    }
+
+    public void guarded(Routes routes)
+    {
+        try {
+            routes.get(Paths.about, this.show); // expect: invalid-argument
+        } finally {}
+    }
+}

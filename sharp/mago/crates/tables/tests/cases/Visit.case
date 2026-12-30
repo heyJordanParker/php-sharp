@@ -1,0 +1,38 @@
+namespace Sharp.Planted;
+
+import Sharp.Data.Key;
+import Sharp.Data.NotMapped;
+import Sharp.Data.Table;
+
+[Table]
+public class Visitor
+{
+    [Key]
+    public int id { get; set; } = 0;
+
+    public string email { get; set; } = "";
+
+    public List<Visit> visits { get; set; } = [];
+
+    public List<Visit> others { get; set; } = [];
+}
+
+[Table]
+[Index("page", "day", isUnique: true)]
+public class Visit
+{
+    [Key]
+    public int id { get; set; } = 0;
+
+    public string page { get; set; } = "";
+
+    public string day { get; set; } = "";
+
+    [NotMapped]
+    public int total { get; set; } = 0;
+
+    [NotMapped]
+    private int seen = 0; // expect: invalid-attribute-target
+
+    public int read() => this.seen;
+}

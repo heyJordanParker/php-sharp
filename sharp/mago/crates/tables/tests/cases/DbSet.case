@@ -1,0 +1,14 @@
+namespace Sharp.Data;
+
+public final class DbSet<T : Object>
+{
+    public DbSet<T> filter(Expression<Function<bool(T)>> predicate) => this;
+
+    public DbSet<T> sortedBy<TValue>(Expression<Function<TValue(T)>> key) => this;
+
+    public DbSet<T> include<TValue>(Expression<Function<TValue(T)>> relation) => this;
+
+    public DbSet<T> executeUpsert(T row, Expression<Function<T(T)>> buildMatch) => this;
+
+    public T match<TValue>(Function<TValue(T)> column, Function<TValue(T)> added) => this.executeUpsert(this.match(column, added), key => key);
+}

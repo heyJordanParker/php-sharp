@@ -1,0 +1,18 @@
+namespace Sharp.Planted;
+
+import Sharp.Data.DbSet;
+
+public class Query
+{
+    public void run(DbSet<Visitor> visitors, DbSet<Visit> visits, Visit visit)
+    {
+        visitors.filter(visitor => visitor.email.startsWith("a"));
+        visitors.filter(visitor => visitor.email.trim() == "a"); // expect: invalid-argument
+        visitors.sortedBy(visitor => visitor.visits); // expect: invalid-argument
+        visits.filter(one => one.total > 1); // expect: invalid-argument
+        visitors.include(visitor => visitor.visits).include(visitor => visitor.others); // expect: invalid-argument
+        visitors.include(visitor => visitor.email); // expect: invalid-argument
+        visits.executeUpsert(visit, key => key.match(old => old.page, added => added.page).match(old => old.day, added => added.day));
+        visits.executeUpsert(visit, key => key.match(old => old.page, added => added.page)); // expect: invalid-argument
+    }
+}

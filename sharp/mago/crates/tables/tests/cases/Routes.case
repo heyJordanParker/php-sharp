@@ -1,0 +1,13 @@
+namespace Sharp.Net;
+
+public final class RoutePath<T>
+{
+    public RoutePath(private string pattern) {}
+
+    public string text() => this.pattern;
+}
+
+public final class Routes
+{
+    public Routes get<T>(RoutePath<T> path, Function<string(T)> handler, Map<string, Any> defaults = [:]) => this;
+}
