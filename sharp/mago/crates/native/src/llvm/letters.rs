@@ -40,7 +40,7 @@ use crate::walk::Change;
 const NEXT_TEXT: &str = "sharp_text_next_character";
 pub(super) const NEXT: &str = "sharp_letter_next";
 pub(super) const POINT: &str = "sharp_letter_point";
-const TEXT: &str = "sharp_letter_text";
+pub(super) const TEXT: &str = "sharp_letter_text";
 const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
@@ -484,6 +484,15 @@ impl Change for Count<'_> {
 
                 true
             }
+            Expression::Lookup(table, key, Type::Text, _) | Expression::Has(table, key, Type::Text) => {
+                walk::expression(table, self);
+                match letter(key, self.0) {
+                    Some(local) => self.cheap(local),
+                    None => walk::expression(key, self),
+                }
+
+                true
+            }
             Expression::Local(local) => {
                 if let Some(uses) = self.0.get_mut(local) {
                     uses.others += 1;
@@ -611,8 +620,8 @@ fn text_of(letter: Local) -> Expression {
     Expression::Runtime(TEXT, Type::Text, vec![Expression::Local(letter)])
 }
 
-/// The number of the letter that the part of a text is.
-fn part(value: &Expression) -> Option<&Expression> {
+/// The number of the letter that the text is.
+pub(super) fn part(value: &Expression) -> Option<&Expression> {
     match without_site(value) {
         Expression::Runtime(TEXT, _, values) => values.first(),
         _ => None,

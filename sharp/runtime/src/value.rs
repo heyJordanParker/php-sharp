@@ -1399,12 +1399,9 @@ impl Text {
         hash
     }
 
-    /// The hash of a text of these two words. A letter is its own, as there are only so many of them.
+    /// The hash of a text of these two words.
     #[inline]
     fn short_hash((first, last): (u64, u64), length: usize) -> u64 {
-        if length == 1 {
-            return first;
-        }
         let seed: &(u64, u64) = &TEXT_SEED;
         let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ ((length as u64) << 56));
 
@@ -2761,6 +2758,9 @@ pub const ENTRY: Layout = Layout {
 /// The bit of an entry's mark that says its key is a `string`.
 const TEXT_KEY: u32 = 1 << 31;
 
+/// The bit of the mark of a `string` that is not one byte. The mark of one that is says which byte.
+const LONGER_KEY: u32 = 1 << 30;
+
 /// The bit of an entry's mark that says its key is an object compared by its class's `==`, set where [`TEXT_KEY`] is
 /// not.
 const OBJECT_KEY: u32 = 1 << 30;
@@ -3158,7 +3158,24 @@ impl Entries {
 
     #[inline]
     fn hash_of_text(text: &Text) -> u64 {
-        u64::from(text.key_hash() as u32 | TEXT_KEY)
+        match **text {
+            [byte] => Self::hash_of_byte(byte),
+            _ => u64::from(text.key_hash() as u32 | TEXT_KEY | LONGER_KEY),
+        }
+    }
+
+    /// The hash of the text of this one byte, which no other text has.
+    #[inline(always)]
+    fn hash_of_byte(byte: u8) -> u64 {
+        u64::from(u32::from(byte) | TEXT_KEY)
+    }
+
+    /// The place of the text of this one byte.
+    #[inline(always)]
+    fn place_of_byte(&self, byte: u8) -> Option<usize> {
+        let hash = Self::hash_of_byte(byte);
+
+        self.look_for(hash, |entry| entry.mark == hash as u32).0
     }
 
     /// The chain a hash is in, when the table has any.
@@ -4282,26 +4299,47 @@ pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) ->
 /// [`sharp_table_find`] of a key that is a `string`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
+    find_text(&table, &key)
+}
+
+#[inline(always)]
+fn find_text(table: &Keyed, key: &Text) -> *const Slot {
     let entries = table.entries();
     let length = key.len();
     // Most keys are short, and their words say both the hash and whether an entry's are the same.
     let found = if length == 1 {
-        let letter = key[0];
-        let hash = u64::from(u32::from(letter) | TEXT_KEY);
-
-        entries.look_for(hash, |entry| entry.is_text_where(hash, &key, |held| **held == [letter])).0
+        entries.place_of_byte(key[0])
     } else if length <= UNKEPT {
         let words = key.words();
-        let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY);
+        let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY | LONGER_KEY);
         let same = |held: &Text| held.len() == length && held.words() == words;
 
-        entries.look_for(hash, |entry| entry.is_text_where(hash, &key, same)).0
+        entries.look_for(hash, |entry| entry.is_text_where(hash, key, same)).0
     } else {
         let hash = Entries::hash_of_text(&key);
 
-        entries.look_for(hash, |entry| entry.is_text(hash, &key)).0
+        entries.look_for(hash, |entry| entry.is_text(hash, key)).0
     };
     let Some(place) = found else {
+        return std::ptr::null();
+    };
+    entries.recent.store(place as u32, Ordering::Relaxed);
+
+    std::ptr::from_ref(entries.listed.value(place))
+}
+
+/// As [`sharp_table_find_text`], of the character that a number is: its bytes, the first of them lowest, and how many
+/// they are from bit 32 on.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find_letter(table: ManuallyDrop<Keyed>, letter: i64) -> *const Slot {
+    let byte = letter ^ (1 << 32);
+    let entries = table.entries();
+    let Ok(byte) = u8::try_from(byte) else {
+        let bytes = word_bytes(letter.cast_unsigned() & 0xFFFF_FFFF);
+
+        return find_text(&table, &Text::copied(&bytes[..(letter >> 32) as usize]));
+    };
+    let Some(place) = entries.place_of_byte(byte) else {
         return std::ptr::null();
     };
     entries.recent.store(place as u32, Ordering::Relaxed);

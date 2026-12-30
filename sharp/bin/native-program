@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10129,6 +10129,110 @@ diff - roomyloops.out <<'OUTPUT'
 5/0 2/1 3/1 1/2 1/2 1/2 2/2 1/3 1/3 none left
 OUTPUT
 echo "a loop fills a list it has the room for"
+}
+
+# A character of a text is looked up in a table by its number, also one of more bytes, and one the table lacks.
+letter_keys() {
+cd "$project"
+"$sharp" new console letterkeys-app
+cd letterkeys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private Map<string, int> kept = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string counted(string text)
+    {
+        const counts = new Map<string, int>();
+        const firsts = new Map<string, string>();
+        Set<string> seen = [];
+        let again = "";
+        let last = "";
+        for (const letter of text.characters()) {
+            counts[letter] = (counts[letter] ?? 0) + 1;
+            if (seen.contains(letter)) {
+                again += letter;
+            }
+            seen.add(letter);
+            firsts[letter] = firsts[letter] ?? `${last}${letter}`;
+            last = letter;
+        }
+        let shown = "";
+        for (const [letter, count] of counts) {
+            shown += `${letter}${count}`;
+        }
+
+        return `${shown} ${again} ${firsts.count()} ${counts[last] ?? -1}`;
+    }
+
+    private static int worth(string text, Map<string, int> values)
+    {
+        let sum = 0;
+        for (const letter of text.characters()) {
+            const value = values.get(letter);
+            sum = sum * 3 + (value == null ? -1 : value) + (values.has(letter) ? 10 : 0);
+        }
+
+        return sum;
+    }
+
+    private void keep(string text, string dash, string cross)
+    {
+        for (const letter of text.characters()) {
+            if (letter == dash) {
+                continue;
+            }
+            this.kept[letter] = (this.kept[letter] ?? 100) - 1;
+            if (letter == cross) {
+                this.kept.remove(letter);
+            }
+        }
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["", "a", "banana", "héllo wörld é", "日本日本x", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"]) {
+            this.console.writeLine(Commands.counted(text));
+        }
+        Map<string, int> values = [:];
+        for (const [at, name] of "é,a,ab,日,,b2".split(",").entries()) {
+            values[name] = at + 1;
+        }
+        this.console.writeLine(`${Commands.worth("aé日b", values)} ${Commands.worth("", values)} ${values.count()}`);
+        this.keep("a-xa--é日", "-", "x");
+        this.keep("a-é", "-", "x");
+        for (const [letter, count] of this.kept) {
+            this.console.writeLine(`${letter} ${count}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/letterkeys" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/letterkeys" > letterkeys.out
+diff - letterkeys.out <<'OUTPUT'
+  0 -1
+a1  1 1
+b1a3n2 ana 3 3
+h1é2l3o1 2w1ö1r1d1 ll é 9 2
+日2本2x1 日本 3 1
+a40b1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2 1
+464 0 6
+a 97
+é 98
+日 99
+OUTPUT
+echo "a table finds a character by its number"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

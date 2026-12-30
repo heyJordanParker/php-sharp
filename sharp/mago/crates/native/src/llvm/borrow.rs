@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 use super::flows;
 use super::flows::Frees;
+use super::letters;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
@@ -180,7 +181,9 @@ impl<'program> Lender<'program> {
         let holds = |local: Local| self.stays(local) || !after.iter().any(|one| writes(one, local));
 
         self.keeps(expression, &holds)
-            || (!calls && after.iter().all(|one| is_quiet(one)) && self.stands(expression, &holds))
+            || (!calls
+                && after.iter().all(|one| is_quiet(letters::part(one).unwrap_or(one)))
+                && self.stands(expression, &holds))
     }
 
     /// Whether the local's value outlasts every read of it.
@@ -625,9 +628,14 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
         },
         Place::Element(..) => return false,
     };
-    let stays = match key {
-        Expression::Local(local) => Some(*local) != holder,
-        Expression::Int(_) | Expression::Text(_) => true,
+    let held = match key {
+        // The text of a character that is held as its number.
+        Expression::Runtime(letters::TEXT, _, number) => number.first().map(without_site),
+        key => Some(key),
+    };
+    let stays = match held {
+        Some(Expression::Local(local)) => Some(*local) != holder,
+        Some(Expression::Int(_) | Expression::Text(_)) => true,
         _ => false,
     };
     if !stays || !(matches!(kind, Type::Int | Type::Text) || kind == Type::Object && !keys_throw) {
@@ -642,7 +650,7 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 same && matches!(held, Type::Int | Type::Float | Type::Bool)
             }
             Node::Expression(Expression::Assign(local, _)) => {
-                Some(*local) != holder && *key != Expression::Local(*local)
+                Some(*local) != holder && held != Some(&Expression::Local(*local))
             }
             Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
             Node::Expression(
@@ -657,6 +665,7 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 | Expression::Text(_)
                 | Expression::Int(_)
                 | Expression::Float(_)
+                | Expression::Runtime(letters::TEXT, ..)
                 | Expression::Bool(_),
             )
             | Node::Begin

@@ -1509,6 +1509,7 @@ struct Tables<'context> {
     /// `find` of a key that is a number, or a `string`.
     find_word: FunctionValue<'context>,
     find_text: FunctionValue<'context>,
+    find_letter: FunctionValue<'context>,
     put: FunctionValue<'context>,
     remove: FunctionValue<'context>,
     clear: FunctionValue<'context>,
@@ -1538,6 +1539,7 @@ impl<'context> Tables<'context> {
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
             find_word: declare("sharp_table_find_word", object.fn_type(&[pointer, integer], false)),
             find_text: declare("sharp_table_find_text", object.fn_type(&[pointer, integer], false)),
+            find_letter: declare("sharp_table_find_letter", object.fn_type(&[pointer, integer], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
@@ -3428,6 +3430,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         if !lent {
             self.keep(table);
+        }
+        // A character that is held as its number is looked for by it.
+        if kind == Type::Text
+            && let Some(letter) = letters::part(key)
+        {
+            let letter = self.value(letter)?;
+            self.kept.truncate(mark);
+            let slot = self.called(self.runtime.tables.find_letter, &[table.into(), letter.into()])?;
+
+            return Ok((slot.into_pointer_value(), table, lent));
         }
         let (key, key_lent) = self.lend_beside(key, &[], calls)?;
         self.kept.truncate(mark);
