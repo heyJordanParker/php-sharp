@@ -1,5 +1,5 @@
-//! Whether a commit's counts rose past their noise, as rustc-perf's `compare` decides it: each count against the median of
-//! the last master commits' counts, with a bar of its own, and the larger of that and the spread of the runs.
+//! Whether a commit's counts rose past their noise, as rustc-perf's `compare` decides it: each count against the counts
+//! of the commit it builds on, with a bar of its own, and the larger of that and the spread of the runs.
 
 use std::io::Write;
 use std::path::Path;
@@ -15,9 +15,6 @@ use crate::result::Suite;
 use crate::result::grouped;
 use crate::result::read;
 
-/// How many master commits the baseline is the median of.
-const BASELINE: usize = 10;
-
 /// One count that passed its bar.
 pub struct Rise {
     pub row: String,
@@ -26,8 +23,8 @@ pub struct Rise {
 
 /// What a result is compared with.
 pub enum Baseline<'path> {
-    /// The last master commits the history file keeps.
-    History(&'path Path),
+    /// The counts the history file keeps for the master commit a change builds on.
+    History { database: &'path Path, base: &'path str },
     /// One earlier result, as a builder compares a change with its base on one project.
     Result(&'path Path),
 }
@@ -38,10 +35,10 @@ pub fn run(suite: Suite, baseline: &Baseline<'_>, result: &Path, messages: Optio
         anyhow::bail!("{} holds a {} result, not a {} one", result.display(), now.suite.name(), suite.name());
     }
     let (past, functions) = match baseline {
-        Baseline::History(database) => {
-            let past = history::last(database, suite, &now.commit, BASELINE)?;
-            let functions = match past.first() {
-                Some(latest) => history::functions(database, suite, &latest.commit)?,
+        Baseline::History { database, base } => {
+            let past = history::at(database, suite, base)?;
+            let functions = match &past {
+                Some(base) => history::functions(database, suite, &base.commit)?,
                 None => None,
             };
             (past, functions)
@@ -52,15 +49,19 @@ pub fn run(suite: Suite, baseline: &Baseline<'_>, result: &Path, messages: Optio
                 anyhow::bail!("{} holds a {} result, not a {} one", path.display(), before.suite.name(), suite.name());
             }
             let functions = Some(before.functions.clone());
-            (vec![Past { commit: before.commit, metrics: before.metrics }], functions)
+            (Some(Past { commit: before.commit, metrics: before.metrics }), functions)
         }
     };
     let mut out = std::io::stdout().lock();
-    if past.is_empty() {
-        writeln!(out, "{}: no master commit counted yet, so there is nothing to compare with", suite.name())?;
+    let Some(past) = past else {
+        writeln!(
+            out,
+            "{}: master has not counted the commit this builds on yet, so there is nothing to compare with",
+            suite.name()
+        )?;
         return Ok(ExitCode::SUCCESS);
-    }
-    let rises = rises(&now, &past, matches!(baseline, Baseline::History(_)), &mut out)?;
+    };
+    let rises = rises(&now, &past, matches!(baseline, Baseline::History { .. }), &mut out)?;
     let accepted = messages.map(std::fs::read_to_string).transpose()?.unwrap_or_default();
     let mut refused = false;
     for rise in &rises {
@@ -70,7 +71,7 @@ pub fn run(suite: Suite, baseline: &Baseline<'_>, result: &Path, messages: Optio
     }
     if refused {
         if let Some(functions) = functions {
-            writeln!(out, "Functions that gained instructions since {}:", past[0].commit)?;
+            writeln!(out, "Functions that gained instructions since {}:", past.commit)?;
             for line in diff::lines(&functions, &now.functions) {
                 writeln!(out, "  {line}")?;
             }
@@ -81,22 +82,19 @@ pub fn run(suite: Suite, baseline: &Baseline<'_>, result: &Path, messages: Optio
     Ok(if refused { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
-/// Prints each count beside the median of the past commits', and gives the ones past their bar.
+/// Prints each count beside the one `past` counted, and gives the ones past their bar.
 /// With `lost`, a count that every one of the last commits kept and this one lacks is a rise too, as a law that is no
 /// longer judged.
-pub fn rises(now: &Counted, past: &[Past], lost: bool, out: &mut impl Write) -> Result<Vec<Rise>> {
+pub fn rises(now: &Counted, past: &Past, lost: bool, out: &mut impl Write) -> Result<Vec<Rise>> {
     let suite = now.suite.name();
     let mut rises = Vec::new();
     for (name, metric) in &now.metrics {
-        let before: Vec<f64> = past.iter().filter_map(|run| run.metrics.get(name)).map(|metric| metric.value).collect();
-        if before.is_empty() {
-            writeln!(out, "{suite}  {} {name}  no master commit counted it yet", grouped(metric.value))?;
+        let Some(before) = past.metrics.get(name) else {
+            writeln!(out, "{suite}  {} {name}  the commit this builds on did not count it", grouped(metric.value))?;
             continue;
-        }
-        let base = median(before);
-        let spreads: Vec<f64> =
-            past.iter().filter_map(|run| run.metrics.get(name)).map(|metric| metric.spread).collect();
-        let noise = 1.0 + median(spreads).max(metric.spread) / 100.0;
+        };
+        let base = before.value;
+        let noise = 1.0 + before.spread.max(metric.spread) / 100.0;
         let growth = metric.value / base;
         let verdict = match metric.bar {
             Some(bar) if growth > bar.max(noise) && metric.value - base > metric.floor => "rise",
@@ -105,45 +103,33 @@ pub fn rises(now: &Counted, past: &[Past], lost: bool, out: &mut impl Write) -> 
         };
         writeln!(
             out,
-            "{suite}  {} {name}  master {} (median of {})  {:+.1}%  {verdict}",
+            "{suite}  {} {name}  base {}  {:+.1}%  {verdict}",
             grouped(metric.value),
             grouped(base),
-            past.len(),
             (growth - 1.0) * 100.0
         )?;
         if verdict == "rise" {
             let row = format!("{suite}.{name}");
             let line = format!(
-                "{row}: {} is {:.4} times the {} the last {} master commits counted.",
+                "{row}: {} is {:.4} times the {} the commit it builds on counted.",
                 grouped(metric.value),
                 growth,
-                grouped(base),
-                past.len()
+                grouped(base)
             );
             rises.push(Rise { row, line });
         }
     }
     if lost {
-        for (name, metric) in &past[0].metrics {
-            if metric.bar.is_some()
-                && !now.metrics.contains_key(name)
-                && past.iter().all(|run| run.metrics.contains_key(name))
-            {
+        for (name, metric) in &past.metrics {
+            if metric.bar.is_some() && !now.metrics.contains_key(name) {
                 let row = format!("{suite}.{name}");
-                let line =
-                    format!("{row}: no longer counted, though the last {} master commits counted it.", past.len());
-                writeln!(out, "{suite}  {name}  master counted it, this run did not  rise")?;
+                let line = format!("{row}: no longer counted, though the commit it builds on counted it.");
+                writeln!(out, "{suite}  {name}  the base counted it, this run did not  rise")?;
                 rises.push(Rise { row, line });
             }
         }
     }
     Ok(rises)
-}
-
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
 }
 
 /// Writes each rise into the run's step summary, when CI gives one.

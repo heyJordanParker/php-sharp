@@ -41,13 +41,16 @@ enum Command {
         database: PathBuf,
         results: Vec<PathBuf>,
     },
-    /// Compares a result with the last master commits' counts, and prints each rise.
+    /// Compares a result with the counts of the master commit it builds on, and prints each rise.
     Compare {
         #[arg(long)]
         suite: Suite,
-        /// The history file whose last master commits are the baseline.
-        #[arg(long, conflicts_with = "against", required_unless_present = "against")]
+        /// The history file that keeps the counts of the master commit `--base` names.
+        #[arg(long, conflicts_with = "against", required_unless_present = "against", requires = "base")]
         database: Option<PathBuf>,
+        /// The master commit the result builds on.
+        #[arg(long, conflicts_with = "against")]
+        base: Option<String>,
         /// One earlier result of the same suite to compare with instead, as a change with its base on one project.
         #[arg(long)]
         against: Option<PathBuf>,
@@ -94,11 +97,11 @@ fn main() -> Result<ExitCode> {
             history::add(&database, &results)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Compare { suite, database, against, result, messages } => {
-            let baseline = match (&database, &against) {
-                (Some(database), _) => compare::Baseline::History(database),
-                (None, Some(against)) => compare::Baseline::Result(against),
-                (None, None) => anyhow::bail!("compare needs --database or --against"),
+        Command::Compare { suite, database, base, against, result, messages } => {
+            let baseline = match (&database, &base, &against) {
+                (Some(database), Some(base), _) => compare::Baseline::History { database, base },
+                (_, _, Some(against)) => compare::Baseline::Result(against),
+                _ => anyhow::bail!("compare needs --database or --against"),
             };
             compare::run(suite, &baseline, &result, messages.as_deref())
         }

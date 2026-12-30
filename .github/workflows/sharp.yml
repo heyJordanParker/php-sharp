@@ -1228,8 +1228,8 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # What a server request and each command-line program cost, in the instructions they retire, against the median of
-  # the last master commits' counts, as `sharp-perf` explains: a request on v0.13.262 retired 42,434 instructions and on
+  # What a server request and each command-line program cost, in the instructions they retire, against the counts of
+  # the master commit the change builds on, as `sharp-perf` explains: a request on v0.13.262 retired 42,434 instructions and on
   # v0.13.366 74,826, and no check counted it (#2505). It serves benchmark/runtime/Plaintext.sharp on the engine,
   # mago and library of this commit, BUILD_LINUX's, so it builds nothing, and it runs beside SPEED, after the jobs LINUX
   # waits on, so the land run's chain is no longer. It runs only in a land run, as SPEED does, and is no check of
@@ -1325,7 +1325,7 @@ jobs:
             sharp/build/perf/cli.json
           if-no-files-found: ignore
       # The commits this land branch holds, whose messages say which rise is wanted. On master's own run there are none.
-      - name: Compare the counts with master's last commits
+      - name: Compare the counts with the master commit this builds on
         # On master a rise fails nothing: two merges that each stay under a bar can pass it together.
         continue-on-error: ${{ github.ref == 'refs/heads/master' }}
         env:
@@ -1333,11 +1333,12 @@ jobs:
         run: |
           sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
             --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/messages
+          base="$(sharp/bin/perf-base)"
           status=0
           for suite in request cli; do
             sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf compare --suite "$suite" \
-              --database /src/sharp/build/perf/sharp-perf.sqlite --messages /src/sharp/build/perf/messages \
-              "/src/sharp/build/perf/$suite.json" || status=1
+              --database /src/sharp/build/perf/sharp-perf.sqlite --base "$base" \
+              --messages /src/sharp/build/perf/messages "/src/sharp/build/perf/$suite.json" || status=1
           done
           exit "$status"
       - name: Write the job's CPU-seconds and peak memory
@@ -1352,9 +1353,9 @@ jobs:
   # PLAIN_PHP runs it, so it builds nothing but sharp-perf's own binary, which BUILD_LINUX built. It runs only in a land
   # run and counts that landing, as rustc-perf counts each merged commit, and it holds no pull request: the counts moved
   # between rounds of one build, so 12 of the 40 newest failed pull request runs failed on SPEED, as run 48898436843
-  # (#2465). It compares the counts with the last master commits SPEED_HISTORY kept, so it counts no second sharp. It
-  # runs in the sharp/docker image, which carries valgrind and Composer. BUILD_RELEASE builds the binary against a glibc
-  # older than the image's, as its comment explains.
+  # (#2465). It compares the counts with those SPEED_HISTORY kept for the master commit it builds on, so it counts no
+  # second sharp. It runs in the sharp/docker image, which carries valgrind and Composer. BUILD_RELEASE builds the
+  # binary against a glibc older than the image's, as its comment explains.
   SPEED:
     if: *land
     needs: [CHANGES, BUILD_RELEASE, BUILD_LINUX, SHARP_CHECKS]
@@ -1424,7 +1425,7 @@ jobs:
           path: sharp/build/perf/compiler.json
           if-no-files-found: ignore
       # The commits this land branch holds, whose messages say which rise is wanted. On master's own run there are none.
-      - name: Compare the counts with master's last commits
+      - name: Compare the counts with the master commit this builds on
         # On master a rise fails nothing: two merges that each stay under a bar can pass it together.
         continue-on-error: ${{ github.ref == 'refs/heads/master' }}
         env:
@@ -1433,8 +1434,8 @@ jobs:
           sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
             --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/messages
           sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf compare --suite compiler \
-            --database /src/sharp/build/perf/sharp-perf.sqlite --messages /src/sharp/build/perf/messages \
-            /src/sharp/build/perf/compiler.json
+            --database /src/sharp/build/perf/sharp-perf.sqlite --base "$(sharp/bin/perf-base)" \
+            --messages /src/sharp/build/perf/messages /src/sharp/build/perf/compiler.json
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
