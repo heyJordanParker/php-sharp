@@ -34,7 +34,7 @@ impl Checker<'_> {
         (self.declarations.classes[class as usize].at.file as usize) < self.tables.files.len()
     }
 
-    fn says(&self, member: u32, word: &[u8]) -> bool {
+    fn declares(&self, member: u32, word: &[u8]) -> bool {
         let declared = &self.declarations.members[member as usize];
         match declared.sort {
             Sort::Method => self.modified(declared.at, word),
@@ -66,12 +66,12 @@ impl Checker<'_> {
             return false;
         }
         if declared.sort == Sort::Constant {
-            return self.says(member, b"final");
+            return self.declares(member, b"final");
         }
 
-        !(self.says(member, b"virtual")
-            || self.says(member, b"abstract")
-            || self.says(member, b"override") && !self.says(member, b"final"))
+        !(self.declares(member, b"virtual")
+            || self.declares(member, b"abstract")
+            || self.declares(member, b"override") && !self.declares(member, b"final"))
     }
 
     /// How widely `member` is reached, from `private` up to `public`.
@@ -83,7 +83,7 @@ impl Checker<'_> {
             0
         } else if declared.internal {
             1
-        } else if self.says(member, b"protected") {
+        } else if self.declares(member, b"protected") {
             2
         } else {
             3
@@ -116,7 +116,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let overrides = sort != Sort::Constant && self.says(member, b"override");
+        let overrides = sort != Sort::Constant && self.declares(member, b"override");
         // A method with no body in an interface is implemented, and is replaced by nothing.
         if overrides
             && above.iter().all(|&(one, _)| self.of_interface(one) && self.bodiless(one))
@@ -141,11 +141,11 @@ impl Checker<'_> {
             Sort::Method => self.replaces_method(member, replaced, closed, &mut given),
             Sort::Property => {
                 let one = &self.declarations.members[replaced as usize];
-                if closed || one.set == Access::Private {
+                let (set, owner, one_at, field) = (one.set, one.class, one.at, one.field);
+                if closed || set == Access::Private {
                     self.found("override-final-property", at);
                 }
-                let (changes, one_at, field) = (self.sharp(one.class), one.at, one.field);
-                let changes = field || !changes || self.member_written(one_at);
+                let changes = field || !self.sharp(owner) || self.member_written(one_at);
                 if self.width(member) < self.width(replaced) {
                     self.found("incompatible-property-access", at);
                 }
