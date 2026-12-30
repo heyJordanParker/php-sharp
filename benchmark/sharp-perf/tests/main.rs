@@ -14,8 +14,8 @@ use sharp_perf::compare::rises;
 use sharp_perf::diff::lines;
 use sharp_perf::history::Past;
 use sharp_perf::history::add;
+use sharp_perf::history::at;
 use sharp_perf::history::functions;
-use sharp_perf::history::last;
 use sharp_perf::result::Counted;
 use sharp_perf::result::Metric;
 use sharp_perf::result::Suite;
@@ -36,8 +36,8 @@ fn written(folder: &Path, counted: &Counted) -> PathBuf {
     path
 }
 
-fn past(values: &[f64]) -> Vec<Past> {
-    values.iter().map(|value| Past { commit: "p".to_owned(), metrics: counted("p", *value).metrics }).collect()
+fn base_of(value: f64) -> Past {
+    Past { commit: "p".to_owned(), metrics: counted("p", value).metrics }
 }
 
 #[test]
@@ -69,43 +69,60 @@ fn a_result_that_counted_nothing_is_refused_and_nothing_is_written() {
     let error = add(&database, &[good, broken]).unwrap_err().to_string();
 
     assert!(error.contains("measured nothing"), "{error}");
-    assert!(last(&database, Suite::Request, "z", 10).unwrap().is_empty());
+    assert!(at(&database, Suite::Request, "a").unwrap().is_none());
 }
 
 #[test]
-fn the_history_gives_the_newest_commits_first_and_replaces_a_commit_counted_twice() {
+fn the_history_gives_the_counts_of_the_commit_asked_for_and_replaces_a_commit_counted_twice() {
     let folder = tempfile::tempdir().unwrap();
     let database = folder.path().join("sharp-perf.sqlite");
     for (commit, value) in [("a", 10.0), ("b", 20.0), ("a", 30.0)] {
         add(&database, &[written(folder.path(), &counted(commit, value))]).unwrap();
     }
 
-    let history = last(&database, Suite::Request, "z", 10).unwrap();
+    let value = |commit: &str| {
+        at(&database, Suite::Request, commit).unwrap().map(|run| run.metrics["instructions_per_request"].value)
+    };
 
-    let seen: Vec<_> =
-        history.iter().map(|run| (run.commit.as_str(), run.metrics["instructions_per_request"].value)).collect();
-    assert_eq!(seen, [("a", 30.0), ("b", 20.0)]);
+    assert_eq!(value("a"), Some(30.0));
+    assert_eq!(value("b"), Some(20.0));
+    assert_eq!(value("z"), None);
     assert_eq!(functions(&database, Suite::Request, "a").unwrap().unwrap()["value::Array::push"], 40);
 }
 
 #[test]
-fn a_count_within_its_bar_of_the_median_is_no_rise() {
+fn a_count_within_its_bar_of_the_base_is_no_rise() {
     let mut out = Vec::new();
 
-    let found = rises(&counted("n", 39_900.0), &past(&[39_500.0, 39_484.0, 39_531.0]), false, &mut out).unwrap();
+    let found = rises(&counted("n", 39_900.0), &base_of(39_500.0), false, &mut out).unwrap();
 
     assert!(found.is_empty());
     assert!(String::from_utf8(out).unwrap().contains("within noise"));
 }
 
 #[test]
-fn a_count_past_its_bar_is_a_rise_that_one_outlier_in_the_history_does_not_hide() {
+fn a_count_past_its_bar_over_the_base_is_a_rise() {
     let mut out = Vec::new();
 
-    let found = rises(&counted("n", 41_000.0), &past(&[39_500.0, 39_484.0, 50_000.0]), false, &mut out).unwrap();
+    let found = rises(&counted("n", 41_000.0), &base_of(39_500.0), false, &mut out).unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].row, "request.instructions_per_request");
+}
+
+#[test]
+fn a_change_that_counts_what_its_base_counted_is_no_rise_though_older_commits_counted_less() {
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("sharp-perf.sqlite");
+    for (commit, value) in [("old", 39_500.0), ("older", 39_484.0), ("base", 41_000.0)] {
+        add(&database, &[written(folder.path(), &counted(commit, value))]).unwrap();
+    }
+    let base = at(&database, Suite::Request, "base").unwrap().unwrap();
+    let mut out = Vec::new();
+
+    let found = rises(&counted("n", 41_005.0), &base, false, &mut out).unwrap();
+
+    assert!(found.is_empty(), "{}", String::from_utf8(out).unwrap());
 }
 
 #[test]
@@ -141,18 +158,17 @@ fn with_laws(commit: &str, heartbeats: &[(&str, u64, bool)]) -> Counted {
     counted
 }
 
-fn past_of(counted: &Counted, times: usize) -> Vec<Past> {
-    (0..times).map(|_| Past { commit: "p".to_owned(), metrics: counted.metrics.clone() }).collect()
+fn past_of(counted: &Counted) -> Past {
+    Past { commit: "p".to_owned(), metrics: counted.metrics.clone() }
 }
 
 #[test]
-fn a_law_is_a_rise_past_its_bar_and_six_thousand_heartbeats_above_the_last_commits() {
+fn a_law_is_a_rise_past_its_bar_and_six_thousand_heartbeats_above_its_base() {
     let before = with_laws("p", &[("Small", 2, true), ("Large", 400, true)]);
     let mut out = Vec::new();
 
-    let found =
-        rises(&with_laws("n", &[("Small", 7, true), ("Large", 444, true)]), &past_of(&before, 3), false, &mut out)
-            .unwrap();
+    let found = rises(&with_laws("n", &[("Small", 7, true), ("Large", 444, true)]), &past_of(&before), false, &mut out)
+        .unwrap();
     assert!(found.iter().all(|rise| rise.row != "compiler.law.Small"), "5 above is noise");
     assert!(found.iter().any(|rise| rise.row == "compiler.law.Large"), "44 above is 1.11 times and past 6");
 }
@@ -162,7 +178,7 @@ fn a_law_no_longer_proved_or_no_longer_judged_is_a_rise() {
     let before = with_laws("p", &[("A", 100, true), ("B", 100, true)]);
     let mut out = Vec::new();
 
-    let found = rises(&with_laws("n", &[("A", 100, false)]), &past_of(&before, 3), true, &mut out).unwrap();
+    let found = rises(&with_laws("n", &[("A", 100, false)]), &past_of(&before), true, &mut out).unwrap();
     let rows: Vec<&str> = found.iter().map(|rise| rise.row.as_str()).collect();
 
     assert!(rows.contains(&"compiler.unproved_laws"), "{rows:?}");
