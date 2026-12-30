@@ -1789,6 +1789,8 @@ impl Writer<'_> {
                 // The array is built apart, since a value may read the local it goes to.
                 let array = self.take(File::Value)?;
                 self.instructions.push(Instruction::NewArray { to: array });
+                // The array holds what each item gave, so the next item takes the same registers.
+                let item_mark = self.next;
                 for item in items {
                     let instruction = match item {
                         Item::Next(value) => Instruction::Push { array, value: self.operand(value)? },
@@ -1802,6 +1804,7 @@ impl Writer<'_> {
                         }
                     };
                     self.instructions.push(instruction);
+                    self.next = item_mark;
                 }
                 self.copy(into, array);
             }
