@@ -296,6 +296,15 @@ impl<'program> Front<'program, '_> {
 
             return Ok((test, mir::Expression::Local(held), Type::Mixed));
         }
+        // An intersection takes a value that every one of its types takes, and gives it as an object.
+        if let Hint::Intersection(intersection) = hint {
+            let (left, ..) = self.type_test(body, held, intersection.left)?;
+            let (right, ..) = self.type_test(body, held, intersection.right)?;
+            let test = mir::Expression::And(Box::new(left), Box::new(right));
+            let read = mir::Expression::Unboxed(Type::Object, Box::new(mir::Expression::Local(held)));
+
+            return Ok((test, read, Type::Object));
+        }
         // A `T?` takes null beside what `T` takes, and gives the value as it is held.
         if let Hint::Nullable(nullable) = hint {
             let (of_it, ..) = self.type_test(body, held, nullable.hint)?;
