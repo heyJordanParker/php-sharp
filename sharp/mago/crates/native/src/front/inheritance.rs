@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
 use mago_hash::HashMap;
 use mago_names::binding::Binding;
 use mago_span::HasSpan;
@@ -318,12 +320,35 @@ impl<'program> Front<'program, '_> {
                 return None;
             }
         }
-        let of = self.class_of(body, object?)?;
+        let mut held = vec![self.class_of(body, object?)?];
+        held.extend(self.also_of(body, object?));
 
-        Self::implemented_by(tables, &of)
-            .into_iter()
+        held.iter()
+            .flat_map(|of| Self::implemented_by(tables, of))
             .filter(|found| !interface || found.class == class)
             .find_map(|found| self.slot(tables, &found, name))
+    }
+
+    /// The other classes and interfaces the checker found `expression` to be an object of, when its type is an
+    /// intersection of them.
+    fn also_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Vec<Instance> {
+        let found = self.checked.types().expression_type(expression);
+        let Some(object) = found.get_single_named_object() else {
+            return Vec::new();
+        };
+
+        object
+            .intersection_types
+            .iter()
+            .flatten()
+            .filter_map(|atomic| match atomic {
+                TAtomic::Object(TObject::Named(other)) => {
+                    Some(Instance { class: other.name.as_bytes().to_ascii_lowercase(), arguments: Vec::new() })
+                }
+                _ => None,
+            })
+            .filter(|instance| body.tables.interfaces.contains_key(&instance.class))
+            .collect()
     }
 
     /// Marks as called each method a call of `class`'s slot `name` may run that is compiled only where it is called.
