@@ -5085,6 +5085,8 @@ impl<'program, 'check> Front<'program, 'check> {
         let returns = if is_async { Some(Written::Async(returns.map(Box::new))) } else { returns };
 
         let (is_virtual, is_abstract) = inheritance::dispatch(&method.modifiers);
+        // A method that names a member of `Self` runs for the class of its object, as one a class below overrides does.
+        let is_virtual = is_virtual || (!is_static(method) && reads_named_self(method));
 
         Ok(DeclaredMethod {
             is_virtual,
