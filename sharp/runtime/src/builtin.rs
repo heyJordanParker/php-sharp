@@ -1762,8 +1762,48 @@ pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
 /// An `int?` as compiled code holds it.
 #[repr(C)]
 pub struct MaybeInt {
-    int: i64,
-    there: bool,
+    pub int: i64,
+    pub there: bool,
+}
+
+/// The number of the digits, 18 at most, or none where a byte is no digit.
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+fn few_digits(digits: &[u8]) -> Option<i64> {
+    if let Some((before, last)) = digits.split_last_chunk::<8>() {
+        return Some(few_digits(before)? * 100_000_000 + eight_digits(u64::from_le_bytes(*last))?);
+    }
+
+    digits.iter().try_fold(0, |number, byte| {
+        let digit = byte.wrapping_sub(b'0');
+
+        (digit <= 9).then(|| number * 10 + i64::from(digit))
+    })
+}
+
+/// The `count` bytes at the start of the word, 8 at most, as those at its end, after zeros as digits.
+#[inline(always)]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+fn ending(word: u64, count: usize) -> u64 {
+    let zeros = u64::from_le_bytes(*b"00000000");
+
+    match count {
+        8.. => word,
+        count => (word << (8 * (8 - count))) | (zeros >> (8 * count)),
+    }
+}
+
+/// The number of the eight digits, of which the first is in the lowest byte, or none where a byte is no digit.
+#[inline(always)]
+fn eight_digits(word: u64) -> Option<i64> {
+    const EACH: u64 = 0x0101_0101_0101_0101;
+    let digits = word.wrapping_sub(EACH * 0x30);
+    if (word.wrapping_add(EACH * 0x46) | digits) & (EACH * 0x80) != 0 {
+        return None;
+    }
+    let pairs = (digits * 10 + (digits >> 8)) & 0x00ff_00ff_00ff_00ff;
+    let fours = (pairs * 100 + (pairs >> 16)) & 0x0000_ffff_0000_ffff;
+
+    Some(((fours * 10_000 + (fours >> 32)) & 0xffff_ffff) as i64)
 }
 
 /// The `int` that `text` writes in `radix`, from 2 to 36, after a sign or none, or null where it writes none or one that
@@ -1780,16 +1820,15 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     }
     // Any so few digits in base ten fit.
     if radix == 10 && digits.len() <= 18 {
-        let mut int = 0;
-        for &byte in digits {
-            let digit = byte.wrapping_sub(b'0');
-            if digit > 9 {
-                return none;
-            }
-            int = int * 10 + i64::from(digit);
-        }
+        let int = match text.only_word() {
+            Some(word) => eight_digits(ending(word >> (8 * (text.len() - digits.len())), digits.len())),
+            None => few_digits(digits),
+        };
 
-        return MaybeInt { int: if below { -int } else { int }, there: true };
+        return match int {
+            Some(int) => MaybeInt { int: if below { -int } else { int }, there: true },
+            None => none,
+        };
     }
     // It counts down, since the smallest `int` has no counterpart above zero.
     let mut int = 0i64;
@@ -1816,9 +1855,45 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     int.checked_neg().map_or(none, |int| MaybeInt { int, there: true })
 }
 
+/// The `float` the text writes with no exponent, where the number of its digits and the power of ten under it are both
+/// `float`s, so their quotient is rounded once (Clinger 1990).
+#[expect(clippy::float_arithmetic, reason = "the quotient is the float the text writes")]
+fn plain_float(text: &[u8]) -> Option<f64> {
+    const TENS: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+        1e20, 1e21, 1e22,
+    ];
+    let (below, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    // As many digits fit an `int` in any case.
+    if digits.is_empty() || digits.len() > 19 {
+        return None;
+    }
+    let (mut number, mut point) = (0u64, None);
+    for (at, &byte) in digits.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' => number = number * 10 + u64::from(byte - b'0'),
+            b'.' if point.is_none() => point = Some(at),
+            _ => return None,
+        }
+    }
+    let places = point.map_or(0, |at| digits.len() - 1 - at);
+    if number > 1 << f64::MANTISSA_DIGITS || point.is_some() && places == 0 {
+        return None;
+    }
+    let float = number as f64 / TENS[places];
+
+    Some(if below { -float } else { float })
+}
+
 /// The `float` that `text` writes in decimal, or `NaN` where it writes none or one that is out of range.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
+    if let Some(float) = plain_float(&text) {
+        return float;
+    }
     let digits = |bytes: &[u8]| bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
     let bytes: &[u8] = &text;
     let unsigned = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);

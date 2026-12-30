@@ -836,6 +836,17 @@ impl Text {
         found
     }
 
+    /// The bytes of a text of 8 at most that ends in them, the first in the lowest byte, after which there are zeros.
+    #[inline(always)]
+    pub(crate) fn only_word(&self) -> Option<u64> {
+        if self.len() > 8 || !self.is_whole() {
+            return None;
+        }
+
+        // SAFETY: a text that ends in its bytes has zeros up to the end of the last word.
+        Some(u64::from_le_bytes(unsafe { self.as_ptr().cast::<[u8; 8]>().read() }))
+    }
+
     /// Whether the text is one of few bytes, all of them ASCII, as its words say.
     #[inline]
     fn is_short_ascii(&self) -> bool {
