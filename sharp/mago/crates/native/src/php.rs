@@ -1438,7 +1438,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
+        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises && !self.stubs) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
