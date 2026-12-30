@@ -4859,7 +4859,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let values = self.passed(arguments)?;
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
-        if !object.is_pointer_value() { eprintln!("DBG9 {} slot {}", String::from_utf8_lossy(self.name), slot); }
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();

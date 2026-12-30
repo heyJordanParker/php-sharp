@@ -177,6 +177,8 @@ pub struct Outside {
     /// The lowercase full names, and the names while the program runs, of the classes of the program that are declared to the package's files as empty
     /// subclasses of the class they extend, so the methods they reach are written for each, and `static` names it.
     pub stubs: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The lowercase full names of the program's own classes, which the files reach by their names.
+    pub classes: Vec<Vec<u8>>,
     /// The lowercase names of the interfaces of the program that a call goes through, each with the lowercase names of its
     /// methods, which the plain classes that implement it write for the program's calls.
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,

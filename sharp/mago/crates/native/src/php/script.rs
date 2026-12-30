@@ -1218,6 +1218,17 @@ impl<'program> Front<'program> {
             .then(|| mir::Expression::Runtime("sharp_class_name", mir::Type::Mixed, vec![word]))
     }
 
+    /// Whether the name is of a class of the program, which no file declares.
+    fn names_program_class(&self, class: &[u8]) -> bool {
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return false;
+        };
+        let full = full_name(unit, class);
+        let full = full.strip_prefix(b"\\").unwrap_or(full).to_ascii_lowercase();
+
+        self.outside.classes.contains(&full)
+    }
+
     /// A script's call of a static method on a class it does not declare.
     pub(super) fn foreign_static(
         &mut self,
@@ -1258,7 +1269,7 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         // Plain package code calls a static method of the program's own class by its name, as it makes one by it.
-        let stub = self.stubs && !self.script && self.class_at(class).is_none();
+        let stub = self.stubs && !self.script && self.class_at(class).is_none() && self.names_program_class(class);
         if !(self.script || stub) || self.class_at(class).is_some() || self.written_above(call.class).is_some() {
             return Ok(None);
         }
@@ -1285,7 +1296,7 @@ impl<'program> Front<'program> {
         let (Expression::Identifier(class), Variable::Direct(variable)) = (access.class, &access.property) else {
             return None;
         };
-        let stub = self.stubs && !self.script;
+        let stub = self.stubs && !self.script && self.names_program_class(class);
         if !(self.script || stub) || self.class_at(class).is_some() || self.written_above(access.class).is_some() {
             return None;
         }

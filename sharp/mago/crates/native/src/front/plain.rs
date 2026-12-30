@@ -576,6 +576,7 @@ fn plain_root<'declared>(declared: &'declared [Declared], key: &[u8]) -> Option<
 #[must_use]
 pub fn plain_outside(declared: &[Declared]) -> crate::php::Outside {
     let mut outside = crate::php::Outside::default();
+    outside.classes = declared.iter().map(|class| stub_name(&class.key)).collect();
     for class in declared {
         let Some(parent) = plain_root(declared, &class.key) else {
             continue;
