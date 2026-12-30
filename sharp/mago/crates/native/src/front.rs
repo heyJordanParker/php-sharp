@@ -7475,10 +7475,13 @@ impl<'program, 'check> Front<'program, 'check> {
         let zone = zone.filter(|_| owner == b"TimeZone");
         // What `Query` asks PHP's `parse_str`.
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        // The number a text writes, which `Int` and `Float` find by a pattern and then digit by digit.
+        // The number a text writes, which `Int` and `Float` find by a pattern and then digit by digit, and the characters
+        // of a text.
         let number = match (owner, method.name) {
             (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
             (b"Float", b"read") => Some(("sharp_float_read", Type::Float)),
+            (b"StringMembers", b"codePoints") => Some(("sharp_code_points", Type::List(mir::Element::Word))),
+            (b"StringMembers", b"characters") => Some(("sharp_characters", Type::List(mir::Element::Counted))),
             _ => None,
         };
         let native = zone.or(query.map(|returns| ("sharp_parse_query", returns))).or(number);

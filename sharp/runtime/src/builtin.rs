@@ -641,6 +641,33 @@ mod text {
         List::new(parts.collect())
     }
 
+    /// The code point of each character.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_code_points(text: Taken) -> List<i64> {
+        List::new(if text.is_ascii() {
+            text.iter().map(|&sign| i64::from(sign)).collect()
+        } else {
+            String::from_utf8_lossy(&text).chars().map(|sign| i64::from(u32::from(sign))).collect()
+        })
+    }
+
+    /// Each character as a text of its own, where the same ASCII characters share one.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_characters(text: Taken) -> List<Text> {
+        let mut shared = [const { None::<Text> }; 128];
+        let mut parts = Vec::with_capacity(text.len());
+        for sign in String::from_utf8_lossy(&text).chars() {
+            let mut bytes = [0; 4];
+            let written = sign.encode_utf8(&mut bytes).as_bytes();
+            parts.push(match shared.get_mut(sign as usize) {
+                Some(shared) => shared.get_or_insert_with(|| Text::of(written)).clone(),
+                None => Text::of(written),
+            });
+        }
+
+        List::new(parts)
+    }
+
     /// Where `needle` first stands in `text`, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_strpos_first(text: Taken, needle: Taken) -> i64 {
