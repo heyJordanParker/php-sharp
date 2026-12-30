@@ -3193,6 +3193,44 @@ final class Kept
 }
 
 #[test]
+fn a_package_s_loop_by_reference_over_its_own_value_variable_walks_the_array_it_started_with()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $v = [1, 2, 3];
+            $log = '';
+            foreach ($v as $k => &$v) {
+                $v = $v * 10;
+                $log = $log . $k . ':' . $v . ' ';
+            }
+            $out = $out . $log . $v . '|';
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(2)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "0:10 1:20 2:30 30|0:10 1:20 2:30 30|\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let shared = b"<?php
 
