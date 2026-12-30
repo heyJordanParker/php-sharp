@@ -104,8 +104,10 @@ impl<'program> Front<'program, '_> {
             return Ok(Some(get.call(vec![object])));
         }
         let held = self.info(body.tables, &instance);
-        if held.is_none_or(|class| class.fields.contains_key(name.value))
-            || body.tables.plain_base(&instance.class).is_none()
+        let plain = self.is_plain(body, &instance.class);
+        if !plain
+            && (held.is_none_or(|class| class.fields.contains_key(name.value))
+                || body.tables.plain_base(&instance.class).is_none())
         {
             return Ok(None);
         }
@@ -117,7 +119,7 @@ impl<'program> Front<'program, '_> {
 
         let read = mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed);
         let found = self.checked.types().expression_type(expression);
-        if let Some(Concrete::Object(_)) = self.concrete(found, body.arguments) {
+        if let Some(Concrete::Object(_) | Concrete::Value(Type::Object)) = self.concrete(found, body.arguments) {
             return Ok(Some(mir::Expression::Unboxed(Type::Object, Box::new(read))));
         }
         let (kind, answer) = self.table_kind(body, expression);
