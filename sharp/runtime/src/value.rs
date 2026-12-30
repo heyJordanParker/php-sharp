@@ -732,6 +732,8 @@ fn first_word(rest: &[u8; WORD], length: usize) -> u64 {
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+/// Both marks, as no text has both: each of the bytes is ASCII, so its places are its characters'.
+const ASCII: u64 = UTF8_CHECKED;
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
@@ -771,11 +773,19 @@ impl Chars for Text {
         };
         match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
             // SAFETY: the mark is set below, on these bytes, which never change.
-            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
+            UTF8_VALID | ASCII => Some(unsafe { std::str::from_utf8_unchecked(self) }),
             UTF8_INVALID => None,
             _ => {
-                let checked = std::str::from_utf8(self).ok();
-                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
+                let bytes: &[u8] = self;
+                let (checked, found) = if bytes.is_ascii() {
+                    // SAFETY: ASCII is UTF-8.
+                    (Some(unsafe { std::str::from_utf8_unchecked(bytes) }), ASCII)
+                } else {
+                    let checked = std::str::from_utf8(bytes).ok();
+
+                    (checked, if checked.is_some() { UTF8_VALID } else { UTF8_INVALID })
+                };
+                kept.fetch_or(found, Ordering::Relaxed);
 
                 checked
             }
@@ -1142,7 +1152,10 @@ impl Text {
         };
         let header = Header { holders: Cell::new(1), table: TableCell::new(&VIEW) };
         let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len() };
-        let object = Object { header, body: View { held: Hashed { bytes, hash: AtomicU64::new(0) }, of } };
+        // A part of an ASCII text is one too.
+        let known = self.kept().map_or(0, |kept| kept.load(Ordering::Relaxed) & UTF8_CHECKED);
+        let hash = AtomicU64::new(if known == ASCII { ASCII } else { 0 });
+        let object = Object { header, body: View { held: Hashed { bytes, hash }, of } };
 
         Self(Reference(NonNull::from(Box::leak(Box::new(object))).cast()))
     }
@@ -1180,6 +1193,20 @@ impl Text {
         hash
     }
 
+    /// Whether each byte is ASCII, which a text of more than two words is searched for once.
+    #[inline]
+    pub(crate) fn is_ascii(&self) -> bool {
+        let Some(kept) = self.kept() else {
+            let (first, last) = self.words();
+
+            return (first | last) & (u64::MAX / 255 * 0x80) == 0;
+        };
+        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
+            0 => self.utf8().is_some_and(str::is_ascii),
+            found => found == ASCII,
+        }
+    }
+
     /// Where the text keeps its hash and whether it is UTF-8. A short one keeps neither, as both take no longer to work
     /// out than to read.
     #[inline]
@@ -1207,19 +1234,17 @@ impl Text {
             return (word_of(bytes, 0), word_of(bytes, WORD));
         }
         let start = self.bytes().start.cast::<u64>();
-        if bytes.is_empty() {
-            return (0, 0);
-        }
         // SAFETY: an inline text starts where a word does, and its memory goes on to the end of the last one.
-        let first = unsafe { start.read() };
-        if bytes.len() <= WORD {
-            return (first, 0);
-        }
-        // SAFETY: a second word holds the bytes past the first.
-        let next = unsafe { start.add(1) };
+        let first = || unsafe { start.read() };
+        // SAFETY: as above, for the text of two words that asks it.
+        let next = || unsafe { start.add(1) };
 
-        // SAFETY: as above.
-        (first, unsafe { next.read() })
+        match bytes.len() {
+            0 => (0, 0),
+            1..=WORD => (first(), 0),
+            // SAFETY: as above.
+            _ => (first(), unsafe { next().read() }),
+        }
     }
 
     /// Whether the two are the same bytes, which mostly short keys are asked.
@@ -2263,10 +2288,8 @@ impl Entry {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
     }
 
-    /// Whether the entry's key is `key`, whose hash is `hash`. It is asked of each entry a lookup passes, where a call
-    /// would cost more than the question.
-    #[expect(clippy::inline_always, reason = "LLVM otherwise calls it once `same` grows a little")]
-    #[inline(always)]
+    /// Whether the entry's key is `key`, whose hash is `hash`.
+    #[inline]
     fn is(&self, hash: u64, key: &Key) -> bool {
         match key {
             Key::Word(word) => self.mark == 0 && self.word == word.cast_unsigned(),

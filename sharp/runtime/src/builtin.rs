@@ -586,17 +586,48 @@ mod text {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
     }
 
+    /// Whether the places of the text's bytes are its characters'.
+    fn is_plain(text: &Text, encoding: &[u8]) -> bool {
+        encoding == b"UTF-8" && text.is_ascii()
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
-        quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
+        if is_plain(&text, &encoding) {
+            return text.len() as i64;
+        }
+
+        quietly(|warn| mbstring::mb_strlen::<Text>(&text, Some(&encoding), warn)).unwrap_or_default()
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
+        if let (Ok(start), Ok(count)) = (usize::try_from(start), usize::try_from(count))
+            && is_plain(&text, &encoding)
+        {
+            let rest = &text[start.min(text.len())..];
+
+            return text.part(&rest[..count.min(rest.len())]);
+        }
+
         Text::new(
-            quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn))
+            quietly(|warn| mbstring::mb_substr::<Text>(&text, start, Some(count), Some(&encoding), warn))
                 .unwrap_or_default(),
         )
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_strpos(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
+        if let Ok(from) = usize::try_from(offset)
+            && is_plain(&text, &encoding)
+        {
+            let found = text.get(from..).and_then(|rest| string::find(rest, &needle));
+
+            return found.map_or(-1, |at| (from + at) as i64);
+        }
+        let found = quietly(|warn| mbstring::mb_strpos::<Text>(&text, &needle, offset, Some(&encoding), warn));
+
+        found.ok().flatten().unwrap_or(-1)
     }
 
     /// The position PHP gives, or -1 where it gives `false`.
@@ -612,7 +643,6 @@ mod text {
     }
 
     positions! {
-        sharp_mb_strpos mb_strpos,
         sharp_mb_strrpos mb_strrpos,
     }
 
@@ -622,9 +652,17 @@ mod text {
     }
 
     macro_rules! trims {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident $starts:literal $ends:literal,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
+                if characters.is_none() && text.is_ascii() {
+                    let kept = |byte: &u8| !is_space(byte);
+                    let from = if $starts { text.iter().position(kept).unwrap_or(text.len()) } else { 0 };
+                    let rest = &text[from..];
+                    let count = if $ends { rest.iter().rposition(kept).map_or(0, |last| last + 1) } else { rest.len() };
+
+                    return text.part(&rest[..count]);
+                }
                 let characters = characters.as_ref().map(|characters| &**characters);
 
                 Text::new(quietly(|warn| mbstring::$function(&text[..], characters, None, warn)).unwrap_or_default())
@@ -632,10 +670,15 @@ mod text {
         )* };
     }
 
+    /// The bytes `mb_trim` drops from an ASCII text where no characters are named.
+    fn is_space(byte: &u8) -> bool {
+        matches!(byte, b' ' | b'\t'..=b'\r' | 0)
+    }
+
     trims! {
-        sharp_mb_trim mb_trim,
-        sharp_mb_ltrim mb_ltrim,
-        sharp_mb_rtrim mb_rtrim,
+        sharp_mb_trim mb_trim true true,
+        sharp_mb_ltrim mb_ltrim true false,
+        sharp_mb_rtrim mb_rtrim false true,
     }
 
     macro_rules! cased {
