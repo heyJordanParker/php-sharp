@@ -6064,6 +6064,69 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: a loop over a property walks the array it started with, while the body
+/// removes its entries.
+#[test]
+fn a_compiled_package_removes_entries_of_the_property_it_loops_over() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Format
+{
+    public function __construct(public string $name)
+    {
+    }
+}
+
+class Posting
+{
+    private array $formats = [];
+
+    private function narrow(string $drop): void
+    {
+        foreach ($this->formats as $key => $format) {
+            if ($format->name === $drop) {
+                unset($this->formats[$key]);
+            }
+        }
+    }
+
+    private function told(): string
+    {
+        $told = '';
+        foreach ($this->formats as $format) {
+            $told .= $format->name;
+        }
+
+        return $told;
+    }
+
+    public static function run(int $turns): string
+    {
+        $posting = new Posting();
+        foreach (['a', 'b', 'c', 'd'] as $name) {
+            $posting->formats[] = new Format($name);
+        }
+        $posting->narrow('b');
+        $first = $posting->told();
+        $posting->narrow('a');
+        $posting->formats[] = new Format('e');
+
+        return $first . ' ' . $posting->told();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "acd cde\n"));
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
