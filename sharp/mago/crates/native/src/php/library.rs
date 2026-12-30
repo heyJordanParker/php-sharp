@@ -172,6 +172,14 @@ impl Front<'_> {
         let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments.is_empty());
         let found = row(name).filter(|_| !unanswered && !writes_argument(name));
         let Some((place, (written, read), reads_caller)) = found else {
+            // A package's code runs until it reaches a call of a function there is none of.
+            if self.stubs && row(name).is_none() {
+                let message = [b"Call to undefined function ".as_slice(), name, b"()"].concat();
+                let line = self.line_of(expression);
+                let error = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+
+                return Ok((mir::Expression::Throw(Box::new(error), mir::Type::Mixed), mir::Type::Mixed));
+            }
             return self.refuse(expression, "A call of this function");
         };
         self.unserializes |= name == b"unserialize" && !self.script;
