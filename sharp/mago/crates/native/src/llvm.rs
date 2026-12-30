@@ -74,6 +74,7 @@ use crate::mir::Unset;
 mod any;
 mod borrow;
 mod choose;
+mod copied;
 mod coroutine;
 mod cycles;
 mod decimal;
@@ -83,6 +84,7 @@ mod facts;
 mod flattened;
 mod flows;
 mod fused;
+mod given;
 mod goto;
 mod grouped;
 mod joined;
@@ -465,6 +467,7 @@ fn emit<'context>(
         unused::with_used,
         sources::with_sources,
         statics::with_statics,
+        given::with_given,
         grouped::with_grouped,
         made::with_allocated,
         lanes::with_lanes,
@@ -473,6 +476,7 @@ fn emit<'context>(
         joined::with_joined,
         parted::with_parted,
         rooms::with_rooms,
+        copied::with_copied,
         flows::with_stored,
         lengths::with_lengths,
         letters::with_letters,
@@ -4156,11 +4160,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(false);
         }
         let slot = self.locals[local.0];
-        if self.append_each(slot, added, local)? {
-            return Ok(true);
+        if !self.append_each(slot, added, local)? {
+            self.append_together(slot, added)?;
         }
+
+        Ok(true)
+    }
+
+    /// Adds the parts at the end of the text in the slot, once each is worked out.
+    fn append_together(&mut self, slot: PointerValue<'context>, parts: &[&'body Expression]) -> Result<(), Failure> {
         let mark = self.kept.len();
-        let [words, count, ints] = self.parts(added)?;
+        let [words, count, ints] = self.parts(parts)?;
         let owned = self.kept.split_off(mark);
         let moved = self.give_slot(slot)?;
         let append = self.runtime.append;
@@ -4170,7 +4180,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.release(value)?;
         }
 
-        Ok(true)
+        Ok(())
     }
 
     /// As [`Self::append_text`], for a text that a field holds. The object is one that a local holds.
@@ -4221,7 +4231,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_store(given, text)?;
         if quiet
             && let [part] = added
-            && self.append_one(given, part)?
+            && self.append_one(given, part, None)?
         {
             self.kept.truncate(mark);
             let longer = self.builder.build_load(pointer, given, "")?;

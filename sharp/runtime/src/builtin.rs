@@ -27,6 +27,7 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::are_same;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -280,8 +281,16 @@ macro_rules! of_two_strings {
 
 of_two_strings! {
     sharp_str_contains string::str_contains,
-    sharp_str_ends_with string::str_ends_with,
-    sharp_str_starts_with string::str_starts_with,
+    sharp_str_ends_with ends_with,
+    sharp_str_starts_with starts_with,
+}
+
+fn starts_with(text: &[u8], start: &[u8]) -> bool {
+    text.get(..start.len()).is_some_and(|first| are_same(first, start))
+}
+
+fn ends_with(text: &[u8], end: &[u8]) -> bool {
+    text.len().checked_sub(end.len()).is_some_and(|at| are_same(&text[at..], end))
 }
 
 /// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
@@ -1348,11 +1357,17 @@ mod text {
     }
 
     /// The part of the text from `place` to the next `delimiter`, and moves the place past it, or below 0 at the end.
+    /// `last` is the part before it, or null.
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_text_next_part(place: &mut i64, text: Taken, delimiter: Taken) -> Text {
+    pub extern "C" fn sharp_text_next_part(
+        place: &mut i64,
+        text: Taken,
+        delimiter: Taken,
+        last: Option<Taken>,
+    ) -> Text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
 
-        cut(place, rest, found(&delimiter, rest).map(|at| (at, delimiter.len())))
+        cut(place, rest, found(&delimiter, rest).map(|at| (at, delimiter.len())), last.as_deref())
     }
 
     /// Where the byte is, when it is one of the first 8. The parts of a text are mostly short, and a search of a long
@@ -1367,17 +1382,19 @@ mod text {
         (found != 0).then(|| Some(found.trailing_zeros() as usize / 8))
     }
 
-    /// The line of the text from `place`, and moves the place past where it ends, or below 0 at the end.
+    /// The line of the text from `place`, and moves the place past where it ends, or below 0 at the end. `last` is the
+    /// line before it, or null.
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_text_next_line(place: &mut i64, text: Taken) -> Text {
+    pub extern "C" fn sharp_text_next_line(place: &mut i64, text: Taken, last: Option<Taken>) -> Text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
         let found = memchr::memchr2(b'\n', b'\r', rest);
 
-        cut(place, rest, found.map(|at| (at, 1 + usize::from(rest[at..].starts_with(b"\r\n")))))
+        cut(place, rest, found.map(|at| (at, 1 + usize::from(rest[at..].starts_with(b"\r\n")))), last.as_deref())
     }
 
     /// The bytes of `rest` before what was found, which gives where it is and its length, with `place` moved past both.
-    fn cut(place: &mut i64, rest: &[u8], found: Option<(usize, usize)>) -> Text {
+    /// The memory of `last` goes to it where nothing else holds that.
+    fn cut(place: &mut i64, rest: &[u8], found: Option<(usize, usize)>, last: Option<&Text>) -> Text {
         let Some((at, length)) = found else {
             *place = -1;
 
@@ -1385,7 +1402,7 @@ mod text {
         };
         *place += (at + length) as i64;
 
-        Text::cut(rest, at)
+        last.and_then(|last| last.again(rest, at)).unwrap_or_else(|| Text::cut(rest, at))
     }
 
     #[unsafe(no_mangle)]
@@ -2060,12 +2077,12 @@ macro_rules! list_runs {
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
-            List::beside(length, values[start..start + length].iter().cloned())
+            List::copy_of(&values[start..start + length])
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<List<$element>> {
-            let runs = values.chunks(size).map(|run| List::beside(run.len(), run.iter().cloned()));
+            let runs = values.chunks(size).map(List::copy_of);
 
             List::new(runs.collect())
         }
@@ -2115,6 +2132,28 @@ list_next_runs! {
     i64: sharp_list_next_chunk_words sharp_list_next_window_words,
     bool: sharp_list_next_chunk_bytes sharp_list_next_window_bytes,
     Reference: sharp_list_next_chunk_references sharp_list_next_window_references,
+}
+
+/// The functions that copy a `List` of numbers over `last`, the copy of the turn before or null, where only its local
+/// holds it.
+macro_rules! list_copies {
+    ($($element:ty: $copy:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $copy(
+            list: ManuallyDrop<List<$element>>,
+            last: Option<ManuallyDrop<List<$element>>>,
+        ) -> List<$element> {
+            // A local that is lent the list of another holds the same one.
+            let last = last.filter(|last| last.as_ptr() != list.as_ptr());
+
+            List::again(last.as_deref(), &list)
+        }
+    )* };
+}
+
+list_copies! {
+    i64: sharp_list_copy_words,
+    bool: sharp_list_copy_bytes,
 }
 
 /// The address of each value of the list, which stays the holder of them.

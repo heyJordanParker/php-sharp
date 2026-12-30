@@ -39,6 +39,7 @@ pub(super) struct Lender<'program> {
     written: &'program Written,
     constructs: bool,
     jumps: bool,
+    catches: bool,
 }
 
 impl<'program> Lender<'program> {
@@ -59,7 +60,11 @@ impl<'program> Lender<'program> {
             written,
             constructs,
             jumps: false,
+            catches: false,
         };
+        each_in(&function.body, &mut |node| {
+            lender.catches |= matches!(node, Node::Statement(Statement::Try { .. }));
+        });
         // The collector reads the locals of a paused `yield`, and takes each for a holder.
         if function.yields.is_some() {
             return lender;
@@ -148,6 +153,11 @@ impl<'program> Lender<'program> {
     /// Whether a jump can run a body from its middle.
     pub(super) fn jumps(&self) -> bool {
         self.jumps
+    }
+
+    /// Whether the function catches what is thrown in it, and goes on.
+    pub(super) fn catches(&self) -> bool {
+        self.catches
     }
 
     /// Whether the local is written once, ahead of all that reads it.
@@ -394,6 +404,9 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
         | Expression::Size(value)
         | Expression::TextLength(value)
         | Expression::Number(value, _)
+        | Expression::IsNull(value)
+        | Expression::Some(value)
+        | Expression::Unwrap(value)
         | Expression::IntToFloat(value)
         | Expression::FloatToInt(value) => is_quiet(value),
         Expression::Numbers(_, values) => values.iter().all(is_quiet),

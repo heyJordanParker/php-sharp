@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9582,6 +9582,247 @@ diff - readstatics.out <<'OUTPUT'
 No first value.
 OUTPUT
 echo "statics keep their values"
+}
+
+# A list, a part of a text and an emptied text that a loop makes anew take the memory of the turn before.
+values_again() {
+cd "$project"
+"$sharp" new console valuesagain-app
+cd valuesagain-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<int> with(List<int> board, int at)
+    {
+        List<int> sums = [];
+        List<List<int>> kept = [];
+        for (let i = 0; i < board.count(); i++) {
+            let next = board;
+            next[at] = i;
+            if (i % 2 == 0) {
+                kept.add(next);
+            }
+            sums.add(next[0] * 10 + next[at]);
+        }
+        sums.add(board[at]);
+        for (const one of kept) {
+            sums.add(one[at]);
+        }
+
+        return sums;
+    }
+
+    private static string wrapped(string text, int width)
+    {
+        List<string> lines = [];
+        let line = "";
+        let last = "";
+        for (const word of text.split(" ")) {
+            if (line.length() + word.length() > width) {
+                lines.add(line.trim());
+                last = line;
+                line = "";
+            }
+            line += `${word} `;
+        }
+
+        return `${lines.join("|")}|${line}|${last}`;
+    }
+
+    private static string longest(string text)
+    {
+        let found = "";
+        let before = "";
+        let joined = "";
+        for (const word of text.split(" ")) {
+            if (word.length() > found.length()) {
+                found = word;
+            }
+            joined += before.length() > word.length() ? before : `<${word}>`;
+            before = word;
+        }
+
+        return `${found} ${before} ${joined}`;
+    }
+
+    public ExitCode main()
+    {
+        const text = "the committee of a small town discussed bridgesandtunnels and its long river été";
+        this.console.writeLine(Commands.with([7, 8, 9, 10], 2).map(value => `${value}`).join(","));
+        this.console.writeLine(Commands.wrapped(text, 12));
+        this.console.writeLine(Commands.longest(text));
+        for (const line of "one\ntwo\r\nthree\n\nfour words are here".lines()) {
+            this.console.writeLine(`${line.length()}:${line}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/valuesagain" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/valuesagain" > valuesagain.out
+diff - valuesagain.out <<'OUTPUT'
+70,71,72,73,9,0,2
+the|committee of|a small town|discussed|bridgesandtunnels|and its long|river été |and its long 
+bridgesandtunnels été <the><committee>committeeof<small>small<discussed><bridgesandtunnels>bridgesandtunnels<its><long><river>river
+3:one
+3:two
+5:three
+0:
+19:four words are here
+OUTPUT
+echo "a loop makes its values in the same memory"
+}
+
+# A function a call tells true or false runs the code that is left of it, and parts go to a text one by one.
+told_functions() {
+cd "$project"
+"$sharp" new console toldfunctions-app
+cd toldfunctions-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string chosen(string one, string two, bool first) => first ? one : two;
+
+    private static int counted(int value, bool doubles, bool stops)
+    {
+        if (stops) {
+            return value;
+        }
+        if (!doubles) {
+            return Commands.counted(value + 1, doubles, true);
+        }
+
+        return Commands.counted(value * 2, false, false);
+    }
+
+    private static string named(string name, int count)
+    {
+        let text = "";
+        for (let i = 0; i < count; i++) {
+            text += i % 2 == 0 ? `[${name.substring(i)}${i}]` : Commands.chosen(name, "-", i % 3 == 0);
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        const name = "Bridge";
+        const text = Commands.chosen(name, "other", true) + Commands.chosen(name, "other", false);
+        this.console.writeLine(`${text} ${Commands.counted(5, true, false)} ${Commands.counted(5, false, false)}`);
+        this.console.writeLine(Commands.named(name, 6));
+        this.console.writeLine(`${name.compareTo("bridge") < 0} ${name.compareTo("bridge", true)} ${name.startsWith("Bri")}`);
+        this.console.writeLine(`${name.startsWith("bri", true)} ${name.endsWith("idge")} ${"committee of nine".startsWith("committee of")}`);
+        try {
+            this.console.writeLine(Commands.named(name, 9));
+        } catch (Throwable error) {
+            this.console.writeLine("outside the text");
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/toldfunctions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/toldfunctions" > toldfunctions.out
+diff - toldfunctions.out <<'OUTPUT'
+Bridgeother 11 6
+[Bridge0]-[idge2]Bridge[ge4]-
+true 0 true
+true true true
+outside the text
+OUTPUT
+echo "a function runs what its caller asks for"
+}
+
+# A loop reads a reversed list and the values of a table where they are.
+reversed_lists() {
+cd "$project"
+"$sharp" new console reversedlists-app
+cd reversedlists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<int> doubled(List<int> values) => values.reversed().map(value => value % 7).filter(value => value != 3);
+
+    public ExitCode main()
+    {
+        const pairs = ["A": "T", "C": "G", "G": "C"];
+        const counts = [1: 10, 2: 20];
+        const strand = "GATTACA";
+        this.console.writeLine(strand.characters().reversed().map(letter => pairs[letter] ?? "?").join(""));
+        this.console.writeLine(strand.characters().map(letter => pairs[letter] ?? "?").reversed().join("-"));
+        this.console.writeLine([1, 2, 3].map(value => counts[value] ?? 0).map(value => `${value}`).join(","));
+        List<int> numbers = [];
+        for (let i = 0; i < 12; i++) {
+            numbers.add(i * i);
+        }
+        this.console.writeLine(Commands.doubled(numbers).map(value => `${value}`).join(" "));
+        const floats = numbers.map(value => value * 0.5);
+        let sum = 0.0;
+        for (const value of floats.reversed()) {
+            sum = sum * 0.5 + value;
+        }
+        let kept = numbers;
+        for (const value of kept.reversed()) {
+            if (value > 50) {
+                kept.add(value);
+            }
+        }
+        List<int> empty = [];
+        let turns = 0;
+        for (const value of empty.reversed()) {
+            turns += value + 1;
+        }
+        const flags = numbers.map(value => value % 2 == 0);
+        let bits = 0;
+        for (const flag of flags.reversed()) {
+            bits = bits * 2 + (flag ? 1 : 0);
+        }
+        this.console.writeLine(`${sum} ${kept.count()} ${turns} ${bits} ${kept.last()}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/reversedlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/reversedlists" > reversedlists.out
+diff - reversedlists.out <<'OUTPUT'
+TGT??TC
+T-G-T-?-?-T-C
+10,20,0
+2 2 4 1 0 1 4 2 2 4 1 0
+2.958251953125 16 0 1365 64
+OUTPUT
+echo "a loop reads a list from its end"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

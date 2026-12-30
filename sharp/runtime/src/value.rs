@@ -731,6 +731,23 @@ fn word_of(bytes: &[u8], from: usize) -> u64 {
     rest.get(at).map_or(word, |&last| word | (u64::from(last) << (8 * at)))
 }
 
+/// Whether the two hold the same bytes, a few of them compared with no call.
+#[inline]
+pub(crate) fn are_same(one: &[u8], two: &[u8]) -> bool {
+    if one.len() != two.len() {
+        return false;
+    }
+    if one.len() <= WORD {
+        return word_of(one, 0) == word_of(two, 0);
+    }
+    if one.len() > 2 * WORD {
+        return one == two;
+    }
+
+    // The first and the last bytes, which may lie over each other.
+    one.first_chunk::<WORD>() == two.first_chunk() && one.last_chunk::<WORD>() == two.last_chunk()
+}
+
 /// Copies the bytes to the room, a few of them with no call.
 ///
 /// # Safety
@@ -1027,6 +1044,37 @@ impl Text {
         }
     }
 
+    /// This text with the first `length` bytes of `rest` in place of its own, where only the caller holds it, and both
+    /// are so short that it keeps nothing but them. None where it can't.
+    #[inline]
+    pub(crate) fn again(&self, rest: &[u8], length: usize) -> Option<Self> {
+        let room = self.len().next_multiple_of(WORD);
+        let is_short = (1..=UNKEPT).contains(&self.len()) && (1..=room).contains(&length);
+        if !is_short || self.holders() != 1 || !std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
+            return None;
+        }
+        let bytes = &rest[..length];
+        let start = self.bytes().start.cast::<u64>();
+        let first = match rest.first_chunk() {
+            Some(first) if length <= WORD => first_word(first, length),
+            _ => word_of(bytes, 0),
+        };
+        // SAFETY: an inline text starts where a word does, and only the caller reads it.
+        unsafe { start.write(first) };
+        if room > WORD {
+            // SAFETY: as above, and it has room for a second one.
+            let next = unsafe { start.add(1) };
+            // SAFETY: as above.
+            unsafe { next.write(word_of(bytes, WORD)) };
+        }
+        // SAFETY: a `Text` refers to an object whose body starts with `Bytes`.
+        let held = unsafe { &raw mut (*self.0.0.cast::<Object<Bytes>>().as_ptr()).body.length };
+        // SAFETY: as above, and only the caller reads it.
+        unsafe { held.write(length) };
+
+        Some(self.clone())
+    }
+
     /// A text of the byte, `length` times.
     pub(crate) fn filled(byte: u8, length: usize) -> Self {
         // SAFETY: the room takes the bytes.
@@ -1126,11 +1174,39 @@ impl Text {
         Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
     }
 
-    /// Adds a text of at most a word where this one has room for a word more and no other holder, and gives whether it
-    /// did.
+    /// Adds a text of at most two words where this one has room for two words more and no other holder, and gives whether
+    /// it did.
     #[inline]
     fn add_short(&mut self, part: &Self) -> bool {
-        part.len() <= WORD && self.add_word(|| word_of(part, 0), part.len())
+        if part.len() > UNKEPT {
+            return false;
+        }
+        let Some(grown) = self.with_room(UNKEPT) else {
+            return false;
+        };
+        let bytes = &mut grown.held.bytes;
+        // SAFETY: the buffer has room for two words past the last byte.
+        let end = unsafe { bytes.start.add(bytes.length) };
+        let (first, last) = part.words();
+        // SAFETY: as above.
+        unsafe { end.cast::<[[u8; WORD]; 2]>().write([word_bytes(first), word_bytes(last)]) };
+        bytes.length += part.len();
+        let is_ascii = (first | last) & HIGH == 0;
+        grown.held.hash = AtomicU64::new(if is_ascii { Self::of_longer(&grown.held.hash) } else { 0 });
+
+        true
+    }
+
+    /// What the text holds, where it grew, has room for `more` bytes, and no other holder.
+    #[inline]
+    fn with_room(&mut self, more: usize) -> Option<&mut Grown> {
+        if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
+            return None;
+        }
+        // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
+        let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
+
+        (grown.capacity - grown.held.bytes.length >= more).then_some(grown)
     }
 
     /// What a text keeps once ASCII bytes are added to it, which had `kept`: the mark that says each byte is, so that no
@@ -1143,15 +1219,10 @@ impl Text {
     /// Adds the first `length` bytes of the word, as [`Self::add_short`] does.
     #[inline]
     fn add_word(&mut self, word: impl FnOnce() -> u64, length: usize) -> bool {
-        if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
+        let Some(grown) = self.with_room(WORD) else {
             return false;
-        }
-        // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
-        let grown = unsafe { &mut self.0.0.cast::<Object<Grown>>().as_mut().body };
+        };
         let bytes = &mut grown.held.bytes;
-        if grown.capacity - bytes.length < WORD {
-            return false;
-        }
         // SAFETY: the buffer has room for a word past the last byte.
         let end = unsafe { bytes.start.add(bytes.length) };
         let word = word();
@@ -1594,6 +1665,27 @@ pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, c
     drop(held);
 }
 
+/// The text with none of its bytes, for a loop that adds others to it: `text` itself, where only its local holds it,
+/// with room for as many as it had, and else `empty`. `text` is null before the first turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_emptied(text: Option<ManuallyDrop<Text>>, empty: ManuallyDrop<Text>) -> Text {
+    let Some(text) = text.filter(|text| text.holders() == 1 && (1..=MOST_KEPT).contains(&text.len())) else {
+        return Text::clone(&empty);
+    };
+    if !std::ptr::eq(text.0.header().table.get(), &raw const GROWN) {
+        return Text::grown(Vec::with_capacity(text.len().max(WORD).next_power_of_two() * 2));
+    }
+    // SAFETY: a grown text's object holds a `Grown`, and this is its only holder.
+    let grown = unsafe { &mut text.0.0.cast::<Object<Grown>>().as_mut().body };
+    grown.held.bytes.length = 0;
+    grown.held.hash = AtomicU64::new(ASCII);
+
+    Text::clone(&text)
+}
+
+/// The most bytes a text had that [`sharp_text_emptied`] keeps the room of.
+const MOST_KEPT: usize = 1 << 20;
+
 /// Adds the characters of a text from `start` to `stop`, or to its end where nothing `ends` them, to the text in the
 /// slot. Gives false and adds none where a place is outside the text, or no byte of it.
 #[unsafe(no_mangle)]
@@ -1671,6 +1763,35 @@ pub(crate) struct Elements<T> {
 /// code reads and writes it as well.
 const BEFORE: u32 = 40;
 const MOST_BEFORE: usize = (1 << (isize::BITS - 1 - BEFORE)) - 1;
+
+/// The most elements [`copy`] copies one by one.
+const FEW: usize = 16;
+
+/// Copies the elements to `start`. A few go one by one, because a short list is mostly one an element was just written
+/// to: the processor hands a value it still writes to a read of the same width at once, and waits before a wider one.
+///
+/// # Safety
+///
+/// There is a place for each element at `start`, none is among `elements`, and no element has a holder to count.
+#[inline]
+unsafe fn copy<T>(elements: &[T], start: NonNull<T>) {
+    let from = elements.as_ptr();
+    if elements.len() > FEW || size_of::<T>() < size_of::<u64>() {
+        // SAFETY: the caller's contract above.
+        unsafe { start.as_ptr().copy_from_nonoverlapping(from, elements.len()) };
+        return;
+    }
+    for at in 0..elements.len() {
+        // SAFETY: the element is one of the list's.
+        let element = unsafe { from.add(at) };
+        // SAFETY: as above. A read the compiler joins with no other one keeps its width.
+        let element = unsafe { element.read_volatile() };
+        // SAFETY: the caller's contract above.
+        let place = unsafe { start.add(at) };
+        // SAFETY: as above.
+        unsafe { place.write(element) };
+    }
+}
 
 /// The most bytes of elements a list's own object holds.
 const BESIDE: usize = 1024;
@@ -1972,11 +2093,13 @@ impl<T: Element> List<T> {
         Self(list, PhantomData)
     }
 
-    /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
-    pub(crate) fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
+    /// The memory of an object with `count` elements after its body, and where they start. None where they are too many
+    /// or none.
+    #[inline]
+    fn room_beside(count: usize) -> Option<(NonNull<Object<Elements<T>>>, NonNull<T>)> {
         let size = count * size_of::<T>();
         if size == 0 || size > BESIDE || align_of::<T>() > align_of::<Header>() {
-            return Self::new(elements.collect());
+            return None;
         }
         let own = size_of::<Object<Elements<T>>>();
         // SAFETY: the alignment is a power of two, and the size is small.
@@ -1989,6 +2112,15 @@ impl<T: Element> List<T> {
         };
         // SAFETY: the memory goes on for the elements from here.
         let start = unsafe { object.add(own) }.cast::<T>();
+
+        Some((object.cast(), start))
+    }
+
+    /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
+    pub(crate) fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
+        let Some((object, start)) = Self::room_beside(count) else {
+            return Self::new(elements.collect());
+        };
         let (mut length, mut leads) = (0, false);
         for element in elements.take(count) {
             leads |= T::COUNTS && element.leads();
@@ -2001,11 +2133,31 @@ impl<T: Element> List<T> {
         let table =
             if T::COUNTS && !leads { Object::<Elements<T>>::BESIDE_GREEN } else { Object::<Elements<T>>::BESIDE };
         let header = Header { holders: Cell::new(1), table: TableCell::new(table) };
-        let object = object.cast::<Object<Elements<T>>>();
         // SAFETY: the memory is the object's, and nothing else names it.
         unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
 
         Self(Reference(object.cast()), PhantomData)
+    }
+
+    /// A new list of the elements.
+    pub(crate) fn copy_of(elements: &[T]) -> Self
+    where
+        T: Clone,
+    {
+        let length = elements.len();
+        if !std::mem::needs_drop::<T>()
+            && let Some((object, start)) = Self::room_beside(length)
+        {
+            // SAFETY: there is a place for each element, and none has a holder to count.
+            unsafe { copy(elements, start) };
+            let header = Header { holders: Cell::new(1), table: TableCell::new(Object::<Elements<T>>::BESIDE) };
+            // SAFETY: the memory is the object's, and nothing else names it.
+            unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
+
+            return Self(Reference(object.cast()), PhantomData);
+        }
+
+        Self::beside(length, elements.iter().cloned())
     }
 
     /// The list of the elements: `last`, with them in place of its own, where only the caller holds it and it has as
@@ -2016,10 +2168,16 @@ impl<T: Element> List<T> {
     {
         // The collector keeps account of what a list of objects leads to, so such a list is a new one each time.
         let Some(last) = last.filter(|last| !T::COUNTS && last.holders() == 1 && last.len() == elements.len()) else {
-            return Self::beside(elements.len(), elements.iter().cloned());
+            return Self::copy_of(elements);
         };
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
         let start = unsafe { last.0.body::<Elements<T>>() }.start;
+        if !std::mem::needs_drop::<T>() {
+            // SAFETY: the list has an element at each place, and nothing else holds it, so `elements` are others.
+            unsafe { copy(elements, start) };
+
+            return Self(last.0.clone(), PhantomData);
+        }
         for (at, element) in elements.iter().enumerate() {
             // SAFETY: the list has an element at each place.
             let place = unsafe { start.add(at) };
@@ -2099,7 +2257,7 @@ impl<T: Element> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::beside(self.len(), self.iter().cloned())));
+            drop(std::mem::replace(self, Self::copy_of(self)));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }

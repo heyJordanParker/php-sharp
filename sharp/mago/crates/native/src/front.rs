@@ -9319,6 +9319,8 @@ impl<'program, 'check> Front<'program, 'check> {
         values.truncate(1);
         let cut = if values.is_empty() { "sharp_text_next_line" } else { "sharp_text_next_part" };
         values.insert(0, text_read(text));
+        // The part of the turn before, where its memory can go to this one.
+        values.push(mir::Expression::Null(Type::Text));
         self.each_cut(body, each, (place, cut, Type::Text), values, written)?;
 
         Ok(true)

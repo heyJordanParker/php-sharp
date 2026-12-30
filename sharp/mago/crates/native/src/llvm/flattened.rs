@@ -109,7 +109,10 @@ pub(super) fn is_safe_where(expression: &Expression, holds: &dyn Fn(&Expression)
         | Expression::Count(value)
         | Expression::TextLength(value)
         | Expression::IntToText(value)
-        | Expression::IntToFloat(value) => is_safe(value),
+        | Expression::IntToFloat(value)
+        | Expression::IsNull(value)
+        | Expression::Unwrap(value)
+        | Expression::Some(value) => is_safe(value),
         Expression::Field(value, ..) => is_safe(value) && holds(expression),
         Expression::Join(values) => values.iter().all(is_safe),
         Expression::Binary(operator, kind, one, two) => {

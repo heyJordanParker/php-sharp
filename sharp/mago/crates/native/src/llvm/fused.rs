@@ -47,6 +47,7 @@ pub(super) fn with_fused(mut program: Program) -> Program {
     let mut fused = Fused {
         joins: program.functions.iter().map(is_join).collect(),
         loops: None,
+        reversed: HashMap::default(),
         counts: HashMap::default(),
         safe: Vec::new(),
         makers: Vec::new(),
@@ -65,6 +66,7 @@ pub(super) fn with_fused(mut program: Program) -> Program {
         let mut function = program.functions[at].clone();
         function.body = body;
         if function.yields.is_none() {
+            fused.reverses(&mut function, &mut program.functions);
             while fused.joins(&mut function, &program.functions) {}
         }
         fused.makers[at] = fused.maker(&function);
@@ -90,6 +92,8 @@ struct Fused {
     /// the texts, and with nothing.
     joins: Vec<bool>,
     loops: Option<[usize; 2]>,
+    /// The function that gives the values of a list of each type, last first.
+    reversed: HashMap<(Type, Type), usize>,
     /// The function that counts the values of a list of each type one by one.
     counts: HashMap<Type, usize>,
     /// Which functions change nothing and can't throw, and whether each reads a field that some code writes.
@@ -144,8 +148,17 @@ impl Fused {
         is_safe_where(expression, &|expression| match expression {
             Expression::Index(list, index, _) => match (without_site(list), without_site(index)) {
                 (Expression::Local(list), Expression::Local(index)) => reads.contains(&(*list, *index)),
+                (Expression::Local(list), index) => {
+                    reads.iter().any(|(read, at)| read == list && *index == from_end(*read, *at))
+                }
                 _ => false,
             },
+            Expression::Lookup(table, key, Type::Int | Type::Text, _) => {
+                self.is_safe(table, reads) && self.is_safe(key, reads)
+            }
+            Expression::Assign(local, value) => {
+                reads.iter().all(|(_, index)| index != local) && self.is_safe(value, reads)
+            }
             Expression::Call(function, given) => {
                 self.safe.get(function.0).is_some_and(Option::is_some)
                     && given.iter().all(|given| self.is_safe(given, reads))
@@ -291,6 +304,47 @@ impl Fused {
         })
     }
 
+    /// The function that gives the values of the type in a list, last first.
+    fn last_first(&mut self, list: Type, each: Type, functions: &mut Vec<Function>) -> FunctionId {
+        let id = *self.reversed.entry((list, each)).or_insert_with(|| {
+            functions.push(reversing(list, each));
+            self.safe.push(None);
+
+            functions.len() - 1
+        });
+        if id == self.makers.len() {
+            self.makers.push(self.maker(&functions[id]));
+        }
+
+        FunctionId(id)
+    }
+
+    /// Has each loop that alone reads a reversed list call the function that gives its values, which joins with it.
+    fn reverses(&mut self, function: &mut Function, functions: &mut Vec<Function>) {
+        let mut names: HashMap<Local, usize> = HashMap::default();
+        each_in(&function.body, &mut |node| {
+            each_named(node, &mut |local| *names.entry(local).or_default() += 1);
+        });
+        let kinds = &function.locals;
+        in_blocks(&mut function.body, &mut |statements| {
+            for at in 0..statements.len() {
+                let (before, after) = statements.split_at_mut(at + 1);
+                let Statement::Set(held, value) = &mut before[at] else {
+                    continue;
+                };
+                if held.0 < function.parameters
+                    || reversed(value).is_none()
+                    || read_after(after, *held, &names).is_none()
+                {
+                    continue;
+                }
+                if let (Some(each), Some(given)) = (read_as(after, *held), reversed(value).cloned()) {
+                    *value = Expression::Call(self.last_first(kinds[held.0], each, functions), vec![given]);
+                }
+            }
+        });
+    }
+
     /// The function that counts the values of a list of the type one by one.
     fn counts(&mut self, list: Type, functions: &mut Vec<Function>) -> usize {
         *self.counts.entry(list).or_insert_with(|| {
@@ -340,7 +394,12 @@ impl Fused {
         let given = (place..place + more).map(|parameter| Expression::Local(Local(parameter))).collect();
         function.body.insert(0, Statement::Set(list, Expression::Call(FunctionId(maker), given)));
 
-        self.joins(&mut function, functions).then_some(function)
+        if !self.joins(&mut function, functions) {
+            return None;
+        }
+        name_once(&mut function);
+
+        Some(function)
     }
 
     /// Has one loop of the function work out what it reads, and gives whether one does.
@@ -507,6 +566,115 @@ fn over_list(at: usize, body: Vec<Statement>) -> Statement {
         body,
         step: vec![Statement::Set(Local(at), next)],
         test_first: true,
+    }
+}
+
+/// Reads each parameter that nothing writes in place of a local that only holds it.
+fn name_once(function: &mut Function) {
+    let mut writes: HashMap<Local, usize> = HashMap::default();
+    each_in(&function.body, &mut |node| {
+        each_written(node, &mut |local| *writes.entry(local).or_default() += 1);
+    });
+    let parameters = function.parameters;
+    let mut held: HashMap<Local, Local> = HashMap::default();
+    function.body.retain(|statement| {
+        if let Statement::Set(local, Expression::Local(parameter)) = statement
+            && parameter.0 < parameters
+            && local.0 >= parameters
+            && !writes.contains_key(parameter)
+            && writes.get(local) == Some(&1)
+        {
+            held.insert(*local, *parameter);
+            return false;
+        }
+
+        true
+    });
+    walk::statements(&mut function.body, &mut Named(held));
+}
+
+/// Names each of these locals as the one beside it.
+struct Named(HashMap<Local, Local>);
+
+impl Change for Named {
+    fn local(&mut self, local: &mut Local) {
+        if let Some(name) = self.0.get(local) {
+            *local = *name;
+        }
+    }
+}
+
+/// The place that is as far from the end of the list as the index is from its start.
+fn from_end(list: Local, index: Local) -> Expression {
+    let less = |from, by| Expression::Binary(Binary::Subtract, Type::Int, Box::new(from), Box::new(by));
+    let end = less(Expression::Count(Box::new(Expression::Local(list))), Expression::Int(1));
+
+    less(end, Expression::Local(index))
+}
+
+/// The list whose values the expression gives last first.
+fn reversed(value: &Expression) -> Option<&Expression> {
+    match without_site(value) {
+        Expression::Runtime(symbol, _, given) if symbol.starts_with("sharp_list_reversed_") => given.first(),
+        _ => None,
+    }
+}
+
+/// The type the statements read the list's values as.
+fn read_as(statements: &[Statement], held: Local) -> Option<Type> {
+    let mut found = None;
+    each_in(statements, &mut |node| {
+        if let Node::Expression(Expression::Index(list, _, kind)) = node
+            && *without_site(list) == Expression::Local(held)
+        {
+            found.get_or_insert(*kind);
+        }
+    });
+
+    found
+}
+
+/// Has `change` change the statements, and those in each of them.
+pub(super) fn in_blocks(statements: &mut Vec<Statement>, change: &mut dyn FnMut(&mut Vec<Statement>)) {
+    change(statements);
+    for statement in statements {
+        match statement {
+            Statement::If { then, otherwise, .. } => {
+                in_blocks(then, change);
+                in_blocks(otherwise, change);
+            }
+            Statement::Loop { body, .. } => in_blocks(body, change),
+            Statement::Try { body, catches, finally } => {
+                in_blocks(body, change);
+                for catch in catches {
+                    in_blocks(&mut catch.body, change);
+                }
+                in_blocks(finally, change);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The function that gives the values of its argument, last first.
+fn reversing(list: Type, each: Type) -> Function {
+    let (made, at) = (1, 2);
+    let element = if let Type::List(element) = list { element } else { Element::Word };
+    let value = Expression::Index(Box::new(read(0)), Box::new(from_end(Local(0), Local(at))), each);
+
+    Function {
+        name: b"ListMembers::reversed".to_vec(),
+        parameters: 1,
+        locals: vec![list, list, Type::Int],
+        returns: Some(list),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::Set(Local(made), Expression::List(element, Vec::new())),
+            Statement::Set(Local(at), Expression::Int(0)),
+            over_list(at, vec![Statement::Append(Place::Local(Local(made)), value)]),
+            Statement::Return(Some(read(made))),
+        ],
     }
 }
 
@@ -730,16 +898,22 @@ impl Calls<'_> {
     /// Has the call pass what the list at the place is made from, where a function takes that, and gives how many places
     /// what it passes there now takes.
     fn passes(&mut self, called: &mut FunctionId, given: &mut Vec<Expression>, place: usize) -> usize {
-        let Expression::Call(maker, parts) = without_site(&given[place]) else {
-            return 1;
+        let is_join = place == 0 && given.len() == 2 && self.fused.joins.get(called.0) == Some(&true);
+        let (maker, parts) = match (without_site(&given[place]), reversed(&given[place])) {
+            (Expression::Call(maker, parts), _) if self.fused.is_maker(*maker) => (maker.0, parts.clone()),
+            (_, Some(list)) => {
+                let kind = self.functions[called.0].locals[place];
+                let each = read_as(&self.functions[called.0].body, Local(place)).or(is_join.then_some(Type::Text));
+                let (Some(each), parts) = (each, vec![list.clone()]) else {
+                    return 1;
+                };
+
+                (self.fused.last_first(kind, each, self.functions).0, parts)
+            }
+            _ => return 1,
         };
-        if !self.fused.is_maker(*maker) {
-            return 1;
-        }
-        let parts = parts.clone();
-        let maker = maker.0;
         let reader = match given.as_slice() {
-            [_, separator] if place == 0 && self.fused.joins.get(called.0) == Some(&true) => {
+            [_, separator] if is_join => {
                 let is_empty = matches!(without_site(separator), Expression::Text(text) if text.is_empty());
 
                 self.fused.loops(self.functions)[usize::from(is_empty)]

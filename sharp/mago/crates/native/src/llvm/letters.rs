@@ -651,7 +651,12 @@ fn is_text(part: &Expression) -> bool {
 fn is_one(part: &Expression) -> bool {
     match part {
         Expression::At(_, part) | Expression::Then(_, part) => is_one(part),
-        Expression::Conditional(_, then, otherwise) => is_one(then) && is_one(otherwise),
+        // A choice of two texts the source writes needs no text made.
+        Expression::Conditional(_, one, two) => {
+            let beside = |one, two| is_one(one) && (is_one(two) || is_text(two) && !is_text(one));
+
+            beside(one, two) || beside(two, one)
+        }
         Expression::Text(text) => number(text).is_some(),
         Expression::IntToText(_) => false,
         _ => true,
@@ -818,18 +823,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some((first, others)) = parts.split_first() else {
             return Ok(false);
         };
+        // Where nothing here catches what is thrown, no code reads the text after that.
+        let catches = self.lender.as_ref().is_none_or(super::borrow::Lender::catches);
         let is_apart = |part: &Expression| {
             let mut reads = false;
             each(part, &mut |node| each_named(node, &mut |named| reads |= named == local));
 
-            !reads && is_quiet(part)
+            !reads && (!catches || is_quiet(part))
         };
         let few = others.len() < MOST_APART && parts.iter().all(|part| is_one(part) || is_text(part));
         if !few || !(others.is_empty() && is_one(first) || others.iter().all(|part| is_apart(part))) {
             return Ok(false);
         }
         for part in parts {
-            if !self.append_one(slot, part)? {
+            if !self.append_one(slot, part, Some(local))? {
                 self.append_part(slot, part)?;
             }
         }
@@ -838,11 +845,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Adds the part at the end of the text in the slot, where it is one text that is no `int`'s and no long one the
-    /// source writes, and says whether it did.
+    /// source writes, and says whether it did. `local` is the one whose slot that is.
     pub(super) fn append_one(
         &mut self,
         slot: PointerValue<'context>,
         part: &'body Expression,
+        local: Option<Local>,
     ) -> Result<bool, Failure> {
         if !is_one(part) {
             return Ok(false);
@@ -856,13 +864,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         match part {
             Expression::At(site, part) => {
                 let outer = self.site.replace(site);
-                let done = self.append_one(slot, part);
+                let done = self.append_one(slot, part, local);
                 self.site = outer;
                 done?;
             }
             Expression::Then(first, second) => {
                 self.evaluate(first)?;
-                self.append_one(slot, second)?;
+                self.append_one(slot, second, local)?;
             }
             Expression::Conditional(condition, then, otherwise) => {
                 let condition = self.condition(condition)?;
@@ -870,10 +878,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_conditional_branch(condition, yes, no)?;
                 for (block, part) in [(yes, then), (no, otherwise)] {
                     self.builder.position_at_end(block);
-                    self.append_one(slot, part)?;
+                    if !self.append_one(slot, part, local)? {
+                        self.append_part(slot, part)?;
+                    }
                     self.builder.build_unconditional_branch(after)?;
                 }
                 self.builder.position_at_end(after);
+            }
+            Expression::Join(parts) => {
+                let mut flat = Vec::new();
+                super::flatten(parts, &mut flat);
+                let is_added = match local {
+                    Some(local) => self.append_each(slot, &flat, local)?,
+                    None => false,
+                };
+                if !is_added {
+                    self.append_together(slot, &flat)?;
+                }
             }
             Expression::Runtime(REPEAT, _, values) => {
                 let given = values.iter().map(|value| self.value(value)).collect::<Result<Vec<_>, _>>()?;
