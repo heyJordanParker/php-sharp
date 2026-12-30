@@ -6,7 +6,7 @@
 //! read for as long as they are. A value whose end does something, such as an open file, stays until its function ends,
 //! where the source shows that it does.
 
-use std::collections::HashMap;
+use mago_hash::HashMap;
 
 use super::borrow::Lender;
 use super::borrow::changed_by;

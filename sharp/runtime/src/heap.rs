@@ -24,10 +24,13 @@ use std::sync::atomic::Ordering;
 use mimalloc::MiMalloc;
 
 /// The largest piece the lists hold.
-const LARGEST: usize = 1024;
+const LARGEST: usize = 16 * 1024;
 
-/// How many sizes there are: each 8 bytes up to 128, each 16 up to 256, each 32 up to 512 and each 64 up to 1,024.
-const SIZES: usize = 40;
+/// The largest piece of which a thread takes several at first.
+const SMALL: usize = 1024;
+
+/// How many sizes there are: each 8 bytes up to 128, then 8 for each doubling up to 1,024, and 16 for each after it.
+const SIZES: usize = 40 + 16 * 4;
 
 /// The least a piece holds: what a free one keeps in it.
 const LEAST: usize = size_of::<Free>();
@@ -42,7 +45,6 @@ const RUN: usize = 64 * 1024;
 const MAPPED: usize = 512 * 1024;
 
 /// From this size on, a mapping asks for huge pages.
-#[cfg(target_os = "linux")]
 const HUGE: usize = 8 * 1024 * 1024;
 
 /// A free piece.
@@ -122,7 +124,13 @@ const fn bin_of(size: usize) -> usize {
         0..=128 => size.div_ceil(8) - 1,
         129..=256 => 16 + (size - 129) / 16,
         257..=512 => 24 + (size - 257) / 32,
-        _ => 32 + (size - 513) / 64,
+        513..=1024 => 32 + (size - 513) / 64,
+        // The highest bit of what is below the size says which doubling it is in, and the next four bits where in it.
+        _ => {
+            let top = (size - 1).ilog2() as usize;
+
+            40 + (top - 10) * 16 + (((size - 1) >> (top - 4)) & 15)
+        }
     }
 }
 
@@ -133,7 +141,12 @@ const fn size_of_bin(bin: usize) -> usize {
         0..16 => (bin + 1) * 8,
         16..24 => 128 + (bin - 15) * 16,
         24..32 => 256 + (bin - 23) * 32,
-        _ => 512 + (bin - 31) * 64,
+        32..40 => 512 + (bin - 31) * 64,
+        _ => {
+            let (doubling, part) = ((bin - 40) / 16, (bin - 40) % 16);
+
+            (16 + part + 1) << (doubling + 6)
+        }
     }
 }
 
@@ -228,8 +241,11 @@ fn cut(index: usize) -> *mut u8 {
             // Registers what hands the pieces on. A thread past that has no later one, and its pieces stay unused.
             let _ = LEAVES.try_with(|_| ());
             // A size few objects have takes little, so a small program stays small.
-            let run = bin.run.get().clamp((size * 8).next_multiple_of(16), RUN);
+            let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };
+            let run = bin.run.get().clamp(least, RUN);
             bin.run.set(run * 2);
+            // A run holds as many whole pieces as fit, so none of it stays unused.
+            let run = (run / size * size).next_multiple_of(16);
             bin.uncut.set(run_of(run));
             bin.left.set(run);
         }
@@ -250,7 +266,7 @@ fn run_of(size: usize) -> *mut u8 {
         // Untouched memory costs nothing, so each area is twice the one before it, and few are mapped.
         area.size = (area.size * 2).min(256 * 1024 * 1024);
         area.start =
-            map(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
+            area_of(area.size).map_or_else(|| crate::throw::sharp_out_of_memory(), |mapped| mapped.as_ptr() as usize);
         area.left = area.size;
     }
     let run = area.start;
@@ -260,15 +276,88 @@ fn run_of(size: usize) -> *mut u8 {
     run as *mut u8
 }
 
+/// The last large memory that was given back, up to [`SPARED`] bytes, which the next large memory takes. So a program
+/// that gives one large list back for each it makes has the kernel clear no memory for it. It goes before anything
+/// else is mapped, so a program never holds more for it.
+static SPARE: Mutex<Spare> = Mutex::new(Spare { start: 0, size: 0 });
+
+struct Spare {
+    start: usize,
+    size: usize,
+}
+
+/// The largest memory that is spared.
+const SPARED: usize = 64 * 1024 * 1024;
+
+/// Memory of `size` bytes, a multiple of a mapping's, which hold anything.
+fn mapped(size: usize) -> Option<NonNull<u8>> {
+    let spare = {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+
+        std::mem::replace(&mut *spare, Spare { start: 0, size: 0 })
+    };
+    if spare.size < size {
+        unmap(spare.start, spare.size);
+
+        return map(size);
+    }
+    unmap(spare.start + size, spare.size - size);
+
+    NonNull::new(spare.start as *mut u8)
+}
+
+/// Takes back what [`mapped`] gave for `size` bytes.
+fn give_back(start: usize, size: usize) {
+    if size > SPARED {
+        unmap(start, size);
+        return;
+    }
+    let before = {
+        let mut spare = SPARE.lock().unwrap_or_else(PoisonError::into_inner);
+
+        std::mem::replace(&mut *spare, Spare { start, size })
+    };
+    unmap(before.start, before.size);
+}
+
+/// Gives the spared memory back to the kernel.
+fn give_spare() {
+    give_back(0, 0);
+}
+
+fn unmap(start: usize, size: usize) {
+    if size > 0 {
+        // SAFETY: the caller gives up a mapping of its own, or a part of one.
+        unsafe { libc::munmap(start as *mut c_void, size) };
+    }
+}
+
+/// Maps an area. A small one takes no huge pages, as the last one it touches would stay almost empty.
+fn area_of(size: usize) -> Option<NonNull<u8>> {
+    give_spare();
+    let area = map_plain(size)?;
+    if size >= 4 * HUGE {
+        widen(area.as_ptr(), size);
+    }
+
+    Some(area)
+}
+
 /// Maps `size` bytes of zeros.
 fn map(size: usize) -> Option<NonNull<u8>> {
+    let mapped = map_plain(size)?;
+    widen(mapped.as_ptr(), size);
+
+    Some(mapped)
+}
+
+fn map_plain(size: usize) -> Option<NonNull<u8>> {
     let access = libc::PROT_READ | libc::PROT_WRITE;
     // SAFETY: a new private mapping changes no other memory.
     let mapped = unsafe { libc::mmap(null_mut(), size, access, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
     if std::ptr::eq(mapped, libc::MAP_FAILED) {
         return None;
     }
-    widen(mapped.cast(), size);
 
     NonNull::new(mapped.cast())
 }
@@ -392,7 +481,7 @@ unsafe impl GlobalAlloc for Heap {
         }
         count(signed(layout.size()));
         if is_mapped(layout) {
-            return map(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
+            return mapped(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
         }
 
         // SAFETY: the caller's contract.
@@ -410,6 +499,8 @@ unsafe impl GlobalAlloc for Heap {
         }
         count(signed(layout.size()));
         if is_mapped(layout) {
+            give_spare();
+
             return map(mapping(layout.size())).map_or(null_mut(), NonNull::as_ptr);
         }
 
@@ -425,9 +516,7 @@ unsafe impl GlobalAlloc for Heap {
         }
         count(-signed(layout.size()));
         if is_mapped(layout) {
-            // SAFETY: the mapping is the memory's own.
-            unsafe { libc::munmap(memory.cast(), mapping(layout.size())) };
-            return;
+            return give_back(memory as usize, mapping(layout.size()));
         }
 
         // SAFETY: the caller's contract.
@@ -451,6 +540,9 @@ unsafe impl GlobalAlloc for Heap {
         if is_mapped(layout) && is_mapped(wanted) {
             count(signed(size) - signed(layout.size()));
             let (old, new) = (mapping(layout.size()), mapping(size));
+            if new > old {
+                give_spare();
+            }
             // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
             let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
 

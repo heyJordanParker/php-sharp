@@ -766,9 +766,9 @@ impl<T: 'static> List<T> {
 
     /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
     fn expect(&mut self, more: i64) {
-        // A list as long as this grows in place, and a loop may end long before it added as many.
-        const MOST: usize = 1 << 20;
-        let more = usize::try_from(more).unwrap_or(0).min(MOST);
+        // Room that is never filled takes no memory, but counts as held, and a loop may end long before it added as many.
+        const MOST: usize = 32 * 1024 * 1024;
+        let more = usize::try_from(more).unwrap_or(0).min(MOST / size_of::<T>().max(1));
         if more == 0 || self.holders() > 1 {
             return;
         }

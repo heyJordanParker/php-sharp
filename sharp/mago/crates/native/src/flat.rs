@@ -13,7 +13,7 @@
 //! A function of the library that works on every `List`, such as `map`, would tie all of them together. So each call
 //! gets a copy of its own first, which is dropped again where it changed nothing.
 
-use std::collections::HashMap;
+use mago_hash::HashMap;
 
 use crate::mir::Class;
 use crate::mir::Element;
@@ -58,7 +58,8 @@ struct Known {
 
 /// Holds what can be held as its fields so, in the whole program.
 pub(crate) fn flatten(program: &mut Program) {
-    if !is_known(program) || !(0..program.classes.len()).any(|class| flat_of(&program.classes[class], class).is_some()) {
+    if !is_known(program) || !(0..program.classes.len()).any(|class| flat_of(&program.classes[class], class).is_some())
+    {
         return;
     }
     let safe = constructors(program);
@@ -101,7 +102,7 @@ pub(crate) fn flatten(program: &mut Program) {
 
 /// Whether the program's own code is all that reads and makes its objects: none is made or called by a name that is
 /// known only while it runs.
-fn is_known(program: &mut Program) -> bool {
+fn is_known(program: &Program) -> bool {
     if program.classes.iter().any(|class| class.numbered || class.destructs) {
         return false;
     }
@@ -190,16 +191,16 @@ fn flat_of(class: &Class, index: usize) -> Option<Flat> {
 fn copy_calls(program: &mut Program) -> Vec<usize> {
     let mut copied = Vec::new();
     let originals = program.functions.len();
-    let copies: Vec<bool> = program.functions.iter().map(is_copied).collect();
+    let for_every: Vec<bool> = program.functions.iter().map(is_copied).collect();
     let mut depth = vec![0usize; originals];
     let mut index = 0;
     while index < program.functions.len() {
         let mut body = std::mem::take(&mut program.functions[index].body);
         let of = if index < originals { index } else { copied[index - originals] };
         // What one of these functions calls is copied where the function is, so it has no call of its own to copy.
-        if (index >= originals || !copies[index]) && depth[index] < DEEP {
+        if (index >= originals || !for_every[index]) && depth[index] < DEEP {
             each_call(&mut body, &mut |called: &mut FunctionId| {
-                if called.0 >= originals || !copies[called.0] || called.0 == of || copied.len() >= COPIES {
+                if called.0 >= originals || !for_every[called.0] || called.0 == of || copied.len() >= COPIES {
                     return;
                 }
                 let copy = program.functions[called.0].clone();
@@ -845,14 +846,14 @@ impl Flattens {
                 let node = self.made();
                 self.write(Some(node), kind);
 
-                Some(node).filter(|_| self.writes || is_followed(*kind))
+                (self.writes || is_followed(*kind)).then_some(node)
             }
             Expression::Leave(statement, kind) => {
                 self.statement(statement);
                 let node = self.made();
                 self.write(Some(node), kind);
 
-                Some(node).filter(|_| self.writes || is_followed(*kind))
+                (self.writes || is_followed(*kind)).then_some(node)
             }
             Expression::List(element, values) => {
                 let list = self.made();
@@ -911,7 +912,7 @@ impl Flattens {
                 }
                 self.write(Some(node), kind);
 
-                Some(node).filter(|_| self.writes || is_followed(*kind))
+                (self.writes || is_followed(*kind)).then_some(node)
             }
             Expression::IsNull(value) => {
                 let node = self.expression(value);

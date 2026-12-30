@@ -7,10 +7,10 @@ mod builtins;
 // The list sharp/runtime reads too, which `mago` reads without linking the runtime.
 #[path = "../../../../runtime/src/constants.rs"]
 mod constants;
-#[cfg(feature = "llvm")]
-mod flat;
 #[cfg(feature = "interpret")]
 pub mod eval;
+#[cfg(feature = "llvm")]
+mod flat;
 pub mod front;
 #[cfg(feature = "interpret")]
 pub mod interpret;
