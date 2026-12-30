@@ -3,6 +3,8 @@
 // it, as ThinLTO imports them, so a call of the runtime costs what a call of the program's own code does.
 #include "llvm-c/Core.h"
 #include "llvm-c/TargetMachine.h"
+#include "loops.h"
+
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/LLVMContext.h"
@@ -255,6 +257,14 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     CGSCCAnalysisManager components;
     ModuleAnalysisManager modules;
     PassBuilder builder(&target, tuning);
+    builder.registerCGSCCOptimizerLateEPCallback(
+        [](CGSCCPassManager &passes, OptimizationLevel) { passes.addPass(ShortFunctions()); });
+    builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
+      passes.addPass(CheckedLoops());
+      passes.addPass(SimplifyCFGPass());
+      passes.addPass(EarlyCSEPass());
+      passes.addPass(InstCombinePass());
+    });
     builder.registerModuleAnalyses(modules);
     builder.registerCGSCCAnalyses(components);
     builder.registerFunctionAnalyses(functions);

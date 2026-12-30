@@ -5,6 +5,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/lld.cpp");
     println!("cargo::rerun-if-changed=src/bitcode.cpp");
+    println!("cargo::rerun-if-changed=src/loops.cpp");
+    println!("cargo::rerun-if-changed=src/loops.h");
     println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     #[cfg(feature = "llvm")]
     lld();
@@ -25,6 +27,7 @@ fn lld() {
         .flag(prefix.join("include"))
         .file("src/lld.cpp")
         .file("src/bitcode.cpp")
+        .file("src/loops.cpp")
         .compile("sharp-lld");
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
     for library in ["lldELF", "lldMachO", "lldCommon"] {
