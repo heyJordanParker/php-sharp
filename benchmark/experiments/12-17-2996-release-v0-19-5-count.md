@@ -1,1 +1,0 @@
-- 12-17 edit of app/BuildBootCaches.sharp on the frozen project: release v0.19.5, the Logger's OTLP export (#2996): 10,623,582,751 -> 10,691,814,260 instructions (+0.64%), no-change compile 4,536,038,873, 1.53 s edit to feedback, 731 MiB peak; kept: the rise is the export's library files, inside the count's run-to-run spread.
