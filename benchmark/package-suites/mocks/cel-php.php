@@ -315,3 +315,89 @@ final class Mocks
         throw new \LogicException('no mock of ' . $class);
     }
 }
+
+namespace Symfony\Component\Cache\Adapter;
+
+/** symfony/cache is what the tests alone require, so the cache they give the package is this one, on both sides. */
+final class ArrayAdapter
+{
+}
+
+namespace Symfony\Component\Cache;
+
+use Psr\SimpleCache\CacheInterface;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+
+/** Holds each value as its serialized text, as the adapter's own default does, until its time to live is over. */
+final class Psr16Cache implements CacheInterface
+{
+    private array $held = [];
+
+    public function __construct(ArrayAdapter $adapter)
+    {
+    }
+
+    public function get(string $key, mixed $default = null): mixed
+    {
+        return $this->has($key) ? unserialize($this->held[$key][0]) : $default;
+    }
+
+    public function set(string $key, mixed $value, null|int|\DateInterval $ttl = null): bool
+    {
+        $this->held[$key] = [serialize($value), is_int($ttl) ? time() + $ttl : null];
+
+        return true;
+    }
+
+    public function delete(string $key): bool
+    {
+        unset($this->held[$key]);
+
+        return true;
+    }
+
+    public function clear(): bool
+    {
+        $this->held = [];
+
+        return true;
+    }
+
+    public function getMultiple(iterable $keys, mixed $default = null): iterable
+    {
+        $found = [];
+        foreach ($keys as $key) {
+            $found[$key] = $this->get($key, $default);
+        }
+
+        return $found;
+    }
+
+    public function setMultiple(iterable $values, null|int|\DateInterval $ttl = null): bool
+    {
+        foreach ($values as $key => $value) {
+            $this->set($key, $value, $ttl);
+        }
+
+        return true;
+    }
+
+    public function deleteMultiple(iterable $keys): bool
+    {
+        foreach ($keys as $key) {
+            $this->delete($key);
+        }
+
+        return true;
+    }
+
+    public function has(string $key): bool
+    {
+        if (!isset($this->held[$key])) {
+            return false;
+        }
+        $until = $this->held[$key][1];
+
+        return $until === null || $until > time();
+    }
+}

@@ -5936,7 +5936,15 @@ impl<'program> Front<'program> {
         if let Some(called) = self.named_library_call(body, expression, &name, written)? {
             return Ok(called);
         }
-        let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        let arguments = match written {
+            // `assert` is no function of the library's, so what it names its second argument stands here.
+            [Argument::Positional(holds), Argument::Named(told)]
+                if name == b"assert" && holds.ellipsis.is_none() && told.name.value == b"description" =>
+            {
+                vec![holds.value, told.value]
+            }
+            _ => self.arguments(call.argument_list.arguments.as_slice())?,
+        };
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
         }
