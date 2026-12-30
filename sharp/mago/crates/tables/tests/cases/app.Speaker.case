@@ -1,0 +1,8 @@
+namespace App;
+
+public class Speaker : Speaks // expect: too-wide-member, unused-class
+{
+    public override string speak(int volume) => "a"; // expect: invalid-override-attribute
+    public void hush() {}
+    public string greet() => "yo"; // expect: missing-override-attribute
+}

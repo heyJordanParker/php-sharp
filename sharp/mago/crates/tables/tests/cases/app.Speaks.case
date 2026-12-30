@@ -1,0 +1,8 @@
+namespace App;
+
+public interface Speaks // expect: too-wide-member
+{
+    string speak(int volume);
+    void hush();
+    string greet() => "hi";
+}

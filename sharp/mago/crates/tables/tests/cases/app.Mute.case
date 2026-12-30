@@ -1,0 +1,6 @@
+namespace App;
+
+public class Mute : Speaks // expect: too-wide-member, unimplemented-abstract-method, unused-class
+{
+    public int speak(string volume) => 1; // expect: incompatible-parameter-type
+}

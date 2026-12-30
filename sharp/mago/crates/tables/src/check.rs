@@ -8,6 +8,7 @@ mod effects;
 mod entity;
 mod externs;
 mod generics;
+mod inherit;
 pub mod load;
 mod locals;
 mod mcp;
@@ -247,6 +248,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.project_shape();
     checker.extern_properties();
     checker.written_type_arguments();
+    checker.inheritance();
     checker.use_rules();
     checker.family_keys();
     checker.declared_values();

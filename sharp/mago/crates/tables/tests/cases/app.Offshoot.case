@@ -1,0 +1,19 @@
+namespace App;
+
+public class Offshoot : Ancestor // expect: too-wide-member, unused-class
+{
+    public const string CEILING = "a"; // expect: incompatible-constant-type, too-wide-member
+    public string extent { get; set; } = "a"; // expect: incompatible-property-type, missing-override-attribute, override-final-property
+    public override int span { get => 2; }
+    public override Offshoot friend { get => this; }
+    public override void widen(string count) {} // expect: incompatible-parameter-type
+    public override void narrow(Offshoot other) {} // expect: incompatible-parameter-type
+    public override string tally() => "a"; // expect: incompatible-return-type
+    public override Offshoot mate() => this;
+    private void veiled() {} // expect: incompatible-visibility, missing-override-attribute
+    public override void guarded() {}
+    public void pooled() {} // expect: override-final-method
+    public void closed() {} // expect: override-final-method
+    public override void absent() {} // expect: invalid-override-attribute, too-wide-member
+    public override void owed() {}
+}

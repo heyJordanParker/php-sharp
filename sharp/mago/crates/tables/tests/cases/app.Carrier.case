@@ -1,0 +1,8 @@
+namespace App;
+
+public abstract class Carrier<T> // expect: too-wide-member
+{
+    public abstract void put(T value); // expect: too-wide-member
+    public abstract T take(); // expect: too-wide-member
+    public virtual TOut pass<TOut>(TOut value) => value; // expect: too-wide-member
+}

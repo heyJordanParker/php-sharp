@@ -1,0 +1,5 @@
+namespace App;
+
+public class Lacks : Ancestor // expect: too-wide-member, unimplemented-abstract-method, unused-class
+{
+}

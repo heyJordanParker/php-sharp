@@ -1,0 +1,8 @@
+namespace App;
+
+public class Casket : Carrier<int> // expect: too-wide-member, unused-class
+{
+    public override void put(int value) {}
+    public override string take() => "a"; // expect: incompatible-return-type
+    public override U pass<U>(U value) => value;
+}

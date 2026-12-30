@@ -1,0 +1,18 @@
+namespace App;
+
+public abstract class Ancestor // expect: too-wide-member
+{
+    public const int CEILING = 1; // expect: too-wide-member
+    public int extent { get; set; } = 1; // expect: too-wide-member
+    public virtual int span { get => 1; } // expect: too-wide-member
+    public virtual Ancestor? friend { get => null; } // expect: too-wide-member
+    public virtual void widen(int count) {} // expect: too-wide-member
+    public virtual void narrow(Ancestor other) {} // expect: too-wide-member
+    public virtual int tally() => 1; // expect: too-wide-member
+    public virtual Ancestor? mate() => null; // expect: too-wide-member
+    public virtual void veiled() {} // expect: too-wide-member
+    protected virtual void guarded() {}
+    public static void pooled() {} // expect: too-wide-member
+    public void closed() {} // expect: too-wide-member
+    public abstract void owed(); // expect: too-wide-member
+}
