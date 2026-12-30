@@ -209,7 +209,14 @@ impl<'text> Lines<'text> {
                 Value::Float(number.as_str().parse().map_err(|_| refused("a number that `float` can't hold"))?)
             }
             DeValue::Boolean(value) => Value::Bool(value),
-            DeValue::Datetime(moment) => Value::Text(moment.to_string()),
+            DeValue::Datetime(mut moment) => {
+                // TOML leaves a time's seconds out, and RFC 3339 writes them.
+                if let Some(time) = &mut moment.time {
+                    time.second.get_or_insert(0);
+                }
+
+                Value::Text(moment.to_string())
+            }
             DeValue::Array(values) => {
                 let values = values.into_iter().map(|value| {
                     let start = value.span().start;

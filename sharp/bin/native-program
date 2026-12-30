@@ -3962,7 +3962,7 @@ public class Commands
         this.yaml("? [a]\n: 1\n");
         this.yaml("name: !!binary aGk=\n");
         const project = Toml.parse<Project>(
-            "title = \"shop\"\nborn = 2026-12-30T10:00:00+02:00\n[[rules]]\npattern = \"x\"\nseverity = \"warning\"\n[ports]\n80 = \"web\"\n",
+            "title = \"shop\"\nborn = 2026-12-30T10:00+02:00\n[[rules]]\npattern = \"x\"\nseverity = \"warning\"\n[ports]\n80 = \"web\"\n",
         ).unwrap();
         this.console.writeLine(`${project.title} ${project.born} ${project.rules.count()} ${project.note == null}`);
         this.toml("title = \"a\"\nborn = \"b\"\nrules = []\n[ports]\nhttp = \"web\"\n");
