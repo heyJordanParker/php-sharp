@@ -2316,7 +2316,8 @@ impl Tables {
         });
         let mut worker = None;
         let start = match entry_point {
-            Some((instance, (main, gives, returns, is_static, exits))) => {
+            // A test program starts the tests, so the program's own `main` and what it takes are left out.
+            Some((instance, (main, gives, returns, is_static, exits))) if !tests => {
                 let mut container = Container {
                     bindings,
                     templates: &templates,
@@ -2396,7 +2397,7 @@ impl Tables {
 
                 Some(start)
             }
-            None => None,
+            _ => None,
         };
         let start = if tests {
             let mut container = Container {
