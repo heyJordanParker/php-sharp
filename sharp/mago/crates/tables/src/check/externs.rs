@@ -47,7 +47,7 @@ impl Checker<'_> {
             let Some(line) = self.line(at) else {
                 continue;
             };
-            if line.written.iter().filter(|&&byte| byte == b'.').count() > 1 {
+            if line.written.split(|&byte| byte == b'.').count() > 2 {
                 self.found("non-existent-class-like", line.at);
                 continue;
             }

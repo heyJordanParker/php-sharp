@@ -213,7 +213,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();
-    checker.extern_lines();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }
@@ -225,6 +224,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.family_keys();
     checker.declared_values();
     checker.imports();
+    checker.extern_lines();
     checker.effect_declarations();
     checker.readonly_declarations();
     checker.unused_members();

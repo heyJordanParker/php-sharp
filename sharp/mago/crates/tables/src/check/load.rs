@@ -1,5 +1,7 @@
-//! The plain PHP the program names, read as it is named: the file that declares a class, and the files above it, and
-//! the files of functions Composer loads on each request. Nothing is ever reported inside them.
+//! The plain PHP the program names, read as it is named.
+//!
+//! That is the file that declares a class, the files of the classes above it, and the files of functions Composer loads
+//! on each request. Nothing is ever reported inside them.
 
 use mago_allocator::LocalArena;
 use mago_codex::metadata::CodebaseMetadata;
