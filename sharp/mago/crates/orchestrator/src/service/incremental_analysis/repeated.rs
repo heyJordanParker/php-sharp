@@ -63,19 +63,31 @@ pub(super) struct RepeatedIndex {
     places_id: Option<ObjectId>,
     /// The codes read or built, by the ID of their blob.
     codes: HashMap<ObjectId, Arc<[MethodEntry]>>,
+    /// How many updates changed a file, and for each bucket of files the count its files last changed at, so a store
+    /// writes again only the trees of the buckets changed since it last wrote them.
+    version: u64,
+    changed_at: HashMap<u8, u64>,
 }
 
-/// The index's objects in a store: its header, its places and the tree of its codes, with the blobs that tree names.
+/// The index's objects in a store: its header, its places and the tree of its codes.
 #[derive(Debug, Clone)]
 pub(super) struct StoredIndex {
     pub(super) header: ObjectId,
     pub(super) places: ObjectId,
-    pub(super) codes: (ObjectId, HashSet<ObjectId>),
+    /// The tree of the codes, and what it names: a tree for each bucket of files, which names those files' codes.
+    pub(super) codes: (ObjectId, Tree),
+    /// The index's version when this store last wrote it.
+    version: u64,
+}
+
+/// The bucket of `file`, one of 256, so a save writes a tree of few files again, not one of every file.
+#[allow(clippy::cast_possible_truncation)]
+fn bucket(file: FileId) -> u8 {
+    file.as_u64() as u8
 }
 
 impl RepeatedIndex {
-    /// The index whose `header`, `places` and tree of codes `codes` `objects` hold, when the header reads, with those
-    /// objects. The header names each blob of the tree, so a save reads no tree.
+    /// The index whose `header`, `places` and tree of codes `codes` `objects` hold, when they read, with those objects.
     pub(super) fn restore(
         objects: &Objects,
         header: ObjectId,
@@ -85,18 +97,12 @@ impl RepeatedIndex {
         let index = Self {
             header: super::decoded(objects, header)?,
             header_id: Some(header),
-            places: None,
             places_id: Some(places),
-            codes: HashMap::default(),
+            ..Self::default()
         };
-        let stored = StoredIndex { header, places, codes: (codes, index.named()) };
+        let stored = StoredIndex { header, places, codes: (codes, objects.read_tree(codes).ok()?), version: 0 };
 
         Some((index, stored))
-    }
-
-    /// The blob of each file's codes.
-    fn named(&self) -> HashSet<ObjectId> {
-        self.header.files.values().map(|file| ObjectId::from_bytes(file.codes)).collect()
     }
 
     /// Takes the codes of each of `files`, the project's source files with their content hashes and signatures, whose
@@ -110,6 +116,7 @@ impl RepeatedIndex {
         files: impl Iterator<Item = (FileId, [u8; 16], &'files FileSignature)>,
         source: Option<&Objects>,
     ) {
+        self.version += 1;
         let mut gone: HashSet<FileId> = self.header.files.keys().copied().collect();
         let mut changed: Vec<Changed> = Vec::new();
         for (file, content, signature) in files {
@@ -128,6 +135,7 @@ impl RepeatedIndex {
                 continue;
             }
             self.codes.insert(id, Arc::clone(&entries));
+            self.changed_at.insert(bucket(file), self.version);
             // A new file with no such method changes no place.
             if old_id.is_some() || !entries.is_empty() {
                 changed.push((file, old_id, Some(entries)));
@@ -136,6 +144,7 @@ impl RepeatedIndex {
         for file in gone {
             if let Some(old) = self.header.files.remove(&file) {
                 self.header_id = None;
+                self.changed_at.insert(bucket(file), self.version);
                 changed.push((file, Some(ObjectId::from_bytes(old.codes)), None));
             }
         }
@@ -246,24 +255,41 @@ impl RepeatedIndex {
             }
             (None, None) => write(super::encode(&Places::default())?)?,
         };
-        let named = self.named();
-        if let Some(stored) = stored.filter(|stored| stored.codes.1 == named) {
-            return Ok(StoredIndex { header, places, codes: stored.codes.clone() });
-        }
-        let mut tree = Tree::new();
-        for &id in &named {
-            if !stored.is_some_and(|stored| stored.codes.1.contains(&id)) {
-                match self.codes.get(&id) {
-                    Some(entries) => {
-                        write(super::encode(&entries.as_ref())?)?;
-                    }
-                    None => copy(id)?,
+        let changed = |bucket: u8| {
+            stored.is_none_or(|stored| self.changed_at.get(&bucket).is_some_and(|at| *at > stored.version))
+        };
+        let mut trees: HashMap<u8, Tree> = HashMap::default();
+        for (file, indexed) in self.header.files.iter().filter(|(file, _)| changed(bucket(**file))) {
+            let id = ObjectId::from_bytes(indexed.codes);
+            match self.codes.get(&id) {
+                Some(entries) => {
+                    write(super::encode(&entries.as_ref())?)?;
                 }
+                None if stored.is_none() => copy(id)?,
+                None => {}
             }
-            tree.insert(id.to_string(), Kind::Blob, id);
+            trees.entry(bucket(*file)).or_default().insert(id.to_string(), Kind::Blob, id);
         }
+        let codes = match stored {
+            Some(stored) if !self.changed_at.values().any(|at| *at > stored.version) => stored.codes.clone(),
+            _ => {
+                let mut tree = stored.map_or_else(Tree::new, |stored| stored.codes.1.clone());
+                for bucket in (0..=u8::MAX).filter(|bucket| changed(*bucket)) {
+                    let name = format!("{bucket:02x}");
+                    match trees.get(&bucket) {
+                        Some(files) => {
+                            let id = batch.write_tree(files).map_err(super::not_stored)?;
+                            tree.insert(name, Kind::Tree, id);
+                        }
+                        None => tree.remove(name.as_bytes()),
+                    }
+                }
 
-        Ok(StoredIndex { header, places, codes: (batch.write_tree(&tree).map_err(super::not_stored)?, named) })
+                (batch.write_tree(&tree).map_err(super::not_stored)?, tree)
+            }
+        };
+
+        Ok(StoredIndex { header, places, codes, version: self.version })
     }
 }
 
