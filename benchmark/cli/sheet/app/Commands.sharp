@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Sheet filled(int rows)
+    {
+        const sheet = new Sheet();
+        for (let row = 1; row <= rows; row++) {
+            sheet.set(`A${row}`, Formula.Number((float) (row * 37 % 100) / 4.0));
+            sheet.set(`B${row}`, Formula.Product(Formula.Reference(`A${row}`), Formula.Number(1.21)));
+            const before = row == 1 ? Formula.Number(0.0) : Formula.Reference(`C${row - 1}`);
+            sheet.set(`C${row}`, Formula.Sum([before, Formula.Reference(`B${row}`), Formula.Number(-0.5)]));
+            sheet.set(
+                `D${row}`,
+                Formula.Largest([Formula.Reference(`A${row}`), Formula.Reference(`B${row / 2 + 1}`), Formula.Number(3.0)]),
+            );
+        }
+
+        return sheet;
+    }
+
+    public void main()
+    {
+        const rows = 1000;
+        const sheet = this.filled(rows);
+        let total = 0.0;
+        for (let change = 0; change < 20; change++) {
+            sheet.set(`A${change * 41 % rows + 1}`, Formula.Number((float) change));
+            for (let row = 1; row <= rows; row++) {
+                total += sheet.value(`D${row}`) + sheet.value(`C${row}`);
+            }
+        }
+        this.console.writeLine(`${total.format(3, ".", "")} ${sheet.worked}`);
+        this.console.writeLine(`${sheet.value("C1000").format(4, ".", "")} ${sheet.value("D500").format(4, ".", "")} ${sheet.value("Z9").format(1)}`);
+    }
+}
