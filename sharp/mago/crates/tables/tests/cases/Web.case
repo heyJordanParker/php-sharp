@@ -522,3 +522,43 @@ public class Runner : Base
         this.printer.print("");
     }
 }
+
+public class Charged
+{
+    private Function<int(int) uses Printer> charge = (n) => n;
+    private Function<int(int)> rate = (n) => n;
+    private List<Function<int(int)>> rates = [];
+
+    public Charged(private Printer printer, private Store store) {}
+
+    public int apply(int cents, Function<int(int) uses none> r) => r(cents);
+
+    public void run(Function<int(int)> any) {}
+
+    public int noisy(int c)
+    {
+        this.printer.print("");
+        return c;
+    }
+
+    public int quiet(int c) => c;
+
+    public void bad()
+    {
+        this.apply(1, (c) => { this.printer.print(""); return c; }); // expect: invalid-argument
+        this.apply(1, (c) => c);
+        this.run((c) => { this.printer.print(""); return c; });
+        this.charge = (c) => { this.printer.print(""); return c; };
+        this.charge = (c) => { this.store.save(""); return c; }; // expect: invalid-property-assignment-value
+        this.rate = (c) => { this.printer.print(""); return c; }; // expect: invalid-property-assignment-value
+        this.apply(1, this.noisy); // expect: invalid-argument
+        this.apply(1, this.quiet);
+        this.rates = [(c) => this.noisy(c)]; // expect: invalid-property-assignment-value
+        const local = (int c) => this.noisy(c);
+        this.apply(1, local); // expect: invalid-argument
+        this.apply(1, this.charge); // expect: invalid-argument
+        this.charge = this.rate;
+    }
+
+    public Function<int(int)> made() => (c) => this.noisy(c); // expect: invalid-return-statement
+}
