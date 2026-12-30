@@ -4383,9 +4383,10 @@ fn a_client_that_leaves_aborts_its_request() {
     assert_eq!(leave_during("abort"), "/1", "connection_aborted() read");
 }
 
-/// The client reads the response's head and nothing more, while the front controller writes and flushes 20 MiB, far
-/// past what the socket takes, before its GET of `/sent`. Then the client leaves, and the front controller flushes a
-/// byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most, and reports what it read.
+/// The client reads the response's head and nothing more, while the front controller, after its GET of `/sent`, writes
+/// and flushes 20 MiB, far past what the socket takes, so its write waits for the client. The client leaves then, and
+/// the front controller flushes a byte each 10 ms until `connection_aborted()` reads 1, for 30 s at most, and reports
+/// what it read.
 #[test]
 fn a_client_that_leaves_a_full_socket_aborts_its_request() {
     assert_eq!(leave_during("fill"), "/1", "connection_aborted() read");
