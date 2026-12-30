@@ -339,6 +339,23 @@ fn entry_shared(body: &Body, place: mir::Place, key: mir::Local) -> mir::Express
 }
 
 impl Front<'_> {
+    /// The statements that bind the loop's variable to the entry of the array the loop walks, which the loop's own
+    /// variable named: that array is the loop's alone, so its entries are shared in the local that holds it.
+    pub(super) fn bound_own_entry(
+        &mut self,
+        body: &mut Body,
+        each: &Foreach<'_>,
+        name: &[u8],
+        (array, key): (mir::Local, mir::Local),
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        let Some(&holder) = body.shared.get(name) else {
+            return self.refuse(each.expression, "A reference of this form");
+        };
+        body.set.insert(name.to_vec());
+
+        Ok(vec![mir::Statement::Set(holder, entry_shared(body, mir::Place::Local(array), key))])
+    }
+
     /// What a turn of `foreach ($array as &$value)` does first: `$value` comes to hold the entry's shared value.
     /// An array a variable variable names is read, has the entry shared, and is written back.
     pub(super) fn bound_entry(
