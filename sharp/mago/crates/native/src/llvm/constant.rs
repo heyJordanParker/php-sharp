@@ -16,7 +16,7 @@ use crate::mir::Expression;
 /// Whether the expression is a collection of which the source writes each key and each value.
 pub(super) fn is_constant(expression: &Expression) -> bool {
     match expression {
-        Expression::List(_, values) => !values.is_empty() && values.iter().all(is_written),
+        Expression::List(_, values) => values.iter().all(is_written),
         Expression::Table { entries, .. } => {
             let written = |(key, value): &(_, Option<_>)| is_written(key) && value.as_ref().is_none_or(is_written);
 

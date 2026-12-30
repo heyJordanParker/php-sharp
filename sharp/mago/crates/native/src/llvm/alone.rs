@@ -8,6 +8,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use super::borrow::changed_by;
+use super::borrow::growth;
 use super::direct;
 use crate::mir::Binary;
 use crate::mir::Expression;
@@ -130,6 +131,7 @@ impl Alone {
     }
 
     /// The list literals of the function that nothing else may hold: what holds each changes it in place without asking.
+    /// An empty one has no element to change and no room for one, so only a list that a loop makes room in is new.
     pub(super) fn literals(&self, id: usize, function: &Function) -> HashSet<*const Expression> {
         let locals = self.locals(function);
         let mut changed: HashSet<Local> = HashSet::default();
@@ -142,10 +144,18 @@ impl Alone {
             }
             _ => changed_by(node, &mut |local| _ = changed.insert(local)),
         });
+        let mut grown: HashSet<Local> = HashSet::default();
+        each_in(&function.body, &mut |node| {
+            if let Node::Statement(Statement::Loop { condition, body, step, .. }) = node
+                && let Some(growth) = growth(condition, body, step)
+            {
+                grown.extend(growth.lists.iter().map(|(list, _)| *list));
+            }
+        });
         let mut found = HashSet::default();
         let mut add = |value: &Expression| {
             let value = bare(value);
-            if matches!(value, Expression::List(..)) {
+            if matches!(value, Expression::List(_, values) if !values.is_empty()) {
                 found.insert(std::ptr::from_ref(value));
             }
         };
@@ -170,6 +180,15 @@ impl Alone {
                 }
             }
             _ => {}
+        });
+
+        each_in(&function.body, &mut |node| {
+            if let Node::Statement(Statement::Set(local, value)) = node
+                && grown.contains(local)
+                && matches!(bare(value), Expression::List(..))
+            {
+                found.insert(std::ptr::from_ref(bare(value)));
+            }
         });
 
         found
