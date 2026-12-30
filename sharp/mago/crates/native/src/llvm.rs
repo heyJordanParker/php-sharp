@@ -610,14 +610,33 @@ fn emit<'context>(
         closes,
         closing: false,
         raises: RefCell::default(),
+        again: None,
     };
     writer(exception.make).write_exception_maker()?;
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
-        let written = Writer { lender, ..writer(*value) };
-        // Every call of a function with a subprogram says where it is, also those before its first line.
-        written.located(0);
-        written.write(function)?;
+        // LLVM puts no call of a function in place of itself, so a small one that calls itself is written a few times,
+        // each calling the next, and the first then holds the code of all of them.
+        let turns: Vec<FunctionValue<'context>> = if borrow::is_small(function) && borrow::calls_itself(function, id) {
+            let copies = std::iter::repeat_with(|| {
+                let copy = declare(context, module, function);
+                traces.declare(context, copy, function);
+
+                copy
+            });
+
+            std::iter::once(*value).chain(copies.take(AGAIN)).collect()
+        } else {
+            vec![*value]
+        };
+        for (place, turn) in turns.iter().enumerate() {
+            let next = turns.get(place + 1).unwrap_or(value);
+            let lender = lender.clone();
+            let written = Writer { lender, again: Some((id, *next)), ..writer(*turn) };
+            // Every call of a function with a subprogram says where it is, also those before its first line.
+            written.located(0);
+            written.write(function)?;
+        }
     }
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
@@ -1917,7 +1936,12 @@ struct Writer<'context, 'program, 'body> {
     closing: bool,
     /// The blocks that let go of what the function holds as it throws, which the throws that hold the same share.
     raises: RefCell<Vec<Raise<'context>>>,
+    /// The function being written, and the one a call of it runs in its place.
+    again: Option<(usize, FunctionValue<'context>)>,
 }
+
+/// How many more times a small function that calls itself is written.
+const AGAIN: usize = 2;
 
 /// A block that throws on what reaches it.
 struct Raise<'context> {
@@ -4244,7 +4268,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let mark = self.kept.len();
                 let arguments = self.passed(arguments)?;
                 let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
-                let call = self.builder.build_call(self.program_function(id.0), &arguments, "")?;
+                let function = match self.again {
+                    Some((own, next)) if own == id.0 => next,
+                    _ => self.program_function(id.0),
+                };
+                let call = self.builder.build_call(function, &arguments, "")?;
                 self.returned(mark)?;
                 return self.result(call.try_as_basic_value().basic());
             }

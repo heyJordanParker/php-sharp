@@ -25,6 +25,7 @@ use crate::mir::Statement;
 pub(super) type Written = BTreeSet<(usize, usize)>;
 
 /// What one function lends.
+#[derive(Clone)]
 pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
@@ -432,6 +433,19 @@ pub(super) fn is_small(function: &Function) -> bool {
     });
 
     size <= 40
+}
+
+/// Whether the function, whose place is `id`, calls itself where its caller waits for what it gives.
+pub(super) fn calls_itself(function: &Function, id: usize) -> bool {
+    let (mut calls, mut stays) = (false, function.asynchronous || function.yields.is_some());
+    each_in(&function.body, &mut |node| match node {
+        Node::Expression(Expression::Call(called, _)) => calls |= called.0 == id,
+        // It keeps what it was called with, once for each call.
+        Node::Statement(Statement::Frame(..)) => stays = true,
+        _ => {}
+    });
+
+    calls && !stays
 }
 
 /// The functions that write the fields of a new object: each that a `new` calls, and each `__construct`, which the
