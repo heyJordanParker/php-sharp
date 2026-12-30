@@ -375,6 +375,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         later_functions: Vec::new(),
         reached: HashSet::default(),
         asked: Vec::new(),
+        made_by_name: Vec::new(),
         stubs: false,
         outside: super::Outside::default(),
     };
