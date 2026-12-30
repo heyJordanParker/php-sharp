@@ -327,6 +327,7 @@ of_two_strings! {
 /// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
+    use std::borrow::Cow;
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::mem::ManuallyDrop;
@@ -1199,12 +1200,12 @@ mod text {
 
     /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
     fn matched(found: &pcre::Matches<'_>) -> Keyed {
-        let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
+        let text = |bytes: &[u8]| Mixed::String(Text::of(bytes)).into_slot();
         let mut groups = Keyed::new(true);
         for (number, group) in (0..).zip(&found.groups) {
             let value = group.value.unwrap_or_default();
             if let Some(name) = &group.name {
-                let name = Key::Text(Text::new(name.to_vec()));
+                let name = Key::Text(Text::of(name));
                 // Where two groups share a name, an unmatched one leaves the name's earlier value.
                 if group.value.is_some() || groups.find(&name).is_none() {
                     groups.put(name, text(value));
@@ -1268,7 +1269,7 @@ mod text {
     pub extern "C" fn sharp_preg_replace_texts(pattern: Taken, replacement: Taken, subject: Taken) -> Option<Text> {
         quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, -1, warn))
             .ok()
-            .map(|(text, _)| Text::new(text))
+            .map(|(text, _)| replaced_text(&subject, text))
     }
 
     /// The texts the pattern matches, or null where PHP gives `false`.
@@ -1301,7 +1302,15 @@ mod text {
         let replaced = quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, limit, warn)).ok();
         REPLACED.set(replaced.as_ref().map_or(0, |(_, count)| *count));
 
-        replaced.map(|(text, _)| Text::new(text))
+        replaced.map(|(text, _)| replaced_text(&subject, text))
+    }
+
+    /// The text a replace gave, which is the subject where the pattern matched nothing.
+    fn replaced_text(subject: &Text, text: Cow<'_, [u8]>) -> Text {
+        match text {
+            Cow::Borrowed(_) => subject.clone(),
+            Cow::Owned(text) => Text::new(text),
+        }
     }
 
     #[unsafe(no_mangle)]
