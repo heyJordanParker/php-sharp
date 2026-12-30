@@ -4,6 +4,7 @@
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
 use crate::value::no_object_key;
+use crate::var::unserialize;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
@@ -69,6 +70,25 @@ pub fn key_value(key: &Key) -> Mixed {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_new() -> Array {
     Array::new()
+}
+
+/// The array of literals the compiler stored as `serialize` writes one.
+///
+/// # Safety
+///
+/// `text` points at `length` bytes.
+///
+/// # Panics
+///
+/// Panics where the bytes are no stored array, which the compiler never writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_array_literal(text: *const u8, length: usize) -> Array {
+    // SAFETY: the caller gives `length` bytes.
+    let stored = unsafe { std::slice::from_raw_parts(text, length) };
+    let read = unserialize(stored, &mut |_| {});
+    let Ok(Mixed::Array(array)) = read else { panic!("The compiler stored an array the runtime does not read.") };
+
+    array
 }
 
 #[unsafe(no_mangle)]
