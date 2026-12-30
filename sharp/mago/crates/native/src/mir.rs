@@ -665,6 +665,8 @@ pub enum Expression {
     Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.
     Copy(ClassId, Box<Expression>),
+    /// The index, which throws where the `List` does not have it.
+    Within(Box<Expression>, Box<Expression>),
     /// The numbers held as one value.
     Numbers(Numbers, Vec<Expression>),
     /// The number at the place of those the value holds.

@@ -399,7 +399,9 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
         Expression::Numbers(_, values) => values.iter().all(is_quiet),
         Expression::Binary(_, kind, one, two) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
         Expression::Index(one, two, kind) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
-        Expression::And(one, two) | Expression::Or(one, two) => is_quiet(one) && is_quiet(two),
+        Expression::And(one, two) | Expression::Or(one, two) | Expression::Within(one, two) => {
+            is_quiet(one) && is_quiet(two)
+        }
         Expression::Conditional(one, two, three) => is_quiet(one) && is_quiet(two) && is_quiet(three),
         _ => false,
     }
@@ -601,15 +603,16 @@ pub(super) fn reads(expression: &Expression, place: &Place) -> bool {
 pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind, keys_throw): (Type, bool)) -> bool {
     let key = without_site(key);
     let holder = match table {
-        Place::Local(local) => *local,
+        Place::Local(local) => Some(*local),
         Place::Field(object, ..) => match without_site(object) {
-            Expression::Local(local) => *local,
+            Expression::Local(local) => Some(*local),
+            Expression::Statics(_) => None,
             _ => return false,
         },
         Place::Element(..) => return false,
     };
     let stays = match key {
-        Expression::Local(local) => *local != holder,
+        Expression::Local(local) => Some(*local) != holder,
         Expression::Int(_) | Expression::Text(_) => true,
         _ => false,
     };
@@ -624,7 +627,9 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 found += usize::from(same);
                 same && matches!(held, Type::Int | Type::Float | Type::Bool)
             }
-            Node::Expression(Expression::Assign(local, _)) => *local != holder && *key != Expression::Local(*local),
+            Node::Expression(Expression::Assign(local, _)) => {
+                Some(*local) != holder && *key != Expression::Local(*local)
+            }
             Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
             Node::Expression(
                 Expression::At(..)
@@ -633,6 +638,7 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 | Expression::Conditional(..)
                 | Expression::IntToFloat(_)
                 | Expression::Field(..)
+                | Expression::Statics(_)
                 | Expression::Local(_)
                 | Expression::Text(_)
                 | Expression::Int(_)
@@ -1198,6 +1204,7 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         Expression::Then(one, two)
         | Expression::SetField(one, _, _, two)
         | Expression::Binary(_, _, one, two)
+        | Expression::Within(one, two)
         | Expression::Caused(one, two)
         | Expression::Kept(one, two)
         | Expression::InstanceOf(one, two)

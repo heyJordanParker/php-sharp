@@ -9838,14 +9838,8 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 let outer = self.place(body, access.array)?;
                 let list = self.expression(body, access.array)?;
-                let held = body.temporary(Type::Int);
                 let at = self.expression_as(body, access.index, Some(Type::Int))?;
-                let past = outside(held, at, list, mir::Binary::GreaterOrEqual);
-                let at = mir::Expression::Conditional(
-                    Box::new(past),
-                    Box::new(missing_index(held, Type::Int)),
-                    Box::new(mir::Expression::Local(held)),
-                );
+                let at = mir::Expression::Within(Box::new(at), Box::new(list));
 
                 mir::Place::Element(Box::new(outer), Box::new(at))
             }

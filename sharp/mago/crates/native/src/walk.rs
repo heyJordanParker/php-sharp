@@ -298,6 +298,7 @@ pub(crate) fn expression(found: &mut Expression, change: &mut dyn Change) {
         | Expression::FloatToInt(value) => expression(value, change),
         Expression::Then(one, two)
         | Expression::Binary(_, _, one, two)
+        | Expression::Within(one, two)
         | Expression::And(one, two)
         | Expression::Or(one, two)
         | Expression::Caused(one, two)

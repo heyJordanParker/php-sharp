@@ -183,7 +183,10 @@ impl<'program> Moves<'program> {
                 self.value(then, to);
                 self.value(otherwise, to);
             }
-            Expression::And(one, two) | Expression::Or(one, two) | Expression::Binary(_, _, one, two) => {
+            Expression::And(one, two)
+            | Expression::Or(one, two)
+            | Expression::Within(one, two)
+            | Expression::Binary(_, _, one, two) => {
                 self.value(one, Target::Nowhere);
                 self.value(two, Target::Nowhere);
             }

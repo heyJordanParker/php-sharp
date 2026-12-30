@@ -453,6 +453,7 @@ impl Flow<'_> {
             | Expression::At(..)
             | Expression::IntToFloat(_)
             | Expression::FloatToInt(_)
+            | Expression::Within(..)
             | Expression::Numbers(..)
             | Expression::Number(..)
             | Expression::TextLength(_) => Effect::Nothing,

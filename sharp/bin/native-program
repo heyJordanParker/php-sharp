@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9345,6 +9345,243 @@ diff - listsofobjects.out <<'OUTPUT'
 0:0 1:0.75 2:1.5 4:0.5 5:1.25 6:2 7:0.25 8:1 9:1.75 
 OUTPUT
 echo "lists of objects come apart"
+}
+
+# A loop reads the rows of a table once, and none where two rows are one list.
+rows_of_lists() {
+cd "$project"
+"$sharp" new console rowsoflists-app
+cd rowsoflists-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<int>> table(int rows, int columns, int by)
+    {
+        List<List<int>> made = [];
+        for (let row = 0; row < rows; row++) {
+            List<int> held = [];
+            for (let column = 0; column < columns; column++) {
+                held.add((row * 7 + column * by) % 23);
+            }
+            made.add(held);
+        }
+
+        return made;
+    }
+
+    private static string shown(List<List<int>> rows) => rows.map(row => row.map(value => `${value}`).join(" ")).join("/");
+
+    // Two rows are one list until one is written.
+    private static string shared()
+    {
+        const row = [1, 2, 3, 4, 5];
+        let rows = [row, row, row];
+        for (let at = 0; at < 5; at++) {
+            rows[1][at] = rows[0][at] + rows[2][4 - at] * 10;
+        }
+        for (let at = 0; at < 5; at++) {
+            rows[at % 3][at] = rows[0][at] + 1;
+        }
+        const before = rows;
+        for (let at = 1; at < 5; at++) {
+            rows[2][at] = rows[2][at - 1] + rows[1][at];
+        }
+
+        return `${Commands.shown(rows)} ${Commands.shown(before)} ${row.map(value => `${value}`).join("")}`;
+    }
+
+    private static string outside(List<List<int>> given, int row, int count)
+    {
+        let rows = given;
+        let done = 0;
+        try {
+            for (let at = 0; at < count; at++) {
+                rows[row][at] = rows[row - 1][at] + rows[0][at];
+                done++;
+            }
+        } catch (ArgumentOutOfRangeException) {
+            done += 100;
+        }
+
+        return `${done} ${rows.count() > 1 ? rows[1].sumOf(value => value) : 0}`;
+    }
+
+    private static int edits(string one, string two)
+    {
+        const left = one.codePoints();
+        const right = two.codePoints();
+        let table = Commands.table(left.count() + 1, right.count() + 1, 0);
+        for (let row = 0; row <= left.count(); row++) {
+            table[row][0] = row;
+        }
+        for (let column = 0; column <= right.count(); column++) {
+            table[0][column] = column;
+        }
+        for (let row = 1; row <= left.count(); row++) {
+            for (let column = 1; column <= right.count(); column++) {
+                const change = table[row - 1][column - 1] + (left[row - 1] == right[column - 1] ? 0 : 1);
+                const drop = table[row - 1][column] + 1;
+                const add = table[row][column - 1] + 1;
+                table[row][column] = change < drop ? (change < add ? change : add) : drop < add ? drop : add;
+            }
+        }
+
+        return table[left.count()][right.count()];
+    }
+
+    private static string changed()
+    {
+        let rows = [[1.5, 2.5], [3.5, 4.5]];
+        let names = [["a", "b"], ["c", "d"]];
+        let flags = [[true, false, true], [false, false, true]];
+        let count = 0;
+        for (let at = 0; at < rows[0].count(); at++) {
+            rows[0][at] = rows[1][at] * 2.0;
+            names[1][at] = names[0][at];
+        }
+        for (let at = 0; at < 3; at++) {
+            flags[1][at] = !flags[0][at];
+            count += flags[1][at] ? 1 : 0;
+        }
+        for (let at = 0; at < 2; at++) {
+            rows[at][1 - at] = 0.25;
+        }
+
+        return `${rows[0][0]} ${rows[0][1]} ${rows[1][0]} ${names[1].join("")} ${count}`;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(Commands.shared());
+        const table = Commands.table(3, 4, 5);
+        const cases = [[1, 4], [2, 4], [1, 5], [3, 2], [0, 2], [2, 0]];
+        this.console.writeLine(cases.map(pair => Commands.outside(table, pair[0], pair[1])).join(", "));
+        this.console.writeLine(Commands.shown(table));
+        this.console.writeLine(`${Commands.edits("kitten on a mat", "sitting on the mats")} ${Commands.edits("", "ab")}`);
+        this.console.writeLine(Commands.changed());
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/rowsoflists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/rowsoflists" > rowsoflists.out
+diff - rowsoflists.out <<'OUTPUT'
+2 2 3 5 5/51 3 33 24 6/1 4 37 61 67 2 2 3 5 5/51 3 33 24 6/1 2 4 4 5 12345
+4 60, 4 58, 104 60, 100 58, 100 58, 0 58
+0 5 10 15/7 12 17 22/14 19 1 6
+7 2
+7 0.25 0.25 ab 1
+OUTPUT
+echo "rows of lists stay their own"
+}
+
+# The statics of a class are read where they lie once they hold their first values.
+read_statics() {
+cd "$project"
+"$sharp" new console readstatics-app
+cd readstatics-app
+cat > app/Tally.sharp <<'SHARP'
+namespace App;
+
+internal class Tally
+{
+    private static Map<string, int> totals = [:];
+    private static List<int> order = [];
+    private static int calls = Tally.started();
+    private static string log = "";
+
+    private static int started() => 100;
+
+    public static void add(string name, int amount)
+    {
+        Tally.calls++;
+        Tally.totals[name] = (Tally.totals[name] ?? 0) + amount;
+        if (amount > 2) {
+            Tally.order.add(amount);
+            Tally.log += name;
+            Tally.log += "!";
+        }
+    }
+
+    public static string shown(string name) =>
+        `${Tally.calls} ${Tally.order.count()} ${Tally.log} ${Tally.totals[name] ?? -1}`;
+
+    public static int walked()
+    {
+        let sum = 0;
+        while (Tally.order.count() > 0) {
+            sum += Tally.order.removeLast() * Tally.calls;
+        }
+
+        return sum;
+    }
+}
+SHARP
+cat > app/Broken.sharp <<'SHARP'
+namespace App;
+
+internal class Broken
+{
+    private static int first = Broken.made();
+    private static int second = 2;
+
+    private static int made()
+    {
+        throw new InvalidOperationException("No first value.");
+    }
+
+    public static int sum() => Broken.first + Broken.second + Broken.first;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        for (let i = 0; i < 7; i++) {
+            Tally.add(i % 2 == 0 ? "a" : "b", i);
+        }
+        this.console.writeLine(Tally.shown("a"));
+        this.console.writeLine(`${Tally.walked()} ${Tally.shown("z")}`);
+        for (let i = 0; i < 1; i++) {
+            try {
+                this.console.writeLine(`${Broken.sum()}`);
+            } catch (InvalidOperationException error) {
+                this.console.writeLine(error.getMessage());
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/readstatics" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/readstatics" > readstatics.out
+diff - readstatics.out <<'OUTPUT'
+107 4 b!a!b!a! 12
+1926 107 0 b!a!b!a! -1
+No first value.
+OUTPUT
+echo "statics keep their values"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.

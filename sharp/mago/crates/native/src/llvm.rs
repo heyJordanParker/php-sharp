@@ -105,6 +105,7 @@ mod rooms;
 mod scattered;
 mod sources;
 mod spelled;
+mod statics;
 mod trace;
 mod turns;
 mod unused;
@@ -463,6 +464,7 @@ fn emit<'context>(
     for change in [
         unused::with_used,
         sources::with_sources,
+        statics::with_statics,
         grouped::with_grouped,
         made::with_allocated,
         lanes::with_lanes,
@@ -696,6 +698,7 @@ fn emit<'context>(
         alone: Vec::new(),
         aliases: Vec::new(),
         headers: Vec::new(),
+        rows: Vec::new(),
         targets: Vec::new(),
         proven: loops::Proven::default(),
         in_case: None,
@@ -2057,6 +2060,8 @@ struct Writer<'context, 'program, 'body> {
     aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.
     headers: Vec<loops::Header<'context>>,
+    /// The rows a loop reads ahead where it is found to count.
+    rows: Vec<loops::Held>,
     /// The methods the loops around the code call that are the same in every turn.
     targets: Vec<loops::Target<'context>>,
     /// The checks the code being written needs none of.
@@ -3704,15 +3709,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         })
     }
 
-    /// Writes the number at the index of a list in a field, which the loop around the code owns.
+    /// Writes the number at the index of a list in a field or in another list, which the loop around the code owns.
     fn write_alone(
         &mut self,
         list: loops::Header<'context>,
-        object: &'body Expression,
+        object: Option<&'body Expression>,
         source: &'body Expression,
         value: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        if let Expression::Assign(local, object) = borrow::without_site(object) {
+        if let Some(Expression::Assign(local, object)) = object.map(borrow::without_site) {
             self.set(*local, object)?;
         }
         let index = self.value(source)?.into_int_value();
@@ -3735,11 +3740,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
         gives: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        if let Some(held @ loops::Held::Field(..)) = self.held_at(place)
-            && let Place::Field(object, ..) = place
+        if let Some(held @ (loops::Held::Field(..) | loops::Held::Row(..))) = self.held_at(place)
             && self.alone.contains(&held)
             && let Some(header) = self.headers.iter().find(|header| header.list == held).copied()
         {
+            let object = match place {
+                Place::Field(object, ..) => Some(object),
+                _ => None,
+            };
+
             return self.write_alone(header, object, index, value);
         }
         let (object, slot) = self.place(place, &[index, value])?;
@@ -4557,6 +4566,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let length = self.called(self.runtime.arrays.count, &[array.into()])?;
                 self.let_go(array, lent)?;
                 length
+            }
+            Expression::Within(index, list) => {
+                let index = self.value(index)?.into_int_value();
+                if let Some(header) = self.known(list) {
+                    self.within(index, header.length)?;
+                } else {
+                    let (list, lent) = self.lend_beside(list, &[], false)?;
+                    let (_, length) = self.elements(list.into_pointer_value())?;
+                    self.let_go(list, lent)?;
+                    self.within(index, length)?;
+                }
+                index.into()
             }
             Expression::Numbers(kind, values) => {
                 let mut numbers = value_type(self.context, Type::Numbers(*kind)).into_struct_type().get_undef();
