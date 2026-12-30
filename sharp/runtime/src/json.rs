@@ -1,5 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the parts of one read or copy are safe for one reason")]
+
 mod typed;
 
 use crate::value::no_object_key;
@@ -103,8 +105,17 @@ impl JsonError {
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
     let out = Vec::with_capacity(128);
-    let mut encoder =
-        Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None, open: Vec::new(), keys: Vec::new() };
+    let mut encoder = Encoder {
+        out,
+        flags,
+        indent,
+        depth,
+        level: 0,
+        nonfinite_null: false,
+        seal: None,
+        open: Vec::new(),
+        keys: Vec::new(),
+    };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -114,8 +125,17 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
     let out = Vec::with_capacity(128);
-    let mut encoder =
-        Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, seal: None, open: Vec::new(), keys: Vec::new() };
+    let mut encoder = Encoder {
+        out,
+        flags,
+        indent,
+        depth: DEPTH,
+        level: 0,
+        nonfinite_null: true,
+        seal: None,
+        open: Vec::new(),
+        keys: Vec::new(),
+    };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -416,6 +436,9 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
     Ok(unsafe { boxed(at, field.shape.get()) })
 }
 
+/// The keys of a class's fields as they are written, each with what follows it.
+type Keys = Rc<[Box<[u8]>]>;
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -428,7 +451,7 @@ struct Encoder {
     /// The objects of PHP classes being written, which none of them is written inside again.
     open: Vec<Reference>,
     /// Each class an object of was written, with its fields' keys as they are written.
-    keys: Vec<(*const Described, Rc<[Box<[u8]>]>)>,
+    keys: Vec<(*const Described, Keys)>,
 }
 
 impl Encoder {
@@ -598,6 +621,7 @@ impl Encoder {
     /// # Safety
     ///
     /// As [`boxed`].
+    #[expect(clippy::cast_ptr_alignment, reason = "the shape says that a value of the type is there")]
     unsafe fn shaped(&mut self, at: *const u8, shape: &[u8]) -> Result<(), JsonError> {
         match shape {
             [b'?', held @ (b'i' | b'f' | b'b')] => {
@@ -665,7 +689,7 @@ impl Encoder {
     }
 
     /// The keys of the class's fields as they are written, each with what follows it.
-    fn keys_of(&mut self, class: &Described, fields: &[DescribedField]) -> Result<Rc<[Box<[u8]>]>, JsonError> {
+    fn keys_of(&mut self, class: &Described, fields: &[DescribedField]) -> Result<Keys, JsonError> {
         if let Some((_, keys)) = self.keys.iter().find(|(known, _)| ptr::eq(*known, class)) {
             return Ok(Rc::clone(keys));
         }
@@ -678,7 +702,7 @@ impl Encoder {
             keys.push(self.out.as_slice().into());
         }
         self.out = out;
-        let keys: Rc<[Box<[u8]>]> = keys.into();
+        let keys: Keys = keys.into();
         self.keys.push((class, Rc::clone(&keys)));
 
         Ok(keys)
@@ -766,8 +790,17 @@ impl Encoder {
         let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
         let out = Vec::with_capacity(128);
         let seal = self.seal;
-        let mut stored =
-            Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal, open: Vec::new(), keys: Vec::new() };
+        let mut stored = Encoder {
+            out,
+            flags,
+            indent: 0,
+            depth: DEPTH,
+            level: 0,
+            nonfinite_null: true,
+            seal,
+            open: Vec::new(),
+            keys: Vec::new(),
+        };
         stored.value(value)?;
         let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
 

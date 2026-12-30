@@ -1466,7 +1466,7 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
         return none;
     }
     // It counts down, since the smallest `int` has no counterpart above zero.
-    let mut int = 0_i64;
+    let mut int = 0i64;
     for &byte in digits {
         let digit = match byte {
             b'0'..=b'9' => byte - b'0',

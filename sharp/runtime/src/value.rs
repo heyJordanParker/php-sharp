@@ -32,10 +32,10 @@ use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
 
-pub(crate) use text::push_int;
 pub use text::Chars;
 pub use text::STRING;
 pub use text::Text;
+pub(crate) use text::push_int;
 pub use text::sharp_text_append;
 pub use text::sharp_text_compare;
 pub use text::sharp_text_equals;

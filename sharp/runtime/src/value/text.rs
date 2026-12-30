@@ -4,6 +4,7 @@
 //! fills up in place. A part of another one points into that one, which it holds.
 
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the operations on one new object are safe for one reason")]
+#![expect(clippy::little_endian_bytes, reason = "zeros after a word's bytes are its high ones")]
 
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -31,7 +32,7 @@ use crate::layout::Layout;
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
     let hasher = foldhash::fast::RandomState::default();
-    let seeds = [1_u64, 2, 3].map(|seed| hasher.hash_one(seed) | 1);
+    let seeds = [1u64, 2, 3].map(|seed| hasher.hash_one(seed) | 1);
 
     (hasher, seeds)
 });
@@ -175,12 +176,12 @@ fn padded(bytes: &[u8]) -> u64 {
             let end = bytes.len() - 4;
             let half = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default()));
 
-            half(0) | half(end) << (end * 8)
+            half(0) | (half(end) << (end * 8))
         }
         [first, .., last] => {
             let middle = bytes.len() / 2;
 
-            u64::from(first) | u64::from(bytes[middle]) << (middle * 8) | u64::from(last) << ((bytes.len() - 1) * 8)
+            u64::from(first) | (u64::from(bytes[middle]) << (middle * 8)) | (u64::from(last) << ((bytes.len() - 1) * 8))
         }
         [only] => u64::from(only),
     }
@@ -351,7 +352,9 @@ impl Text {
     pub(crate) fn cut(&self, byte: u8) -> Vec<Self> {
         let bytes: &[u8] = self;
         // They are counted first, because most texts have few parts, which then take no more room than they need.
-        let mut parts = Vec::with_capacity(bytes.iter().filter(|&&held| held == byte).count() + 1);
+        #[expect(clippy::naive_bytecount, reason = "a text is short, and the compiler counts many bytes at a time")]
+        let count = bytes.iter().filter(|&&held| held == byte).count();
+        let mut parts = Vec::with_capacity(count + 1);
         let mut start = 0;
         loop {
             let end = find_byte(bytes, start, byte);
@@ -701,7 +704,9 @@ pub extern "C" fn sharp_text_until(text: ManuallyDrop<Text>, delimiter: Manually
     let start = start as usize;
     let end = match &**delimiter {
         &[byte] => find_byte(&text, start, byte),
-        delimiter => text.get(start..).and_then(|rest| memmem::find(rest, delimiter)).map_or(text.len(), |at| start + at),
+        delimiter => {
+            text.get(start..).and_then(|rest| memmem::find(rest, delimiter)).map_or(text.len(), |at| start + at)
+        }
     };
 
     end as i64

@@ -70,6 +70,7 @@ fn call(payload: &[u8]) -> Result<Answer, String> {
             Ok(metadata) if metadata.is_file() => {
                 let mut result = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0) + 2);
                 result.push(b'+');
+                #[expect(clippy::verbose_file_reads, reason = "the bytes go after what is there")]
                 let read = fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut result));
 
                 read.map(|_| Answer::File(result)).map_err(|error| error.to_string())

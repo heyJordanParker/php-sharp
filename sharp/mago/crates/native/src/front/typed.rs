@@ -82,6 +82,7 @@ fn turns(first: mir::Local, condition: mir::Expression, body: Vec<mir::Statement
 }
 
 /// The names of an object's fields as the runtime's `sharp_typed_field` reads them, or none where they are too long.
+#[expect(clippy::little_endian_bytes, reason = "the runtime reads the low byte of each first")]
 fn names_of<'name>(names: impl ExactSizeIterator<Item = &'name [u8]>) -> Option<Vec<u8>> {
     let mut places = u16::try_from(names.len()).ok()?.to_le_bytes().to_vec();
     let start = 2 + names.len() * 4;
@@ -239,8 +240,12 @@ impl Front<'_, '_> {
             _ => local(item),
         };
         let next = mir::Expression::Runtime("sharp_typed_key", Type::Text, vec![local(READER), local(first)]);
-        let put =
-            mir::Expression::Put(Box::new(mir::Place::Local(out)), Box::new(local(key)), Some(Box::new(kept)), Type::Text);
+        let put = mir::Expression::Put(
+            Box::new(mir::Place::Local(out)),
+            Box::new(local(key)),
+            Some(Box::new(kept)),
+            Type::Text,
+        );
         let turn = vec![
             mir::Statement::Set(item, mir::Expression::Call(function, vec![local(READER)])),
             failed(),
@@ -279,11 +284,13 @@ impl Front<'_, '_> {
         if template.kind == Kind::Enum {
             return self.typed_case(tables, instance, template, written);
         }
-        let written_name = template.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect::<Vec<_>>();
+        let written_name =
+            template.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect::<Vec<_>>();
         let class = self.codebase.class_key(word(written_name.as_slice()));
         let checks = self.codebase.get_method(class, word(CONSTRUCTOR)).is_none_or(|taken| taken.condition.is_some());
         // Nothing but the fields it was given is written when an object of the class is made.
-        let writes = template.methods.iter().any(|method| method.name.ends_with(SETS) || method.name.ends_with(WILL_SETS));
+        let writes =
+            template.methods.iter().any(|method| method.name.ends_with(SETS) || method.name.ends_with(WILL_SETS));
         let plain = !checks
             && !writes
             && template.empty_constructor
@@ -397,7 +404,11 @@ impl Front<'_, '_> {
         };
         // The arms are asked in turn, from the last, which each one before it takes in as what it does otherwise.
         let chosen = arms.into_iter().rev().fold(Vec::new(), |otherwise, (place, then)| {
-            vec![mir::Statement::If { condition: equal(Type::Int, local(field), number(place as i64)), then, otherwise }]
+            vec![mir::Statement::If {
+                condition: equal(Type::Int, local(field), number(place as i64)),
+                then,
+                otherwise,
+            }]
         });
         let start = asked("sharp_typed_object", Type::Bool);
         written.body.push(when(not(start), vec![none()]));

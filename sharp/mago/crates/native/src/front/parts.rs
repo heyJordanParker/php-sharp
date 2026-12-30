@@ -81,8 +81,7 @@ impl Front<'_, '_> {
         written.push(mir::Statement::Set(start, mir::Expression::Int(0)));
         // No part starts after the last one.
         let zero = Box::new(mir::Expression::Int(0));
-        let condition =
-            mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, Box::new(local(start)), zero);
+        let condition = mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, Box::new(local(start)), zero);
         written.push(mir::Statement::Loop {
             condition,
             body: turn,

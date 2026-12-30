@@ -6,6 +6,8 @@
 //!
 //! A reader is a number to the program, its address, which [`sharp_typed_open`] gives and [`sharp_typed_close`] ends.
 
+#![expect(clippy::little_endian_bytes, reason = "the compiler writes the low byte of each first")]
+
 use std::mem::ManuallyDrop;
 
 use super::DEPTH;
@@ -336,11 +338,16 @@ impl Reader {
             return FAILED;
         }
         let decoder = &mut self.decoder;
-        let mut passes =
-            Decoder::<false> { json: decoder.json, at: decoder.at, depth: decoder.depth, level: decoder.level, maps: false };
-        let passed = passes.value().is_ok();
+        let mut passes = Decoder::<false> {
+            json: decoder.json,
+            at: decoder.at,
+            depth: decoder.depth,
+            level: decoder.level,
+            maps: false,
+        };
+        let skipped = passes.value().is_ok();
         decoder.at = passes.at;
-        if !passed {
+        if !skipped {
             self.fail();
 
             return FAILED;
@@ -453,14 +460,12 @@ pub extern "C" fn sharp_typed_fail(address: i64) -> bool {
 }
 
 #[unsafe(no_mangle)]
-#[inline(always)]
 pub extern "C" fn sharp_typed_failed(address: i64) -> bool {
     reader(address).failed
 }
 
 /// Reads the start of an object.
 #[unsafe(no_mangle)]
-#[inline(always)]
 pub extern "C" fn sharp_typed_object(address: i64) -> bool {
     reader(address).enter(b'{')
 }
@@ -485,7 +490,6 @@ pub extern "C" fn sharp_typed_key(address: i64, first: bool) -> Option<Text> {
 
 /// Reads the start of a list.
 #[unsafe(no_mangle)]
-#[inline(always)]
 pub extern "C" fn sharp_typed_list(address: i64) -> bool {
     reader(address).enter(b'[')
 }
