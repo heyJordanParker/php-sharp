@@ -44,12 +44,19 @@ static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock
     (hasher, seeds)
 });
 
-const UTF8_VALID: u64 = 1 << 55;
-const UTF8_INVALID: u64 = 1 << 56;
+/// The bits of a text's word that say how many bytes it has, 64 GB at most.
+const LENGTH: u64 = (1 << 36) - 1;
+/// Set where the bytes are elsewhere, at the place the object names after its word.
+const APART: u64 = 1 << 36;
 /// Set with [`UTF8_VALID`] where each character is one byte.
-const ASCII: u64 = 1 << 54;
+const ASCII: u64 = 1 << 37;
+const UTF8_VALID: u64 = 1 << 38;
+const UTF8_INVALID: u64 = 1 << 39;
 const UTF8_ASCII: u64 = UTF8_VALID | ASCII;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID | ASCII;
+/// The hash the bytes have as a key is above the other bits, or 0 until one is asked for, as PHP's `zend_string` keeps
+/// it.
+const HASH: u32 = 40;
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
@@ -84,8 +91,7 @@ impl Chars for Text {
 
     #[inline]
     fn utf8(&self) -> Option<&str> {
-        let kept = &self.bytes().hash;
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
+        match self.bytes().known() & UTF8_CHECKED {
             // SAFETY: the mark is set below, on these bytes, which never change.
             UTF8_VALID | UTF8_ASCII => Some(unsafe { std::str::from_utf8_unchecked(self) }),
             UTF8_INVALID => None,
@@ -100,34 +106,98 @@ impl Chars for Text {
 #[derive(Clone, Debug)]
 pub struct Text(pub(super) Reference);
 
-/// What every `string` object holds. Compiled code writes a literal as one that no holder ever frees.
+/// What every `string` object holds: one word of how many bytes it has, where they are, whether they are UTF-8 once that
+/// was asked, and their hash. The bytes follow it, unless it is one of [`Apart`]. Compiled code writes a literal as one
+/// that no holder ever frees.
 #[repr(C)]
 struct Bytes {
-    start: NonNull<u8>,
-    length: usize,
-    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
-    /// say whether the bytes are UTF-8, once that was asked.
-    hash: AtomicU64,
+    word: AtomicU64,
 }
 
 impl Body for Bytes {}
+
+impl Bytes {
+    const fn new(length: usize) -> Self {
+        Self { word: AtomicU64::new(length as u64) }
+    }
+
+    #[inline(always)]
+    fn known(&self) -> u64 {
+        self.word.load(Ordering::Relaxed)
+    }
+
+    /// Keeps what was found out about the bytes. What another thread finds out meanwhile may be lost, and is then found
+    /// out again. A locked `or` would wait for every write before it.
+    #[inline(always)]
+    fn keep(&self, found: u64) {
+        self.word.store(self.known() | found, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    fn length(&self) -> usize {
+        (self.known() & LENGTH) as usize
+    }
+
+    /// Says how many bytes there are now, of which nothing is known yet.
+    #[inline(always)]
+    fn set_length(&mut self, length: usize) {
+        let word = self.word.get_mut();
+        *word = *word & APART | length as u64;
+    }
+}
+
+/// What a `string` whose bytes are elsewhere holds.
+#[repr(C)]
+struct Apart {
+    bytes: Bytes,
+    start: NonNull<u8>,
+}
+
+impl Apart {
+    #[inline]
+    fn new(start: NonNull<u8>, length: usize) -> Self {
+        Self { bytes: Bytes { word: AtomicU64::new(fitting(length) | APART) }, start }
+    }
+
+    /// Says where the bytes are now, and how many.
+    #[inline]
+    fn place(&mut self, start: NonNull<u8>, length: usize) {
+        self.start = start;
+        self.bytes.set_length(fitting(length) as usize);
+    }
+}
+
+/// The length, which a text can have.
+#[inline]
+fn fitting(length: usize) -> u64 {
+    if length as u64 > LENGTH {
+        too_long(length);
+    }
+
+    length as u64
+}
+
+#[cold]
+#[inline(never)]
+fn too_long(length: usize) -> ! {
+    crate::console::end(&format!("error: a string holds {LENGTH} bytes at most, and this one has {length}"))
+}
 
 pub const STRING: Layout = Layout {
     name: "string",
     offsets: &[
         offset_of!(Object<Bytes>, header.holders),
         offset_of!(Object<Bytes>, header.table),
-        offset_of!(Object<Bytes>, body.start),
-        offset_of!(Object<Bytes>, body.length),
-        offset_of!(Object<Bytes>, body.hash),
+        offset_of!(Object<Bytes>, body.word),
+        offset_of!(Object<Apart>, body.start),
     ],
-    size: Some(size_of::<Object<Bytes>>()),
+    size: Some(size_of::<Object<Apart>>()),
 };
 
 /// A `string` whose bytes are in a buffer of its own, with room for `capacity`.
 #[repr(C)]
 struct Buffered {
-    bytes: Bytes,
+    apart: Apart,
     capacity: usize,
 }
 
@@ -142,7 +212,7 @@ const WIDE_LETTER: usize = 4;
 /// A `string` whose bytes are a part of another's.
 #[repr(C)]
 struct View {
-    bytes: Bytes,
+    apart: Apart,
     of: Text,
 }
 
@@ -156,6 +226,7 @@ struct Numeric {
     number: Number,
 }
 
+impl Body for Apart {}
 impl Body for Buffered {}
 impl Body for Wide {}
 impl Body for View {}
@@ -174,16 +245,15 @@ impl Buffered {
         let mut bytes = ManuallyDrop::new(bytes);
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(bytes.as_mut_ptr()) };
-        let held = Bytes { start, length: bytes.len(), hash: AtomicU64::new(0) };
 
-        Self { bytes: held, capacity: bytes.capacity() }
+        Self { apart: Apart::new(start, bytes.len()), capacity: bytes.capacity() }
     }
 }
 
 impl Drop for Buffered {
     fn drop(&mut self) {
         // SAFETY: the parts are a `Vec`'s, and each view of it holds this object, so none is left.
-        drop(unsafe { Vec::from_raw_parts(self.bytes.start.as_ptr(), self.bytes.length, self.capacity) });
+        drop(unsafe { Vec::from_raw_parts(self.apart.start.as_ptr(), self.apart.bytes.length(), self.capacity) });
     }
 }
 
@@ -202,7 +272,7 @@ const fn table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
 unsafe extern "C" fn free_whole(object: NonNull<Header>) {
     // SAFETY: only a text that ends in its bytes has this table, and its last holder is gone.
     unsafe {
-        let length = object.cast::<Object<Bytes>>().as_ref().body.length;
+        let length = object.cast::<Object<Bytes>>().as_ref().body.length();
         sharp_free(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
     }
 }
@@ -314,18 +384,11 @@ static ONES: Ones = Ones({
     let mut ones = [const { MaybeUninit::<One>::uninit() }; 256];
     let mut byte = 0;
     while byte < ones.len() {
-        // SAFETY: the byte is below 256.
-        let start =
-            unsafe { (&raw const ONES).cast::<One>().cast_mut().add(byte).cast::<u8>().add(offset_of!(One, word)) };
+        let known = if byte < 128 { UTF8_ASCII } else { UTF8_INVALID };
         ones[byte].write(One {
             object: Object {
                 header: Header { holders: Cell::new(1 << 62), table: Cell::new(&WHOLE) },
-                body: Bytes {
-                    // SAFETY: a static has an address.
-                    start: unsafe { NonNull::new_unchecked(start) },
-                    length: 1,
-                    hash: AtomicU64::new(if byte < 128 { UTF8_ASCII } else { UTF8_INVALID }),
-                },
+                body: Bytes { word: AtomicU64::new(1 | known) },
             },
             word: [byte as u8, 0, 0, 0, 0, 0, 0, 0],
         });
@@ -464,8 +527,7 @@ impl Text {
             }
             write(start);
             let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&WHOLE) };
-            let body = Bytes { start: NonNull::new_unchecked(start), length, hash: AtomicU64::new(0) };
-            object.write(Object { header, body });
+            object.write(Object { header, body: Bytes::new(length) });
 
             Self(Reference(NonNull::new_unchecked(object).cast()))
         }
@@ -489,9 +551,9 @@ impl Text {
         if part.len() <= size_of::<Object<View>>() - size_of::<Object<Bytes>>() {
             return Self::of(part);
         }
-        let bytes = Bytes { start: NonNull::from(part).cast(), length: part.len(), hash: AtomicU64::new(0) };
+        let apart = Apart::new(NonNull::from(part).cast(), part.len());
 
-        Self(Reference::tabled(&VIEW, View { bytes, of: self.owner().clone() }))
+        Self(Reference::tabled(&VIEW, View { apart, of: self.owner().clone() }))
     }
 
     /// The text of `part`, some of this one's bytes: this one where that is all of them, a copy of a few, and else a view.
@@ -528,9 +590,7 @@ impl Text {
 
     /// The number, whose digits are written once [`Self::digits`] is asked for them.
     pub(crate) fn of_number(number: Number) -> Self {
-        let bytes = Bytes { start: NonNull::dangling(), length: 0, hash: AtomicU64::new(0) };
-
-        Self(Reference::tabled(&NUMERIC, Numeric { bytes, digits: AtomicPtr::new(null_mut()), number }))
+        Self(Reference::tabled(&NUMERIC, Numeric { bytes: Bytes::new(0), digits: AtomicPtr::new(null_mut()), number }))
     }
 
     fn numeric(&self) -> Option<&Numeric> {
@@ -683,7 +743,7 @@ impl Text {
     /// Whether each character is one byte, which is worked out once for each text.
     #[inline]
     pub(crate) fn has_one_byte_each(&self) -> bool {
-        match self.bytes().hash.load(Ordering::Relaxed) & UTF8_CHECKED {
+        match self.bytes().known() & UTF8_CHECKED {
             0 => self.checked() & ASCII != 0,
             known => known & ASCII != 0,
         }
@@ -701,8 +761,7 @@ impl Text {
                 Err(_) => UTF8_INVALID,
             }
         };
-        let kept = &self.bytes().hash;
-        kept.store(kept.load(Ordering::Relaxed) | found, Ordering::Relaxed);
+        self.bytes().keep(found);
 
         found
     }
@@ -724,15 +783,12 @@ impl Text {
     /// The hash of the bytes as a key, worked out once for each text.
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
-        let kept = &self.bytes().hash;
-        let known = kept.load(Ordering::Relaxed);
-        if known & !UTF8_CHECKED != 0 {
-            return known & !UTF8_CHECKED;
+        let known = self.bytes().known() >> HASH;
+        if known != 0 {
+            return known;
         }
-        let hash = self.hashed() & !UTF8_CHECKED;
-        // What another thread finds out meanwhile may be lost, and is then found out again. A locked `or` would wait for
-        // every write before it.
-        kept.store(known | hash, Ordering::Relaxed);
+        let hash = self.hashed() >> HASH;
+        self.bytes().keep(hash << HASH);
 
         hash
     }
@@ -762,7 +818,7 @@ impl Text {
     /// Whether the object ends in its bytes.
     #[inline(always)]
     fn is_whole(&self) -> bool {
-        self.as_ptr().addr() == self.0.0.as_ptr().addr() + size_of::<Object<Bytes>>()
+        self.bytes().known() & APART == 0
     }
 
     /// Whether both hold the same bytes.
@@ -823,15 +879,14 @@ impl Text {
     unsafe fn lengthened(self, total: usize, write: impl FnOnce(*mut u8)) -> Self {
         // SAFETY: the caller's contract above.
         unsafe {
-            let held = &mut self.0.0.cast::<Object<Bytes>>().as_mut().body;
-            let start = held.start.as_ptr();
+            let length = self.len();
+            let start = self.0.0.cast::<Object<Bytes>>().add(1).cast::<u8>().as_ptr();
             // What is left of the last word is zeros.
-            if total.next_multiple_of(8) > held.length.next_multiple_of(8) && !total.is_multiple_of(8) {
+            if total.next_multiple_of(8) > length.next_multiple_of(8) && !total.is_multiple_of(8) {
                 start.add(total & !7).cast::<u64>().write_unaligned(0);
             }
-            write(start.add(held.length));
-            held.length = total;
-            held.hash = AtomicU64::new(0);
+            write(start.add(length));
+            self.0.0.cast::<Object<Bytes>>().as_mut().body.set_length(total);
         }
 
         self
@@ -862,14 +917,12 @@ impl Text {
             // SAFETY: only a text with a buffer has this table, and nobody else holds it.
             unsafe {
                 let held = &mut self.0.0.cast::<Object<Buffered>>().as_mut().body;
-                let mut bytes = Vec::from_raw_parts(held.bytes.start.as_ptr(), length, held.capacity);
+                let mut bytes = Vec::from_raw_parts(held.apart.start.as_ptr(), length, held.capacity);
                 bytes.reserve(more);
                 write(bytes.as_mut_ptr().add(length));
                 bytes.set_len(total);
                 let mut bytes = ManuallyDrop::new(bytes);
-                held.bytes.start = NonNull::new_unchecked(bytes.as_mut_ptr());
-                held.bytes.length = total;
-                held.bytes.hash = AtomicU64::new(0);
+                held.apart.place(NonNull::new_unchecked(bytes.as_mut_ptr()), total);
                 held.capacity = bytes.capacity();
             }
 
@@ -893,8 +946,16 @@ impl Deref for Text {
     #[inline]
     fn deref(&self) -> &[u8] {
         let bytes = self.bytes();
-        // SAFETY: `start` points at `length` bytes the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length) }
+        let start = if bytes.known() & APART == 0 {
+            // SAFETY: the bytes follow the object.
+            unsafe { self.0.0.cast::<Object<Bytes>>().add(1).cast::<u8>() }
+        } else {
+            // SAFETY: the word says that the object names where its bytes are.
+            unsafe { self.0.body::<Apart>() }.start
+        };
+
+        // SAFETY: `length` bytes are there, which the object, or the one it views, keeps unchanged.
+        unsafe { std::slice::from_raw_parts(start.as_ptr(), bytes.length()) }
     }
 }
 
@@ -1054,23 +1115,31 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
 /// The bytes stay unchanged during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, length: usize) -> Text {
-    // SAFETY: only a text with a buffer has the table, and nobody else holds it. The bytes are copied behind its own.
+    let known = text.bytes().known();
+    let before = (known & LENGTH) as usize;
+    let total = before + length;
+    // SAFETY: nobody else holds the text that changes. One that ends in its bytes has zeros up to the end of the last
+    // word, and only a text with a buffer has the table.
     unsafe {
-        if text.holders() == 1 && std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+        if text.holders() != 1 {
+            return append_with_room(text, start, length);
+        }
+        if known & APART == 0 && total <= before.next_multiple_of(8) {
+            let object = text.0.0.cast::<Object<Bytes>>();
+            copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
+            (*object.as_ptr()).body = Bytes::new(total);
+
+            return text;
+        }
+        if std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
             let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
-            let before = held.bytes.length;
-            if held.capacity - before >= length {
-                copy(start, held.bytes.start.as_ptr().add(before), length);
-                held.bytes.length = before + length;
-                held.bytes.hash = AtomicU64::new(0);
+            if held.capacity >= total {
+                let to = held.apart.start;
+                copy(start, to.as_ptr().add(before), length);
+                held.apart.place(to, total);
 
                 return text;
             }
-        }
-        if text.has_room(text.len() + length) {
-            let total = text.len() + length;
-
-            return text.lengthened(total, |to| copy(start, to, length));
         }
         append_with_room(text, start, length)
     }
@@ -1181,7 +1250,7 @@ pub extern "C" fn sharp_text_readable(text: ManuallyDrop<Text>) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {
     // SAFETY: the character starts inside the text.
-    let first = unsafe { *text.bytes().start.as_ptr().add(start as usize) };
+    let first = unsafe { *text.as_ptr().add(start as usize) };
 
     start
         + match first {
@@ -1235,7 +1304,7 @@ pub unsafe extern "C" fn sharp_text_is(text: ManuallyDrop<Option<Text>>, start: 
     };
     if length == 1 {
         // SAFETY: both have one byte.
-        return unsafe { *text.bytes().start.as_ptr() == *start };
+        return unsafe { *text.as_ptr() == *start };
     }
 
     // SAFETY: the caller's contract above.
@@ -1346,8 +1415,7 @@ pub extern "C" fn sharp_text_next_part(
         unsafe {
             let object = last.0.0.cast::<Object<Bytes>>().as_ptr();
             write_words(bytes, object.add(1).cast());
-            (*object).body.length = bytes.len();
-            *(*object).body.hash.get_mut() = 0;
+            (*object).body.set_length(bytes.len());
         }
 
         return last.clone();

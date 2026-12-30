@@ -93,13 +93,19 @@ pub(super) fn handles(context: &Context) -> StructType<'_> {
 /// Where [`table`] holds the class value.
 pub(super) const CLASS_VALUE: u32 = 5;
 
-/// A `string`: where its bytes start, their length, and its hash as a key.
+/// A `string`: a word of its length and what is known of its bytes, then the bytes, or where they are.
 pub(super) fn string(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()], false)
+    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into()], false)
 }
+
+/// The bits of a [`string`]'s word that hold its length.
+pub(super) const TEXT_LENGTH: u64 = (1 << 36) - 1;
+
+/// The bit of it that says its bytes are elsewhere.
+pub(super) const TEXT_APART: u64 = 1 << 36;
 
 /// A `List`: its elements, their number, and the number there is room for.
 pub(super) fn list(context: &Context) -> StructType<'_> {

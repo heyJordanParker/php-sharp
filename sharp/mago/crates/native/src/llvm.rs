@@ -1189,15 +1189,18 @@ fn literal_object<'context>(
     if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
         return global.as_pointer_value();
     }
-    let [bytes, length] = constant_text(context, module, text);
-    let object = layouts::string(context).const_named_struct(&[
-        integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
-        table.into(),
-        bytes.into_pointer_value().into(),
-        length.into_int_value().into(),
-        // The hash, which the runtime writes once a `Map` asks for it.
-        integer.const_zero().into(),
-    ]);
+    // The runtime reads the bytes a word at a time, with zeros after the last one.
+    let mut bytes = text.to_vec();
+    bytes.resize(text.len().next_multiple_of(8).max(8), 0);
+    let object = context.const_struct(
+        &[
+            integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
+            table.into(),
+            integer.const_int(text.len() as u64, false).into(),
+            context.const_string(&bytes, false).into(),
+        ],
+        false,
+    );
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, &name);
     global.set_initializer(&object);
@@ -2832,26 +2835,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Where the bytes of the `string` `object` start, as a number, and how many there are.
     fn text_words(&self, object: PointerValue<'context>) -> Result<[BasicValueEnum<'context>; 2], Failure> {
-        let integer = self.context.i64_type();
+        let (start, length) = self.text_parts(object)?;
+        let start = self.builder.build_ptr_to_int(start, length.get_type(), "")?;
+
+        Ok([start.into(), length.into()])
+    }
+
+    /// Where the bytes of the `string` start, and how many there are.
+    fn text_parts(
+        &self,
+        object: PointerValue<'context>,
+    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
         let layout = layouts::string(self.context);
-        let [start, length] = [2, 3].map(|part| {
-            let slot = self.builder.build_struct_gep(layout, object, part, "")?;
+        let word = self.builder.build_struct_gep(layout, object, 2, "")?;
+        let word = self.builder.build_load(integer, word, "")?.into_int_value();
+        let length = self.builder.build_and(word, integer.const_int(layouts::TEXT_LENGTH, false), "")?;
+        let after = self.builder.build_struct_gep(layout, object, 3, "")?;
+        // Every object is as long as this, so the read that gives nothing does no harm.
+        let elsewhere = self.builder.build_load(pointer, after, "")?.into_pointer_value();
+        let apart = self.builder.build_and(word, integer.const_int(layouts::TEXT_APART, false), "")?;
+        let follows = self.builder.build_int_compare(IntPredicate::EQ, apart, integer.const_zero(), "")?;
+        let start = self.builder.build_select(follows, after, elsewhere, "")?.into_pointer_value();
 
-            self.builder.build_load(integer, slot, "")
-        });
-
-        Ok([start?, length?])
+        Ok((start, length))
     }
 
     /// The bytes and the length of the `string` `object` holds.
     fn held_text(&self, object: PointerValue<'context>) -> Result<[BasicMetadataValueEnum<'context>; 2], Failure> {
-        let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = layouts::string(self.context);
-        let start = self.builder.build_struct_gep(layout, object, 2, "")?;
-        let start = self.builder.build_load(pointer, start, "")?;
-        let length = self.builder.build_struct_gep(layout, object, 3, "")?;
-        let length = self.builder.build_load(integer, length, "")?;
+        let (start, length) = self.text_parts(object)?;
 
         Ok([start.into(), length.into()])
     }

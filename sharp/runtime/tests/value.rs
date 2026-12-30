@@ -15,14 +15,14 @@ use std::mem::ManuallyDrop;
 
 #[test]
 fn a_view_shares_the_buffer_and_keeps_it() {
-    let text = Text::new(b"one two three four five".to_vec());
-    let two = text.view(4..23);
+    let text = Text::new(b"one two three four five six".to_vec());
+    let two = text.view(4..27);
     assert_eq!(two.as_ptr(), text[4..].as_ptr());
     assert_eq!(text.holders(), 2);
-    let three = two.view(4..19);
+    let three = two.view(4..23);
     assert_eq!(text.holders(), 3);
     drop(text);
-    assert_eq!((&*two, &*three), (&b"two three four five"[..], &b"three four five"[..]));
+    assert_eq!((&*two, &*three), (&b"two three four five six"[..], &b"three four five six"[..]));
 }
 
 #[test]
