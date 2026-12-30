@@ -763,7 +763,7 @@ fn member_start(contents: &str, start: usize) -> usize {
 }
 
 /// What `declaration`, a function's or a method's source, writes before its body, on one line.
-fn signature(declaration: &str) -> String {
+pub(crate) fn signature(declaration: &str) -> String {
     let bytes = declaration.as_bytes();
     let mut depth = 0_i32;
     let mut end = bytes.len();
