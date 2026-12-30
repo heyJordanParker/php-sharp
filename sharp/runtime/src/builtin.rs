@@ -137,6 +137,9 @@ pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
 /// The number the text is, where it has few digits.
 #[inline]
 fn few(text: &Text) -> Option<Decimal> {
+    if let Some(few) = text.few() {
+        return Some(few);
+    }
     match text.number() {
         Some(Number::Few(few)) => Some(*few),
         Some(Number::Many(..)) => None,
@@ -146,7 +149,11 @@ fn few(text: &Text) -> Option<Decimal> {
 
 /// Calls `of` with two numbers of any size.
 fn of_any<T>(first: &Text, second: &Text, of: impl Fn(&Number, &Number) -> Option<T>) -> Option<T> {
-    let read = |text: &Text| if text.number().is_some() { None } else { Number::read(text) };
+    let read = |text: &Text| match text.few() {
+        Some(few) => Some(Number::Few(few)),
+        None if text.number().is_some() => None,
+        None => Number::read(text),
+    };
     let (one, other) = (read(first), read(second));
 
     of(one.as_ref().or_else(|| first.number())?, other.as_ref().or_else(|| second.number())?)
@@ -154,11 +161,24 @@ fn of_any<T>(first: &Text, second: &Text, of: impl Fn(&Number, &Number) -> Optio
 
 /// The decimals of a number.
 fn scale_of(number: &Text) -> i64 {
-    if let Some(number) = number.number() {
-        return i64::from(number.scale());
+    if let Some(scale) = number.few().map(Decimal::scale).or_else(|| number.number().map(Number::scale)) {
+        return i64::from(scale);
     }
 
     memchr::memchr(b'.', number).map_or(0, |point| i64::try_from(number.len() - point - 1).unwrap_or(i64::MAX))
+}
+
+/// The number of a text that is written as bcmath writes one, or null.
+fn canonical(text: &Text) -> Option<Text> {
+    if text.holds_number() {
+        return Some(text.clone());
+    }
+    if !decimal::is_canonical(text) {
+        return None;
+    }
+
+    // Each use of the number would read the digits again.
+    Some(Decimal::read(text).map_or_else(|| text.clone(), |few| Text::of_number(Number::Few(few))))
 }
 
 /// The answer of a `BcMath\Number`, which compiled code holds as its canonical text, or null where it throws.
@@ -191,11 +211,7 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
-    if text.number().is_some() || decimal::is_canonical(&text) {
-        return Some(Text::clone(&text));
-    }
-
-    number(bcmath::number(&text))
+    canonical(&text).or_else(|| number(bcmath::number(&text)))
 }
 
 #[unsafe(no_mangle)]
@@ -203,10 +219,10 @@ pub extern "C" fn sharp_number_of_int(value: i64) -> Text {
     Text::of_number(Number::of(value))
 }
 
-/// The number of a text that is written as bcmath writes one, or null.
+/// [`canonical`] of the text.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_of(text: ManuallyDrop<Text>) -> Option<Text> {
-    (text.number().is_some() || decimal::is_canonical(&text)).then(|| Text::clone(&text))
+    canonical(&text)
 }
 
 /// The text of a number with its digits.

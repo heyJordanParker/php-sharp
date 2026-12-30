@@ -160,6 +160,21 @@ pub(crate) fn is_canonical(text: &[u8]) -> bool {
 }
 
 impl Decimal {
+    #[inline]
+    pub(crate) fn of_a_word(value: i64, scale: u32) -> Self {
+        Self { value: value.into(), scale }
+    }
+
+    /// The integer and how many of its digits are decimals, where it fits in a word.
+    #[inline]
+    pub(crate) fn in_a_word(self) -> Option<(i64, u32)> {
+        i64::try_from(self.value).ok().map(|value| (value, self.scale))
+    }
+
+    pub(crate) const fn scale(self) -> u32 {
+        self.scale
+    }
+
     /// The number of a canonical text.
     pub(crate) fn read(text: &[u8]) -> Option<Self> {
         /// The most digits that fit in a `u64`.
@@ -295,7 +310,11 @@ impl Decimal {
             return Self::within(self.value.checked_mul(power(scale - self.scale)?)?, scale);
         }
         let unit = power(self.scale - scale)?;
-        let whole = self.value / unit;
+        // A division of two words is many times faster.
+        let whole = match (i64::try_from(self.value), i64::try_from(unit)) {
+            (Ok(value), Ok(unit)) => i128::from(value / unit),
+            _ => self.value / unit,
+        };
         let rest = self.value - whole * unit;
         let half = (rest.abs() * 2).cmp(&unit);
         let is_even = whole % 2 == 0;

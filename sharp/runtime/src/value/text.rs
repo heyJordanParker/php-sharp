@@ -29,6 +29,7 @@ use super::List;
 use super::Object;
 use super::Reference;
 use super::Table;
+use crate::decimal::Decimal;
 use crate::decimal::Number;
 use crate::heap::Passing;
 use crate::heap::has_room;
@@ -218,7 +219,15 @@ struct View {
 }
 
 /// A `string` that holds a number in place of its bytes, which are none: whoever reads them asks for its digits first.
-/// Only a field of `Decimal` or `BigInteger` holds one, and the runtime's functions of numbers read one as it is.
+/// Only a field of `Decimal` or `BigInteger` holds one, and the runtime's functions of numbers read one as it is. This
+/// one's integer fits in a word, and how many of its digits are decimals stands where a text has its hash.
+#[repr(C)]
+struct Few {
+    bytes: Bytes,
+    value: i64,
+}
+
+/// A [`Few`] of more digits, which it keeps once they are written.
 #[repr(C)]
 struct Numeric {
     bytes: Bytes,
@@ -231,6 +240,7 @@ impl Body for Apart {}
 impl Body for Buffered {}
 impl Body for Wide {}
 impl Body for View {}
+impl Body for Few {}
 impl Body for Numeric {}
 
 impl Drop for Numeric {
@@ -264,6 +274,7 @@ static WHOLE: Table = table(free_whole);
 static BUFFERED: Table = table(Object::<Buffered>::free);
 static WIDE: Table = table(Object::<Wide>::free);
 static VIEW: Table = table(Object::<View>::free);
+static FEW: Table = table(Object::<Few>::free);
 static NUMERIC: Table = table(Object::<Numeric>::free);
 
 const fn table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
@@ -601,7 +612,34 @@ impl Text {
 
     /// The number, whose digits are written once [`Self::digits`] is asked for them.
     pub(crate) fn of_number(number: Number) -> Self {
+        let number = match number {
+            Number::Few(few) => match few.in_a_word() {
+                Some((value, scale)) => return Self::of_few(value, scale),
+                None => Number::Few(few),
+            },
+            many => many,
+        };
+
         Self(Reference::tabled(&NUMERIC, Numeric { bytes: Bytes::new(0), digits: AtomicPtr::new(null_mut()), number }))
+    }
+
+    #[inline]
+    fn of_few(value: i64, scale: u32) -> Self {
+        let bytes = Bytes { word: AtomicU64::new(u64::from(scale) << HASH) };
+
+        Self(Reference::tabled(&FEW, Few { bytes, value }))
+    }
+
+    /// The number the text holds in place of its bytes, where it fits in a word.
+    #[inline]
+    pub(crate) fn few(&self) -> Option<Decimal> {
+        if !std::ptr::eq(self.0.header().table.get(), &raw const FEW) {
+            return None;
+        }
+        // SAFETY: only a text that holds such a number has this table.
+        let held: &Few = unsafe { self.0.body() };
+
+        Some(Decimal::of_a_word(held.value, (held.bytes.known() >> HASH) as u32))
     }
 
     fn numeric(&self) -> Option<&Numeric> {
@@ -609,14 +647,21 @@ impl Text {
         std::ptr::eq(self.0.header().table.get(), &raw const NUMERIC).then(|| unsafe { self.0.body() })
     }
 
-    /// The number the text holds in place of its bytes.
+    /// The number the text holds in place of its bytes, where it is more than [`Self::few`] gives.
     #[inline]
     pub(crate) fn number(&self) -> Option<&Number> {
         self.numeric().map(|held| &held.number)
     }
 
+    pub(crate) fn holds_number(&self) -> bool {
+        self.few().is_some() || self.number().is_some()
+    }
+
     /// The text with its bytes: itself, but for one that holds a number.
     pub(crate) fn digits(&self) -> Self {
+        if let Some(few) = self.few() {
+            return few.text();
+        }
         let Some(held) = self.numeric() else {
             return self.clone();
         };
