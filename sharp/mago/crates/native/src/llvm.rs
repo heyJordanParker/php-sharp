@@ -100,6 +100,7 @@ mod goto;
 mod keys;
 mod layouts;
 mod lists;
+mod matters;
 mod memory;
 mod packed;
 mod parse;
@@ -486,7 +487,8 @@ fn emit<'context>(
             borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id], &handed[id], &kills)
         })
         .collect();
-    let lets_go = closing::Closing::of(program, &lenders, closes);
+    let matters = matters::Matters::of(program);
+    let lets_go = closing::Closing::of(program, &lenders, &matters, closes);
     let writer = |value| Writer {
         copies: &copies,
         shared: false,
@@ -532,9 +534,8 @@ fn emit<'context>(
         body: None,
         closing: false,
     };
-    let matters = closes || ends::end_matters(program);
     for (id, ((function, value), lender)) in program.functions.iter().zip(&functions).zip(lenders).enumerate() {
-        let ends = ends::ends(function, &lender, matters);
+        let ends = ends::ends(id, function, &lender, &matters);
         let alone = lists.locals(function);
         let written = Writer { id, lender: Some(lender), ends, alone, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
@@ -833,7 +834,7 @@ fn emit<'context>(
                 &handed[id],
                 &kills,
             );
-            let ends = ends::ends(function, &lender, matters);
+            let ends = ends::ends(id, function, &lender, &matters);
             let lender = Some(lender);
             let alone = lists.locals(function);
             let writer = Writer {
@@ -2088,8 +2089,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let ended = self.ends.after.get(&std::ptr::from_ref(statement));
 
-        self.lets_go.statements(std::slice::from_ref(statement), function, lender)
-            || ended.is_some_and(|ended| ended.iter().any(|local| self.lets_go.is_let_go(*local, function, lender)))
+        self.lets_go.statements(std::slice::from_ref(statement), self.id, function, lender)
+            || ended.is_some_and(|ended| {
+                ended.iter().any(|local| self.lets_go.is_let_go(*local, self.id, function, lender))
+            })
     }
 
     /// Throws what a `finally` of a body that was let go threw.

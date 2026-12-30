@@ -14,28 +14,18 @@ use mago_hash::HashSet;
 
 use super::borrow::Lender;
 use super::borrow::changed_by;
+use super::matters::Matters;
+use super::matters::leads;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
-use crate::mir::Pack;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::walk::Node;
 use crate::walk::each;
 use crate::walk::each_in;
-
-/// The runtime's functions that give a value whose end does nothing, by how their names start.
-const PLAIN: [&str; 7] = [
-    "sharp_parse_",
-    "sharp_json_",
-    "sharp_typed_",
-    "sharp_library_row",
-    "sharp_look_step",
-    "sharp_property_write",
-    "sharp_database_column",
-];
 
 /// Where a function's locals end.
 #[derive(Default)]
@@ -112,45 +102,24 @@ pub(super) fn taken(program: &Program) -> Taken {
     program.functions.iter().zip(known).map(of).collect()
 }
 
-/// Whether the end of an object can do something in the program, as that of an open file does.
-pub(super) fn end_matters(program: &Program) -> bool {
-    let mut matters = program.classes.iter().any(|class| class.destructs || class.numbered);
-    for function in &program.functions {
-        each_in(&function.body, &mut |node| {
-            let Node::Expression(expression) = node else {
-                return;
-            };
-            matters |= match expression {
-                Expression::Runtime(symbol, gives, _)
-                | Expression::Given(symbol, gives, _)
-                | Expression::Mutate(symbol, _, _, Some(gives)) => {
-                    matches!(gives, Type::Object | Type::Mixed | Type::Array | Type::Async | Type::Function(_))
-                        && !PLAIN.iter().any(|start| symbol.starts_with(start))
-                }
-                Expression::Named(..) | Expression::Called(..) => true,
-                _ => false,
-            };
-        });
-    }
-
-    matters
-}
-
 /// Which of the function's locals each statement is the last to read, of those it holds itself.
-pub(super) fn ends(function: &Function, lender: &Lender<'_>, matters: bool) -> Ends {
-    let is_plain = |kind: Type| match kind {
-        Type::Text
-        | Type::List(Element::Word | Element::Byte | Element::Flat(_))
-        | Type::Packed(Pack { leads: false, .. }) => true,
-        kind => kind.is_counted() && !matters,
+pub(super) fn ends(id: usize, function: &Function, lender: &Lender<'_>, matters: &Matters) -> Ends {
+    let is_plain = |local: usize, kind: Type| match kind {
+        Type::List(Element::Flat(_)) => true,
+        kind => kind.is_counted() && (!leads(kind) || !matters.local(id, Local(local))),
     };
     let owned: Vec<bool> = function
         .locals
         .iter()
         .enumerate()
-        .map(|(local, kind)| is_plain(*kind) && !lender.local(Local(local)))
+        // The `Async` of a call holds what the call gave it, until it is let go itself.
+        .map(|(local, kind)| {
+            let is_given = function.asynchronous && local < function.parameters;
+
+            !is_given && is_plain(local, *kind) && !lender.local(Local(local))
+        })
         .collect();
-    let mut known = !function.asynchronous && function.yields.is_none() && owned.contains(&true);
+    let mut known = function.yields.is_none() && owned.contains(&true);
     let mut from = vec![Vec::new(); owned.len()];
     let mut borrows = |local: &Local, value: &Expression| {
         if lender.local(*local) || lender.is_steady(*local) {
@@ -292,31 +261,29 @@ impl Lives {
             Node::Expression(Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _)) => {
                 self.reads(local.0, live);
             }
-            // What is let go of has to be there when the local is written again, and what is counted by nobody has not.
-            Node::Expression(Expression::Assign(..)) if self.later.is_some() => {}
+            // A local that is let go of holds nothing, which a write takes the place of.
+            Node::Expression(Expression::Assign(..)) | Node::Statement(Statement::Set(..)) => {}
             node => changed_by(node, &mut |local| self.reads(local.0, live)),
         }
     }
 
     /// Adds what working the expression out reads, and what is read where it leaves a loop.
     fn expression(&self, expression: &Expression, live: &mut Set) {
-        if self.later.is_some() {
-            match expression {
-                Expression::At(_, value) => return self.expression(value, live),
-                Expression::Then(first, second) => {
-                    self.expression(second, live);
+        match expression {
+            Expression::At(_, value) => return self.expression(value, live),
+            Expression::Then(first, second) => {
+                self.expression(second, live);
 
-                    return self.expression(first, live);
-                }
-                Expression::Assign(local, value) => {
-                    if !self.held.has(local.0) {
-                        live.remove(local.0);
-                    }
-
-                    return self.expression(value, live);
-                }
-                _ => {}
+                return self.expression(first, live);
             }
+            Expression::Assign(local, value) => {
+                if !self.held.has(local.0) {
+                    live.remove(local.0);
+                }
+
+                return self.expression(value, live);
+            }
+            _ => {}
         }
         each(expression, &mut |node| {
             self.node(node, live);
@@ -344,22 +311,27 @@ impl Lives {
 
     fn statement(&mut self, statement: &Statement, mut live: Set) -> Set {
         let mut leaves = false;
+        let mut read = Set::default();
         let mut named = Set::default();
         let mut inner = 0;
         let mut reads: Vec<(usize, &Expression)> = Vec::new();
         let mut times: Vec<usize> = Vec::new();
         let set = set_by(statement);
         each_in(std::slice::from_ref(statement), &mut |node| {
-            self.node(node, &mut named);
+            self.node(node, &mut read);
+            if let Node::Expression(Expression::Assign(local, _)) | Node::Statement(Statement::Set(local, _)) = node {
+                named.add(local.0);
+            }
             leaves |= matches!(node, Node::Expression(Expression::Leave(..)));
             inner += usize::from(matches!(node, Node::Statement(_)));
-            if let Node::Expression(read @ Expression::Local(local)) = node {
-                reads.push((local.0, read));
+            if let Node::Expression(value @ Expression::Local(local)) = node {
+                reads.push((local.0, value));
             }
             let mut each = Set::default();
             self.node(node, &mut each);
             times.extend(each.all());
         });
+        named.join(&read);
         live.join(&self.held);
         if leaves {
             self.leaving(&mut live);
@@ -372,15 +344,15 @@ impl Lives {
         let ended = named.all().filter(|&local| self.owned[local] && !after.has(local));
         // A loop is walked again with more that is read later, so the last walk says what holds.
         self.found.after.insert(std::ptr::from_ref(statement), ended.map(Local).collect());
-        for (local, read) in reads {
+        for (local, value) in reads {
             let written = set.is_some_and(|(set, _)| set.0 == local);
             // What the statement writes it reads no more, but where it throws and a `catch` reads it.
             let ends = if written { !self.held.has(local) } else { !after.has(local) };
-            let alone = times.iter().filter(|&&named| named == local).count() == 1 + usize::from(written);
+            let alone = times.iter().filter(|&&named| named == local).count() == 1;
             if inner == 1 && self.owned[local] && ends && alone {
-                self.found.moves.insert(std::ptr::from_ref(read));
+                self.found.moves.insert(std::ptr::from_ref(value));
             } else {
-                self.found.moves.remove(&std::ptr::from_ref(read));
+                self.found.moves.remove(&std::ptr::from_ref(value));
             }
         }
         if let Some((local, value)) = set {
@@ -453,7 +425,7 @@ impl Lives {
                 live.join(&caught);
                 self.held = outer;
             }
-            _ => live.join(&named),
+            _ => live.join(&read),
         }
 
         live

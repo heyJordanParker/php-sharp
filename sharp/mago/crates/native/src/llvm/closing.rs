@@ -6,15 +6,16 @@
 
 use super::borrow::Lender;
 use super::borrow::is_plain;
+use super::matters::Matters;
+use super::matters::leads;
 use crate::mir::Class;
-use crate::mir::Element;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
-use crate::mir::Type;
 use crate::walk::Node;
 use crate::walk::each_in;
 
@@ -23,21 +24,25 @@ pub(super) struct Closing<'program> {
     /// Whether the program has a body whose end can throw at all.
     closes: bool,
     classes: &'program [Class],
+    matters: &'program Matters,
     functions: Vec<bool>,
-    /// What each function gives.
-    gives: Vec<Option<Type>>,
     /// Whether a method of each slot can.
     slots: Vec<bool>,
 }
 
 impl<'program> Closing<'program> {
-    pub(super) fn of(program: &'program Program, lenders: &[Lender<'_>], closes: bool) -> Self {
+    pub(super) fn of(
+        program: &'program Program,
+        lenders: &[Lender<'_>],
+        matters: &'program Matters,
+        closes: bool,
+    ) -> Self {
         let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
         let mut closing = Self {
             closes,
             classes: &program.classes,
+            matters,
             functions: vec![closes && program.classes.iter().any(|class| class.destructs); program.functions.len()],
-            gives: program.functions.iter().map(|function| function.returns).collect(),
             slots: vec![false; width],
         };
         if !closes {
@@ -46,12 +51,12 @@ impl<'program> Closing<'program> {
         for (id, (function, lender)) in program.functions.iter().zip(lenders).enumerate() {
             closing.functions[id] |= function.asynchronous
                 || function.yields.is_some()
-                || (0..function.locals.len()).any(|local| closing.is_let_go(Local(local), function, lender));
+                || (0..function.locals.len()).any(|local| closing.is_let_go(Local(local), id, function, lender));
         }
         loop {
             let mut changed = false;
             for (id, (function, lender)) in program.functions.iter().zip(lenders).enumerate() {
-                if !closing.functions[id] && closing.statements(&function.body, function, lender) {
+                if !closing.functions[id] && closing.statements(&function.body, id, function, lender) {
                     closing.functions[id] = true;
                     changed = true;
                 }
@@ -69,7 +74,13 @@ impl<'program> Closing<'program> {
     }
 
     /// Whether the statements of the function can let go of a paused body.
-    pub(super) fn statements(&self, statements: &[Statement], function: &Function, lender: &Lender<'_>) -> bool {
+    pub(super) fn statements(
+        &self,
+        statements: &[Statement],
+        id: usize,
+        function: &Function,
+        lender: &Lender<'_>,
+    ) -> bool {
         let mut closes = false;
         // What is thrown goes to a `catch`, which lets go of it.
         let mut thrown = std::ptr::null();
@@ -86,7 +97,7 @@ impl<'program> Closing<'program> {
                         self.functions[called.0]
                     }
                     Node::Expression(value @ Expression::Exception(..)) if std::ptr::eq(value, thrown) => false,
-                    node => self.node(node, function, lender),
+                    node => self.node(node, id, function, lender),
                 };
         });
 
@@ -94,11 +105,11 @@ impl<'program> Closing<'program> {
     }
 
     /// Whether the function holds what the local has, and so lets go of it.
-    pub(super) fn is_let_go(&self, local: Local, function: &Function, lender: &Lender<'_>) -> bool {
-        self.closes && leads(function.locals[local.0]) && !lender.local(local) && !lender.is_steady(local)
+    pub(super) fn is_let_go(&self, local: Local, id: usize, function: &Function, lender: &Lender<'_>) -> bool {
+        self.closes && self.holds(local, id, function) && !lender.local(local) && !lender.is_steady(local)
     }
 
-    fn node(&self, node: Node<'_>, function: &Function, lender: &Lender<'_>) -> bool {
+    fn node(&self, node: Node<'_>, id: usize, function: &Function, lender: &Lender<'_>) -> bool {
         let of = |place: &Place| {
             let mut place = place;
             while let Place::Element(outer, _) = place {
@@ -107,11 +118,11 @@ impl<'program> Closing<'program> {
 
             match place {
                 Place::Field(_, class, index) => self.field(class.0, *index),
-                Place::Local(local) => leads(function.locals[local.0]),
+                Place::Local(local) => self.holds(*local, id, function),
                 Place::Element(..) => true,
             }
         };
-        let calls = |called: usize, gives: Option<Type>| self.functions[called] || gives.is_some_and(leads);
+        let holds = |value: &Expression| self.matters.value(id, value);
         match node {
             Node::Entered | Node::Left => false,
             Node::Expression(expression) => match expression {
@@ -154,35 +165,37 @@ impl<'program> Closing<'program> {
                 | Expression::FloatToInt(_)
                 | Expression::TextLength(_) => false,
                 Expression::Assign(local, _) | Expression::Replace(local, _) => {
-                    self.is_let_go(*local, function, lender)
+                    self.is_let_go(*local, id, function, lender)
                 }
-                Expression::List(element, _) => leads(Type::List(*element)),
-                Expression::ListJoin(element, ..) => leads(Type::List(*element)),
-                Expression::Table { values, .. } => leads(Type::Table { text: false, values: *values }),
-                Expression::Fields(flat, ..) => flat.leads(),
-                Expression::Value(flat, called, _) => calls(called.0, None) || flat.leads(),
-                Expression::New(class, called, _) => calls(called.0, None) || self.class(class.0),
-                Expression::Allocate(class) | Expression::Copy(class, _) => self.class(class.0),
+                Expression::List(..)
+                | Expression::ListJoin(..)
+                | Expression::Table { .. }
+                | Expression::Fields(..)
+                | Expression::Allocate(_)
+                | Expression::Copy(..) => holds(expression),
+                Expression::Value(_, called, _) | Expression::New(_, called, _) => {
+                    self.functions[called.0] || holds(expression)
+                }
                 Expression::SetField(_, class, index, _) => self.field(class.0, *index),
                 Expression::Initialize(_, class, values) => values.iter().any(|(index, _)| self.field(class.0, *index)),
-                Expression::Call(called, _) => calls(called.0, self.gives[called.0]),
+                Expression::Call(called, _) => self.functions[called.0] || holds(expression),
                 Expression::Invoke(slot, gives, _) => {
-                    self.slots.get(*slot).copied().unwrap_or(true) || gives.is_some_and(leads)
+                    self.slots.get(*slot).copied().unwrap_or(true) || gives.is_some_and(leads) && holds(expression)
                 }
                 Expression::Mutate(symbol, place, _, gives) => {
-                    !is_plain(symbol) || of(place) || gives.is_some_and(leads)
+                    !is_plain(symbol) || of(place) || gives.is_some_and(leads) && holds(expression)
                 }
                 Expression::Put(place, ..)
                 | Expression::Remove(place, ..)
                 | Expression::Take(place, ..)
                 | Expression::SetElement(place, ..) => of(place),
                 Expression::Runtime(symbol, gives, _) | Expression::Given(symbol, gives, _) => {
-                    !is_plain(symbol) || leads(*gives)
+                    !is_plain(symbol) || leads(*gives) && holds(expression)
                 }
                 _ => true,
             },
             Node::Statement(statement) => match statement {
-                Statement::Set(local, _) => self.is_let_go(*local, function, lender),
+                Statement::Set(local, _) => self.is_let_go(*local, id, function, lender),
                 Statement::Append(place, _) | Statement::Clear(place, _) => of(place),
                 Statement::Try { catches, .. } => !catches.is_empty(),
                 Statement::Evaluate(_)
@@ -203,11 +216,11 @@ impl<'program> Closing<'program> {
     }
 
     fn field(&self, class: usize, index: usize) -> bool {
-        self.classes[class].fields.get(index).copied().is_none_or(leads)
+        self.classes[class].fields.get(index).copied().is_none_or(leads) && self.matters.field(ClassId(class), index)
     }
 
-    fn class(&self, class: usize) -> bool {
-        self.classes[class].fields.iter().copied().any(leads)
+    fn holds(&self, local: Local, id: usize, function: &Function) -> bool {
+        leads(function.locals[local.0]) && self.matters.local(id, local)
     }
 }
 
@@ -217,14 +230,4 @@ fn bare(mut value: &Expression) -> &Expression {
     }
 
     value
-}
-
-/// Whether a value of the type can lead to a paused body.
-fn leads(kind: Type) -> bool {
-    match kind {
-        Type::Struct(flat) | Type::List(Element::Flat(flat)) => flat.leads(),
-        Type::List(Element::Word | Element::Byte | Element::Maybe)
-        | Type::Table { values: Element::Word | Element::Byte | Element::Maybe, .. } => false,
-        kind => kind.may_hold_objects(),
-    }
 }
