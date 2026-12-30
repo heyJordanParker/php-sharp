@@ -26,6 +26,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use memmap2::Mmap;
@@ -223,6 +225,13 @@ const GC_AUTO_SAMPLE: &str = "17";
 /// How many packs a store holds before [`Objects::collect`] packs them into one, as Git's `gc.autoPackLimit` sets it.
 const GC_AUTO_PACK_LIMIT: usize = 50;
 
+/// A number no other writer of this process marks packs by.
+fn next_freshening() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The folder of a store that holds its packs, as `.git/objects/pack` does.
 const PACK_FOLDER: &str = "pack";
 
@@ -248,6 +257,8 @@ struct Pack {
     entries: Vec<(ObjectId, u64)>,
     /// The pack's file and its index's file.
     paths: [PathBuf; 2],
+    /// The [`freshening`] that last marked the pack's file as found, zero while none has.
+    freshened: AtomicU64,
 }
 
 impl Pack {
@@ -277,7 +288,7 @@ impl Pack {
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
         let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
 
-        Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
+        Ok(Self { map, entries, paths: [pack, index.to_path_buf()], freshened: AtomicU64::new(0) })
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
@@ -498,7 +509,7 @@ impl Objects {
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let header = header(kind, content.len());
         let id = object_id(&header, content);
-        if self.holds(id, &Mutex::default())? {
+        if self.holds(id, next_freshening())? {
             return Ok(id);
         }
         let path = self.path(id);
@@ -513,14 +524,17 @@ impl Objects {
     }
 
     /// Whether a pack of the store or a loose file holds the object `id`, whose file it then marks as found now, as Git
-    /// freshens an object a write finds, so a collection that started before spares it. A pack `freshened` names is
-    /// marked already, as Git marks each pack once.
-    fn holds(&self, id: ObjectId, freshened: &Mutex<HashSet<PathBuf>>) -> io::Result<bool> {
+    /// freshens an object a write finds, so a collection that started before spares it. A pack the writer's `freshening`
+    /// marked is marked already, as Git marks each pack once.
+    fn holds(&self, id: ObjectId, freshening: u64) -> io::Result<bool> {
         for pack in self.packs()?.iter() {
             if pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok() {
-                let pack = &pack.paths[0];
-                let mut freshened = freshened.lock().unwrap_or_else(PoisonError::into_inner);
-                if freshened.contains(pack) || (freshen(pack)? && freshened.insert(pack.clone())) {
+                if pack.freshened.load(Ordering::Relaxed) == freshening {
+                    return Ok(true);
+                }
+                if freshen(&pack.paths[0])? {
+                    pack.freshened.store(freshening, Ordering::Relaxed);
+
                     return Ok(true);
                 }
             }
@@ -684,7 +698,8 @@ impl Objects {
     /// `gc.autoPackLimit`, packs every object the roots reach into one pack and deletes the loose objects and the other
     /// packs, as `git gc --auto` repacks. It deletes no file written since `before`, its [`Self::moment`], as
     /// `git gc --prune` spares what is newer than its cutoff. It also spares what was written since the oldest run that
-    /// is [`Self::live`] started, and what that run's base reaches. Gives how many files it deleted.
+    /// is [`Self::live`] started, and what that run's base reaches. A root the store never held reaches nothing, as a ref
+    /// an earlier release left may name one. Gives how many files it deleted.
     ///
     /// # Errors
     ///
@@ -696,7 +711,9 @@ impl Objects {
         let Some((bases, before)) = self.live_runs(before)? else {
             return Ok(0);
         };
-        let reached = self.reached(&[roots, &bases].concat())?;
+        let mut held = [roots, &bases].concat();
+        held.retain(|root| self.read_tree(*root).is_ok());
+        let reached = self.reached(&held)?;
         let (mut deleted, loose) = self.sweep(&reached, Some(before))?;
         if loose > GC_AUTO || self.packs()?.len() > GC_AUTO_PACK_LIMIT {
             deleted += self.repack(&reached, Some(before))?;
@@ -964,8 +981,8 @@ pub struct Batch<'objects> {
     path: PathBuf,
     /// The pack being written, or none once a write to it failed.
     pack: Mutex<Option<BatchPack>>,
-    /// The store's packs the batch's writes found an object in, each marked as found already.
-    freshened: Mutex<HashSet<PathBuf>>,
+    /// The number by which the batch marks each of the store's packs its writes find an object in, once.
+    freshening: u64,
 }
 
 /// The pack a [`Batch`] writes: its file, its length so far, and the offset of each object's entry in it, by ID.
@@ -994,7 +1011,7 @@ impl Objects {
             objects: self,
             path,
             pack: Mutex::new(Some(BatchPack { file, length: to_u64(header.len()), entries: BTreeMap::new() })),
-            freshened: Mutex::default(),
+            freshening: next_freshening(),
         })
     }
 }
@@ -1023,7 +1040,7 @@ impl Batch<'_> {
     /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
     fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
         let id = object_id(&header(kind, content.len()), content);
-        if self.objects.holds(id, &self.freshened)? {
+        if self.objects.holds(id, self.freshening)? {
             return Ok(id);
         }
         let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
