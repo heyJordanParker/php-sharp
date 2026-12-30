@@ -6,21 +6,16 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
-use std::cell::OnceCell;
 use std::ffi::c_void;
-use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::DerefMut;
-use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use crate::any::boxed;
@@ -35,6 +30,17 @@ use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
+
+pub use text::Chars;
+pub use text::STRING;
+pub use text::Text;
+pub use text::sharp_text_append;
+pub use text::sharp_text_compare;
+pub use text::sharp_text_equals;
+pub use text::sharp_text_int;
+pub use text::sharp_text_join;
+
+mod text;
 
 /// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
 const LASTING: i64 = 1 << 61;
@@ -346,7 +352,11 @@ impl Reference {
     where
         T: Body,
     {
-        let table = T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green);
+        Self::tabled(T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green), body)
+    }
+
+    /// A new object that the table, which frees a `T`, is of.
+    fn tabled<T>(table: &'static Table, body: T) -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
@@ -571,213 +581,6 @@ impl Drop for Reference {
             unsafe { sharp_cycle_root(self.0) };
         }
     }
-}
-
-/// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
-
-const UTF8_VALID: u64 = 1 << 55;
-const UTF8_INVALID: u64 = 1 << 56;
-const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
-
-pub trait Chars {
-    fn chars_bytes(&self) -> &[u8];
-
-    fn utf8(&self) -> Option<&str> {
-        std::str::from_utf8(self.chars_bytes()).ok()
-    }
-}
-
-impl Chars for [u8] {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl<const N: usize> Chars for [u8; N] {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl Chars for Vec<u8> {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl Chars for Text {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-
-    #[inline]
-    fn utf8(&self) -> Option<&str> {
-        let kept = &self.bytes().hash;
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
-            // SAFETY: the mark is set below, on these bytes, which never change.
-            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
-            UTF8_INVALID => None,
-            _ => {
-                let checked = std::str::from_utf8(self).ok();
-                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
-
-                checked
-            }
-        }
-    }
-}
-
-/// A `string`: bytes in a buffer of its own, or a view into another's.
-#[repr(transparent)]
-#[derive(Clone, Debug)]
-pub struct Text(Reference);
-
-/// What a `string` object holds. Compiled code writes a literal as one that no holder ever frees.
-#[repr(C)]
-struct Bytes {
-    start: NonNull<u8>,
-    length: usize,
-    /// The text whose buffer this one views, and none for a text that owns its buffer.
-    of: Option<Text>,
-    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
-    /// say whether the bytes are UTF-8, once that was asked.
-    hash: AtomicU64,
-}
-
-impl Body for Bytes {}
-
-pub const STRING: Layout = Layout {
-    name: "string",
-    offsets: &[
-        offset_of!(Object<Bytes>, header.holders),
-        offset_of!(Object<Bytes>, header.table),
-        offset_of!(Object<Bytes>, body.start),
-        offset_of!(Object<Bytes>, body.length),
-        offset_of!(Object<Bytes>, body.of),
-        offset_of!(Object<Bytes>, body.hash),
-    ],
-    size: Some(size_of::<Object<Bytes>>()),
-};
-
-impl Drop for Bytes {
-    fn drop(&mut self) {
-        if self.of.is_none() {
-            let buffer = NonNull::slice_from_raw_parts(self.start, self.length);
-            // SAFETY: `Text::new` leaked this box, and each view of it holds this object, so none is left.
-            drop(unsafe { Box::from_raw(buffer.as_ptr()) });
-        }
-    }
-}
-
-impl Text {
-    #[must_use]
-    pub fn new(bytes: Vec<u8>) -> Self {
-        let buffer = Box::leak(bytes.into_boxed_slice());
-        let length = buffer.len();
-
-        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
-    }
-
-    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
-    /// `ZSTR_CHAR`.
-    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
-        thread_local! {
-            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
-        }
-
-        // The thread's table is found once for them all.
-        MADE.with(|made| {
-            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
-        })
-    }
-
-    /// The bytes of `range`, which share this text's buffer.
-    ///
-    /// # Panics
-    ///
-    /// When `range` is not inside the text.
-    #[must_use]
-    pub fn view(&self, range: Range<usize>) -> Self {
-        let part = &self[range];
-        let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
-
-        let start = NonNull::from(part).cast();
-
-        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
-    }
-
-    /// The hash of the bytes as a key, worked out once for each text.
-    #[inline]
-    pub(crate) fn key_hash(&self) -> u64 {
-        let kept = &self.bytes().hash;
-        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
-        if hash != 0 {
-            return hash;
-        }
-        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
-        kept.fetch_or(hash, Ordering::Relaxed);
-
-        hash
-    }
-
-    /// How many hold the text.
-    #[must_use]
-    pub fn holders(&self) -> i64 {
-        self.0.holders()
-    }
-
-    fn bytes(&self) -> &Bytes {
-        // SAFETY: a `Text` refers to an object whose body is `Bytes`.
-        unsafe { self.0.body() }
-    }
-}
-
-impl Deref for Text {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        let bytes = self.bytes();
-        // SAFETY: `start` points at `length` bytes of the buffer the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length) }
-    }
-}
-
-/// The `string` that holds each of `count` texts at `parts` one after another.
-///
-/// # Safety
-///
-/// `parts` points at `count` texts, which stay unchanged during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
-    // SAFETY: the caller's contract above.
-    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
-    for part in parts {
-        joined.extend_from_slice(part);
-    }
-
-    Text::new(joined)
-}
-
-/// `value` in decimal.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::new(value.to_string().into_bytes())
-}
-
-/// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
-    left.as_deref() == right.as_deref()
-}
-
-/// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
-    let (left, right): (&[u8], &[u8]) = (&left, &right);
-
-    left.cmp(right) as i64
 }
 
 /// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
@@ -1462,8 +1265,21 @@ pub const KEYED: Layout = Layout {
         offset_of!(Object<Entries>, header.holders),
         offset_of!(Object<Entries>, header.table),
         offset_of!(Object<Entries>, body.length),
+        offset_of!(Object<Entries>, body.listed.start),
+        offset_of!(Object<Entries>, body.listed.length),
     ],
     size: None,
+};
+
+pub const ENTRY: Layout = Layout {
+    name: "Map's entry",
+    offsets: &[
+        offset_of!(Entry, value),
+        offset_of!(Entry, word),
+        offset_of!(Entry, mark),
+        offset_of!(Entry, next),
+    ],
+    size: Some(size_of::<Entry>()),
 };
 
 /// The chain of `chains`, none or a power of two of them past one, that a hash is in: the top bits of its product with
@@ -2462,16 +2278,44 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u
     table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
-/// Adds or replaces a key of the table the slot holds, which takes the key and the value.
-///
-/// # Safety
-///
-/// `value` points at a slot, or is null for a `Set`.
+/// [`sharp_table_find`] of an `int`, in a table that has no other keys.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, value: *const Slot) -> bool {
-    // SAFETY: the caller's contract above.
-    let value = unsafe { slot(value, 0) };
+pub extern "C" fn sharp_table_find_int(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
+    let entries = table.entries();
+    let mut place = entries.heads.get(entries.chain(key.cast_unsigned())).copied().unwrap_or(END);
+    while let Some(entry) = entries.listed.get(place as usize) {
+        if entry.word == key.cast_unsigned() {
+            return &raw const entry.value;
+        }
+        place = entry.next;
+    }
 
+    std::ptr::null()
+}
+
+/// [`sharp_table_find`] of a `string`, in a table that has no other keys.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
+    let mark = key.key_hash() as u32 | TEXT_KEY;
+    let entries = table.entries();
+    let mut place = entries.heads.get(entries.chain(u64::from(mark))).copied().unwrap_or(END);
+    while let Some(entry) = entries.listed.get(place as usize) {
+        if entry.mark == mark
+            && (entry.word == key.0.0.as_ptr() as u64 || matches!(&*entry.key(), Key::Text(held) if **held == **key))
+        {
+            return &raw const entry.value;
+        }
+        place = entry.next;
+    }
+
+    std::ptr::null()
+}
+
+/// Adds or replaces a key of the table the slot holds, which takes the key and the two words of the value, none of a
+/// `Set`'s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, first: u64, second: u64) -> bool {
+    let value = [first, second];
     let key = owned(kind, key);
     if matches!(key, Key::Object(_)) {
         let _ = table.find(&key);

@@ -5,6 +5,7 @@ use sharp_runtime::value::List;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 use sharp_runtime::value::sharp_list_extend_mixed;
+use sharp_runtime::value::sharp_text_append;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
@@ -12,27 +13,50 @@ use std::mem::ManuallyDrop;
 
 #[test]
 fn a_view_shares_the_buffer_and_keeps_it() {
-    let text = Text::new(b"one two".to_vec());
-    let two = text.view(4..7);
+    let text = Text::new(b"one two three four five".to_vec());
+    let two = text.view(4..23);
     assert_eq!(two.as_ptr(), text[4..].as_ptr());
     assert_eq!(text.holders(), 2);
-    let w = two.view(1..2);
+    let three = two.view(4..19);
     assert_eq!(text.holders(), 3);
     drop(text);
-    assert_eq!((&*two, &*w), (&b"two"[..], &b"w"[..]));
+    assert_eq!((&*two, &*three), (&b"two three four five"[..], &b"three four five"[..]));
 }
 
 #[test]
 fn texts_join_into_one_of_their_own() {
-    let parts = [Text::new(b"a".to_vec()), sharp_text_int(i64::MIN)];
-    // SAFETY: the array holds its two texts.
+    let text = Text::new(b"a".to_vec());
+    let part = [text.as_ptr() as u64, text.len() as u64];
+    let int = |value: i64| [value.cast_unsigned(), u64::MAX];
+    let parts = [part, int(i64::MIN), int(0), part, int(1234567)];
+    // SAFETY: the array holds its parts.
     let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
-    assert_eq!(&*joined, b"a-9223372036854775808");
-    assert_eq!((parts[0].holders(), joined.holders()), (1, 1));
+    assert_eq!(&*joined, b"a-92233720368547758080a1234567");
+    assert_eq!((text.holders(), joined.holders()), (1, 1));
+    assert_eq!(&*sharp_text_int(-70), b"-70");
     let same = Text::new(joined.to_vec());
     let [joined, same] = [joined, same].map(|text| ManuallyDrop::new(Some(text)));
     assert!(sharp_text_equals(joined.clone(), same.clone()));
     drop([joined, same].map(ManuallyDrop::into_inner));
+}
+
+#[test]
+fn a_text_grows_in_place_until_somebody_else_holds_it() {
+    let mut text = Text::new(Vec::new());
+    let mut expected = Vec::new();
+    for number in 0..1000 {
+        let parts = [[number, u64::MAX]];
+        let held = (number % 100 == 0).then(|| (text.clone(), expected.clone()));
+        // SAFETY: the array holds its part.
+        text = unsafe { sharp_text_append(text, parts.as_ptr(), parts.len()) };
+        expected.extend_from_slice(number.to_string().as_bytes());
+        assert_eq!(&*text, &*expected);
+        assert!(held.is_none_or(|(held, before)| *held == *before));
+    }
+    let own = [[text.as_ptr() as u64, text.len() as u64]];
+    // SAFETY: as above, and the text holds the bytes.
+    let twice = unsafe { sharp_text_append(text, own.as_ptr(), own.len()) };
+    assert_eq!(&*twice, [&*expected, &*expected].concat());
 }
 
 #[test]

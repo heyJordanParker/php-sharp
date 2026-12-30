@@ -34,7 +34,7 @@ const CAPACITY: u32 = 4;
 const NAMES: [&str; 4] = ["words", "bytes", "references", "mixed"];
 
 /// The bit of a count that says the collector holds the object as a root.
-const BUFFERED: u64 = 1 << 60;
+pub(super) const BUFFERED: u64 = 1 << 60;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The first element's address and the number of elements of the list `object`.

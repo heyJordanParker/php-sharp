@@ -16,7 +16,7 @@ public class Commands
     public async ExitCode main()
     {
         const text = await this.files.read(this.environment.arguments()[1]) ?? "";
-        const counts = new Map<string, int>();
+        Map<string, int> counts = [:];
         for (const line of text.lines()) {
             for (const word of line.split(" ")) {
                 counts[word] = (counts[word] ?? 0) + 1;
@@ -24,11 +24,11 @@ public class Commands
         }
         const top =
             counts
-                .keys()
-                .sortedWith((a, b) => counts[b] - counts[a])
+                .toList()
+                .sortedWith((a, b) => b[1] - a[1])
                 .slice(0, 10);
-        for (const word of top) {
-            this.console.writeLine(`${word} ${counts[word]}`);
+        for (const [word, count] of top) {
+            this.console.writeLine(`${word} ${count}`);
         }
 
         return ExitCode.success;

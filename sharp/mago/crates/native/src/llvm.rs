@@ -76,6 +76,7 @@ mod coroutine;
 mod cycles;
 mod declared;
 mod direct;
+mod entries;
 mod facts;
 mod goto;
 mod keys;
@@ -84,6 +85,7 @@ mod lists;
 mod memory;
 mod parse;
 mod sorted;
+mod texts;
 mod trace;
 mod web;
 
@@ -244,6 +246,7 @@ struct Runtime<'context> {
     statics: FunctionValue<'context>,
     free: FunctionValue<'context>,
     join: FunctionValue<'context>,
+    append: FunctionValue<'context>,
     int_to_text: FunctionValue<'context>,
     text_equals: FunctionValue<'context>,
     text_compare: FunctionValue<'context>,
@@ -301,6 +304,11 @@ fn emit<'context>(
         statics: module.add_function("sharp_statics", pointer.fn_type(&[pointer.into(), integer.into()], false), None),
         free: module.add_function("sharp_free", nothing.fn_type(&[pointer.into(), integer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
+        append: module.add_function(
+            "sharp_text_append",
+            pointer.fn_type(&[pointer.into(), pointer.into(), integer.into()], false),
+            None,
+        ),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
         exception_class_value: module.add_function(
@@ -422,6 +430,7 @@ fn emit<'context>(
         locals: Vec::new(),
         types: &[],
         owned: Vec::new(),
+        found: None,
         kinds: Vec::new(),
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
@@ -993,7 +1002,6 @@ fn literal_object<'context>(
     text: &[u8],
 ) -> PointerValue<'context> {
     let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
     // Equal literals are one object, as PHP's interned strings are, so a read knows a name by its pointer.
     let name = text.iter().fold(String::from("literal."), |name, byte| format!("{name}{byte:02x}"));
     if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
@@ -1005,7 +1013,6 @@ fn literal_object<'context>(
         table.into(),
         bytes.into_pointer_value().into(),
         length.into_int_value().into(),
-        pointer.const_null().into(),
         // The hash, which the runtime writes once a `Map` asks for it.
         integer.const_zero().into(),
     ]);
@@ -1142,7 +1149,7 @@ impl<'context> Tables<'context> {
             ),
             any_keys: declare("sharp_table_any_keys", object.fn_type(&[pointer], false)),
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
-            put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
+            put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, integer, integer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
             keys: declare("sharp_table_keys", object.fn_type(&[pointer, flag], false)),
@@ -1677,6 +1684,8 @@ struct Writer<'context, 'program, 'body> {
     types: &'body [Type],
     /// The lists of the loops around the statement being written that have one holder on every turn.
     owned: Vec<Local>,
+    /// The slot of the key that the write being written looks for.
+    found: Option<entries::Found<'context, 'body>>,
     /// The type of the value each local holds.
     kinds: Vec<BasicTypeEnum<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
@@ -1926,7 +1935,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if self.lender.as_ref().is_some_and(|lender| lender.local(*local)) {
                     let (value, _) = self.lend(value)?;
                     self.builder.build_store(self.locals[local.0], value)?;
-                } else {
+                } else if !self.append_text(*local, value)? {
+                    let value = self.value(value)?;
+                    self.store(self.locals[local.0], value)?;
+                }
+            }
+            Statement::Evaluate(expression) if let Some((local, value)) = self.assigned(expression) => {
+                if !self.append_text(local, value)? {
                     let value = self.value(value)?;
                     self.store(self.locals[local.0], value)?;
                 }
@@ -2366,6 +2381,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         literal_object(self.context, self.module, self.literal, text)
     }
 
+    /// The local, and what it is given, of an assignment whose value nothing reads, where the local holds its value.
+    fn assigned(&self, mut expression: &'body Expression) -> Option<(Local, &'body Expression)> {
+        while let Expression::At(_, inner) = expression {
+            expression = inner;
+        }
+        let Expression::Assign(local, value) = expression else {
+            return None;
+        };
+
+        (!self.lender.as_ref().is_some_and(|lender| lender.local(*local))).then_some((*local, value))
+    }
+
+    /// Where the bytes of the `string` `object` start, as a number, and how many there are.
+    fn text_words(&self, object: PointerValue<'context>) -> Result<[BasicValueEnum<'context>; 2], Failure> {
+        let integer = self.context.i64_type();
+        let layout = layouts::string(self.context);
+        let [start, length] = [2, 3].map(|part| {
+            let slot = self.builder.build_struct_gep(layout, object, part, "")?;
+
+            self.builder.build_load(integer, slot, "")
+        });
+
+        Ok([start?, length?])
+    }
+
     /// The bytes and the length of the `string` `object` holds.
     fn held_text(&self, object: PointerValue<'context>) -> Result<[BasicMetadataValueEnum<'context>; 2], Failure> {
         let integer = self.context.i64_type();
@@ -2785,17 +2825,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok((table, self.word(key, kind)?, key))
     }
 
-    /// The slot of the key's value, or null.
-    fn found(
-        &self,
-        table: BasicValueEnum<'context>,
-        (word, text): (IntValue<'context>, IntValue<'context>),
-    ) -> Result<PointerValue<'context>, Failure> {
-        let arguments = [table.into(), word.into(), text.into()];
-
-        Ok(self.called(self.runtime.tables.find, &arguments)?.into_pointer_value())
-    }
-
     fn lookup(
         &mut self,
         table: &'body Expression,
@@ -2804,9 +2833,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word)?;
+        let slot = self.found(table, word, kind)?;
         self.key_threw(kind, &[table, key])?;
         self.release(key)?;
+        let read = self.read_slot(slot, value)?;
+        self.release(table)?;
+
+        Ok(read)
+    }
+
+    /// The value of the type in a table's slot as a `T?`, which is null where there is no slot.
+    fn read_slot(&self, slot: PointerValue<'context>, value: Type) -> Result<BasicValueEnum<'context>, Failure> {
         let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
         let before = self.current()?;
@@ -2824,7 +2861,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let phi = self.builder.build_phi(read.get_type(), "")?;
         let nothing = read.get_type().const_zero();
         phi.add_incoming(&[(&read, found_end), (&nothing, before)]);
-        self.release(table)?;
 
         Ok(phi.as_basic_value())
     }
@@ -2836,7 +2872,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (table, word, key) = self.keyed(table, key, kind)?;
-        let slot = self.found(table, word)?;
+        let slot = self.found(table, word, kind)?;
         self.key_threw(kind, &[table, key])?;
         self.release(key)?;
         self.release(table)?;
@@ -2851,6 +2887,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: Option<&'body Expression>,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(value) = value
+            && let Some(written) = self.put_again(place, key, value, kind)?
+        {
+            return Ok(written);
+        }
         let (object, slot) = self.place(place)?;
         let mark = self.kept.len();
         if let Some(object) = object {
@@ -2861,20 +2902,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The value is worked out first, so the table copies itself when the value holds it.
         let value = value.map(|value| self.value(value)).transpose()?;
         self.kept.truncate(mark);
-        let held = match value {
-            Some(value) => {
-                // The table holds the value, and so does what reads the assignment.
-                self.retain(value)?;
-                let held = self.array(self.slot_type(), &[self.slot_type().const_zero()])?;
-                self.builder.build_store(held, self.slot_type().const_zero())?;
-                self.builder.build_store(held, value)?;
-                held
-            }
-            None => self.context.ptr_type(AddressSpace::default()).const_null(),
-        };
-        let (word, text) = self.word(key, kind)?;
-        let arguments = [slot.into(), word.into(), text.into(), held.into()];
-        let new = self.called(self.runtime.tables.put, &arguments)?;
+        // The table holds the value, and so does what reads the assignment.
+        if let Some(value) = value {
+            self.retain(value)?;
+        }
+        let new = self.add_entry(slot, self.word(key, kind)?, value)?;
         let held: Vec<_> = object.into_iter().chain(value).collect();
         self.key_threw(kind, &held)?;
         if let Some(object) = object {
@@ -2917,28 +2949,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let length = self.builder.build_struct_gep(layout, object, 2, "")?;
 
         Ok(self.builder.build_load(integer, length, "")?.into_int_value())
-    }
-
-    fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let mark = self.kept.len();
-        let mut values = Vec::with_capacity(parts.len());
-        for part in parts {
-            let (value, lent) = self.lend(part)?;
-            if !lent {
-                self.keep(value);
-            }
-            values.push(value);
-        }
-        let owned = self.kept.split_off(mark);
-        let array = self.array(pointer.into(), &values)?;
-        let count = self.context.i64_type().const_int(values.len() as u64, false);
-        let joined = self.called(self.runtime.join, &[array.into(), count.into()])?;
-        for value in owned {
-            self.release(value)?;
-        }
-
-        Ok(joined)
     }
 
     /// Whether two `string`s hold, or don't hold, the same bytes.
@@ -3177,7 +3187,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
+            Expression::Lookup(.., value) if let Some(slot) = self.found_before(expression) => {
+                self.read_slot(slot, *value)?
+            }
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
+            Expression::Places(table) => self.places(table)?,
+            Expression::IsGone(table, place) => self.is_gone(table, place)?,
+            Expression::EntryKey(table, place, kind) => self.entry_at(table, place, *kind, true)?,
+            Expression::EntryValue(table, place, kind) => self.entry_at(table, place, *kind, false)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
             Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,

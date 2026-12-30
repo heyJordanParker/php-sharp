@@ -583,6 +583,8 @@ mod tests {
         let held = Rc::new(RefCell::new(Mixed::Null));
         let object = Reference::keeping(0, Box::new(Open { held: Rc::clone(&held), open: true }));
         *held.borrow_mut() = Mixed::Object(object.clone());
+        // The object alone holds what it keeps, which goes with it.
+        drop(held);
         drop(object);
 
         assert_eq!((gc_collect_cycles(), CLOSED.get()), (1, 1));

@@ -719,6 +719,13 @@ pub enum Expression {
     Remove(Box<Place>, Box<Expression>, Type),
     /// How many entries the `Map` or the `Set` has.
     Size(Box<Expression>),
+    /// How many places a `Map` or a `Set` keeps entries at, those of removed ones among them.
+    Places(Box<Expression>),
+    /// Whether the entry at the place was removed.
+    IsGone(Box<Expression>, Box<Expression>),
+    /// The key at the place, of the type, and the value, of a table that has an entry there.
+    EntryKey(Box<Expression>, Box<Expression>, Type),
+    EntryValue(Box<Expression>, Box<Expression>, Type),
     /// The `List` of the keys, of the type, of the `Map` or the `Set`.
     Keys(Box<Expression>, Type),
     /// The `List` of the values, of the type, of the `Map`.
