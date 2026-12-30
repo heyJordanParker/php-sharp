@@ -604,7 +604,8 @@ fn emit<'context>(
         || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
-    let written_fields = borrow::written(program, &constructors);
+    let direct = direct::Direct::of(program);
+    let written_fields = borrow::written(program, &constructors, &direct);
     let kills = steady::Kills::of(program, &written_fields);
     let handed = ends::taken(program);
     let reads = !program.classes.iter().any(|class| class.destructs);
@@ -612,7 +613,6 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
-    let direct = direct::Direct::of(program);
     let lists = alone::Alone::of(program);
     let lenders: Vec<_> = program
         .functions

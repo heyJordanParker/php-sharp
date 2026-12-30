@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use mago_hash::HashSet;
 
 use super::constant::is_constant;
+use super::direct::Direct;
 use super::stacked::stacked;
 use super::steady::Kills;
 use super::steady::steady;
@@ -433,20 +434,34 @@ fn uses(function: &Function) -> Vec<Use> {
 }
 
 /// The starts of the names of the runtime's functions that work on numbers, texts and lists of them alone.
-const PLAIN: [&str; 14] = [
+const PLAIN: [&str; 28] = [
+    "sharp_abs_",
+    "sharp_ceil",
     "sharp_characters",
+    "sharp_chr",
     "sharp_code_points",
-    "sharp_explode",
+    "sharp_cos",
+    "sharp_exp",
     "sharp_float_",
+    "sharp_floor",
+    "sharp_greater_",
     "sharp_implode",
     "sharp_int_",
     "sharp_is_numeric",
+    "sharp_lesser_",
     "sharp_list_",
+    "sharp_log",
     "sharp_mb_",
     "sharp_number_",
+    "sharp_ord",
+    "sharp_pow",
+    "sharp_round",
+    "sharp_sin",
+    "sharp_sqrt",
     "sharp_str_",
     "sharp_strspn",
     "sharp_substr",
+    "sharp_tan",
     "sharp_text_",
 ];
 
@@ -484,7 +499,7 @@ pub(super) fn constructors(program: &Program) -> BTreeSet<usize> {
 
 /// What each function can write while it runs, itself or through what it calls, with the same field of each class above
 /// and below the one the code names.
-pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<Written> {
+pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>, direct: &Direct) -> Vec<Written> {
     let functions = program.functions.len();
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
     // One set for each function, then one for each method slot, which a call of the slot can run any method of, and one
@@ -516,8 +531,11 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     called.insert(constructor.0);
                     None
                 }
-                Node::Expression(Expression::Invoke(slot, ..)) => {
-                    called.extend((*slot < width).then_some(functions + slot));
+                Node::Expression(Expression::Invoke(slot, _, values)) => {
+                    match direct.called(&program.classes, id, *slot, values.first()) {
+                        Some(only) => called.insert(only.0),
+                        None => *slot < width && called.insert(functions + slot),
+                    };
                     None
                 }
                 // The runtime runs the program's code by name, and a paused body runs beside this one.
