@@ -50,6 +50,7 @@ use mago_hash::HashMap;
 use self::entries::Key;
 use crate::choices;
 use crate::extend;
+use crate::fixed;
 use crate::flat;
 use crate::fuse;
 use crate::given;
@@ -229,6 +230,24 @@ const BY_NAME: [&str; 37] = [
     "sharp_look_step",
 ];
 
+/// Whether code that only knows a name may read or write a field, or call a method.
+fn finds_by_name(program: &Program) -> bool {
+    let mut finds = false;
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| {
+            finds |= match node {
+                Node::Expression(Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..)) => {
+                    BY_NAME.contains(symbol)
+                }
+                Node::Expression(Expression::Named(..) | Expression::Called(..)) => true,
+                _ => false,
+            };
+        });
+    }
+
+    finds
+}
+
 /// Whether the program may show a field of an object to code that only knows its type, by its name or as JSON.
 fn shows_fields(program: &Program) -> bool {
     let mut shows = false;
@@ -279,6 +298,9 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     settled::settle(&mut program);
     fuse::fuse(&mut program);
     paused::source(&mut program);
+    if !finds_by_name(&program) {
+        fixed::call(&mut program);
+    }
     given::give(&mut program);
     paused::unpause(&mut program);
     choices::branch(&mut program);

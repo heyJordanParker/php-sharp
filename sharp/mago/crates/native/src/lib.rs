@@ -14,6 +14,7 @@ mod constants;
 #[cfg(feature = "interpret")]
 pub mod eval;
 #[cfg(feature = "llvm")]
+mod fixed;
 mod flat;
 pub mod front;
 #[cfg(feature = "llvm")]

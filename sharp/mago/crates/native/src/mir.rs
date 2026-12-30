@@ -51,7 +51,7 @@ pub struct Worker {
 }
 
 /// A function's place in [`Program::functions`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassId(pub usize);
 
 /// The value a case of an enum holds in a field.
