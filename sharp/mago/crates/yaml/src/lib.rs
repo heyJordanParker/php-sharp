@@ -1,5 +1,7 @@
 //! Reads one YAML 1.2 document with its core schema, as a tree that knows where each node stands.
 
+use std::borrow::Cow;
+
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use saphyr_parser::Event;
@@ -15,6 +17,8 @@ use serde::Serializer;
 const DEPTH: usize = 512;
 /// How many values a document holds at most, each alias counted as what it stands for.
 const VALUES: usize = 10_000_000;
+/// How many keys a map is scanned for before a set of them is built.
+const SCANNED: usize = 8;
 
 /// A value of a document, at the line and column its text starts on, both counted from 1.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,7 +162,7 @@ impl<'text> Reader<'text> {
             }
             Event::MappingStart(anchor, tag) => {
                 collection(tag.as_deref(), "map", mark)?;
-                let mut entries = Vec::new();
+                let mut entries: Vec<(Node, Node)> = Vec::with_capacity(SCANNED);
                 let mut keys = HashSet::default();
                 loop {
                     let next = self.next()?;
@@ -166,12 +170,12 @@ impl<'text> Reader<'text> {
                         break;
                     }
                     let raw = match &next.0 {
-                        Event::Scalar(text, ..) => Some(text.to_string()),
+                        Event::Scalar(text, ..) => Some(text.clone()),
                         _ => None,
                     };
                     let mut key = self.node(next, depth + 1)?;
                     // A key is a whole number or text: any other scalar keeps the text written.
-                    key.value = match (key.value, raw) {
+                    key.value = match (key.value, &raw) {
                         (value @ (Value::Int(_) | Value::Text(_)), _) => value,
                         (Value::List(_) | Value::Map(_), _) => {
                             return Err(Refusal {
@@ -180,19 +184,23 @@ impl<'text> Reader<'text> {
                                 problem: "a key that is a list or a map".to_owned(),
                             });
                         }
-                        (_, Some(raw)) => Value::Text(raw),
+                        (_, Some(raw)) => Value::Text(raw.to_string()),
                         (_, None) => Value::Text(String::new()),
                     };
-                    let named = match &key.value {
-                        Value::Int(number) => number.to_string(),
-                        Value::Text(text) => text.clone(),
-                        _ => String::new(),
+                    // A short map is scanned, so it costs no set of its keys.
+                    let written = if entries.len() < SCANNED {
+                        entries.iter().any(|(other, _)| same_key(&other.value, &key.value))
+                    } else {
+                        if keys.is_empty() {
+                            keys.extend(entries.iter().map(|(other, _)| name(&other.value).into_owned()));
+                        }
+                        !keys.insert(name(&key.value).into_owned())
                     };
-                    if !keys.insert(named.clone()) {
+                    if written {
                         return Err(Refusal {
                             line: key.line,
                             column: key.column,
-                            problem: format!("the key '{named}' is written twice"),
+                            problem: format!("the key '{}' is written twice", name(&key.value)),
                         });
                     }
                     let next = self.next()?;
@@ -210,6 +218,23 @@ impl<'text> Reader<'text> {
         }
 
         Ok(node)
+    }
+}
+
+/// The text a key stands under: a whole number's digits are the same key as the text of them.
+fn name(key: &Value) -> Cow<'_, str> {
+    match key {
+        Value::Int(number) => Cow::Owned(number.to_string()),
+        Value::Text(text) => Cow::Borrowed(text),
+        _ => Cow::Borrowed(""),
+    }
+}
+
+fn same_key(one: &Value, other: &Value) -> bool {
+    match (one, other) {
+        (Value::Text(one), Value::Text(other)) => one == other,
+        (Value::Int(one), Value::Int(other)) => one == other,
+        _ => name(one) == name(other),
     }
 }
 
@@ -275,6 +300,9 @@ fn plain(text: &str) -> Value {
 
 /// A whole number in base 10, 8 or 16, or a float. A whole number past `int` reads as a float, as JSON's does.
 fn number(text: &str) -> Option<Value> {
+    if !text.starts_with(|first: char| first.is_ascii_digit() || matches!(first, '+' | '-' | '.')) {
+        return None;
+    }
     let digits = |text: &str, radix| !text.is_empty() && text.chars().all(|digit| digit.is_digit(radix));
     for (prefix, radix) in [("0o", 8), ("0x", 16)] {
         if let Some(rest) = text.strip_prefix(prefix) {

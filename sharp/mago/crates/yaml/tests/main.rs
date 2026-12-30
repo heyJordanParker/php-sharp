@@ -35,6 +35,10 @@ fn a_refusal_names_the_line_and_column() {
         "1:4: the tag 'tag:yaml.org,2002:binary' is outside YAML 1.2's core schema"
     );
     assert_eq!(refused("a: 1\na: 2\n"), "2:1: the key 'a' is written twice");
+    assert_eq!(refused("1: a\n'1': b\n"), "2:1: the key '1' is written twice");
+    let long = (0..20).map(|key| format!("k{key}: 1\n")).collect::<String>();
+    assert_eq!(refused(&format!("{long}k3: 2\n")), "21:1: the key 'k3' is written twice");
+    assert_eq!(refused(&format!("{long}k19: 2\n")), "21:1: the key 'k19' is written twice");
 }
 
 #[test]
