@@ -139,7 +139,7 @@ impl Checker<'_> {
     }
 
     /// What the method at `at` writes after `when`: the one part of it that is an expression.
-    pub(super) fn condition_of(&mut self, at: At) -> Option<At> {
+    pub(super) fn condition_of(&self, at: At) -> Option<At> {
         self.parts(at).into_iter().find(|&part| {
             !matches!(
                 self.kind(part),
