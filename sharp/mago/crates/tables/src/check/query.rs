@@ -59,7 +59,7 @@ impl Checker<'_> {
         self.text(full).starts_with(b"Sharp\\")
     }
 
-    fn has_attribute(&mut self, attributes: &[At], name: &[u8]) -> bool {
+    pub(super) fn has_attribute(&mut self, attributes: &[At], name: &[u8]) -> bool {
         attributes.iter().any(|&at| self.is_data_attribute(at, name))
     }
 

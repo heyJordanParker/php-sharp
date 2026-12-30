@@ -16,7 +16,7 @@ use super::Given;
 
 impl Checker<'_> {
     /// Whether a direct modifier of the row `at` is `word`.
-    fn modified(&self, at: At, word: &[u8]) -> bool {
+    pub(super) fn modified(&self, at: At, word: &[u8]) -> bool {
         self.parts(at).into_iter().any(|one| self.kind(one) == NodeKind::Modifier && self.text(self.name(one)) == word)
     }
 
