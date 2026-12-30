@@ -185,3 +185,32 @@ pub(crate) fn first(text: &Text, other: &[u8], start: usize) -> Option<usize> {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Text;
+    use super::characters;
+    use super::first;
+    use super::part;
+
+    #[test]
+    fn a_wide_text_is_read_by_the_numbers_of_its_characters() {
+        for (words, word) in [(3, "né "), (40, "é"), (90, "漢字 word "), (300, "a😀b")] {
+            let whole: Vec<char> =
+                (0..words).flat_map(|at| format!("{word}{at}").chars().collect::<Vec<_>>()).collect();
+            let text = Text::new(whole.iter().collect::<String>().into_bytes());
+            assert_eq!(characters(&text), whole.len());
+            let mut seed = 7usize;
+            for _ in 0..4_000 {
+                seed = seed * 16_807 % 2_147_483_647;
+                let (start, length) = (seed % (whole.len() + 1), seed / 1024 % (whole.len() + 9));
+                let end = (start + length).min(whole.len());
+                let cut = part(&text, start, length);
+                assert_eq!(*cut, *whole[start..end].iter().collect::<String>().into_bytes());
+                assert_eq!(characters(&cut), end - start);
+                let wanted = whole[start..].iter().position(|one| *one == '7').map(|at| start + at);
+                assert_eq!(first(&text, b"7", start), wanted);
+            }
+        }
+    }
+}

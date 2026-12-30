@@ -2745,7 +2745,11 @@ impl<A, R> Clone for Closure<A, R> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
     use super::END;
+    use super::Elements;
     use super::Entries;
     use super::Key;
     use super::Keyed;
@@ -2775,5 +2779,41 @@ mod tests {
             .sum();
         assert!(steps <= keys.len() * 4, "{steps} steps to read {} keys", keys.len());
         assert!(table.iter().map(|(key, _)| if let Key::Word(word) = *key { word } else { -1 }).eq(keys));
+    }
+
+    #[test]
+    fn a_list_changes_at_both_ends_as_a_deque_does() {
+        let held: Vec<Rc<usize>> = (0..7).map(Rc::new).collect();
+        for grows in [2, 3, 4] {
+            let (mut list, mut deque) = (Elements::new(Vec::new()), VecDeque::new());
+            let mut seed = 7usize;
+            for _ in 0..20_000 {
+                seed = seed * 16_807 % 2_147_483_647;
+                let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
+                match seed / 8 % 8 {
+                    turn if turn < grows && seed.is_multiple_of(2) => {
+                        list.push(Rc::clone(one));
+                        deque.push_back(one);
+                    }
+                    turn if turn < grows => {
+                        list.insert(0, Rc::clone(one));
+                        deque.push_front(one);
+                    }
+                    4 if at < deque.len() => {
+                        assert_eq!(Some(&list.take(at)), deque.remove(at));
+                    }
+                    5 => {
+                        list.insert(at, Rc::clone(one));
+                        deque.insert(at, one);
+                    }
+                    6 => list.change(|elements| elements.shrink_to_fit()),
+                    _ if !deque.is_empty() => assert_eq!(Some(&list.take(0)), deque.pop_front()),
+                    _ => {}
+                }
+                assert!(list.len() == deque.len() && list.capacity() >= list.len());
+            }
+            assert!(list.iter().eq(deque));
+        }
+        assert!(held.iter().all(|one| Rc::strong_count(one) == 1));
     }
 }

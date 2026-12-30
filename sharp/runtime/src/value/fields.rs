@@ -435,11 +435,13 @@ pub unsafe extern "C" fn sharp_list_put_in_fields(list: &mut FieldList, index: u
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::mem::offset_of;
 
     use super::Fields;
     use super::Object;
     use super::Plain;
+    use super::Shape;
     use crate::value::LIST;
 
     #[test]
@@ -453,5 +455,41 @@ mod tests {
         ];
 
         assert_eq!(parts.map(|part| body + part), LIST.offsets[2..]);
+    }
+
+    #[test]
+    fn a_list_of_fields_changes_at_both_ends_as_a_deque_does() {
+        let (mut list, mut deque) = (Fields::new(Vec::new(), Shape { words: 3, counted: 0 }), VecDeque::new());
+        let mut seed = 7usize;
+        for _ in 0..20_000 {
+            seed = seed * 16_807 % 2_147_483_647;
+            let (one, at) = ([seed as u64, 1, seed as u64 / 3], seed / 64 % (deque.len() + 1));
+            match seed / 8 % 8 {
+                0 => {
+                    list.put_in(deque.len(), &one);
+                    deque.push_back(one);
+                }
+                1..=2 => {
+                    list.put_in(0, &one);
+                    deque.push_front(one);
+                }
+                3 => {
+                    list.put_in(at, &one);
+                    deque.insert(at, one);
+                }
+                4 if at < deque.len() => {
+                    list.take_out(at);
+                    deque.remove(at);
+                }
+                5 => list.reserve(seed % 9, true),
+                _ if !deque.is_empty() => {
+                    list.take_out(0);
+                    deque.pop_front();
+                }
+                _ => {}
+            }
+            assert_eq!(list.length, deque.len());
+        }
+        assert!(list.words().iter().eq(deque.iter().flatten()));
     }
 }
