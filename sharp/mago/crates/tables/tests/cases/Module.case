@@ -1,0 +1,8 @@
+namespace App;
+
+import Sharp.Data.Migration;
+
+module
+{
+    singleton List<Migration> = this.migrations; // expect: project-shape
+}

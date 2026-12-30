@@ -1,0 +1,5 @@
+namespace App.Migrations;
+
+import Sharp.Data.Migration;
+
+public class Users : Migration {} // expect: project-shape

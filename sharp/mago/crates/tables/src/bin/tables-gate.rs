@@ -17,8 +17,14 @@ static GLOBAL: MiMalloc = MiMalloc;
 
 fn main() -> std::io::Result<()> {
     let mut paths = Vec::new();
+    let mut names = mago_hash::HashMap::default();
     for folder in std::env::args_os().skip(1) {
+        let found = paths.len();
         find(Path::new(&folder), &mut paths)?;
+        for path in &paths[found..] {
+            let name = path.strip_prefix(&folder).unwrap_or(path);
+            names.insert(path.clone(), name.as_os_str().as_encoded_bytes().to_vec());
+        }
     }
     paths.sort();
 
@@ -49,7 +55,7 @@ fn main() -> std::io::Result<()> {
     for path in &paths {
         let contents = std::fs::read(path)?;
         lines += contents.split(|&byte| byte == b'\n').count() - 1;
-        let name = path.as_os_str().as_encoded_bytes().to_vec();
+        let name = names.get(path).cloned().unwrap_or_default();
         tables.read(&arena, &File::ephemeral(name.into(), contents.into()));
         arena.reset();
     }

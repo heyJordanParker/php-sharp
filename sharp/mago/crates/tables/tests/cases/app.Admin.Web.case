@@ -1,0 +1,8 @@
+namespace App.Admin;
+
+import Sharp.Net.HttpContext;
+
+public class Web // expect: project-shape
+{
+    public void main(HttpContext context) {}
+}

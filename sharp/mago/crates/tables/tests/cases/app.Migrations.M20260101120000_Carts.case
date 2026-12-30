@@ -1,0 +1,5 @@
+namespace App.Migrations;
+
+import Sharp.Data.Migration;
+
+public class M20260101120000_Carts : Migration {}

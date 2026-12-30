@@ -7,6 +7,7 @@ mod mcp;
 mod php;
 mod query;
 mod routes;
+mod shape;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -145,6 +146,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.field_attributes();
     checker.route_paths();
     checker.mcp_tools();
+    checker.project_shape();
     for class in 1..checker.declarations.classes.len() as u32 {
         checker.class(class);
     }

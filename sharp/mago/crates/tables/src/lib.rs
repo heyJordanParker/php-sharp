@@ -87,6 +87,8 @@ pub struct Tables {
     pub names: Names,
     /// The rows of each file, held at exactly their size.
     pub files: Vec<Box<[Row]>>,
+    /// The path of each file, as it was read: relative to the project it is of.
+    pub paths: Vec<Name>,
     pub declarations: Vec<Declaration>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,
@@ -100,6 +102,8 @@ impl Tables {
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
+        let path = self.names.intern(&file.name);
+        self.paths.push(path);
         self.reading.clear();
     }
 }

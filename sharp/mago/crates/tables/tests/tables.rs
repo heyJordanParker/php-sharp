@@ -20,7 +20,8 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
     let mut sources = Vec::new();
     let mut expected = Vec::new();
     for path in paths {
-        let name = format!("{}.sharp", path.file_stem().unwrap().to_str().unwrap());
+        // A case's name writes the folders of its path with `.`, as `app.Admin.Web.case` is `app/Admin/Web.sharp`.
+        let name = format!("{}.sharp", path.file_stem().unwrap().to_str().unwrap().replace('.', "/"));
         let source = fs::read_to_string(&path).unwrap();
         for (number, line) in source.lines().enumerate() {
             if let Some((_, codes)) = line.split_once("// expect: ") {

@@ -62,7 +62,7 @@ impl Checker<'_> {
     }
 
     /// The classes above `class`, the nearest first.
-    fn parents(&mut self, class: u32) -> Vec<u32> {
+    pub(super) fn parents(&mut self, class: u32) -> Vec<u32> {
         let mut all = vec![class];
         let mut next = 0;
         while let Some(&class) = all.get(next) {
