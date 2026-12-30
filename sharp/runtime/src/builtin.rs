@@ -821,6 +821,44 @@ mod text {
         }
     }
 
+    /// The number of the character that the text is, or of none for an empty one.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_of(text: Text) -> i64 {
+        let mut place = 0;
+
+        if text.is_empty() { 0 } else { sharp_letter_next(&mut place, ManuallyDrop::new(text)) }
+    }
+
+    /// The character that is one number as often as `times`, from 0 to 255, says.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_repeat(character: i64, times: i64) -> Text {
+        let mut text = Text::copied(b"");
+        sharp_letter_append_times(&mut text, character, times);
+
+        text
+    }
+
+    /// Adds a character that is one number at the end of the text as often as `times`, from 0 to 255, says.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_append_times(text: &mut Text, character: i64, times: i64) {
+        let (bytes, length) = letter(character);
+        let count = usize::try_from(times).unwrap_or(0) * length;
+        // The bytes of a whole count of characters stand in each word.
+        let whole = 8 - 8 % length.max(1);
+        let mut word = [0; 8];
+        for (at, byte) in word[..whole].iter_mut().enumerate() {
+            *byte = bytes[at % length.max(1)];
+        }
+        let mut left = count;
+        while left > 0 {
+            let size = left.min(whole);
+            let mut part = [0; 8];
+            part[..size].copy_from_slice(&word[..size]);
+            text.push_word(value::word(part), size);
+            left -= size;
+        }
+    }
+
     /// As [`sharp_text_first_point`], of a character that is one number.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_letter_point(character: i64) -> i64 {

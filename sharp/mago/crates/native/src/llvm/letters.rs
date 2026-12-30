@@ -38,15 +38,21 @@ pub(super) const NEXT: &str = "sharp_letter_next";
 pub(super) const POINT: &str = "sharp_letter_point";
 const TEXT: &str = "sharp_letter_text";
 const APPEND: &str = "sharp_letter_append";
+const REPEAT: &str = "sharp_letter_repeat";
+const APPEND_TIMES: &str = "sharp_letter_append_times";
+/// The number of the character that a text is.
+const OF_TEXT: &str = "sharp_letter_of";
 
 /// Where the number says how many bytes the character takes.
 const LENGTH: u64 = 32;
 
-/// The number of the character the text is, or none for a text of no one character.
+/// The number of a character of one byte, beside that byte.
+const ONE: i64 = 1 << LENGTH;
+
+/// The number of the character the text is, or none for a text of more than one.
 fn number(text: &[u8]) -> Option<i64> {
     let mut characters = std::str::from_utf8(text).ok()?.chars();
-    characters.next()?;
-    if characters.next().is_some() {
+    if characters.next().is_some() && characters.next().is_some() {
         return None;
     }
     let bytes = text.iter().rev().fold(0, |bytes, &byte| (bytes << 8) | i64::from(byte));
@@ -55,48 +61,323 @@ fn number(text: &[u8]) -> Option<i64> {
 }
 
 pub(super) fn with_letters(mut program: Program) -> Program {
+    let known = Known::of(&program);
     for function in &mut program.functions {
-        hold(function);
+        let mut locals = std::mem::take(&mut function.locals);
+        walk::statements(&mut function.body, &mut Characters { known: &known, locals: &mut locals });
+        function.locals = locals;
+        hold(function, &known);
     }
 
     program
 }
 
-fn hold(function: &mut Function) {
+/// The functions of the library that ask what a character is, or make one.
+#[derive(Default)]
+struct Known {
+    /// Each that asks whether every character is of a class, with the class as a pattern writes it.
+    asks: HashMap<usize, Vec<u8>>,
+    character: Option<usize>,
+    repeat: Option<usize>,
+    parse: Option<usize>,
+    unwraps: Vec<usize>,
+}
+
+impl Known {
+    fn of(program: &Program) -> Self {
+        let mut known = Self::default();
+        for (id, function) in program.functions.iter().enumerate() {
+            let runs = |symbol: &str| {
+                let mut found = false;
+                each_in(&function.body, &mut |node| {
+                    found |= matches!(node, Node::Expression(Expression::Runtime(called, ..)) if *called == symbol);
+                });
+
+                found
+            };
+            match function.name.as_slice() {
+                b"Int::toCharacter" if runs("sharp_mb_chr") => known.character = Some(id),
+                b"StringMembers::repeat" if runs("sharp_str_repeat") => known.repeat = Some(id),
+                b"Int::parse" => known.parse = Some(id),
+                b"Result::unwrap" if function.returns == Some(Type::Int) => known.unwraps.push(id),
+                name if name.starts_with(b"StringMembers::is") => {
+                    if let [Statement::Return(Some(Expression::Call(each, values)))] = function.body.as_slice()
+                        && program.functions[each.0].name == b"StringMembers::isEach"
+                        && let [Expression::Local(Local(0)), Expression::Text(class), _] = values.as_slice()
+                    {
+                        known.asks.insert(id, class.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        known
+    }
+}
+
+fn compare(operator: Binary, one: &Expression, other: i64) -> Expression {
+    Expression::Binary(operator, Type::Int, Box::new(one.clone()), Box::new(Expression::Int(other)))
+}
+
+fn between(value: &Expression, first: u8, last: u8) -> Expression {
+    let from = compare(Binary::GreaterOrEqual, value, i64::from(first));
+
+    Expression::And(Box::new(from), Box::new(compare(Binary::LessOrEqual, value, i64::from(last))))
+}
+
+/// Whether the code point, which is ASCII, is of the class, or none for a class this does not know.
+fn is_of(class: &[u8], point: &Expression) -> Option<Expression> {
+    let either = |one, other| Expression::Or(Box::new(one), Box::new(other));
+    let letter = || either(between(point, b'a', b'z'), between(point, b'A', b'Z'));
+
+    Some(match class {
+        br"\p{L}" => letter(),
+        br"\p{Nd}" => between(point, b'0', b'9'),
+        br"\p{L}\p{Nd}" => either(letter(), between(point, b'0', b'9')),
+        br"\p{Lu}" => between(point, b'A', b'Z'),
+        br"\p{Ll}" => between(point, b'a', b'z'),
+        br"\p{Z}\t\n\x{0B}\f\r\x{1C}-\x{1F}" => either(between(point, 9, 13), between(point, 28, 32)),
+        _ => return None,
+    })
+}
+
+/// Makes the character of a code point below 128 from its number, with no call.
+struct Characters<'program> {
+    known: &'program Known,
+    locals: &'program mut Vec<Type>,
+}
+
+impl Characters<'_> {
+    fn called(&self, found: &mut Expression, id: Option<usize>) -> Option<Vec<Expression>> {
+        match found {
+            Expression::Call(called, values) if Some(called.0) == id => Some(std::mem::take(values)),
+            _ => None,
+        }
+    }
+}
+
+impl Change for Characters<'_> {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        let Expression::Call(called, _) = found else {
+            return false;
+        };
+        let called = *called;
+        let Some(mut values) = self.called(found, self.known.character) else {
+            return false;
+        };
+        for value in &mut values {
+            walk::expression(value, self);
+        }
+        let point = held(self.locals);
+        let number = Expression::Binary(
+            Binary::BitwiseOr,
+            Type::Int,
+            Box::new(Expression::Local(point)),
+            Box::new(Expression::Int(ONE)),
+        );
+        let short = between(&Expression::Local(point), 0, 0x7F);
+        let short = Expression::Conditional(
+            Box::new(short),
+            Box::new(Expression::Runtime(TEXT, Type::Text, vec![number])),
+            Box::new(Expression::Call(called, vec![Expression::Local(point)])),
+        );
+        *found = after(point, values.swap_remove(0), short);
+
+        true
+    }
+}
+
+/// A new local for an `int`.
+fn held(locals: &mut Vec<Type>) -> Local {
+    locals.push(Type::Int);
+
+    Local(locals.len() - 1)
+}
+
+/// The expression, once the local holds the value.
+fn after(local: Local, value: Expression, then: Expression) -> Expression {
+    Expression::Then(Box::new(Expression::Assign(local, Box::new(value))), Box::new(then))
+}
+
+/// Calls `found` with each local that a statement sets, and what to.
+fn each_set(statements: &mut [Statement], found: &mut dyn FnMut(Local, &mut Expression)) {
+    fn assigned(value: &mut Expression, found: &mut dyn FnMut(Local, &mut Expression)) {
+        match value {
+            Expression::At(_, value) => assigned(value, found),
+            Expression::Assign(local, value) => found(*local, value),
+            _ => {}
+        }
+    }
+
+    for statement in statements {
+        match statement {
+            Statement::Set(local, value) => found(*local, value),
+            Statement::Evaluate(value) => assigned(value, found),
+            Statement::If { then, otherwise, .. } => {
+                each_set(then, found);
+                each_set(otherwise, found);
+            }
+            Statement::Loop { body, step, .. } => {
+                each_set(body, found);
+                each_set(step, found);
+            }
+            Statement::Try { body, catches, finally } => {
+                each_set(body, found);
+                for catch in catches {
+                    each_set(&mut catch.body, found);
+                }
+                each_set(finally, found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the value is one character or none, whose number is known, and of which each local in `letters` is one.
+/// Calls `named` with each of those.
+fn is_letter(value: &Expression, letters: &Letters, known: &Known, named: &mut dyn FnMut(Local)) -> bool {
+    match value {
+        Expression::At(_, value) | Expression::Then(_, value) => is_letter(value, letters, known, named),
+        Expression::Conditional(_, then, otherwise) => {
+            is_letter(then, letters, known, named) && is_letter(otherwise, letters, known, named)
+        }
+        Expression::Text(text) => number(text).is_some(),
+        Expression::Runtime(TEXT, ..) => true,
+        Expression::Call(called, _) => Some(called.0) == known.character,
+        Expression::Local(local) if letters.contains_key(local) => {
+            named(*local);
+            true
+        }
+        _ => place_of(value).is_some(),
+    }
+}
+
+/// Has the expression, which [`is_letter`] knows, give the number.
+fn as_number(value: &mut Expression) {
+    match value {
+        Expression::At(_, value) | Expression::Then(_, value) => as_number(value),
+        Expression::Conditional(_, then, otherwise) => {
+            as_number(then);
+            as_number(otherwise);
+        }
+        Expression::Text(text) => *value = Expression::Int(number(text).unwrap_or_default()),
+        Expression::Runtime(TEXT, _, values) => *value = values.swap_remove(0),
+        Expression::Call(..) => {
+            let text = std::mem::replace(value, Expression::Int(0));
+            *value = Expression::Runtime(OF_TEXT, Type::Int, vec![text]);
+        }
+        _ => {}
+    }
+}
+
+fn hold(function: &mut Function, known: &Known) {
     let mut writes = vec![0usize; function.locals.len()];
-    let mut characters = Vec::new();
-    each_in(&function.body, &mut |node| {
-        each_written(node, &mut |local| writes[local.0] += 1);
-        if let Node::Statement(Statement::Set(local, value)) = node
-            && let Some(place) = place_of(value)
-        {
-            characters.push((*local, place));
+    each_in(&function.body, &mut |node| each_written(node, &mut |local| writes[local.0] += 1));
+    let mut sets = vec![0usize; function.locals.len()];
+    each_set(&mut function.body, &mut |local, _| sets[local.0] += 1);
+    let texts = function.locals.iter().enumerate().skip(function.parameters);
+    let mut letters: Letters = texts
+        .filter(|(local, kind)| **kind == Type::Text && sets[*local] > 0 && sets[*local] == writes[*local])
+        .map(|(local, _)| (Local(local), Uses::default()))
+        .collect();
+    loop {
+        let mut others = Vec::new();
+        each_set(&mut function.body, &mut |local, value| {
+            if letters.contains_key(&local) && !is_letter(value, &letters, known, &mut |_| {}) {
+                others.push(local);
+            }
+        });
+        if !others.is_empty() {
+            letters.retain(|local, _| !others.contains(local));
+            continue;
+        }
+        if letters.is_empty() {
+            return;
+        }
+        for uses in letters.values_mut() {
+            *uses = Uses::default();
+        }
+        walk::statements(&mut function.body, &mut Count(&mut letters, known));
+        let mut given = Vec::new();
+        each_set(&mut function.body, &mut |local, value| {
+            if letters.contains_key(&local) {
+                is_letter(value, &letters, known, &mut |from| given.push(from));
+            }
+        });
+        for from in given {
+            if let Some(uses) = letters.get_mut(&from) {
+                uses.others -= 1;
+                uses.given += 1;
+            }
+        }
+        let count = letters.len();
+        letters.retain(|_, uses| uses.cheap + uses.given > 0 && uses.cheap >= uses.others);
+        if letters.len() == count {
+            break;
+        }
+    }
+    let mut places = Vec::new();
+    each_set(&mut function.body, &mut |local, value| {
+        if letters.contains_key(&local) {
+            places.extend(place_of(value));
         }
     });
-    let mut letters: Letters = characters
-        .into_iter()
-        .filter(|(local, _)| local.0 >= function.parameters && writes[local.0] == 1)
-        .map(|(local, place)| (local, Uses { place, cheap: 0, others: 0 }))
-        .collect();
-    if letters.is_empty() {
-        return;
-    }
-    walk::statements(&mut function.body, &mut Count(&mut letters));
-    letters.retain(|_, uses| uses.cheap > 0 && uses.cheap >= uses.others);
     for local in letters.keys() {
         function.locals[local.0] = Type::Int;
     }
-    walk::statements(&mut function.body, &mut Numbers(&letters));
+    let mut locals = std::mem::take(&mut function.locals);
+    let mut numbers = Numbers { letters: &letters, places, known, locals: &mut locals };
+    walk::statements(&mut function.body, &mut numbers);
+    function.locals = locals;
+    each_set(&mut function.body, &mut |local, value| {
+        if letters.contains_key(&local) {
+            as_number(value);
+        }
+    });
 }
 
 type Letters = HashMap<Local, Uses>;
 
-/// How many places read the character for what its number says, and how many need the `string`.
+/// How many places read the character for what its number says, how many need the `string`, and how many give it to
+/// another letter.
+#[derive(Default)]
 struct Uses {
-    /// The local that holds how far its loop has read the text, which no other loop uses.
-    place: Local,
     cheap: usize,
     others: usize,
+    given: usize,
+}
+
+/// A call of the library that a letter's number answers.
+enum Asked {
+    /// Whether it is of the class.
+    Is(Local, Vec<u8>),
+    /// The `int` its digit writes.
+    Digit(Local),
+    Repeat(Local),
+}
+
+fn asked(found: &Expression, letters: &Letters, known: &Known) -> Option<Asked> {
+    let Expression::Call(called, values) = found else {
+        return None;
+    };
+    if let Some(class) = known.asks.get(&called.0) {
+        is_of(class, &Expression::Int(0))?;
+
+        return Some(Asked::Is(letter(values.first()?, letters)?, class.clone()));
+    }
+    if Some(called.0) == known.repeat {
+        return Some(Asked::Repeat(letter(values.first()?, letters)?));
+    }
+    if known.unwraps.contains(&called.0)
+        && let Expression::Call(parse, values) = without_site(values.first()?)
+        && Some(parse.0) == known.parse
+        && let [text, Expression::Int(10)] = values.as_slice()
+    {
+        return Some(Asked::Digit(letter(text, letters)?));
+    }
+
+    None
 }
 
 /// The place the expression reads the next character of a text at.
@@ -153,7 +434,7 @@ fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
     Some([side(left)?, side(right)?])
 }
 
-struct Count<'letters>(&'letters mut Letters);
+struct Count<'letters>(&'letters mut Letters, &'letters Known);
 
 impl Count<'_> {
     fn cheap(&mut self, letter: Local) {
@@ -173,6 +454,16 @@ impl Change for Count<'_> {
             for side in sides {
                 if let Expression::Local(local) = side {
                     self.cheap(local);
+                }
+            }
+            return true;
+        }
+        if let Some(asked) = asked(found, self.0, self.1) {
+            let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local)) = asked;
+            self.cheap(local);
+            if let Expression::Call(_, values) = found {
+                for value in values.iter_mut().skip(1) {
+                    walk::expression(value, self);
                 }
             }
             return true;
@@ -200,11 +491,73 @@ impl Change for Count<'_> {
     }
 }
 
-struct Numbers<'letters>(&'letters Letters);
+struct Numbers<'letters> {
+    letters: &'letters Letters,
+    /// The locals that hold how far the loops of the letters have read their texts.
+    places: Vec<Local>,
+    known: &'letters Known,
+    locals: &'letters mut Vec<Type>,
+}
+
+impl Numbers<'_> {
+    /// Changes what the call passes, and not the call.
+    fn parts(&mut self, call: &mut Expression) {
+        if let Expression::Call(_, values) = call {
+            for value in values {
+                walk::expression(value, self);
+            }
+        }
+    }
+
+    /// What answers the call, whose own code runs only where the number of the letter does not.
+    fn answered(&mut self, asked: Asked, found: &mut Expression) {
+        let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local)) = asked;
+        let point = Expression::Binary(
+            Binary::BitwiseXor,
+            Type::Int,
+            Box::new(Expression::Local(local)),
+            Box::new(Expression::Int(ONE)),
+        );
+        let mut call = std::mem::replace(found, Expression::Int(0));
+        let either = |one, two, three| Expression::Conditional(Box::new(one), Box::new(two), Box::new(three));
+        match asked {
+            Asked::Is(_, class) => {
+                self.parts(&mut call);
+                let Some(is) = is_of(&class, &point) else {
+                    return;
+                };
+                *found = either(between(&point, 0, 0x7F), is, call);
+            }
+            Asked::Digit(_) => {
+                self.parts(&mut call);
+                *found = either(between(&point, b'0', b'9'), compare(Binary::Subtract, &point, 48), call);
+            }
+            Asked::Repeat(_) => {
+                let Expression::Call(called, mut values) = call else {
+                    return;
+                };
+                let mut times = values.swap_remove(1);
+                walk::expression(&mut times, self);
+                let count = held(self.locals);
+                // A longer text is one copy of many bytes at once, which the library makes.
+                let is_count = between(&Expression::Local(count), 0, 0xFF);
+                let given = vec![Expression::Local(local), Expression::Local(count)];
+                let repeated = Expression::Runtime(REPEAT, Type::Text, given);
+                let call = Expression::Call(called, vec![text_of(local), Expression::Local(count)]);
+                *found = after(count, times, either(is_count, repeated, call));
+            }
+        }
+    }
+}
 
 impl Change for Numbers<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
-        if let Some(local) = point_of(found, self.0) {
+        if let Some(asked) = asked(found, self.letters, self.known) {
+            self.answered(asked, found);
+
+            return true;
+        }
+        if let Some(local) = point_of(found, self.letters) {
             let Expression::Then(first, second) = std::mem::replace(found, Expression::Bool(false)) else {
                 return false;
             };
@@ -223,7 +576,7 @@ impl Change for Numbers<'_> {
 
             return true;
         }
-        if let Some([left, right]) = compared(found, self.0)
+        if let Some([left, right]) = compared(found, self.letters)
             && let Expression::Binary(operator, ..) = found
         {
             *found = Expression::Binary(*operator, Type::Int, Box::new(left), Box::new(right));
@@ -231,14 +584,14 @@ impl Change for Numbers<'_> {
             return true;
         }
         if let Expression::Local(local) = found
-            && self.0.contains_key(local)
+            && self.letters.contains_key(local)
         {
             *found = text_of(*local);
 
             return true;
         }
         if let Some(place) = place_of(found)
-            && self.0.values().any(|uses| uses.place == place)
+            && self.places.contains(&place)
             && let Expression::Mutate(symbol, _, _, returns) = found
         {
             *symbol = NEXT;
@@ -258,6 +611,17 @@ fn part(value: &Expression) -> Option<&Expression> {
     match without_site(value) {
         Expression::Runtime(TEXT, _, values) => values.first(),
         _ => None,
+    }
+}
+
+/// Whether [`Writer::append_one`] adds the part of a text.
+fn is_one(part: &Expression) -> bool {
+    match part {
+        Expression::At(_, part) | Expression::Then(_, part) => is_one(part),
+        Expression::Conditional(_, then, otherwise) => is_one(then) && is_one(otherwise),
+        Expression::Text(text) => number(text).is_some(),
+        Expression::IntToText(_) => false,
+        _ => true,
     }
 }
 
@@ -385,21 +749,50 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         slot: PointerValue<'context>,
         part: &'body Expression,
     ) -> Result<bool, Failure> {
+        if !is_one(part) {
+            return Ok(false);
+        }
         if let Some(letter) = self::part(part) {
             let letter = self.value(letter)?.into_int_value();
             self.append_letter(slot, letter)?;
 
             return Ok(true);
         }
-        match without_site(part) {
+        match part {
+            Expression::At(site, part) => {
+                let outer = self.site.replace(site);
+                let done = self.append_one(slot, part);
+                self.site = outer;
+                done?;
+            }
+            Expression::Then(first, second) => {
+                self.evaluate(first)?;
+                self.append_one(slot, second)?;
+            }
+            Expression::Conditional(condition, then, otherwise) => {
+                let condition = self.condition(condition)?;
+                let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
+                self.builder.build_conditional_branch(condition, yes, no)?;
+                for (block, part) in [(yes, then), (no, otherwise)] {
+                    self.builder.position_at_end(block);
+                    self.append_one(slot, part)?;
+                    self.builder.build_unconditional_branch(after)?;
+                }
+                self.builder.position_at_end(after);
+            }
+            Expression::Runtime(REPEAT, _, values) => {
+                let given = values.iter().map(|value| self.value(value)).collect::<Result<Vec<_>, _>>()?;
+                let moved = self.give_slot(slot)?;
+                let passed = [moved.into(), given[0], given[1]];
+                let function = self.letter_function(APPEND_TIMES, &passed, None);
+                self.builder.build_call(function, &passed.map(Into::into), "")?;
+                self.take_slot(slot, moved)?;
+            }
             Expression::Text(text) => {
-                let Some(letter) = number(text) else {
-                    return Ok(false);
-                };
-                let letter = self.context.i64_type().const_int(letter.cast_unsigned(), false);
+                let letter = number(text).unwrap_or_default().cast_unsigned();
+                let letter = self.context.i64_type().const_int(letter, false);
                 self.append_letter(slot, letter)?;
             }
-            Expression::IntToText(_) => return Ok(false),
             _ => self.append_part(slot, part)?,
         }
 

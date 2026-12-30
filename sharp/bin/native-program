@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7287,6 +7287,242 @@ node 4 2 3 0; missing; node 1 1 2 1; node 3 1 2 2
 node 50 new node 50 third
 OUTPUT
 echo "The native program's walks came as expected."
+}
+
+# A character that moves between locals, is asked what it is, is made from its number or repeated reads as its text does.
+held_letters() {
+cd "$project"
+"$sharp" new console heldletters-app
+cd heldletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string pack(string text)
+    {
+        let packed = "";
+        let last = "";
+        let count = 0;
+        for (const letter of text.characters()) {
+            if (letter == last) {
+                count++;
+                continue;
+            }
+            if (count > 0) {
+                packed += `${count}${last}`;
+            }
+            last = letter;
+            count = 1;
+        }
+
+        return packed + `${count}${last}`;
+    }
+
+    private static string unpack(string packed)
+    {
+        let text = "";
+        let count = 0;
+        for (const letter of packed.characters()) {
+            if (letter.isDigit()) {
+                count = count * 10 + Int.parse(letter).unwrap();
+            } else {
+                text += letter.repeat(count);
+                count = 0;
+            }
+        }
+
+        return text;
+    }
+
+    private static string kinds(string text, string accent)
+    {
+        let said = "";
+        for (const letter of text.characters()) {
+            said += letter.isLetter() ? "L" : "l";
+            said += letter.isDigit() ? "D" : "d";
+            said += letter.isLetterOrDigit() ? "B" : "b";
+            said += letter.isWhitespace() ? "W" : "w";
+            said += letter.isUppercase() ? "U" : "u";
+            said += letter.isLowercase() ? "S" : "s";
+            said += letter == accent ? "!" : ".";
+            said += " ";
+        }
+
+        return said;
+    }
+
+    private static string turned(string text, int by, string one, string other)
+    {
+        let out = "";
+        for (let i = 0; i < 6; i++) {
+            const made = (97 + (i * by) % 200).toCharacter();
+            out += made;
+            if (made == one || made == other) {
+                out += "<" + made + ">";
+            }
+            out += made.repeat(i % 3);
+        }
+
+        return out + text;
+    }
+
+    private static string chosen(string text, string gone, string none)
+    {
+        let held = "x";
+        let out = "";
+        for (const letter of text.characters()) {
+            const before = held;
+            held = letter == gone ? "" : letter;
+            out += before == none ? "[none]" : before;
+            if (held == before) {
+                out += "=";
+            }
+        }
+
+        return out + held + `${held.length()}`;
+    }
+
+    private static int digits(string text)
+    {
+        let sum = 0;
+        for (const letter of text.characters()) {
+            sum += Int.parse(letter).unwrap();
+        }
+
+        return sum;
+    }
+
+    private static string made(int point, string tilde)
+    {
+        let out = "";
+        try {
+            const letter = point.toCharacter();
+            out += letter;
+            out += letter == tilde ? "tilde" : "other";
+        } catch (ArgumentException error) {
+            out += error.getMessage();
+        }
+
+        return out;
+    }
+
+    private static string many(string text, int times)
+    {
+        let out = "";
+        for (const letter of text.characters()) {
+            const row = letter.repeat(times);
+            out += `${row.length()},`;
+            out += times < 4 ? letter.repeat(times).uppercase() : letter;
+        }
+
+        return out;
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["", "a", "aaab", "ééé€€𝄞𝄞x", "1111", "zz  zz"]) {
+            this.console.writeLine(Commands.pack(text));
+            this.console.writeLine(Commands.chosen(text, "b", ""));
+            this.console.writeLine(Commands.kinds(text, "é"));
+        }
+        for (const text of ["", "3a2b", "12é3€2𝄞", "300x2y", "0a5b", "a"]) {
+            const back = Commands.unpack(text);
+            this.console.writeLine(`${back.length()} ${back.length() < 20 ? back : back.substring(0, 20)}`);
+        }
+        this.console.writeLine(Commands.kinds("Aé٣ \t\n9ßÜ _", "é"));
+        this.console.writeLine(Commands.turned("end", 7, "a", "ü"));
+        this.console.writeLine(Commands.turned("end", 31, "a", "ü"));
+        this.console.writeLine(`${Commands.digits("12345")}`);
+        for (const text of ["12x", "4é", "٣"]) {
+            try {
+                this.console.writeLine(`${Commands.digits(text)}`);
+            } catch (InvalidOperationException error) {
+                this.console.writeLine(error.getMessage());
+            }
+        }
+        for (const point of [0, 9, 65, 126, 127, 128, 255, 0x20AC, 0x10FFFF, 0xD800, 0x110000, -1]) {
+            this.console.writeLine(Commands.made(point, "~").toBytes().toString());
+        }
+        for (const times of [0, 1, 2, 3, 7, 8, 9, 255, 256, 1000]) {
+            this.console.writeLine(Commands.many("aé€𝄞", times));
+        }
+        try {
+            this.console.writeLine(Commands.many("ab", -1));
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/heldletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/heldletters" > heldletters.out
+diff - heldletters.out <<'OUTPUT'
+0
+x1
+
+1a
+xa1
+LdBwuS. 
+3a1b
+xa=a=a0
+LdBwuS. LdBwuS. LdBwuS. LdBwuS. 
+3é2€2𝄞1x
+xé=é=é€=€𝄞=𝄞x1
+LdBwuS! LdBwuS! LdBwuS! ldbwus. ldbwus. ldbwus. ldbwus. LdBwuS. 
+41
+x1=1=1=11
+lDBwus. lDBwus. lDBwus. lDBwus. 
+2z2 2z
+xz=z = z=z1
+LdBwuS. LdBwuS. ldbWus. ldbWus. LdBwuS. LdBwuS. 
+0 
+5 aaabb
+17 éééééééééééé€€€𝄞𝄞
+302 xxxxxxxxxxxxxxxxxxxx
+5 bbbbb
+0 
+LdBwUs. LdBwuS! lDBwus. ldbWus. ldbWus. ldbWus. lDBwus. LdBwuS. LdBwUs. ldbWus. ldbwus. 
+a<a>hhooov}}end
+a<a>¾ÝÝü<ü>üüend
+15
+Int.parse: "x" is not an int
+Int.parse: "é" is not an int
+Int.parse: "٣" is not an int
+AG90aGVy
+CW90aGVy
+QW90aGVy
+fnRpbGRl
+f290aGVy
+woBvdGhlcg==
+w79vdGhlcg==
+4oKsb3RoZXI=
+9I+/v290aGVy
+YHRvQ2hhcmFjdGVyYCBuZWVkcyBhIFVuaWNvZGUgc2NhbGFyIHZhbHVlLCBmcm9tIDAgdG8gMHgxMEZGRkYgYW5kIG5vIHN1cnJvZ2F0ZSwgYW5kIHRoZSB2YWx1ZSBpcyBub3Qgb25lLg==
+YHRvQ2hhcmFjdGVyYCBuZWVkcyBhIFVuaWNvZGUgc2NhbGFyIHZhbHVlLCBmcm9tIDAgdG8gMHgxMEZGRkYgYW5kIG5vIHN1cnJvZ2F0ZSwgYW5kIHRoZSB2YWx1ZSBpcyBub3Qgb25lLg==
+YHRvQ2hhcmFjdGVyYCBuZWVkcyBhIFVuaWNvZGUgc2NhbGFyIHZhbHVlLCBmcm9tIDAgdG8gMHgxMEZGRkYgYW5kIG5vIHN1cnJvZ2F0ZSwgYW5kIHRoZSB2YWx1ZSBpcyBub3Qgb25lLg==
+0,0,0,0,
+1,A1,É1,€1,𝄞
+2,AA2,ÉÉ2,€€2,𝄞𝄞
+3,AAA3,ÉÉÉ3,€€€3,𝄞𝄞𝄞
+7,a7,é7,€7,𝄞
+8,a8,é8,€8,𝄞
+9,a9,é9,€9,𝄞
+255,a255,é255,€255,𝄞
+256,a256,é256,€256,𝄞
+1000,a1000,é1000,€1000,𝄞
+`repeat` takes a count of 0 or more, and it is negative.
+OUTPUT
+echo "The native program's letters came as expected."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.
