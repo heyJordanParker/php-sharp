@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6325,6 +6325,113 @@ none,two,three,four one,two,three
 Undefined array key 7
 OUTPUT
 echo "The native program's constant lists ran as expected."
+}
+
+# A `List` that code takes out of a `Map`, adds to and puts back grows where the `Map` holds it.
+grouped_by_hand() {
+cd "$project"
+"$sharp" new console groupedbyhand-app
+cd groupedbyhand-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private Map<string, List<int>> kept = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void keep(string key, int value)
+    {
+        let found = this.kept[key] ?? [];
+        found.add(value);
+        this.kept[key] = found;
+    }
+
+    private int counted(string key)
+    {
+        this.keep(key, 100);
+
+        return this.kept.count();
+    }
+
+    // What is added changes the map while it is worked out.
+    private void keepCounted(string key)
+    {
+        let found = this.kept[key] ?? [];
+        found.add(this.counted(key));
+        this.kept[key] = found;
+    }
+
+    private string shown(Map<string, List<int>> groups) =>
+        groups.keys()
+            .map((key) => `${key}=${(groups[key] ?? []).map((value) => `${value}`).join(",")}`)
+            .join(" ");
+
+    public ExitCode main()
+    {
+        Map<string, List<int>> groups = [:];
+        Map<int, List<string>> byLength = [:];
+        const words = ["one", "two", "three", "four", "five", "six"];
+        for (const word of words) {
+            let numbers = groups[word.substring(0, 1)] ?? [];
+            numbers.add(word.length());
+            groups[word.substring(0, 1)] = numbers;
+            const first = word.substring(0, 1);
+            let twice = groups[first] ?? [];
+            twice.add(1);
+            twice.add(2);
+            groups[first] = twice;
+            const length = word.length();
+            let same = byLength[length] ?? [];
+            same.add(word);
+            byLength[length] = same;
+        }
+        this.console.writeLine(this.shown(groups));
+        const before = groups;
+        const letter = words[1].substring(0, 1);
+        let more = groups[letter] ?? [];
+        more.add(9);
+        groups[letter] = more;
+        this.console.writeLine(`${this.shown(before)} | ${this.shown(groups)}`);
+        for (const [length, found] of byLength) {
+            this.console.writeLine(`${length}: ${found.join(" ")}`);
+        }
+        this.keep("a", 1);
+        this.keep("b", 2);
+        this.keep("a", 3);
+        this.keepCounted("a");
+        this.keepCounted("c");
+        this.console.writeLine(this.shown(this.kept));
+        for (let i = 0; i < 3; i++) {
+            const key = words[i % 2].repeat(2);
+            let sizes = groups[key] ?? [];
+            sizes.add(groups.count());
+            groups[key] = sizes;
+        }
+        this.console.writeLine(this.shown(groups));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/groupedbyhand" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/groupedbyhand" > groupedbyhand.out
+diff - groupedbyhand.out <<'OUTPUT'
+o=3,1,2 t=3,1,2,5,1,2 f=4,1,2,4,1,2 s=3,1,2
+o=3,1,2 t=3,1,2,5,1,2 f=4,1,2,4,1,2 s=3,1,2 | o=3,1,2 t=3,1,2,5,1,2,9 f=4,1,2,4,1,2 s=3,1,2
+3: one two six
+5: three
+4: four five
+a=1,3,2 b=2 c=3
+o=3,1,2 t=3,1,2,5,1,2,9 f=4,1,2,4,1,2 s=3,1,2 oneone=4,6 twotwo=5
+OUTPUT
+echo "The native program's groups ran as expected."
 }
 
 # A local that walks along what a parameter leads to counts nothing, unless code on the way writes a field.

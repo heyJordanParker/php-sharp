@@ -193,6 +193,28 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
 }
 
+/// The eight digits of a day as ISO 8601 writes it, such as `2026-10-22`, or null for a text of another form.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_date_digits(text: ManuallyDrop<Text>) -> MaybeInt {
+    let found = match text[..] {
+        [a, b, c, d, b'-', e, f, b'-', g, h] => [a, b, c, d, e, f, g, h]
+            .iter()
+            .try_fold(0, |whole, byte| byte.is_ascii_digit().then(|| whole * 10 + i64::from(byte - b'0'))),
+        _ => None,
+    };
+
+    MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
+}
+
+/// The day of a year that is written already, as ISO 8601 writes it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_date_joined(year: ManuallyDrop<Text>, month: i64, day: i64) -> Text {
+    let digits = |value: i64| [value / 10, value].map(|digit| b'0' + digit.rem_euclid(10) as u8);
+    let ([a, b], [c, d]) = (digits(month), digits(day));
+
+    Text::of_parts([&year[..], &[b'-', a, b, b'-', c, d]].into_iter())
+}
+
 /// Whether the text has characters and each is of the class, as a pattern writes it: 1 or 0, or null for a text that
 /// is not UTF-8.
 #[unsafe(no_mangle)]
@@ -1602,22 +1624,7 @@ fn sorted_by_ints<T>(values: &[T], keys: &[i64], descending: bool) -> Vec<T>
 where
     T: Clone,
 {
-    let (least, most) = keys.iter().fold((i64::MAX, i64::MIN), |(least, most), key| (least.min(*key), most.max(*key)));
-    let range = most.abs_diff(least);
-    let places = usize::BITS - keys.len().leading_zeros();
-    if keys.is_empty() || range.leading_zeros() < places {
-        return sorted_by(values, keys, descending, Ord::cmp);
-    }
-    // The key and the place are one number, so the numbers in order are the places in order, and equal keys keep theirs.
-    let mut order: Vec<u64> = keys
-        .iter()
-        .zip(0u64..)
-        .map(|(key, place)| ((if descending { most.abs_diff(*key) } else { key.abs_diff(least) }) << places) | place)
-        .collect();
-    order.sort_unstable();
-    let place = (1u64 << places) - 1;
-
-    order.into_iter().map(|held| values[usize::try_from(held & place).unwrap_or(0)].clone()).collect()
+    in_order(values, keys.len(), |place| keys[place], descending)
 }
 
 /// As [`sorted_by_ints`], for `float` keys.
@@ -1630,14 +1637,78 @@ where
     }
     // The bits of a `float` are in its order once a negative one's are turned, and both zeros are one key.
     #[expect(clippy::float_arithmetic, reason = "0.0 more makes a negative zero the other one")]
-    let bits = |key: &f64| {
-        let bits = (key + 0.0).to_bits().cast_signed();
+    let bits = |place: usize| {
+        let bits = (keys[place] + 0.0).to_bits().cast_signed();
 
         bits ^ ((bits >> 63).cast_unsigned() >> 1).cast_signed()
     };
-    let ordered: Vec<i64> = keys.iter().map(bits).collect();
 
-    sorted_by_ints(values, &ordered, descending)
+    in_order(values, keys.len(), bits, descending)
+}
+
+/// The first `count` values in the order of the key each place has.
+fn in_order<T>(values: &[T], count: usize, key: impl Fn(usize) -> i64, descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    let ends = |(least, most): (i64, i64), key: i64| (least.min(key), most.max(key));
+    let (least, most) = (0..count).map(&key).fold((i64::MAX, i64::MIN), ends);
+    let range = most.abs_diff(least);
+    let above = |place: usize| if descending { most.abs_diff(key(place)) } else { key(place).abs_diff(least) };
+    let digits = (u64::BITS - range.leading_zeros()).div_ceil(DIGIT) as usize;
+    if count >= digits * 512 && u32::try_from(count).is_ok() {
+        return by_digits(count, digits, above).into_iter().map(|place| values[place as usize].clone()).collect();
+    }
+    let width = usize::BITS - count.leading_zeros();
+    let value = |place: u64| values[usize::try_from(place).unwrap_or(0)].clone();
+    if range.leading_zeros() < width {
+        let mut order: Vec<u128> = (0..count).map(|place| (u128::from(above(place)) << 64) | place as u128).collect();
+        order.sort_unstable();
+
+        return order.into_iter().map(|held| value(held as u64)).collect();
+    }
+    // The key and the place are one number, so the numbers in order are the places in order, and equal keys keep theirs.
+    let mut order: Vec<u64> = (0..count).map(|place| (above(place) << width) | place as u64).collect();
+    order.sort_unstable();
+    let below = (1u64 << width) - 1;
+
+    order.into_iter().map(|held| value(held & below)).collect()
+}
+
+/// The bits of one digit of a key.
+const DIGIT: u32 = 11;
+
+/// The places in the order of their keys, which `digits` digits hold: a radix sort, which puts the places in the order
+/// of one digit after another, the last one first, and keeps those of one digit as they were.
+fn by_digits(count: usize, digits: usize, key: impl Fn(usize) -> u64) -> Vec<u32> {
+    let each = 1usize << DIGIT;
+    let digit = |key: u64, at: usize| (key >> (at as u32 * DIGIT)) as usize & (each - 1);
+    let mut starts = vec![0u32; digits * each];
+    for place in 0..count {
+        let key = key(place);
+        for (at, counts) in starts.chunks_exact_mut(each).enumerate() {
+            counts[digit(key, at)] += 1;
+        }
+    }
+    let mut order: Vec<u32> = (0..count as u32).collect();
+    let mut next = vec![0u32; if digits == 0 { 0 } else { count }];
+    for (at, starts) in starts.chunks_exact_mut(each).enumerate() {
+        if starts[digit(key(0), at)] as usize == count {
+            continue;
+        }
+        let mut before = 0;
+        for start in &mut *starts {
+            before += std::mem::replace(start, before);
+        }
+        for &place in &order {
+            let start = &mut starts[digit(key(place as usize), at)];
+            next[*start as usize] = place;
+            *start += 1;
+        }
+        std::mem::swap(&mut order, &mut next);
+    }
+
+    order
 }
 
 /// As [`sorted_by_ints`], for `string` keys, which compares the eight bytes after what all of them begin with before

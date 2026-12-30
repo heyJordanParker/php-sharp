@@ -318,6 +318,17 @@ fn sets_element(expression: &Expression, written: &mut Vec<Local>) {
     }
 }
 
+/// Whether the expression makes the `List` it gives, which nothing else holds yet.
+pub(super) fn makes_list(expression: &Expression) -> bool {
+    match without_site(expression) {
+        Expression::List(..) => true,
+        Expression::Runtime(symbol, ..) => {
+            symbol.starts_with("sharp_list_room_") || symbol.starts_with("sharp_list_most_")
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn without_site(expression: &Expression) -> &Expression {
     match expression {
         Expression::At(_, value) => without_site(value),
@@ -618,7 +629,7 @@ const WRITES_BY_NAME: [&str; 9] = [
 ];
 
 /// What the functions of sharp/runtime start with that work on texts and numbers, and run no code of the program's.
-const ONLY_READS: [&str; 24] = [
+const ONLY_READS: [&str; 26] = [
     "sharp_letter_",
     "sharp_mb_",
     "sharp_int",
@@ -642,6 +653,8 @@ const ONLY_READS: [&str; 24] = [
     "sharp_hash_text",
     "sharp_list_has_",
     "sharp_list_reversed_",
+    "sharp_list_room_",
+    "sharp_list_most_",
     "sharp_text_",
 ];
 

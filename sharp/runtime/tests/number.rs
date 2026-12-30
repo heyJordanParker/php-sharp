@@ -1,6 +1,8 @@
 use std::mem::ManuallyDrop;
 
 use sharp_runtime::Scalar;
+use sharp_runtime::builtin::sharp_date_digits;
+use sharp_runtime::builtin::sharp_date_joined;
 use sharp_runtime::builtin::sharp_float_read;
 use sharp_runtime::builtin::sharp_int_padded;
 use sharp_runtime::builtin::sharp_int_read;
@@ -153,4 +155,22 @@ fn a_float_is_read_from_digits_alone() {
     for text in ["", "-", ".", "1.", "1e", "1e+", " 1", "1 ", "1.5x", "inf", "NaN", "1e400", "0x1", "1_000"] {
         assert_eq!(read(text), None, "{text}");
     }
+}
+
+#[test]
+fn a_day_is_read_and_written_at_once() {
+    let text = |text: &str| ManuallyDrop::new(Text::copied(text.as_bytes()));
+    let read = |day: &str| {
+        let found = sharp_date_digits(text(day));
+
+        found.there.then_some(found.value)
+    };
+
+    assert_eq!(read("2026-10-22"), Some(2026_10_22));
+    assert_eq!(read("0000-00-00"), Some(0));
+    for other in ["", "2026-10-2", "2026-10-222", "2026/10/22", "2026-1a-22", "+026-10-22", " 2026-10-2"] {
+        assert_eq!(read(other), None, "{other}");
+    }
+    assert_eq!(&*sharp_date_joined(text("0026"), 3, 9), b"0026-03-09");
+    assert_eq!(&*sharp_date_joined(text("+12026"), 12, 31), b"+12026-12-31");
 }

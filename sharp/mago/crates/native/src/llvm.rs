@@ -81,6 +81,7 @@ mod declared;
 mod ending;
 mod facts;
 mod goto;
+mod grouped;
 mod keys;
 mod known;
 mod lasting;
@@ -395,7 +396,7 @@ fn emit<'context>(
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
     let program = &lasting::with_lasting(known::with_copies(&ready::with_ready(&letters::with_letters(
-        sources::with_sources(program.clone()),
+        grouped::with_grouped(sources::with_sources(program.clone())),
     ))));
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
@@ -2175,7 +2176,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             goes_on = self.statement(statement)?;
             self.mark = outer;
             if let Statement::Set(local, value) = statement
-                && matches!(borrow::without_site(value), Expression::List(..))
+                && borrow::makes_list(value)
                 && self.coroutine.is_none()
                 && self.lender.as_ref().is_some_and(|lender| !lender.jumps())
                 && !self.alone.contains(&loops::Held::Local(*local))
@@ -4085,7 +4086,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return self.integer(operator, order, self.context.i64_type().const_zero());
         }
-        let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
+        // One object is equal to itself, as the text of a character mostly is.
+        let (asks, after) = (self.block("asks"), self.block("after"));
+        let before = self.current()?;
+        let (left, right) = (lhs.into_pointer_value(), rhs.into_pointer_value());
+        let one = self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?;
+        self.builder.build_conditional_branch(one, after, asks)?;
+        self.builder.position_at_end(asks);
+        let asked = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?;
+        let asked_end = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let equal = self.builder.build_phi(self.context.bool_type(), "")?;
+        equal.add_incoming(&[(&self.context.bool_type().const_all_ones(), before), (&asked, asked_end)]);
+        let equal = equal.as_basic_value().into_int_value();
 
         Ok(match operator {
             Binary::NotEqual => self.builder.build_not(equal, "")?.into(),
@@ -4908,7 +4922,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Place::Element(outer, index) => {
                         let index = self.value(index)?;
                         let mark = self.kept.len();
-                        let arguments = self.values(arguments)?;
+                        let arguments = self.lent_values(arguments)?;
                         let (object, slot) = self.element_slot(outer, index, &[])?;
                         self.kept.truncate(mark);
                         (object, slot, arguments)
@@ -4920,12 +4934,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         if let Some(object) = object {
                             self.keep(object);
                         }
-                        let arguments = self.values(arguments)?;
+                        let arguments = self.lent_values(arguments)?;
                         self.kept.truncate(mark);
                         (object, slot, arguments)
                     }
                 };
-                if let (Some(returns), [index]) = (returns, arguments.as_slice())
+                if let (Some(returns), [(index, _)]) = (returns, arguments.as_slice())
                     && symbol.starts_with("sharp_list_remove_at_")
                     && returns.element() != Element::Mixed
                 {
@@ -4942,7 +4956,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 let moved = self.give_slot(slot)?;
                 let passed: Vec<BasicValueEnum<'context>> =
-                    std::iter::once(moved.into()).chain(arguments.iter().copied()).collect();
+                    std::iter::once(moved.into()).chain(arguments.iter().map(|(value, _)| *value)).collect();
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         passed.iter().map(|argument| argument.get_type().into()).collect();
@@ -4956,8 +4970,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 self.take_slot(slot, moved)?;
                 // The function keeps what it takes by holding it once more.
-                for argument in arguments {
-                    self.release(argument)?;
+                for (argument, lent) in arguments {
+                    self.let_go(argument, lent)?;
                 }
                 if let Some(object) = object {
                     self.release(object)?;
@@ -4985,6 +4999,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_float_to_signed_int(value, integer, "")?.into()
             }
         }))
+    }
+
+    /// The value of each expression as [`Self::lend`] gives it, where a throw in a later one lets go of the others.
+    fn lent_values(
+        &mut self,
+        expressions: &'body [Expression],
+    ) -> Result<Vec<(BasicValueEnum<'context>, bool)>, Failure> {
+        let mut values = Vec::with_capacity(expressions.len());
+        for expression in expressions {
+            let (value, lent) = self.lend(expression)?;
+            if !lent {
+                self.keep(value);
+            }
+            values.push((value, lent));
+        }
+
+        Ok(values)
     }
 
     /// The value of the expression, and whether another holder keeps it: then it is not counted, and no code releases

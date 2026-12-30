@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use std::mem::ManuallyDrop;
+
 use sharp_runtime::ValueError;
 use sharp_runtime::array::Compared;
 use sharp_runtime::array::Given;
@@ -36,6 +39,8 @@ use sharp_runtime::array::array_unshift;
 use sharp_runtime::array::array_values;
 use sharp_runtime::array::implode;
 use sharp_runtime::array::in_array;
+use sharp_runtime::builtin::sharp_list_sorted_words_by_floats;
+use sharp_runtime::builtin::sharp_list_sorted_words_by_ints;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
@@ -47,6 +52,7 @@ use sharp_runtime::sort::rsort;
 use sharp_runtime::sort::sort;
 use sharp_runtime::sort::usort;
 use sharp_runtime::value::Key;
+use sharp_runtime::value::List;
 use sharp_runtime::value::Text;
 
 fn key(text: &str) -> Key {
@@ -434,4 +440,45 @@ fn array_rand_picks_keys_in_their_order() {
     assert_eq!(every.len(), 4);
     assert!(matches!(every.last(), Some((_, Mixed::Int(9)))));
     assert!(matches!(array_rand(&array, 6), Err(ValueError(message)) if message.contains("Argument #2")));
+}
+
+/// Values sorted by a key keep their order where the keys are equal, for few of them and for many, and for keys that take
+/// one digit and all of them.
+#[test]
+fn values_are_in_the_order_of_their_keys() {
+    let mut seed = 1u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+
+        (seed ^ (seed >> 29)).cast_signed()
+    };
+    for count in [0, 1, 2, 40, 511, 512, 5000, 40_000] {
+        for spread in [1, 7, 3000, 1 << 40, i64::MAX] {
+            let keys: Vec<i64> = (0..count).map(|_| next() % spread).collect();
+            let values: Vec<i64> = (0..count).collect();
+            for descending in [false, true] {
+                let mut expected = values.clone();
+                expected.sort_by(|left, right| {
+                    let [left, right] = [left, right].map(|place| keys[usize::try_from(*place).unwrap_or(0)]);
+
+                    if descending { right.cmp(&left) } else { left.cmp(&right) }
+                });
+                let listed = |held: &[i64]| ManuallyDrop::new(List::new(held.to_vec()));
+                let sorted = sharp_list_sorted_words_by_ints(listed(&values), listed(&keys), descending);
+                assert_eq!(&*sorted, &*expected, "{count} values by {spread} keys");
+
+                let floats: Vec<f64> = keys.iter().map(|key| (*key % (1 << 50)) as f64 / 8.0).collect();
+                let mut expected = values.clone();
+                expected.sort_by(|left, right| {
+                    let [left, right] = [left, right].map(|place| floats[usize::try_from(*place).unwrap_or(0)]);
+                    let order = left.partial_cmp(&right).unwrap_or(Ordering::Equal);
+
+                    if descending { order.reverse() } else { order }
+                });
+                let floats = ManuallyDrop::new(List::new(floats));
+                let sorted = sharp_list_sorted_words_by_floats(listed(&values), floats, descending);
+                assert_eq!(&*sorted, &*expected, "{count} values by {spread} floats");
+            }
+        }
+    }
 }

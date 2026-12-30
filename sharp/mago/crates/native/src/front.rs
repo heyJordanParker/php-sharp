@@ -2878,7 +2878,31 @@ impl Tables {
             _ => None,
         };
         let ordered = matches!(given, Type::Int | Type::Float | Type::Text) || order.is_some();
-        let nothing = || mir::Expression::List(element.element(), Vec::new());
+        let nothing = || {
+            let symbol = match element.element() {
+                mir::Element::Word => "sharp_list_most_words",
+                mir::Element::Byte => "sharp_list_most_bytes",
+                mir::Element::Counted => "sharp_list_most_references",
+                mir::Element::Mixed => "sharp_list_most_mixed",
+            };
+
+            mir::Expression::Runtime(symbol, Type::List(element.element()), vec![mir::Expression::Count(read(list))])
+        };
+        let fits = || {
+            let symbol = match element.element() {
+                mir::Element::Word => "sharp_list_fit_words",
+                mir::Element::Byte => "sharp_list_fit_bytes",
+                mir::Element::Counted => "sharp_list_fit_references",
+                mir::Element::Mixed => "sharp_list_fit_mixed",
+            };
+
+            mir::Statement::Evaluate(mir::Expression::Mutate(
+                symbol,
+                Box::new(mir::Place::Local(result)),
+                Vec::new(),
+                None,
+            ))
+        };
         let table = |key: Type| mir::Expression::Table { key, values: element.element(), entries: Vec::new() };
         let put = |key: mir::Expression, value: Option<mir::Expression>, kind| {
             mir::Statement::Evaluate(mir::Expression::Put(
@@ -2892,7 +2916,16 @@ impl Tables {
         let (returns, before, turn, after) = match (name, function) {
             (b"map", true) => (
                 Type::List(given.element()),
-                Some(mir::Expression::List(given.element(), Vec::new())),
+                Some(mir::Expression::Runtime(
+                    match given.element() {
+                        mir::Element::Word => "sharp_list_room_words",
+                        mir::Element::Byte => "sharp_list_room_bytes",
+                        mir::Element::Counted => "sharp_list_room_references",
+                        mir::Element::Mixed => "sharp_list_room_mixed",
+                    },
+                    Type::List(given.element()),
+                    vec![mir::Expression::Count(read(list))],
+                )),
                 Some(vec![mir::Statement::Append(mir::Place::Local(result), answer())]),
                 vec![returned(*read(result))],
             ),
@@ -2900,7 +2933,7 @@ impl Tables {
                 Type::List(element.element()),
                 Some(nothing()),
                 Some(vec![found(answer(), mir::Statement::Append(mir::Place::Local(result), *read(held)))]),
-                vec![returned(*read(result))],
+                vec![fits(), returned(*read(result))],
             ),
             (b"filterElements", true) if given == Type::Bool => {
                 let text = text(element)?;
@@ -2920,7 +2953,7 @@ impl Tables {
                     Type::List(element.element()),
                     Some(nothing()),
                     Some(vec![found(kept, append)]),
-                    vec![returned(*read(result))],
+                    vec![fits(), returned(*read(result))],
                 )
             }
             (b"any", true) if given == Type::Bool => (
@@ -7812,6 +7845,8 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
             (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
             (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
+            (b"Date", b"digits") => Some(("sharp_date_digits", Type::MaybeInt)),
+            (b"Date", b"joined") => Some(("sharp_date_joined", Type::Text)),
             (b"Float", b"read") => Some(("sharp_float_read", Type::MaybeFloat)),
             (b"StringMembers", b"matches") => Some(("sharp_text_is_each", Type::MaybeInt)),
             _ => None,

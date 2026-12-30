@@ -723,6 +723,49 @@ fn word_of(bytes: &[u8], from: usize) -> u64 {
     rest.get(at).map_or(word, |&last| word | (u64::from(last) << (8 * at)))
 }
 
+/// Copies the bytes to the room, a few of them with no call.
+///
+/// # Safety
+///
+/// `room` takes the bytes, and is none of them.
+#[inline]
+unsafe fn copy_to(room: *mut u8, bytes: &[u8]) {
+    if bytes.len() > 32 {
+        // SAFETY: the caller's contract above.
+        unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+        return;
+    }
+    let mut at = 0;
+    let (words, mut rest) = bytes.as_chunks::<WORD>();
+    for word in words {
+        // SAFETY: as above.
+        let place = unsafe { room.add(at) };
+        // SAFETY: as above.
+        unsafe { place.cast::<[u8; WORD]>().write(*word) };
+        at += WORD;
+    }
+    macro_rules! part {
+        ($length:literal) => {
+            if let Some((part, after)) = rest.split_first_chunk::<$length>() {
+                // SAFETY: as above.
+                let place = unsafe { room.add(at) };
+                // SAFETY: as above.
+                unsafe { place.cast::<[u8; $length]>().write(*part) };
+                at += $length;
+                rest = after;
+            }
+        };
+    }
+    part!(4);
+    part!(2);
+    if let Some(&last) = rest.first() {
+        // SAFETY: as above.
+        let place = unsafe { room.add(at) };
+        // SAFETY: as above.
+        unsafe { place.write(last) };
+    }
+}
+
 /// The word the first bytes of `rest` are, `length` of them, with 0 for the others.
 #[inline]
 fn first_word(rest: &[u8; WORD], length: usize) -> u64 {
@@ -978,7 +1021,7 @@ impl Text {
         let write = |mut room: *mut u8| {
             for part in parts {
                 // SAFETY: the parts are as long together as the text.
-                unsafe { room.copy_from_nonoverlapping(part.as_ptr(), part.len()) };
+                unsafe { copy_to(room, part) };
                 // SAFETY: as above.
                 room = unsafe { room.add(part.len()) };
             }
@@ -1080,7 +1123,7 @@ impl Text {
         if !self.add_word(|| word, length) {
             let bytes = &word_bytes(word)[..length];
             // SAFETY: the room takes the bytes.
-            let write = |room: *mut u8| unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            let write = |room: *mut u8| unsafe { copy_to(room, bytes) };
             // SAFETY: the copy writes each of the bytes.
             unsafe { self.append(length, write) };
         }
@@ -1343,7 +1386,7 @@ impl Parts<'_> {
         self.each(|part| match part {
             Ok(text) => {
                 // SAFETY: the caller's contract above.
-                unsafe { room.copy_from_nonoverlapping(text.as_ptr(), text.len()) };
+                unsafe { copy_to(room, text) };
                 // SAFETY: as above.
                 room = unsafe { room.add(text.len()) };
             }
@@ -1473,7 +1516,11 @@ pub extern "C" fn sharp_text_int(value: i64) -> Text {
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
-    left.as_deref() == right.as_deref()
+    match (&*left, &*right) {
+        (Some(left), Some(right)) => left.0.same(&right.0) || left.same(right),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
@@ -1938,6 +1985,42 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
     let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
     List::beside(count, values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })))
+}
+
+/// The functions that make a `List` ahead of the elements code adds to it one by one, and that give back the room it has
+/// too much of. Room nothing was written to takes no memory where the system gives it page by page.
+macro_rules! rooms {
+    ($($room:ident $most:ident $fit:ident $element:ty;)*) => { $(
+        /// A `List` of no element with room for `count` of them.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $room(count: usize) -> List<$element> {
+            List::new(Vec::with_capacity(count))
+        }
+
+        /// A `List` of no element that takes at most `count` of them, with room for all where they are many.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $most(count: usize) -> List<$element> {
+            List::new(if count >= MANY { Vec::with_capacity(count) } else { Vec::new() })
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $fit(list: &mut List<$element>) {
+            let elements = list.own();
+            if elements.capacity >= MANY && elements.capacity / 2 > elements.length {
+                elements.change(Vec::shrink_to_fit);
+            }
+        }
+    )* };
+}
+
+/// How many elements a `List` has room for ahead of knowing how many it takes.
+const MANY: usize = 1024;
+
+rooms! {
+    sharp_list_room_words sharp_list_most_words sharp_list_fit_words i64;
+    sharp_list_room_bytes sharp_list_most_bytes sharp_list_fit_bytes bool;
+    sharp_list_room_references sharp_list_most_references sharp_list_fit_references Reference;
+    sharp_list_room_mixed sharp_list_most_mixed sharp_list_fit_mixed Held;
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.
