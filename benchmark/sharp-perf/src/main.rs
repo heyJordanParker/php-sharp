@@ -41,12 +41,19 @@ enum Command {
         database: PathBuf,
         results: Vec<PathBuf>,
     },
-    /// Compares a result with the last master commits' counts, and prints each rise.
+    /// Compares a result with the counts of the master commit it builds on, and prints each rise.
     Compare {
         #[arg(long)]
         suite: Suite,
+        /// The history file that keeps the counts of the master commit `--base` names.
+        #[arg(long, conflicts_with = "against", required_unless_present = "against", requires = "base")]
+        database: Option<PathBuf>,
+        /// The master commit the result builds on.
+        #[arg(long, conflicts_with = "against")]
+        base: Option<String>,
+        /// One earlier result of the same suite to compare with instead, as a change with its base on one project.
         #[arg(long)]
-        database: PathBuf,
+        against: Option<PathBuf>,
         result: PathBuf,
         /// The commit messages whose `Speed rise:` lines say a rise is wanted, as `git log` prints them.
         #[arg(long)]
@@ -70,6 +77,8 @@ enum Collected {
     Request(collector::request::Request),
     /// What each command-line program costs beside its Rust twin.
     Cli(collector::cli::Cli),
+    /// What proving and compiling cost, in the projects c2k.php writes or in a project of its own.
+    Compiler(collector::compiler::Compiler),
 }
 
 fn main() -> Result<ExitCode> {
@@ -79,6 +88,7 @@ fn main() -> Result<ExitCode> {
             let counted = match suite {
                 Collected::Request(request) => collector::request::collect(&request, &commit)?,
                 Collected::Cli(cli) => collector::cli::collect(&cli, &commit)?,
+                Collected::Compiler(compiler) => collector::compiler::collect(&compiler, &commit)?,
             };
             result::write(&out, &counted)?;
             Ok(ExitCode::SUCCESS)
@@ -87,8 +97,13 @@ fn main() -> Result<ExitCode> {
             history::add(&database, &results)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Compare { suite, database, result, messages } => {
-            compare::run(suite, &database, &result, messages.as_deref())
+        Command::Compare { suite, database, base, against, result, messages } => {
+            let baseline = match (&database, &base, &against) {
+                (Some(database), Some(base), _) => compare::Baseline::History { database, base },
+                (_, _, Some(against)) => compare::Baseline::Result(against),
+                _ => anyhow::bail!("compare needs --database or --against"),
+            };
+            compare::run(suite, &baseline, &result, messages.as_deref())
         }
         Command::Diff { suite, database, before, after } => {
             diff::run(suite, &database, &before, &after)?;
