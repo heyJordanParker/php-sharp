@@ -278,6 +278,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     letters::hold(&mut program, shows);
     settled::settle(&mut program);
     fuse::fuse(&mut program);
+    paused::source(&mut program);
     given::give(&mut program);
     paused::unpause(&mut program);
     choices::branch(&mut program);

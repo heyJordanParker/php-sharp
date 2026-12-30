@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5932,6 +5932,149 @@ Spades 6 15
 3 true
 OUTPUT
 echo "a list is grouped by an object"
+}
+
+iterable_members() {
+# What an `Iterable` gives through `filter`, `map`, `take` and `toList`, which run no body before they are read.
+cd "$project"
+"$sharp" new console iterable-members-app
+cd iterable-members-app
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal class Bag : Iterable<string>
+{
+    private List<string> words = ["one", "two", "three", "four"];
+
+    public Iterable<string> elements() => this.words;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Iterable<int> numbers(int count)
+    {
+        try {
+            for (let number = 1; number <= count; number++) {
+                this.console.writeLine(`gives ${number}`);
+                yield number;
+            }
+        } finally {
+            this.console.writeLine("closed");
+        }
+    }
+
+    private Iterable<int> doubled(Iterable<int> numbers)
+    {
+        for (const number of numbers) {
+            yield number * 2;
+        }
+    }
+
+    private int total(Iterable<int> numbers)
+    {
+        let total = 0;
+        for (const number of numbers) {
+            total += number;
+        }
+
+        return total;
+    }
+
+    private int either(bool first, Iterable<int> one, Iterable<int> other)
+    {
+        if (first) {
+            return this.total(one);
+        }
+        let last = 0;
+        for (const number of other) {
+            last = number;
+        }
+
+        return last;
+    }
+
+    public void main()
+    {
+        const even = this.numbers(9).filter((int number) => number % 2 == 0).map((int number) => `<${number}>`).take(2);
+        this.console.writeLine("nothing ran");
+        this.console.writeLine(even.toList().join(" "));
+        this.console.writeLine(`${this.numbers(0).toList().count()}`);
+        this.console.writeLine(`${this.numbers(3).take(0).toList().count()}`);
+        this.console.writeLine(`${this.total(this.doubled(this.numbers(3)).filter((int number) => number != 4))}`);
+        this.console.writeLine(`${this.either(true, this.numbers(2), this.numbers(5))}`);
+        this.console.writeLine(`${this.either(false, this.numbers(2), this.doubled(this.numbers(3)).take(2))}`);
+        for (const word of new Bag().map((string word) => word.length()).take(3)) {
+            this.console.writeLine(`length ${word}`);
+            if (word > 3) {
+                break;
+            }
+        }
+        for (const count of [2, -1]) {
+            try {
+                this.console.writeLine(`${this.numbers(4).take(count).map((int number) => 6 / (number - 2)).toList().count()}`);
+            } catch (Throwable error) {
+                this.console.writeLine(error.getMessage());
+            }
+        }
+        const sums = [1, 2, 3, 4, 5].windowed(2).map((List<int> pair) => pair.sumOf((int one) => one * one));
+        this.console.writeLine(`${sums.map((int one) => `${one}`).join(" ")} ${[1, 2, 3, 4, 5].chunked(2).map((List<int> chunk) => chunk.map((int one) => `${one}`).join("+")).join(" ")}`);
+        this.console.writeLine(`${[1, 2].windowed(3).count()} ${[3, 1, 2].chunked(9).map((List<int> all) => all.sortedBy((int one) => one).map((int one) => `${one}`).join("")).join(" ")}`);
+        try {
+            this.console.writeLine(`${[1, 2, 3].chunked(sums.count() - 4).map((List<int> chunk) => chunk[0]).count()}`);
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/iterable-members" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/iterable-members" > iterable-members.out
+diff - iterable-members.out <<'OUTPUT'
+nothing ran
+gives 1
+gives 2
+gives 3
+gives 4
+closed
+<2> <4>
+closed
+0
+0
+gives 1
+gives 2
+gives 3
+closed
+8
+gives 1
+gives 2
+closed
+3
+gives 1
+gives 2
+closed
+4
+length 3
+length 3
+length 5
+gives 1
+gives 2
+closed
+Division by zero
+Sharp\Internal\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0
+5 13 25 41 1+2 3+4 5
+0 123
+`chunked` takes a size of 1 or more, and it is smaller.
+OUTPUT
+echo "an Iterable's members read it one value at a time"
 }
 
 text_parse() {

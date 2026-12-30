@@ -5,8 +5,11 @@
 //! as a turn of a C# loop does once its compiler inlines the iterator. A `break` of the turn then leaves the body, whose
 //! `finally` blocks run as they do where a paused body is let go.
 
+use mago_hash::HashMap;
+
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Inline;
 use crate::mir::Local;
 use crate::mir::Place;
@@ -24,6 +27,168 @@ use crate::walk::parts;
 /// small, and how deep bodies are written into each other.
 const LARGEST: usize = 2000;
 const DEEP: usize = 6;
+
+/// How many functions are copied for the paused bodies they are given.
+const COPIES: usize = 4096;
+
+/// A paused body that a call gives a function, as the calls that make it: `rows.filter(…).map(…)` is a call given
+/// another. The leaves are what the calls take besides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Source {
+    Given,
+    Made(FunctionId, Vec<Source>),
+}
+
+/// Has each function that reads a paused body it is given make that body itself, once for each body a call gives it.
+/// `rows.filter(…).toList()` is then a function that takes the rows and the lambda, and its loop is the only one that
+/// reads the body.
+pub(crate) fn source(program: &mut Program) {
+    if program.classes.iter().any(|class| class.destructs) {
+        return;
+    }
+    let mut copies = HashMap::default();
+    let mut at = 0;
+    while at < program.functions.len() {
+        let mut body = std::mem::take(&mut program.functions[at].body);
+        for statement in &mut body {
+            sourced(Child::Statement(statement), &mut program.functions, &mut copies);
+        }
+        program.functions[at].body = body;
+        at += 1;
+    }
+}
+
+type Copies = HashMap<(FunctionId, Vec<Source>), FunctionId>;
+
+fn sourced(child: Child<'_>, functions: &mut Vec<Function>, copies: &mut Copies) {
+    match child {
+        Child::Expression(expression) => {
+            children(expression, &mut |child| sourced(child, functions, copies));
+            let Expression::Call(called, arguments) = expression else {
+                return;
+            };
+            if functions[called.0].yields.is_some() || functions[called.0].asynchronous {
+                return;
+            }
+            let mut sources = Vec::with_capacity(arguments.len());
+            for (at, argument) in arguments.iter().enumerate() {
+                let source = source_of(argument, functions);
+                let is_read = source != Source::Given
+                    && uses(&functions[called.0].body, Local(at)) == 1
+                    && read_once(&mut functions[called.0].body, Local(at)).is_some();
+                sources.push(if is_read { source } else { Source::Given });
+            }
+            if sources.iter().all(|source| *source == Source::Given) {
+                return;
+            }
+            let key = (*called, sources);
+            let copy = match copies.get(&key) {
+                Some(copy) => *copy,
+                None if copies.len() >= COPIES => return,
+                None => {
+                    let copy = FunctionId(functions.len());
+                    let function = making(&functions[called.0], &key.1, functions);
+                    functions.push(function);
+                    copies.insert(key.clone(), copy);
+                    copy
+                }
+            };
+            let mut taken = Vec::new();
+            for (argument, source) in std::mem::take(arguments).into_iter().zip(&key.1) {
+                leaves(argument, source, &mut taken);
+            }
+            (*called, *arguments) = (copy, taken);
+        }
+        Child::Statement(statement) => parts(statement, &mut |child| sourced(child, functions, copies)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                sourced(Child::Statement(statement), functions, copies);
+            }
+        }
+        Child::Place(Place::Field(object, ..)) => sourced(Child::Expression(object), functions, copies),
+        Child::Place(Place::Element(outer, index)) => {
+            sourced(Child::Place(outer), functions, copies);
+            sourced(Child::Expression(index), functions, copies);
+        }
+        Child::Place(Place::Local(_)) => {}
+    }
+}
+
+fn source_of(value: &Expression, functions: &[Function]) -> Source {
+    let Expression::Call(called, given) = bare(value) else {
+        return Source::Given;
+    };
+    let makes = &functions[called.0];
+    if makes.yields.is_none() || makes.asynchronous || makes.parameters != given.len() {
+        return Source::Given;
+    }
+
+    Source::Made(*called, given.iter().map(|value| source_of(value, functions)).collect())
+}
+
+/// What the calls that make the body take, in the order they are worked out.
+fn leaves(value: Expression, source: &Source, taken: &mut Vec<Expression>) {
+    match (value, source) {
+        (Expression::At(_, value), Source::Made(..)) => leaves(*value, source, taken),
+        (Expression::Call(_, given), Source::Made(_, sources)) => {
+            for (value, source) in given.into_iter().zip(sources) {
+                leaves(value, source, taken);
+            }
+        }
+        (value, _) => taken.push(value),
+    }
+}
+
+/// The function that takes what makes its paused bodies, and makes them where it reads them.
+fn making(function: &Function, sources: &[Source], functions: &[Function]) -> Function {
+    let mut made = function.clone();
+    let mut kinds = Vec::new();
+    let mut names = Vec::with_capacity(function.locals.len());
+    let mut calls = Vec::new();
+    for (at, source) in sources.iter().enumerate() {
+        if *source == Source::Given {
+            names.push(Local(kinds.len()));
+            kinds.push(function.locals[at]);
+        } else {
+            // No local has a name past all of them, so it stands for the parameter that goes.
+            let gone = Local(usize::MAX - at);
+            names.push(gone);
+            calls.push((gone, call(source, Type::Async, functions, &mut kinds)));
+        }
+    }
+    made.parameters = kinds.len();
+    for kind in &function.locals[function.parameters..] {
+        names.push(Local(kinds.len()));
+        kinds.push(*kind);
+    }
+    made.locals = kinds;
+    for statement in &mut made.body {
+        renamed(Child::Statement(statement), &|local| names[local.0]);
+    }
+    for (parameter, call) in calls {
+        if let Some(place) = read_once(&mut made.body, parameter) {
+            *place = call;
+        }
+    }
+
+    made
+}
+
+/// The call that makes the body, of parameters added to `kinds`.
+fn call(source: &Source, kind: Type, functions: &[Function], kinds: &mut Vec<Type>) -> Expression {
+    match source {
+        Source::Given => {
+            kinds.push(kind);
+
+            Expression::Local(Local(kinds.len() - 1))
+        }
+        Source::Made(makes, given) => {
+            let taken = given.iter().zip(&functions[makes.0].locals);
+
+            Expression::Call(*makes, taken.map(|(source, kind)| call(source, *kind, functions, kinds)).collect())
+        }
+    }
+}
 
 /// Writes the body of each paused call that one loop reads into the loop.
 pub(crate) fn unpause(program: &mut Program) {
@@ -156,7 +321,7 @@ fn written(
         let parameter = own(Local(at));
         // A paused body that this one alone reads is made where it is read, of what it was given here.
         if uses(&body, parameter) == 1
-            && let Some(Statement::Set(_, place)) = body.iter_mut().find(|statement| only_reads(statement, parameter))
+            && let Some(place) = read_once(&mut body, parameter)
             && let Some(made) = made_later(argument, locals, paused, &mut all)
         {
             *place = made;
@@ -281,9 +446,14 @@ fn uses(statements: &[Statement], local: Local) -> usize {
     uses
 }
 
-/// Whether the statement gives another local the paused body the parameter holds, for a loop to read.
-fn only_reads(statement: &Statement, parameter: Local) -> bool {
-    matches!(statement, Statement::Set(_, value) if *bare(value) == Expression::Local(parameter))
+/// Where the statements give another local the paused body the parameter holds, for a loop to read. They do so once at
+/// most: that is in none of their own loops.
+fn read_once(statements: &mut [Statement], parameter: Local) -> Option<&mut Expression> {
+    statements.iter_mut().find_map(|statement| match statement {
+        Statement::Set(_, value) if *bare(value) == Expression::Local(parameter) => Some(value),
+        Statement::If { then, otherwise, .. } => read_once(then, parameter).or_else(|| read_once(otherwise, parameter)),
+        _ => None,
+    })
 }
 
 fn bare(mut expression: &Expression) -> &Expression {

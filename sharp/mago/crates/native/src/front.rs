@@ -141,6 +141,7 @@ mod fresh;
 mod generics;
 mod inheritance;
 mod invokers;
+mod iterables;
 mod keys;
 mod lists;
 mod members;
@@ -13202,8 +13203,16 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
+            let is_null_safe = receiver.is_some();
             if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
                 return Ok(called);
+            }
+            if let Some(object) = object
+                && !is_null_safe
+                && iterables::MEMBERS.contains(&name.value)
+                && let Some(source) = self.iterable(body, object)?
+            {
+                return self.iterable_member(body, expression, name.value, source, arguments);
             }
             return self.refuse(expression, "A call of a method that is not the program's");
         };

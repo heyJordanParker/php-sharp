@@ -220,7 +220,7 @@ pub struct ClassCheck {
     pub told: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionId(pub usize);
 
 /// A local's place in [`Function::locals`].
