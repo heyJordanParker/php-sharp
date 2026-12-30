@@ -6,6 +6,7 @@
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the operations on one new object are safe for one reason")]
 #![expect(clippy::little_endian_bytes, reason = "zeros after a word's bytes are its high ones")]
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::hash::BuildHasher;
 use std::mem::ManuallyDrop;
@@ -443,12 +444,10 @@ impl Text {
         if self.has_one_byte_each() {
             return self.clone();
         }
-        let signs = String::from_utf8_lossy(self);
-        let mut wide = Vec::with_capacity(signs.len() * WIDE_LETTER);
-        for sign in signs.chars() {
-            let mut held = [0; WIDE_LETTER];
-            sign.encode_utf8(&mut held);
-            wide.extend(held);
+        let signs = self.utf8().map_or_else(|| String::from_utf8_lossy(self), Cow::Borrowed);
+        let mut wide = vec![0; signs.chars().count() * WIDE_LETTER];
+        for (sign, held) in signs.chars().zip(wide.as_chunks_mut::<WIDE_LETTER>().0) {
+            sign.encode_utf8(held);
         }
 
         Self(Reference::tabled(&WIDE, Wide(Buffered::holding(wide))))
@@ -473,11 +472,13 @@ impl Text {
 
     #[inline(never)]
     fn wide_letter(&self, index: usize) -> Self {
-        let held = &self[index * WIDE_LETTER..][..WIDE_LETTER];
+        let held = u32::from_le_bytes(self.as_chunks::<WIDE_LETTER>().0[index]);
         // Only the character of one zero byte starts with a zero.
-        let length = held.iter().rposition(|byte| *byte != 0).map_or(1, |last| last + 1);
-
-        Self::of(&held[..length])
+        match (u32::BITS - held.leading_zeros()).div_ceil(u8::BITS) {
+            0 | 1 => Self::of_byte(held as u8),
+            // SAFETY: the bytes after those of the character are zeros.
+            length => unsafe { Self::of_word(held.into(), length as usize) },
+        }
     }
 
     /// A text with a copy of the bytes.
