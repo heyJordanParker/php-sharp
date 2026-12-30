@@ -5808,6 +5808,57 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: a property a class below declares, of an object another property holds, and a
+/// call of one of PHP's functions that names its arguments.
+#[test]
+fn a_compiled_package_reads_what_a_class_below_declares_and_names_arguments()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+abstract class Node
+{
+}
+
+class Literal extends Node
+{
+    public function __construct(public int $value)
+    {
+    }
+}
+
+class Binary
+{
+    public function __construct(public Node $left)
+    {
+    }
+}
+
+class Posting
+{
+    public static function run(int $turns): string
+    {
+        $binary = new Binary(new Literal(7));
+        $told = '';
+        if ($binary->left instanceof Literal) {
+            $told .= $binary->left->value;
+        }
+
+        return $told . implode('', array_slice([1, 2, 3], offset: 0, length: 2));
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "712\n"));
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
