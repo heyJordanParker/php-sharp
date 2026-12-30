@@ -313,7 +313,7 @@ fn literal(value: &Expression<'_>) -> Option<(Type, Value)> {
 /// What each default of `optional` that reads a constant of `Self` is, where `Self` is the class `class`: the constant it
 /// has or inherits.
 pub(super) fn late(
-    templates: &std::collections::HashMap<Vec<u8>, Declared>,
+    templates: &mago_hash::HashMap<Vec<u8>, Declared>,
     class: &[u8],
     optional: Vec<super::Fallback>,
 ) -> Vec<super::Fallback> {
