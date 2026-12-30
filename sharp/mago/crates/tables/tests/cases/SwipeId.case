@@ -1,0 +1,5 @@
+namespace Sharp.Planted;
+
+public struct SwipeId : int
+{
+}

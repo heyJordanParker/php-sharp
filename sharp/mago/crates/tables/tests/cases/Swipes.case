@@ -1,0 +1,7 @@
+namespace Sharp.Planted;
+
+public class Swipes
+{
+    public int get(SwipeId id) => id.value;
+    public string wrong(SwipeId id) => id.value; // expect: invalid-return-statement
+}
