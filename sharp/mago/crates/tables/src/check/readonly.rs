@@ -66,7 +66,7 @@ impl Checker<'_> {
     }
 
     /// Whether `member` keeps `this` readonly: it says so, or the language runs it on readonly values.
-    pub(super) fn readonly_method(&mut self, member: u32) -> bool {
+    pub(super) fn readonly_method(&self, member: u32) -> bool {
         let one = &self.declarations.members[member as usize];
         let (at, called) = (one.at, one.name);
         if at.file as usize >= self.tables.files.len()
@@ -90,7 +90,7 @@ impl Checker<'_> {
 
     /// Whether a readonly object refuses a call of `member`: an instance method of PHP# or of plain PHP that doesn't
     /// keep `this` readonly.
-    pub(super) fn frozen_refuses(&mut self, member: u32) -> bool {
+    pub(super) fn frozen_refuses(&self, member: u32) -> bool {
         let one = &self.declarations.members[member as usize];
 
         one.sort == Sort::Method

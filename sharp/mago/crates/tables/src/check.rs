@@ -2576,7 +2576,9 @@ impl Checker<'_> {
             self.learn(parameter, got, given);
             // A method's own type parameter is writable unless `readonly` is written before it.
             let declared = &self.types.all[parameter as usize];
-            if declared.shape == Shape::Parameter
+            let ours = (self.declarations.members[member as usize].at.file as usize) < self.tables.files.len();
+            if ours
+                && declared.shape == Shape::Parameter
                 && declared.key < 0x8000_0000
                 && !declared.readonly
                 && self.types.all[got as usize].readonly

@@ -15,4 +15,9 @@ public static class ListMembers
     {
         public ParallelList<T> parallel() => new ParallelList<T>(items);
     }
+
+    extension<T>(ref List<T> list)
+    {
+        public void add(T value) {}
+    }
 }
