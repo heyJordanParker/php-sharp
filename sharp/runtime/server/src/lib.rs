@@ -1747,9 +1747,17 @@ fn file_response(file: &Path, content_type: &str, request: &Head, head_only: boo
 /// close doesn't reset the connection before the peer reads the refusal.
 async fn refuse(transport: &Transport, status: StatusCode) {
     if write_all(transport, &refusal(status)).await.is_ok() {
-        let mut drained = [0; 16 * 1024];
-        while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
+        drain(transport);
     }
+}
+
+/// Reads what the peer already sent. The room for it is on the stack of a refusal alone, as it would be on that of each
+/// request in [`refuse`].
+#[cold]
+#[inline(never)]
+fn drain(transport: &Transport) {
+    let mut drained = [0; 16 * 1024];
+    while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
 }
 
 /// A request ready to run, as the connection that read it holds it.
@@ -1997,6 +2005,22 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
     }
 }
 
+/// A connection's TLS handshake. What it holds is no part of every other connection, and is made on no other's stack.
+#[inline(never)]
+fn handshake(config: Arc<rustls::ServerConfig>, stream: TcpStream) -> Pin<Box<tokio_rustls::Accept<TcpStream>>> {
+    Box::pin(tokio_rustls::TlsAcceptor::from(config).accept(stream))
+}
+
+/// [`http2`], which is no part of every other connection as [`handshake`] is none.
+#[inline(never)]
+fn http2_boxed<'connection>(
+    stream: tokio_rustls::server::TlsStream<TcpStream>,
+    peer: &'connection Peer,
+    generation: &'connection Arc<Generation>,
+) -> Pin<Box<impl Future<Output = std::io::Result<()>> + 'connection>> {
+    Box::pin(http2(stream, peer, generation))
+}
+
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
@@ -2014,13 +2038,12 @@ async fn connection(
 ) -> std::io::Result<()> {
     let transport = match tls {
         Some(config) => {
-            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await else {
                 return Ok(());
             };
             let accepted = accepted?;
             if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
-                return http2(accepted, peer, generation).await;
+                return http2_boxed(accepted, peer, generation).await;
             }
             let (stream, mut session) = accepted.into_inner();
             // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
