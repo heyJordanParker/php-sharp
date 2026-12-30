@@ -16,6 +16,7 @@ test = false
 workspace = true
 
 [dependencies]
+bincode = { workspace = true }
 mago-allocator = { workspace = true }
 mago-database = { workspace = true }
 mago-names = { workspace = true }

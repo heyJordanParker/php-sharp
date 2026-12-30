@@ -4,6 +4,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mago_allocator::LocalArena;
+use mago_codex::metadata::CodebaseMetadata;
+use mago_database::Database;
 use mago_database::file::File;
 use mago_tables::Tables;
 use mimalloc::MiMalloc;
@@ -17,6 +19,24 @@ fn main() -> std::io::Result<()> {
         find(Path::new(&folder), &mut paths)?;
     }
     paths.sort();
+
+    // What each part of the prelude costs, decoded alone.
+    if let Ok(part) = std::env::var("TABLES_PRELUDE") {
+        let bytes = mago_prelude::ENCODED;
+        let count = match part.as_str() {
+            "database" => mago_prelude::Prelude::decode_database(bytes).map(|database| database.len()).ok(),
+            "metadata" => bincode::serde::decode_from_slice::<(Database<'static>, CodebaseMetadata), _>(
+                bytes,
+                bincode::config::standard(),
+            )
+            .ok()
+            .map(|((_, metadata), _)| metadata.function_likes.len()),
+            "all" => mago_prelude::Prelude::decode(bytes).ok().map(|prelude| prelude.metadata.function_likes.len()),
+            _ => None,
+        };
+        println!("{part} {count:?}");
+        return Ok(());
+    }
 
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
