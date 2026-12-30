@@ -91,6 +91,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
         b"base_convert" => ("sharp_base_convert", &[Type::Text, Type::Int, Type::Int], Type::Text),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
+        b"time" => ("sharp_time", &[], Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
         b"rawurlencode" => ("sharp_rawurlencode", TEXT, Type::Text),
         b"str_contains" => ("sharp_str_contains", TEXTS, Type::Bool),
@@ -188,6 +189,9 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"unpack" if arguments == 2 => ("sharp_byte_values", &[TEXT, TEXT], Type::List(Element::Word), false),
         b"inet_pton" => ("sharp_inet_pton", &[TEXT], TEXT, false),
         b"inet_ntop" => ("sharp_inet_ntop", &[TEXT], TEXT, false),
+        b"number_format" if arguments == 4 => ("sharp_number_format", &[Type::Float, INT, TEXT, TEXT], TEXT, false),
+        b"dechex" => ("sharp_dechex", &[INT], TEXT, false),
+        b"strrev" => ("sharp_strrev", &[TEXT], TEXT, false),
         b"chr" => ("sharp_chr", &[INT], TEXT, false),
         b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
         b"getenv" if arguments == 0 => {

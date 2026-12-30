@@ -1,5 +1,10 @@
+use std::mem::ManuallyDrop;
+
 use sharp_runtime::Scalar;
 use sharp_runtime::ValueError;
+use sharp_runtime::builtin::sharp_int_format;
+use sharp_runtime::builtin::sharp_number_format;
+use sharp_runtime::math;
 use sharp_runtime::math::BaseError;
 use sharp_runtime::math::DivisionError;
 use sharp_runtime::math::RoundingMode;
@@ -16,6 +21,7 @@ use sharp_runtime::math::max;
 use sharp_runtime::math::min;
 use sharp_runtime::math::round;
 use sharp_runtime::random::random_int;
+use sharp_runtime::value::Text;
 
 #[test]
 fn abs_of_the_smallest_int_is_a_float() {
@@ -148,4 +154,36 @@ fn decbin_and_decoct_write_a_negative_int_as_its_bits() {
     assert_eq!(sharp_runtime::math::decbin(-1), [b'1'; 64]);
     assert_eq!(sharp_runtime::math::decoct(64), b"100");
     assert_eq!(sharp_runtime::math::decoct(-1), b"1777777777777777777777");
+}
+
+/// The digits written at once are those the slow path writes, near each half and at the ends of what it takes.
+#[test]
+fn a_number_of_few_digits_is_formatted_as_any_other() {
+    let text = |bytes: &[u8]| ManuallyDrop::new(Text::copied(bytes));
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    for round in 0..200_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let whole = (state >> (state % 64)).cast_signed();
+        let value = match round % 4 {
+            0 => whole as f64 / 100.0,
+            1 => whole as f64 / 1000.0 + 0.005,
+            2 => f64::from_bits(state),
+            _ => -(whole as f64) * 0.1,
+        };
+        let places = (state % 9).cast_signed() - 1;
+        for (point, separator) in
+            [(b".".as_slice(), b",".as_slice()), (b",", b""), ("·".as_bytes(), " and ".as_bytes())]
+        {
+            let expected = math::number_format(value, places, point, separator);
+            let written = sharp_number_format(value, places, text(point), text(separator));
+            assert_eq!(*written, *expected, "{value} with {places}");
+            let expected = math::number_format_int(whole, 0, b"", separator);
+            assert_eq!(*sharp_int_format(whole, text(separator)), *expected, "{whole}");
+        }
+    }
+    for value in [0, -1, 999, -1000, i64::MAX, i64::MIN] {
+        assert_eq!(*sharp_int_format(value, text(b",")), *math::number_format_int(value, 0, b"", b","));
+    }
 }

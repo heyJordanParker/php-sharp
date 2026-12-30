@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use crate::base64;
 use crate::bcmath;
 use crate::bcmath::Few;
+use crate::clock;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
@@ -97,6 +98,7 @@ of_one_string! {
     sharp_bin2hex string::bin2hex,
     sharp_rawurldecode url::rawurldecode,
     sharp_rawurlencode url::rawurlencode,
+    sharp_strrev string::strrev,
     sharp_strtolower string::strtolower,
     sharp_strtoupper string::strtoupper,
     sharp_ucfirst string::ucfirst,
@@ -150,6 +152,38 @@ pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<T
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: i64) -> Text {
     Text::new(math::base_convert(&number, from, to, &mut |_| {}).unwrap_or_default())
+}
+
+/// PHP's `number_format`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_format(
+    value: f64,
+    places: i64,
+    point: ManuallyDrop<Text>,
+    separator: ManuallyDrop<Text>,
+) -> Text {
+    let few = math::digits_of(value, places).and_then(|(negative, digits)| {
+        math::written_number(negative, digits, places as usize, &point, &separator, Text::copied)
+    });
+
+    few.unwrap_or_else(|| Text::new(math::number_format(value, places, &point, &separator)))
+}
+
+/// An `int` with the separator between each three of its digits.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_format(value: i64, separator: ManuallyDrop<Text>) -> Text {
+    math::written_number(value < 0, value.unsigned_abs(), 0, b"", &separator, Text::copied)
+        .unwrap_or_else(|| Text::new(math::number_format_int(value, 0, b"", &separator)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_dechex(value: i64) -> Text {
+    Text::new(math::dechex(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_time() -> i64 {
+    clock::time()
 }
 
 #[unsafe(no_mangle)]

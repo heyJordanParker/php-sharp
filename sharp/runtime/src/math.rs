@@ -577,6 +577,62 @@ pub fn number_format(value: f64, places: i64, point: &[u8], separator: &[u8]) ->
     formatted
 }
 
+/// What [`number_format`] and [`number_format_int`] give for a number of few digits, which `give` takes.
+///
+/// `digits` are all of the number's, with the last `places` of them after the point. None where the text needs more
+/// room than this has.
+pub(crate) fn written_number<R>(
+    negative: bool,
+    mut digits: u64,
+    places: usize,
+    point: &[u8],
+    separator: &[u8],
+    give: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
+    // At most 20 digits, six separators and a point of at most four bytes, and a sign.
+    let mut held = [b'0'; 64];
+    if places > 18 || point.len() > 4 || separator.len() > 4 {
+        return None;
+    }
+    let mut at = held.len();
+    let mut put = |bytes: &[u8]| {
+        at -= bytes.len();
+        held[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    for _ in 0..places {
+        put(&[b'0' + (digits % 10) as u8]);
+        digits /= 10;
+    }
+    if places > 0 {
+        put(point);
+    }
+    let mut count = 0;
+    while count == 0 || digits > 0 {
+        if count > 0 && count % 3 == 0 {
+            put(separator);
+        }
+        put(&[b'0' + (digits % 10) as u8]);
+        digits /= 10;
+        count += 1;
+    }
+    if negative {
+        put(b"-");
+    }
+
+    Some(give(&held[at..]))
+}
+
+/// The digits of a `float` rounded to `places` after the point, with whether it is below zero. None where a `float`
+/// may not hold each of them.
+pub(crate) fn digits_of(value: f64, places: i64) -> Option<(bool, u64)> {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let ten = 10f64.powi(i32::try_from(places).ok().filter(|places| (0..=15).contains(places))?);
+    let rounded = round(value.abs(), places, RoundingMode::HalfAwayFromZero);
+    let digits = (rounded * ten).round();
+
+    (digits < EXACT && digits / ten == rounded).then_some((value < 0.0 && digits > 0.0, digits as u64))
+}
+
 /// PHP's `number_format` of an int, which `places` below 0 rounds to tens, hundreds and so on.
 #[must_use]
 pub fn number_format_int(value: i64, places: i64, point: &[u8], separator: &[u8]) -> Vec<u8> {

@@ -7806,7 +7806,9 @@ impl<'program, 'check> Front<'program, 'check> {
         let zone = zone.filter(|_| owner == b"TimeZone");
         // What `Query` asks PHP's `parse_str`.
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
+        // What `Int.format` asks PHP's functions of a `string`, whose answers it puts together.
+        let grouped = (owner == b"Int" && method.name == b"format").then_some(("sharp_int_format", Type::Text));
+        let native = zone.or(grouped).or(query.map(|returns| ("sharp_parse_query", returns)));
         let native = native.filter(|_| self.checked.file().is_standard_library);
         let of_numbers = self.number_operator(body.tables, instance, method.name);
         let statements = match method.body {
