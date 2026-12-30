@@ -9,7 +9,6 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::mem::MaybeUninit;
 use std::mem::needs_drop;
 use std::mem::offset_of;
 use std::ops::Deref;
@@ -33,6 +32,7 @@ use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
 
+pub(crate) use fields::FieldList;
 pub use text::Chars;
 pub use text::STRING;
 pub use text::Text;
@@ -43,6 +43,7 @@ pub use text::sharp_text_equals;
 pub use text::sharp_text_int;
 pub use text::sharp_text_join;
 
+mod fields;
 mod text;
 
 /// One holder in an object's first word, which counts its holders above what the collector keeps of it. Compiled code
@@ -759,6 +760,10 @@ impl<T> Drop for Elements<T> {
 pub struct List<T>(Reference, PhantomData<T>);
 
 impl<T: 'static> List<T> {
+    /// The most bytes a list takes for what a loop is about to add. Room that is never filled takes no memory, but counts
+    /// as held, and the loop may end long before it added as many.
+    const MOST: usize = 32 * 1024 * 1024;
+
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
         Self(Reference::new(Elements::new(elements)), PhantomData)
@@ -796,9 +801,7 @@ impl<T: 'static> List<T> {
 
     /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
     fn expect(&mut self, more: i64) {
-        // Room that is never filled takes no memory, but counts as held, and a loop may end long before it added as many.
-        const MOST: usize = 32 * 1024 * 1024;
-        let more = usize::try_from(more).unwrap_or(0).min(MOST / size_of::<T>().max(1));
+        let more = usize::try_from(more).unwrap_or(0).min(Self::MOST / size_of::<T>().max(1));
         if more == 0 || self.holders() > 1 {
             return;
         }
@@ -826,6 +829,20 @@ impl<T: 'static> List<T> {
         self
     }
 
+    /// The elements by `order`, which says where each stood.
+    pub(crate) fn ordered(mut self, order: Vec<usize>) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            return Self::new(order.into_iter().map(|at| self[at].clone()).collect());
+        }
+        let elements = self.own();
+        in_order(order, |one, other| elements.swap(one, other));
+
+        self
+    }
+
     /// Adds `element` at the end. A list with other holders becomes a copy first, which they don't see change.
     pub fn add(&mut self, element: T)
     where
@@ -840,6 +857,22 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         self.own().change(change)
+    }
+}
+
+/// Puts what `swap` swaps two of into `order`, which says where each stood. Each round of places that take from one
+/// another goes on until it is back at the first.
+fn in_order(mut order: Vec<usize>, mut swap: impl FnMut(usize, usize)) {
+    for start in 0..order.len() {
+        let mut at = start;
+        loop {
+            let from = std::mem::replace(&mut order[at], at);
+            if from == start || from == at {
+                break;
+            }
+            swap(at, from);
+            at = from;
+        }
     }
 }
 
@@ -1049,46 +1082,6 @@ changes! {
     Reference: sharp_list_own_references sharp_list_grow_references
         sharp_list_expect_references,
     Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed,
-}
-
-/// The fields of an object of a small class, which a `List` holds as they are, in so many words.
-pub type Flat<const WORDS: usize> = [MaybeUninit<u64>; WORDS];
-
-/// The functions of a `List` of the fields of objects, by how many words they take.
-macro_rules! fields {
-    ($($words:literal: $new:ident $join:ident $own:ident $grow:ident $expect:ident,)*) => {
-        $(
-            /// The `List` of the `count` values at `values`.
-            ///
-            /// # Safety
-            ///
-            /// `values` points at `count` values.
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn $new(values: *const Flat<$words>, count: usize) -> List<Flat<$words>> {
-                // SAFETY: the caller's contract above.
-                List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
-            }
-
-            /// The `List` of the values of `left`, then of `right`.
-            #[unsafe(no_mangle)]
-            pub extern "C" fn $join(left: List<Flat<$words>>, right: List<Flat<$words>>) -> List<Flat<$words>> {
-                List::new([&*left, &*right].concat())
-            }
-        )*
-
-        changes! { $(Flat<$words>: $own $grow $expect,)* }
-    };
-}
-
-fields! {
-    1: sharp_list_flat1 sharp_list_join_flat1 sharp_list_own_flat1 sharp_list_grow_flat1 sharp_list_expect_flat1,
-    2: sharp_list_flat2 sharp_list_join_flat2 sharp_list_own_flat2 sharp_list_grow_flat2 sharp_list_expect_flat2,
-    3: sharp_list_flat3 sharp_list_join_flat3 sharp_list_own_flat3 sharp_list_grow_flat3 sharp_list_expect_flat3,
-    4: sharp_list_flat4 sharp_list_join_flat4 sharp_list_own_flat4 sharp_list_grow_flat4 sharp_list_expect_flat4,
-    5: sharp_list_flat5 sharp_list_join_flat5 sharp_list_own_flat5 sharp_list_grow_flat5 sharp_list_expect_flat5,
-    6: sharp_list_flat6 sharp_list_join_flat6 sharp_list_own_flat6 sharp_list_grow_flat6 sharp_list_expect_flat6,
-    7: sharp_list_flat7 sharp_list_join_flat7 sharp_list_own_flat7 sharp_list_grow_flat7 sharp_list_expect_flat7,
-    8: sharp_list_flat8 sharp_list_join_flat8 sharp_list_own_flat8 sharp_list_grow_flat8 sharp_list_expect_flat8,
 }
 
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as

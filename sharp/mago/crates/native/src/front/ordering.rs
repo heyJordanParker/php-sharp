@@ -41,7 +41,7 @@ impl Tables {
         let whole = Type::List(element.element());
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let count = Box::new(mir::Expression::Count(read(list)));
-        let sorted = mir::Expression::Runtime(
+        let sorted = mir::Expression::Given(
             symbol,
             whole,
             vec![*read(list), *read(keys), mir::Expression::Bool(key.descending)],
@@ -85,7 +85,7 @@ impl Tables {
         let list = || mir::Expression::Local(mir::Local(0));
         let whole = Type::List(element.element());
         let descending = mir::Expression::Bool(name == b"sortedByDescending");
-        let sorted = mir::Expression::Runtime(sorting(element, element)?, whole, vec![list(), list(), descending]);
+        let sorted = mir::Expression::Given(sorting(element, element)?, whole, vec![list(), list(), descending]);
 
         Some(self.written("sortedBy", 1, vec![whole], whole, vec![mir::Statement::Return(Some(sorted))]))
     }

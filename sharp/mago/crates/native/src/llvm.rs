@@ -233,6 +233,14 @@ fn is_mixed(value: BasicValueEnum<'_>) -> bool {
         .is_some_and(|kind| matches!(kind, BasicTypeEnum::IntType(integer) if integer.get_bit_width() == 64))
 }
 
+/// Whether a value of the type is a counted reference, or one of the fields it is held as is.
+fn holds_references(kind: BasicTypeEnum<'_>) -> bool {
+    match kind {
+        BasicTypeEnum::PointerType(_) => true,
+        kind => lists::fields_of(kind).is_some_and(|fields| fields.get_field_types_iter().any(holds_references)),
+    }
+}
+
 /// The least tag of a value of any type that is a counted object, as sharp/runtime writes it.
 const COUNTED_TAG: u64 = 4;
 
@@ -1407,7 +1415,8 @@ impl<'context, 'module> Counting<'context, 'module> {
     /// What releases a value of the type.
     fn releases(&self, kind: Type) -> FunctionValue<'context> {
         match kind {
-            Type::Text | Type::List(Element::Word | Element::Byte | Element::Flat(_)) => self.release_plain,
+            Type::Text | Type::List(Element::Word | Element::Byte) => self.release_plain,
+            Type::List(Element::Flat(flat)) if !flat.leads() => self.release_plain,
             _ => self.release,
         }
     }
@@ -1533,10 +1542,11 @@ impl<'context, 'module> Counting<'context, 'module> {
         for (index, kind) in own.chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
                 held_fields.push((self.release, self.held_by_any(&builder, object, held, index)?));
-            } else if kind.is_counted() {
-                let slot = builder.build_struct_gep(object, held, index, "")?;
-                let field = builder.build_load(pointer, slot, "")?.into_pointer_value();
-                held_fields.push((self.releases(kind), field));
+            } else {
+                for (slot, kind) in self.references(&builder, object, held, index, kind)? {
+                    let field = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                    held_fields.push((self.releases(kind), field));
+                }
             }
         }
         // An object is gone before what it held is let go, and that last, so a long chain takes no stack.
@@ -2429,7 +2439,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Holds `value`, an object or not, until the code that consumes it, so a throw before that releases it.
     fn keep(&mut self, value: BasicValueEnum<'context>) {
-        if value.is_pointer_value() || is_mixed(value) {
+        if is_mixed(value) || holds_references(value.get_type()) {
             self.kept.push(value);
         }
     }
@@ -2563,8 +2573,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
-
         // The list becomes the holder of each value.
+        if let Element::Flat(flat) = element {
+            let (pointer, small, bool) =
+                (self.context.ptr_type(AddressSpace::default()), self.context.i32_type(), self.context.bool_type());
+            let taken = [pointer.into(), count.get_type().into(), small.into(), small.into(), bool.into()];
+            let function = self
+                .module
+                .get_function("sharp_list_fields")
+                .unwrap_or_else(|| self.module.add_function("sharp_list_fields", pointer.fn_type(&taken, false), None));
+            let (words, counted) = flat.words();
+            let (words, counted) = (small.const_int(words as u64, false), small.const_int(counted.into(), false));
+            let leads = bool.const_int(flat.leads().into(), false);
+
+            return self.called(function, &[array.into(), count.into(), words.into(), counted.into(), leads.into()]);
+        }
+
         self.called(self.of_lists("sharp_list", element, count.get_type().into()), &[array.into(), count.into()])
     }
 
@@ -2664,6 +2688,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let object = self.builder.build_int_to_ptr(word, pointer, "")?;
 
         Ok(Some(self.builder.build_select(counted, object, pointer.const_null(), "")?.into_pointer_value()))
+    }
+
+    /// Each object the value counts a holder of, or null: its own, or those its fields refer to.
+    fn held_by(&self, value: BasicValueEnum<'context>) -> Result<Vec<PointerValue<'context>>, Failure> {
+        if let Some(object) = self.counted(value)? {
+            return Ok(vec![object]);
+        }
+        let mut found = Vec::new();
+        if holds_references(value.get_type()) {
+            let fields = self.builder.build_extract_value(value.into_struct_value(), 0, "")?.into_struct_value();
+            for index in 0..fields.get_type().count_fields() {
+                if fields.get_type().get_field_type_at_index(index).is_some_and(holds_references) {
+                    found.extend(self.held_by(self.builder.build_extract_value(fields, index, "")?)?);
+                }
+            }
+        }
+
+        Ok(found)
     }
 
     /// The two words of a value of any type.
@@ -3447,11 +3489,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Value(flat, constructor, arguments) => self.fields_of_new(*flat, constructor.0, arguments)?,
             Expression::Fields(flat, from, values) => self.fields(*flat, from.as_deref(), values)?,
             Expression::Part(value, index) => {
-                let value = self.value(value)?.into_struct_value();
-                let fields = self.builder.build_extract_value(value, 0, "")?.into_struct_value();
-                let index = u32::try_from(*index).map_err(|_| Failure::new("a class has too many fields"))?;
+                let (value, lent) = self.lend(value)?;
+                let field = self.field_of(value, *index)?;
+                self.retain(field)?;
+                self.let_go(value, lent)?;
 
-                self.builder.build_extract_value(fields, index, "")?
+                field
             }
             Expression::Allocate(class) => self.allocate(*class)?.into(),
             Expression::Case(class, index) => {
@@ -3776,6 +3819,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         (object, slot, arguments)
                     }
                 };
+                if matches!(*symbol, flat::REMOVE | flat::INSERT | flat::REPLACE) {
+                    let value = self.change_fields(symbol, slot, &arguments, *returns)?;
+                    if let Some(object) = object {
+                        self.release(object)?;
+                    }
+                    return Ok(Some(value));
+                }
                 let passed: Vec<BasicValueEnum<'context>> =
                     std::iter::once(slot.into()).chain(arguments.iter().copied()).collect();
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
@@ -3845,6 +3895,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Index(list, index, kind) => {
                 let (list, lent) = self.lend(list)?;
                 self.element_at(list, lent, index, *kind)?
+            }
+            Expression::Part(value, index) => {
+                let (value, _) = self.lend(value)?;
+                self.field_of(value, *index)?
             }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
@@ -3927,7 +3981,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn retain(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        if let Some(object) = self.counted(value)? {
+        for object in self.held_by(value)? {
             self.builder.build_call(self.counting.retain, &[object.into()], "")?;
         }
 
@@ -3935,7 +3989,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        if let Some(object) = self.counted(value)? {
+        for object in self.held_by(value)? {
             self.builder.build_call(self.counting.release, &[object.into()], "")?;
         }
 
@@ -3963,7 +4017,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         slot: PointerValue<'context>,
         value: BasicValueEnum<'context>,
     ) -> Result<(), Failure> {
-        let held = if value.is_pointer_value() || is_mixed(value) {
+        let held = if is_mixed(value) || holds_references(value.get_type()) {
             let held = self.builder.build_load(value.get_type(), slot, "")?;
             Some(memory.map_or(Ok(held), |memory| memory.read(self.context, held))?)
         } else {
@@ -4046,6 +4100,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Releases a value of the type.
     fn release_as(&self, kind: Type, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        if matches!(kind, Type::Struct(_)) {
+            return self.release(value);
+        }
         if let Some(object) = self.counted(value)? {
             self.builder.build_call(self.counting.releases(kind), &[object.into()], "")?;
         }
@@ -4789,7 +4846,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
         let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
         self.returned(mark)?;
-        self.result(call.try_as_basic_value().basic())?;
         let mut fields = value_type(self.context, Type::Struct(flat)).into_struct_type().get_undef();
         for (index, kind) in flat.fields.iter().enumerate() {
             let slot = self.slot(object, class, index)?;
@@ -4797,8 +4853,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let value = Memory::Field(index, kind).read(self.context, self.builder.build_load(kind, slot, "")?)?;
             fields = self.with_field(fields, index, value)?;
         }
+        // A constructor that throws may have written some of them.
+        self.keep(fields.into());
+        self.result(call.try_as_basic_value().basic())?;
+        self.kept.truncate(mark);
 
         Ok(fields.into())
+    }
+
+    /// The field of a value of a [`Type::Struct`].
+    fn field_of(&self, value: BasicValueEnum<'context>, index: usize) -> Result<BasicValueEnum<'context>, Failure> {
+        let fields = self.builder.build_extract_value(value.into_struct_value(), 0, "")?.into_struct_value();
+        let index = u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+
+        Ok(self.builder.build_extract_value(fields, index, "")?)
     }
 
     /// The fields as `from` has them, or zero, with each of `values` in its place.
@@ -4812,9 +4880,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Some(from) => self.value(from)?.into_struct_value(),
             None => value_type(self.context, Type::Struct(flat)).into_struct_type().const_zero(),
         };
+        let mark = self.kept.len();
+        self.keep(fields.into());
+        let mut written = Vec::with_capacity(values.len());
         for (index, value) in values {
             let value = self.value(value)?;
-            fields = self.with_field(fields, *index, value)?;
+            self.keep(value);
+            written.push((*index, value));
+        }
+        self.kept.truncate(mark);
+        for (index, value) in written {
+            self.release(self.field_of(fields.into(), index)?)?;
+            fields = self.with_field(fields, index, value)?;
         }
 
         Ok(fields.into())

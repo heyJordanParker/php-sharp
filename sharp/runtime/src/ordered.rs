@@ -13,6 +13,7 @@ use std::mem::ManuallyDrop;
 use std::mem::MaybeUninit;
 use std::ptr;
 
+use crate::value::FieldList;
 use crate::value::Held;
 use crate::value::List;
 use crate::value::Reference;
@@ -403,7 +404,7 @@ pub extern "C" fn sharp_ints_are_near(values: ManuallyDrop<List<i64>>) -> bool {
     most.checked_sub(least).is_some()
 }
 
-/// The functions that give a `List`'s values in the order of a function of the program. Compiled code takes in a copy for
+/// The functions that give a `List` in the order of a function of the program. Compiled code takes in a copy for
 /// each `order` it names, and writes the order's code into it.
 macro_rules! sorted_with {
     ($($name:ident $element:ty;)*) => { $(
@@ -412,17 +413,18 @@ macro_rules! sorted_with {
         /// `order` takes `context` and two values as the list holds them, and unwinds from none.
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(
-            values: ManuallyDrop<List<$element>>,
+            mut values: List<$element>,
             context: *mut c_void,
             order: Order,
         ) -> List<$element> {
-            let mut sorted = values.to_vec();
-            merge_sort(&mut sorted, |first, second| {
-                // SAFETY: the caller's contract above.
-                unsafe { order(context, ptr::from_ref(first).cast(), ptr::from_ref(second).cast()) > 0 }
+            values.change(|values| {
+                merge_sort(values, |first, second| {
+                    // SAFETY: the caller's contract above.
+                    unsafe { order(context, ptr::from_ref(first).cast(), ptr::from_ref(second).cast()) > 0 }
+                });
             });
 
-            List::new(sorted)
+            values
         }
     )* };
 }
@@ -432,6 +434,31 @@ sorted_with! {
     sharp_list_sorted_with_bytes bool;
     sharp_list_sorted_with_references Reference;
     sharp_list_sorted_with_mixed Held;
+}
+
+/// As the ones above, for a list of the fields of objects.
+///
+/// # Safety
+///
+/// As above.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_sorted_with_fields(
+    values: FieldList,
+    context: *mut c_void,
+    order: Order,
+) -> FieldList {
+    let mut places = values.places();
+    let first = places.first().copied();
+    merge_sort(&mut places, |one, other| {
+        // SAFETY: the caller's contract above.
+        unsafe { order(context, one.cast(), other.cast()) > 0 }
+    });
+    let size = values.size();
+    // SAFETY: each place is of an element of the one list, and the first of them is where it starts.
+    let index = |place: *const u64| first.map_or(0, |first| unsafe { place.offset_from_unsigned(first) } / size);
+    let order = places.into_iter().map(index).collect();
+
+    values.ordered(order)
 }
 
 #[cfg(test)]

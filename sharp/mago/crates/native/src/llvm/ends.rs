@@ -83,13 +83,15 @@ pub(super) fn taken(program: &Program) -> Taken {
         let mut changed = Vec::new();
         each_in(&function.body, &mut |node| {
             match node {
-                Node::Expression(Expression::SetField(.., value)) => keep(value),
+                Node::Expression(Expression::SetField(.., value) | Expression::Sorted(_, _, value, _)) => keep(value),
                 Node::Expression(Expression::Initialize(_, _, values)) => {
                     for (_, value) in values {
                         keep(value);
                     }
                 }
-                Node::Expression(Expression::List(_, values)) => values.iter().for_each(&mut keep),
+                Node::Expression(Expression::List(_, values) | Expression::Given(_, _, values)) => {
+                    values.iter().for_each(&mut keep);
+                }
                 Node::Expression(Expression::Put(_, _, Some(value), _)) => keep(value),
                 Node::Statement(Statement::Append(_, value) | Statement::Return(Some(value))) => keep(value),
                 _ => {}

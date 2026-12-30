@@ -20,6 +20,7 @@ use crate::ordered::words_by_ints;
 use crate::process;
 use crate::string;
 use crate::url;
+use crate::value::FieldList;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -1287,65 +1288,6 @@ list_reversed! {
     sharp_list_reversed_references Reference,
 }
 
-/// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.
-fn sorted_by<T, K>(values: &[T], keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> Vec<T>
-where
-    T: Clone,
-{
-    let mut pairs: Vec<(&K, &T)> = keys.iter().zip(values).collect();
-    pairs.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
-
-    pairs.into_iter().map(|(_, value)| value.clone()).collect()
-}
-
-/// `values` in the order of `keys`, one key each, which are numbers. Values of equal keys keep their order.
-fn ranked_by<T, K>(values: &[T], keys: &[K], descending: bool) -> Vec<T>
-where
-    T: Clone,
-    K: Ranked,
-{
-    ranked(keys, descending).into_iter().map(|(_, at)| values[at as usize].clone()).collect()
-}
-
-/// The functions that give a `List`'s values in the order of the numbers beside them.
-macro_rules! list_ranked {
-    ($($symbol:ident $element:ty, $key:ty, $sort:expr;)*) => { $(
-        #[unsafe(no_mangle)]
-        pub extern "C" fn $symbol(
-            values: ManuallyDrop<List<$element>>,
-            keys: ManuallyDrop<List<$key>>,
-            descending: bool,
-        ) -> List<$element> {
-            List::new($sort(&values, &keys, descending))
-        }
-    )* };
-}
-
-list_ranked! {
-    sharp_list_sorted_mixed_by_ints Held, i64, ranked_by;
-    sharp_list_sorted_mixed_by_floats Held, f64, ranked_by;
-    sharp_list_sorted_words_by_ints i64, i64, words_by_ints;
-    sharp_list_sorted_bytes_by_ints bool, i64, ranked_by;
-    sharp_list_sorted_references_by_ints Reference, i64, ranked_by;
-    sharp_list_sorted_words_by_floats i64, f64, ranked_by;
-    sharp_list_sorted_bytes_by_floats bool, f64, ranked_by;
-    sharp_list_sorted_references_by_floats Reference, f64, ranked_by;
-}
-
-/// The functions that give a `List`'s values in the order of the keys beside them.
-macro_rules! list_sorted {
-    ($($symbol:ident $element:ty, $key:ty, $compare:expr;)*) => { $(
-        #[unsafe(no_mangle)]
-        pub extern "C" fn $symbol(
-            values: ManuallyDrop<List<$element>>,
-            keys: ManuallyDrop<List<$key>>,
-            descending: bool,
-        ) -> List<$element> {
-            List::new(sorted_by(&values, &keys, descending, $compare))
-        }
-    )* };
-}
-
 fn floats(left: &f64, right: &f64) -> Ordering {
     left.partial_cmp(right).unwrap_or(Ordering::Equal)
 }
@@ -1367,15 +1309,68 @@ fn nullable(left: &Held, right: &Held) -> Ordering {
     }
 }
 
+/// The place of each key in the order of the keys, as `compare` orders them. Equal keys keep their order.
+fn order_by<K>(keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> Vec<usize> {
+    let mut order: Vec<(&K, usize)> = keys.iter().zip(0..).collect();
+    order.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
+
+    order.into_iter().map(|(_, at)| at).collect()
+}
+
+/// The place of each key in the order of the keys, which are numbers. Equal keys keep their order.
+fn order_of<K>(keys: &[K], descending: bool) -> Vec<usize>
+where
+    K: Ranked,
+{
+    ranked(keys, descending).into_iter().map(|(_, at)| at as usize).collect()
+}
+
+/// The functions that give a `List` in the order of the keys beside its values. Each takes the holder of the list, so
+/// one that nobody else reads changes in place.
+macro_rules! list_sorted {
+    ($($key:ty, $order:expr => $($symbol:ident $list:ty)*;)*) => { $( $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(values: $list, keys: List<$key>, descending: bool) -> $list {
+            let order: fn(&[$key], bool) -> Vec<usize> = $order;
+            let order = order(&keys, descending);
+            // The keys may be the values.
+            drop(keys);
+
+            values.ordered(order)
+        }
+    )* )* };
+}
+
 list_sorted! {
-    sharp_list_sorted_words_by_nullables i64, Held, nullable;
-    sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
-    sharp_list_sorted_references_by_nullables Reference, Held, nullable;
-    sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
-    sharp_list_sorted_mixed_by_texts Held, Text, texts;
-    sharp_list_sorted_words_by_texts i64, Text, texts;
-    sharp_list_sorted_bytes_by_texts bool, Text, texts;
-    sharp_list_sorted_references_by_texts Reference, Text, texts;
+    i64, order_of =>
+        sharp_list_sorted_bytes_by_ints List<bool>
+        sharp_list_sorted_references_by_ints List<Reference>
+        sharp_list_sorted_mixed_by_ints List<Held>
+        sharp_list_sorted_fields_by_ints FieldList;
+    f64, order_of =>
+        sharp_list_sorted_words_by_floats List<i64>
+        sharp_list_sorted_bytes_by_floats List<bool>
+        sharp_list_sorted_references_by_floats List<Reference>
+        sharp_list_sorted_mixed_by_floats List<Held>
+        sharp_list_sorted_fields_by_floats FieldList;
+    Text, |keys, descending| order_by(keys, descending, texts) =>
+        sharp_list_sorted_words_by_texts List<i64>
+        sharp_list_sorted_bytes_by_texts List<bool>
+        sharp_list_sorted_references_by_texts List<Reference>
+        sharp_list_sorted_mixed_by_texts List<Held>
+        sharp_list_sorted_fields_by_texts FieldList;
+    Held, |keys, descending| order_by(keys, descending, nullable) =>
+        sharp_list_sorted_words_by_nullables List<i64>
+        sharp_list_sorted_bytes_by_nullables List<bool>
+        sharp_list_sorted_references_by_nullables List<Reference>
+        sharp_list_sorted_mixed_by_nullables List<Held>
+        sharp_list_sorted_fields_by_nullables FieldList;
+}
+
+/// The `int`s, or the bits of the `float`s, in the order of the `int`s beside them, which move together.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_sorted_words_by_ints(values: List<i64>, keys: List<i64>, descending: bool) -> List<i64> {
+    List::new(words_by_ints(&values, &keys, descending))
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.

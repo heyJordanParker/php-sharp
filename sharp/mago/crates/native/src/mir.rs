@@ -281,24 +281,62 @@ pub enum Type {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Flat {
     pub class: usize,
-    /// The type of each field, none of them counted.
+    /// The type of each field, none of any type.
     pub fields: &'static [Type],
 }
 
 impl Flat {
-    /// How many words of 8 bytes the fields take, one after another, each at a multiple of its own size.
+    /// The words of 8 bytes the fields take, one after another and each at a multiple of its own size, with a bit for
+    /// each word that is a counted reference.
     #[must_use]
-    pub fn words(self) -> usize {
-        let mut end = 0usize;
+    pub fn words(self) -> (usize, u32) {
+        let (mut end, mut counted) = (0usize, 0u32);
         for field in self.fields {
+            let start = end.next_multiple_of(8);
             end = match field {
                 Type::Bool => end + 1,
-                Type::Struct(held) => end.next_multiple_of(8) + held.words() * 8,
-                _ => end.next_multiple_of(8) + 8,
+                Type::MaybeBool => end + 2,
+                Type::MaybeInt | Type::MaybeFloat => start + 16,
+                Type::Struct(held) => {
+                    let (words, within) = held.words();
+                    counted |= within.checked_shl((start / 8) as u32).unwrap_or(0);
+
+                    start + words * 8
+                }
+                field => {
+                    if field.is_counted() {
+                        counted |= 1u32.checked_shl((start / 8) as u32).unwrap_or(0);
+                    }
+
+                    start + 8
+                }
             };
         }
 
-        end.div_ceil(8)
+        (end.div_ceil(8), counted)
+    }
+
+    /// Whether a field can lead to an object that is in a cycle.
+    #[must_use]
+    pub fn leads(self) -> bool {
+        self.fields.iter().any(|field| match field {
+            Type::Struct(held) => held.leads(),
+            Type::List(Element::Word | Element::Byte) => false,
+            Type::List(Element::Flat(held)) => held.leads(),
+            field => field.may_hold_objects(),
+        })
+    }
+
+    const fn is_counted(self) -> bool {
+        let mut index = 0;
+        while index < self.fields.len() {
+            if self.fields[index].is_counted() {
+                return true;
+            }
+            index += 1;
+        }
+
+        false
     }
 }
 
@@ -318,9 +356,13 @@ pub enum Element {
 }
 
 impl Type {
-    /// Whether a value of the type is counted, as its holders come and go.
+    /// Whether a value of the type is counted, as its holders come and go, or holds one that is.
     #[must_use]
     pub const fn is_counted(self) -> bool {
+        if let Type::Struct(flat) = self {
+            return flat.is_counted();
+        }
+
         matches!(
             self,
             Type::Object

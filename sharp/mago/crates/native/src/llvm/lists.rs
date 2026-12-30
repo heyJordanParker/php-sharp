@@ -21,6 +21,8 @@ use super::borrow;
 use super::is_mixed;
 use super::layouts;
 use super::value_type;
+use crate::flat::INSERT;
+use crate::flat::REPLACE;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Local;
@@ -39,13 +41,8 @@ pub(super) fn name_of(element: Element) -> &'static str {
         Element::Byte => "bytes",
         Element::Counted => "references",
         Element::Mixed => "mixed",
-        Element::Flat(flat) => flat_name(flat.words()),
+        Element::Flat(_) => "fields",
     }
-}
-
-/// What the runtime names the lists of elements of so many words.
-fn flat_name(words: usize) -> &'static str {
-    ["flat1", "flat2", "flat3", "flat4", "flat5", "flat6", "flat7", "flat8"][words - 1]
 }
 
 /// One holder in an object's first word, as sharp/runtime counts them, above what its cycle collector keeps.
@@ -122,15 +119,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         held: BasicTypeEnum<'context>,
         slot: PointerValue<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let Some(fields) = fields_of(held) else {
+        if fields_of(held).is_none() {
             return Memory::Element(held).read(self.context, self.builder.build_load(held, slot, "")?);
+        }
+
+        self.load_parts(held, slot)
+    }
+
+    fn load_parts(
+        &self,
+        kind: BasicTypeEnum<'context>,
+        slot: PointerValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let BasicTypeEnum::StructType(parts) = kind else {
+            return Memory::Element(kind).read(self.context, self.builder.build_load(kind, slot, "")?);
         };
-        let mut value = held.into_struct_type().get_undef();
-        for (index, kind) in fields.get_field_types_iter().enumerate() {
-            let place = u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
-            let slot = self.builder.build_struct_gep(fields, slot, place, "")?;
-            let field = Memory::Element(kind).read(self.context, self.builder.build_load(kind, slot, "")?)?;
-            value = self.with_field(value, index, field)?;
+        let mut value = parts.get_undef();
+        for (index, kind) in (0..).zip(parts.get_field_types_iter()) {
+            let part = self.load_parts(kind, self.builder.build_struct_gep(parts, slot, index, "")?)?;
+            value = self.builder.build_insert_value(value, part, index, "")?.into_struct_value();
         }
 
         Ok(value.into())
@@ -138,17 +145,69 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Writes the element, which becomes a holder of the value, over what the slot held before.
     fn store_element(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        let Some(fields) = fields_of(value.get_type()) else {
+        if fields_of(value.get_type()).is_none() {
+            return Memory::Element(value.get_type()).tag(self.context, self.builder.build_store(slot, value)?);
+        }
+
+        self.store_parts(slot, value)
+    }
+
+    fn store_parts(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let BasicValueEnum::StructValue(parts) = value else {
             return Memory::Element(value.get_type()).tag(self.context, self.builder.build_store(slot, value)?);
         };
-        let value = self.builder.build_extract_value(value.into_struct_value(), 0, "")?.into_struct_value();
-        for index in 0..fields.count_fields() {
-            let field = self.builder.build_extract_value(value, index, "")?;
-            let slot = self.builder.build_struct_gep(fields, slot, index, "")?;
-            Memory::Element(field.get_type()).tag(self.context, self.builder.build_store(slot, field)?)?;
+        for index in 0..parts.get_type().count_fields() {
+            let part = self.builder.build_extract_value(parts, index, "")?;
+            self.store_parts(self.builder.build_struct_gep(parts.get_type(), slot, index, "")?, part)?;
         }
 
         Ok(())
+    }
+
+    /// Removes, inserts or replaces an element of a list of the fields of objects, at an index the list has, as the
+    /// runtime does for one of references. Gives what the runtime's function gives.
+    pub(super) fn change_fields(
+        &mut self,
+        symbol: &str,
+        slot: PointerValue<'context>,
+        arguments: &[BasicValueEnum<'context>],
+        gives: Option<Type>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let nothing = self.context.void_type();
+        let missing = || Failure::new("a change of a list takes too little");
+        let index = arguments.first().ok_or_else(missing)?.into_int_value();
+        if symbol == INSERT {
+            let value = *arguments.get(1).ok_or_else(missing)?;
+            let place = self.array(value.get_type(), &[value])?;
+            let name = "sharp_list_put_in_fields";
+            let signature = nothing.fn_type(&[pointer.into(), integer.into(), pointer.into()], false);
+            let function =
+                self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
+            self.builder.build_call(function, &[slot.into(), index.into(), place.into()], "")?;
+
+            return Ok(self.context.bool_type().const_int(1, false).into());
+        }
+        let held = value_type(self.context, gives.ok_or_else(missing)?);
+        let list = self.changing(slot, Held { name: "fields", is_flat: true }, false, false)?;
+        let (start, _) = self.elements(list)?;
+        // SAFETY: the index is one the list has.
+        let element = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        // What reads the change becomes the holder of the element that was there.
+        let value = self.load_element(held, element)?;
+        if symbol == REPLACE {
+            self.store_element(element, *arguments.get(1).ok_or_else(missing)?)?;
+
+            return Ok(value);
+        }
+        let name = "sharp_list_take_out_fields";
+        let signature = nothing.fn_type(&[pointer.into(), integer.into()], false);
+        let function =
+            self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
+        self.builder.build_call(function, &[slot.into(), index.into()], "")?;
+
+        Ok(value)
     }
 
     /// The slot of the `List` at `index`, in the `List` at `outer`, which no other holder reads from then on.
@@ -199,7 +258,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The list holds the value, and so does what reads the assignment.
         self.retain(value)?;
         if held_as(value).is_flat {
+            let before = self.load_element(value.get_type(), element)?;
             self.store_element(element, value)?;
+            self.release(before)?;
         } else {
             self.store_as(Memory::Element(value.get_type()), element, value)?;
         }
@@ -366,8 +427,8 @@ fn held_by(element: Element) -> Held {
 
 /// How a list holds the value.
 fn held_as(value: BasicValueEnum<'_>) -> Held {
-    if let Some(fields) = fields_of(value.get_type()) {
-        return Held { name: flat_name(words(fields)), is_flat: true };
+    if fields_of(value.get_type()).is_some() {
+        return Held { name: "fields", is_flat: true };
     }
 
     held_by(match value {
@@ -379,7 +440,7 @@ fn held_as(value: BasicValueEnum<'_>) -> Held {
 }
 
 /// The fields of the type of a [`Type::Struct`], the one struct that holds a struct alone.
-fn fields_of(kind: BasicTypeEnum<'_>) -> Option<StructType<'_>> {
+pub(super) fn fields_of(kind: BasicTypeEnum<'_>) -> Option<StructType<'_>> {
     let BasicTypeEnum::StructType(outer) = kind else {
         return None;
     };
@@ -388,17 +449,4 @@ fn fields_of(kind: BasicTypeEnum<'_>) -> Option<StructType<'_>> {
         [BasicTypeEnum::StructType(fields)] => Some(*fields),
         _ => None,
     }
-}
-
-/// How many words of 8 bytes the fields take, as [`crate::mir::Flat::words`] counts them.
-fn words(fields: StructType<'_>) -> usize {
-    let mut end = 0usize;
-    for kind in fields.get_field_types_iter() {
-        end = match kind {
-            BasicTypeEnum::IntType(kind) if kind.get_bit_width() == 1 => end + 1,
-            _ => end.next_multiple_of(8) + 8,
-        };
-    }
-
-    end.div_ceil(8)
 }

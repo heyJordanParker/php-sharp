@@ -127,7 +127,7 @@ impl<'program> Lender<'program> {
                     && !self.written.contains(&(class.0, *index))
                     && self.keeps(object, local)
             }
-            Expression::Index(list, ..) => self.reads && self.keeps(list, local),
+            Expression::Index(list, ..) | Expression::Part(list, _) => self.reads && self.keeps(list, local),
             Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, local),
             Expression::Conditional(_, then, otherwise) => self.keeps(then, local) && self.keeps(otherwise, local),
             _ => false,

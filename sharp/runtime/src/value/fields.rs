@@ -1,0 +1,366 @@
+//! A `List` of the fields of small objects, which it holds one after another in place of a reference to each. Compiled
+//! code reads and writes it as any list. It says once how many words an element takes and which of them are counted
+//! references, so one set of functions serves every class.
+
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
+
+use super::Body;
+use super::Header;
+use super::List;
+use super::Object;
+use super::Reference;
+use super::in_order;
+use crate::cycles::Each;
+use crate::cycles::Visit;
+
+/// The elements of a list, which start, count and have room for as [`super::Elements`] says of any other's.
+#[repr(C)]
+struct Fields {
+    start: NonNull<u64>,
+    length: usize,
+    capacity: usize,
+    shape: Shape,
+}
+
+/// What each element is: its words, and a bit for each of them that is a counted reference or null.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Shape {
+    words: u32,
+    counted: u32,
+}
+
+/// A list whose elements lead to no object that can be in a cycle, and one whose elements may.
+#[repr(transparent)]
+struct Plain(Fields);
+
+#[repr(transparent)]
+struct Leading(Fields);
+
+impl Body for Plain {}
+
+impl Body for Leading {
+    const VISIT: Option<Visit> = Some(visit);
+}
+
+impl Shape {
+    const fn size(self) -> usize {
+        self.words as usize
+    }
+
+    /// Calls `each` with the place of each counted word of the elements.
+    fn each(self, words: usize, mut each: impl FnMut(usize)) {
+        if self.counted == 0 {
+            return;
+        }
+        for start in (0..words).step_by(self.size()) {
+            let mut left = self.counted;
+            while left != 0 {
+                each(start + left.trailing_zeros() as usize);
+                left &= left - 1;
+            }
+        }
+    }
+
+    /// Takes one more holder of each object the words refer to.
+    fn hold(self, words: &[u64]) {
+        self.each(words.len(), |at| {
+            if let Some(object) = object(words[at]) {
+                // SAFETY: a counted word refers to a live object.
+                std::mem::forget(unsafe { Reference::hold(object) });
+            }
+        });
+    }
+
+    /// Lets one holder of each go.
+    fn let_go(self, words: &[u64]) {
+        self.each(words.len(), |at| {
+            if let Some(object) = object(words[at]) {
+                // SAFETY: the words are a holder of the object, which they give up here.
+                drop(unsafe { Reference::given(object) });
+            }
+        });
+    }
+}
+
+fn object(word: u64) -> Option<NonNull<Header>> {
+    NonNull::new(std::ptr::with_exposed_provenance_mut(word as usize))
+}
+
+impl Fields {
+    fn new(words: Vec<u64>, shape: Shape) -> Self {
+        let mut words = ManuallyDrop::new(words);
+        // SAFETY: a `Vec`'s pointer is never null.
+        let start = unsafe { NonNull::new_unchecked(words.as_mut_ptr()) };
+
+        Self { start, length: words.len() / shape.size(), capacity: words.capacity() / shape.size(), shape }
+    }
+
+    fn words(&self) -> &[u64] {
+        // SAFETY: `start` points at `length` elements of so many words.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length * self.shape.size()) }
+    }
+
+    /// Changes the words as a `Vec`'s. `change` leaves room for whole elements alone, so the room says what it is.
+    fn change<R>(&mut self, change: impl FnOnce(&mut Vec<u64>) -> R) -> R {
+        let size = self.shape.size();
+        // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed.
+        let mut words = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length * size, self.capacity * size) };
+        let given = change(&mut words);
+        std::mem::forget(std::mem::replace(self, Self::new(words, self.shape)));
+
+        given
+    }
+
+    /// Makes room for `more` elements: just so much, or where the list `doubles`, at least twice what it had.
+    fn reserve(&mut self, more: usize, doubles: bool) {
+        if self.capacity - self.length >= more {
+            return;
+        }
+        let least = if doubles { (self.capacity * 2).max(4) } else { 0 };
+        let more = (self.length + more).max(least) - self.length;
+        let size = self.shape.size();
+        self.change(|words| words.reserve_exact(more * size));
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        self.shape.let_go(self.words());
+        let size = self.shape.size();
+        // SAFETY: the parts are those of a `Vec`, whose elements were let go.
+        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), 0, self.capacity * size) });
+    }
+}
+
+unsafe extern "C" fn visit(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only a list of fields that may lead to a cycle has this visit in its table.
+    let fields = unsafe { &object.cast::<Object<Leading>>().as_ref().body.0 };
+    let start = fields.start.as_ptr().cast::<*mut Header>();
+    fields.shape.each(fields.length * fields.shape.size(), |at| {
+        // SAFETY: the word is one of the list's own.
+        let slot = unsafe { start.add(at) };
+        // SAFETY: as above, and it is a counted reference or null.
+        unsafe { each(slot, context) };
+    });
+}
+
+/// A `List` of the fields of objects.
+#[repr(transparent)]
+pub struct FieldList(Reference);
+
+impl Clone for FieldList {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl FieldList {
+    fn new(fields: Fields, leads: bool) -> Self {
+        Self(if leads { Reference::new(Leading(fields)) } else { Reference::new(Plain(fields)) })
+    }
+
+    fn fields(&self) -> &Fields {
+        // SAFETY: the object's body is `Fields`, whichever of the two tables it has.
+        unsafe { &self.0.body::<Plain>().0 }
+    }
+
+    fn count(&self) -> usize {
+        self.fields().length
+    }
+
+    /// A list of its kind that holds what the words refer to once more.
+    fn with(&self, words: Vec<u64>) -> Self {
+        let shape = self.fields().shape;
+        shape.hold(&words);
+
+        Self::new(Fields::new(words, shape), self.0.header().table.get().visit.is_some())
+    }
+
+    fn part(&self, start: usize, length: usize) -> Self {
+        let size = self.size();
+
+        self.with(self.fields().words()[start * size..(start + length) * size].to_vec())
+    }
+
+    /// Where each element is.
+    pub(crate) fn places(&self) -> Vec<*const u64> {
+        self.fields().words().chunks_exact(self.size()).map(<[u64]>::as_ptr).collect()
+    }
+
+    /// The words of an element.
+    pub(crate) fn size(&self) -> usize {
+        self.fields().shape.size()
+    }
+
+    /// The elements by `order`, which says where each stood.
+    pub(crate) fn ordered(mut self, order: Vec<usize>) -> Self {
+        if self.0.holders() > 1 {
+            return self.gathered(order.into_iter());
+        }
+        let fields = self.own();
+        let size = fields.shape.size();
+        fields.change(|words| {
+            in_order(order, |one, other| {
+                let (low, high) = words.split_at_mut(one.max(other) * size);
+                low[one.min(other) * size..][..size].swap_with_slice(&mut high[..size]);
+            });
+        });
+
+        self
+    }
+
+    /// The elements at the indexes, in their order.
+    fn gathered(&self, indexes: impl ExactSizeIterator<Item = usize>) -> Self {
+        let (all, size) = (self.fields().words(), self.size());
+        let mut words = Vec::with_capacity(indexes.len() * size);
+        for index in indexes {
+            words.extend_from_slice(&all[index * size..(index + 1) * size]);
+        }
+
+        self.with(words)
+    }
+
+    /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
+    fn own(&mut self) -> &mut Fields {
+        if self.0.holders() > 1 {
+            *self = self.part(0, self.count());
+        }
+
+        // SAFETY: as in `fields`, and no other holder reads it.
+        unsafe { &mut self.0.0.cast::<Object<Plain>>().as_mut().body.0 }
+    }
+}
+
+/// The `List` of the `count` elements at `values`, each `words` long, whose holder it becomes. A bit of `counted` says
+/// which words are counted references, and `leads` whether one can be in a cycle.
+///
+/// # Safety
+///
+/// `values` points at `count` elements, which the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_fields(
+    values: *const u64,
+    count: usize,
+    words: u32,
+    counted: u32,
+    leads: bool,
+) -> FieldList {
+    let shape = Shape { words, counted };
+    // SAFETY: the caller's contract above.
+    let values = unsafe { std::slice::from_raw_parts(values, count * shape.size()) };
+
+    FieldList::new(Fields::new(values.to_vec(), shape), leads)
+}
+
+/// The `List` of the elements of `left`, then of `right`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_fields(left: FieldList, right: FieldList) -> FieldList {
+    left.with([left.fields().words(), right.fields().words()].concat())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
+    list.own();
+
+    list
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
+    list.own().reserve(1, true);
+
+    list
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>, more: i64) {
+    let Some(mut list) = ManuallyDrop::into_inner(list).map(ManuallyDrop::new) else {
+        return;
+    };
+    let size = list.size() * size_of::<u64>();
+    let more = usize::try_from(more).unwrap_or(0).min(List::<u64>::MOST / size);
+    if more > 0 && list.0.holders() == 1 {
+        let doubles = list.fields().capacity > 0;
+        list.own().reserve(more, doubles);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_reversed_fields(list: ManuallyDrop<FieldList>) -> FieldList {
+    list.gathered((0..list.count()).rev())
+}
+
+/// The compiled code checks the range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_slice_fields(list: ManuallyDrop<FieldList>, start: usize, length: usize) -> FieldList {
+    list.part(start, length)
+}
+
+/// The compiled code checks the size.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_chunk_fields(list: ManuallyDrop<FieldList>, size: usize) -> List<Reference> {
+    let count = list.count();
+
+    List::new((0..count).step_by(size).map(|start| list.part(start, size.min(count - start)).0).collect())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_clear_fields(list: &mut FieldList) {
+    let fields = list.own();
+    let shape = fields.shape;
+    let gone = fields.change(std::mem::take);
+    shape.let_go(&gone);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_extend_fields(list: &mut FieldList, more: ManuallyDrop<FieldList>) {
+    let words = more.fields().words().to_vec();
+    let fields = list.own();
+    fields.shape.hold(&words);
+    fields.reserve(more.count(), true);
+    fields.change(|held| held.extend_from_slice(&words));
+}
+
+/// Takes the element at an index the list has out of it. The compiled code read it before, and becomes its holder.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_take_out_fields(list: &mut FieldList, index: usize) {
+    let fields = list.own();
+    let size = fields.shape.size();
+    fields.change(|words| drop(words.drain(index * size..(index + 1) * size)));
+}
+
+/// Puts the element at `value` at an index the list has, or just past its last. The list becomes its holder.
+///
+/// # Safety
+///
+/// `value` points at an element, which the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_put_in_fields(list: &mut FieldList, index: usize, value: *const u64) {
+    let fields = list.own();
+    fields.reserve(1, true);
+    let size = fields.shape.size();
+    // SAFETY: the caller's contract above.
+    let value = unsafe { std::slice::from_raw_parts(value, size) };
+    fields.change(|words| drop(words.splice(index * size..index * size, value.iter().copied())));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::offset_of;
+
+    use super::Fields;
+    use super::Object;
+    use super::Plain;
+    use crate::value::LIST;
+
+    #[test]
+    fn a_list_of_fields_is_read_as_any_list() {
+        let body = offset_of!(Object<Plain>, body);
+        let parts = [offset_of!(Fields, start), offset_of!(Fields, length), offset_of!(Fields, capacity)];
+
+        assert_eq!(parts.map(|part| body + part), LIST.offsets[2..]);
+    }
+}

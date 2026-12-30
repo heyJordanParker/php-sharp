@@ -28,6 +28,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.value(list)?;
         self.keep(list);
         let by = self.value(by)?;
+        // The sort takes the holder of the list, so one that nobody else reads changes in place.
+        self.kept.truncate(mark);
         self.keep(by);
         let held = self.context.struct_type(&[by.get_type(), pointer.into()], false);
         let context = self.room(held.into())?;
@@ -47,7 +49,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             vec![self.builder.build_load(by.get_type(), order_by, "")?.into()];
         for place in [1, 2] {
             let value = asks.get_nth_param(place).ok_or_else(missing)?.into_pointer_value();
-            passed.push(self.builder.build_load(value_type(self.context, element), value, "")?.into());
+            passed.push(self.load_element(value_type(self.context, element), value)?.into());
         }
         let call = self.builder.build_call(self.program_function(order.0), &passed, "")?;
         let pair = call.try_as_basic_value().basic().ok_or(Failure::new("a function gives no result"))?;
@@ -87,7 +89,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.rethrow(exception)?;
         self.kept.truncate(mark);
         self.release(by)?;
-        self.release(list)?;
 
         Ok(sorted)
     }

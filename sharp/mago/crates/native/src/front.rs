@@ -2861,7 +2861,7 @@ impl Tables {
             (b"sortedBy" | b"sortedByDescending", true) => {
                 let symbol = sorting(element, given)?;
                 let descending = mir::Expression::Bool(name == b"sortedByDescending");
-                let sorted = mir::Expression::Runtime(
+                let sorted = mir::Expression::Given(
                     symbol,
                     Type::List(element.element()),
                     vec![*read(list), *read(result), descending],
