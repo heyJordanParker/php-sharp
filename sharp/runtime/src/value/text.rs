@@ -267,8 +267,8 @@ static ONES: Ones = Ones({
         ones[byte].write(One {
             object: Object {
                 header: Header { holders: Cell::new(1 << 62), table: Cell::new(&WHOLE) },
-                // SAFETY: a static has an address.
                 body: Bytes {
+                    // SAFETY: a static has an address.
                     start: unsafe { NonNull::new_unchecked(start) },
                     length: 1,
                     hash: AtomicU64::new(if byte < 128 { UTF8_ASCII } else { UTF8_INVALID }),
