@@ -171,12 +171,11 @@ impl Checker<'_> {
                 is_static,
                 private,
                 is_async: false,
-                parameters: Vec::new(),
-                type_parameters: Vec::new(),
+                parameters: Box::default(),
+                type_parameters: Box::default(),
                 hint: None,
                 extends: None,
                 value: Some(value),
-                taken: Vec::new(),
             });
 
             number
@@ -203,7 +202,7 @@ impl Checker<'_> {
         let number = self.declarations.members.len() as u32;
         let type_parameters =
             found.template_types.keys().map(|one| (self.tables.names.intern(one.as_bytes()), None)).collect();
-        let parameters: Vec<Parameter> = found
+        let parameters: Box<[Parameter]> = found
             .parameters
             .iter()
             .map(|one| {
@@ -214,6 +213,7 @@ impl Checker<'_> {
                     hint: None,
                     default: one.flags.has_default(),
                     variadic: one.flags.is_variadic(),
+                    taken: None,
                 }
             })
             .collect();
@@ -237,16 +237,14 @@ impl Checker<'_> {
             hint: None,
             extends: None,
             value: Some(ANY),
-            taken: Vec::new(),
         });
         let scope = Scope { class, member: number };
-        let mut taken = Vec::new();
         for (at, parameter) in found.parameters.iter().enumerate() {
             let mut of = parameter.type_metadata.as_ref().map_or(ANY, |one| self.union(&one.type_union, scope));
             if self.declarations.members[number as usize].parameters[at].variadic {
                 of = self.types.make(Shape::List, 0, &[of]);
             }
-            taken.push(Some(of));
+            self.declarations.members[number as usize].parameters[at].taken = Some(of);
             // What a type that follows an argument sees when the argument is left out.
             let written = parameter.default_type.as_ref().map(|one| one.type_union.types.as_ref());
             let value = match written {
@@ -263,7 +261,6 @@ impl Checker<'_> {
             None => ANY,
         };
         let member = &mut self.declarations.members[number as usize];
-        member.taken = taken;
         member.value = Some(value);
 
         number

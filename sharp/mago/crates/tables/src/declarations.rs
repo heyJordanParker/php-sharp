@@ -46,6 +46,8 @@ pub struct Parameter {
     pub hint: Option<At>,
     pub default: bool,
     pub variadic: bool,
+    /// The type it takes, once a call or the body asks.
+    pub taken: Option<TypeId>,
 }
 
 /// Who reaches what is written `private`, `internal` or neither.
@@ -71,14 +73,13 @@ pub struct Member {
     /// Whether `public` or `protected` is written on it.
     pub open: bool,
     pub is_async: bool,
-    pub parameters: Vec<Parameter>,
-    pub type_parameters: Vec<(Name, Option<At>)>,
+    pub parameters: Box<[Parameter]>,
+    pub type_parameters: Box<[(Name, Option<At>)]>,
     /// The hint of its value: what a method returns, or what a property, a constant or an extension's receiver is.
     pub hint: Option<At>,
     /// The receiver of an extension's method.
     pub extends: Option<At>,
     pub value: Option<TypeId>,
-    pub taken: Vec<Option<TypeId>>,
     /// The row of each attribute written on it.
     pub attributes: Vec<At>,
     /// Whether it stores a value with no accessor, which makes it a field and no property.
@@ -340,12 +341,11 @@ impl Declarations {
             open: false,
             effect: false,
             is_async: false,
-            parameters: Vec::new(),
-            type_parameters: Vec::new(),
+            parameters: Box::default(),
+            type_parameters: Box::default(),
             hint: None,
             extends: None,
             value: None,
-            taken: Vec::new(),
             attributes: Vec::new(),
             field: false,
         }
@@ -363,13 +363,12 @@ impl Declarations {
                 NodeKind::AttributeList => member.attributes.extend(children(tables, part)),
                 // Statements PHP# does not have end what a member is read from.
                 NodeKind::Block => break,
-                NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part),
+                NodeKind::TypeParameterList => member.type_parameters = type_parameters(tables, part).into(),
                 NodeKind::FunctionLikeReturnTypeHint => member.hint = child(tables, part, NodeKind::Hint),
                 NodeKind::FunctionLikeParameterList => member.parameters = parameters(tables, part),
                 _ => {}
             }
         }
-        member.taken = vec![None; member.parameters.len()];
         // Each method of an effect's object is that effect, and a method without a body has the ones its `uses` lists.
         let of_effect = !member.is_static
             && self.classes.get(class as usize).is_some_and(|one| class != 0 && modified(tables, one.at, b"effect"));
@@ -497,7 +496,6 @@ impl Declarations {
                 member.is_static = shared.is_static || sort != Sort::Property;
                 if let Some(list) = data {
                     member.parameters = parameters(tables, list);
-                    member.taken = vec![None; member.parameters.len()];
                 }
                 self.add(member)
             })
@@ -558,6 +556,7 @@ fn parameters(tables: &mut Tables, list: At) -> Box<[Parameter]> {
             hint: child(tables, one, NodeKind::Hint),
             default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
             variadic: name(tables, one) != 0,
+            taken: None,
         });
     }
 

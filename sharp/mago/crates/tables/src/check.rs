@@ -518,7 +518,7 @@ impl Checker<'_> {
     }
 
     fn parameter_of(&mut self, member: u32, at: usize) -> TypeId {
-        if let Some(taken) = self.declarations.members[member as usize].taken[at] {
+        if let Some(taken) = self.declarations.members[member as usize].parameters[at].taken {
             return taken;
         }
         let owner = &self.declarations.members[member as usize];
@@ -529,7 +529,7 @@ impl Checker<'_> {
         if variadic {
             taken = self.types.make(Shape::List, 0, &[taken]);
         }
-        self.declarations.members[member as usize].taken[at] = Some(taken);
+        self.declarations.members[member as usize].parameters[at].taken = Some(taken);
 
         taken
     }
