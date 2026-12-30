@@ -71,7 +71,15 @@ impl<'program> Front<'program, '_> {
     /// does not read, so the answer is a value of any type.
     pub(super) fn is_plain_call(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let object = match expression.unparenthesized() {
-            Expression::Call(Call::Method(call)) => call.object,
+            Expression::Call(Call::Method(call)) => {
+                if let Expression::ConstantAccess(held) = call.object
+                    && matches!(self.checked.names().binding(&held.name), Some(Binding::Class))
+                {
+                    return self.is_plain(body, &self.checked.names().get(&held.name).to_ascii_lowercase());
+                }
+
+                call.object
+            }
             Expression::Call(Call::StaticMethod(call)) => {
                 return matches!(call.class, Expression::ConstantAccess(held)
                     if matches!(self.checked.names().binding(&held.name), Some(Binding::Class))
