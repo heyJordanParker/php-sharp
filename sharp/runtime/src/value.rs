@@ -1385,11 +1385,7 @@ impl Text {
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
         let Some(kept) = self.kept() else {
-            let seed: &(u64, u64) = &TEXT_SEED;
-            let (first, last) = self.words();
-            let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ ((self.len() as u64) << 56));
-
-            return ((mixed as u64) ^ (mixed >> 64) as u64) & !UTF8_CHECKED;
+            return Self::short_hash(self.words(), self.len());
         };
         let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
         if hash != 0 {
@@ -1401,6 +1397,18 @@ impl Text {
         kept.store((kept.load(Ordering::Relaxed) & UTF8_CHECKED) | hash, Ordering::Relaxed);
 
         hash
+    }
+
+    /// The hash of a text of these two words. A letter is its own, as there are only so many of them.
+    #[inline]
+    fn short_hash((first, last): (u64, u64), length: usize) -> u64 {
+        if length == 1 {
+            return first;
+        }
+        let seed: &(u64, u64) = &TEXT_SEED;
+        let mixed = u128::from(first ^ seed.0) * u128::from(last ^ seed.1 ^ ((length as u64) << 56));
+
+        ((mixed as u64) ^ (mixed >> 64) as u64) & !UTF8_CHECKED
     }
 
     /// Whether each byte is ASCII, which a text of more than two words is searched for once.
@@ -2846,8 +2854,20 @@ impl Entry {
     /// Whether the entry's key is the text, whose hash is `hash`.
     #[inline(always)]
     fn is_text(&self, hash: u64, text: &Text) -> bool {
+        self.is_text_where(hash, text, |held| held.same(text))
+    }
+
+    /// Whether the entry's key is the text's own object.
+    #[inline(always)]
+    fn holds(&self, text: &Text) -> bool {
+        self.mark & TEXT_KEY != 0 && self.word == text.0.0.as_ptr() as u64
+    }
+
+    /// As [`Self::is_text`], where `same` says whether another text is the same bytes.
+    #[inline(always)]
+    fn is_text_where(&self, hash: u64, text: &Text, same: impl Fn(&Text) -> bool) -> bool {
         self.mark == ((hash as u32) | TEXT_KEY)
-            && (self.word == text.0.0.as_ptr() as u64 || matches!(&*self.key(), Key::Text(held) if held.same(text)))
+            && (self.word == text.0.0.as_ptr() as u64 || matches!(&*self.key(), Key::Text(held) if same(held)))
     }
 
     /// Whether the entry's key is `key`, whose hash is `hash`.
@@ -3180,14 +3200,35 @@ impl Entries {
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value, and
     /// keeps neither where the key's own `==` or `hash()` threw.
     fn put(&mut self, key: Key, value: Slot) -> bool {
-        let hash = Self::hash(&key);
         let recent = self.recent.load(Ordering::Relaxed) as usize;
-        let is_recent = recent < self.listed.len() && {
-            let entry = self.listed.entry(recent);
+        let entry = (recent < self.listed.len()).then(|| self.listed.entry(recent)).filter(|entry| !entry.is_gone());
+        let is_recent = |is: bool| is.then_some(recent);
+        match key {
+            Key::Word(word) => {
+                let hash = word.cast_unsigned();
+                let is = |entry: &Entry| entry.mark == 0 && entry.word == hash;
+                let recent = is_recent(entry.is_some_and(is));
+                let found = if recent.is_some() { (recent, 0) } else { self.look_for(hash, is) };
 
-            !entry.is_gone() && entry.is(hash, &key)
-        };
-        let (found, steps) = if is_recent { (Some(recent), 0) } else { self.look(hash, &key) };
+                self.put_at(found, hash, key, value)
+            }
+            // The text itself is what was mostly looked up right before, and then nothing asks its hash.
+            Key::Text(ref text) if entry.is_some_and(|entry| entry.holds(text)) => {
+                self.put_at((Some(recent), 0), 0, key, value)
+            }
+            Key::Text(_) | Key::Object(_) => {
+                let hash = Self::hash(&key);
+                let recent = is_recent(entry.is_some_and(|entry| entry.is(hash, &key)));
+                let found = if recent.is_some() { (recent, 0) } else { self.look(hash, &key) };
+
+                self.put_at(found, hash, key, value)
+            }
+        }
+    }
+
+    /// Writes the value where the key was found, or adds both.
+    #[inline(always)]
+    fn put_at(&mut self, (found, steps): (Option<usize>, usize), hash: u64, key: Key, value: Slot) -> bool {
         if matches!(key, Key::Object(_)) && crate::throw::pending() {
             if counts(self.counted, self.mixed, value) {
                 release(value);
@@ -4242,8 +4283,25 @@ pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
     let entries = table.entries();
-    let hash = Entries::hash_of_text(&key);
-    let Some(place) = entries.look_for(hash, |entry| entry.is_text(hash, &key)).0 else {
+    let length = key.len();
+    // Most keys are short, and their words say both the hash and whether an entry's are the same.
+    let found = if length == 1 {
+        let letter = key[0];
+        let hash = u64::from(u32::from(letter) | TEXT_KEY);
+
+        entries.look_for(hash, |entry| entry.is_text_where(hash, &key, |held| **held == [letter])).0
+    } else if length <= UNKEPT {
+        let words = key.words();
+        let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY);
+        let same = |held: &Text| held.len() == length && held.words() == words;
+
+        entries.look_for(hash, |entry| entry.is_text_where(hash, &key, same)).0
+    } else {
+        let hash = Entries::hash_of_text(&key);
+
+        entries.look_for(hash, |entry| entry.is_text(hash, &key)).0
+    };
+    let Some(place) = found else {
         return std::ptr::null();
     };
     entries.recent.store(place as u32, Ordering::Relaxed);
