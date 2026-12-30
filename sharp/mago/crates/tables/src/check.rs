@@ -733,6 +733,16 @@ impl Checker<'_> {
         while row < end {
             let one = At { file: at.file, row };
             match self.kind(one) {
+                NodeKind::PropertyConcreteItem | NodeKind::ClassLikeConstantItem => {
+                    self.start(class, u32::MAX);
+                    if let Some(&value) = self.parts(one).get(1) {
+                        let got = self.value(value, held);
+                        if self.kind(one) == NodeKind::PropertyConcreteItem {
+                            let code = "invalid-property-default-value";
+                            self.take(got, held, value, code, code);
+                        }
+                    }
+                }
                 NodeKind::PropertyHookConcreteExpressionBody => {
                     self.start(class, u32::MAX);
                     self.report.bodies += 1;
@@ -810,6 +820,7 @@ impl Checker<'_> {
         }
         self.start(class, member);
         self.report.bodies += 1;
+        self.defaults(at, member);
         if let Some(receiver) = self.declarations.members[member as usize].extends {
             self.this = self.hint(receiver, class, member);
             let called = self.declarations.classes[class as usize].receiver;
@@ -822,11 +833,55 @@ impl Checker<'_> {
             let taken = self.parameter_of(member, number);
             self.declare(called, taken, taken);
         }
+        if let Some(initializer) = self.child(at, NodeKind::ConstructorInitializer) {
+            self.constructor_call(initializer);
+        }
         let returns = self.value_of(member);
         self.returns = returns;
         self.routes.clear();
         self.body(inner, at);
         self.route_chains(at);
+    }
+
+    /// The default of each parameter of the method at `at`, against what it takes.
+    fn defaults(&mut self, at: At, member: u32) {
+        let Some(list) = self.child(at, NodeKind::FunctionLikeParameterList) else {
+            return;
+        };
+        for (number, parameter) in self.parts(list).into_iter().enumerate() {
+            let Some(default) = self.child(parameter, NodeKind::FunctionLikeParameterDefaultValue) else {
+                continue;
+            };
+            if number >= self.declarations.members[member as usize].parameters.len() {
+                continue;
+            }
+            let taken = self.parameter_of(member, number);
+            for value in self.parts(default) {
+                let got = self.value(value, taken);
+                let code = "invalid-parameter-default-value";
+                self.take(got, taken, value, code, code);
+            }
+        }
+    }
+
+    /// The arguments of `: super(…)` or `: this(…)`, against the constructor they call.
+    fn constructor_call(&mut self, at: At) {
+        let arguments = self.child(at, NodeKind::ArgumentList);
+        let called = if self.text(self.name(at)) == b"this" {
+            Some(self.this)
+        } else {
+            self.above(self.this).into_iter().next()
+        };
+        let constructor = called.and_then(|of| {
+            let class = (self.types.shape(of) == Shape::Class).then(|| self.types.all[of as usize].key)?;
+            let short = self.short_name(self.declarations.classes[class as usize].name);
+
+            self.find(of, short)
+        });
+        match constructor {
+            Some((member, mut given)) => self.given(member, arguments, &mut given, at),
+            None => self.loose(arguments),
+        }
     }
 
     /// A method's body of either form, against what it returns.
@@ -1003,6 +1058,21 @@ impl Checker<'_> {
         let member = *self.declarations.classes[class as usize].members.get(&case)?;
 
         (self.declarations.members[member as usize].sort == Sort::Case).then_some(called)
+    }
+
+    /// The values a pattern compares with, as `Kind.Case`.
+    fn tested(&mut self, pattern: At) {
+        match self.kind(pattern) {
+            NodeKind::TypePattern => {}
+            NodeKind::PropertyAccess => {
+                self.value(pattern, ANY);
+            }
+            _ => {
+                for part in self.parts(pattern) {
+                    self.tested(part);
+                }
+            }
+        }
     }
 
     /// Declares each name a pattern binds, as the type the pattern tests it to be.
@@ -1623,6 +1693,7 @@ impl Checker<'_> {
                         let count = self.locals.len();
                         for part in self.parts(inner) {
                             if self.kind(part) == NodeKind::Pattern {
+                                self.tested(part);
                                 self.bind(part);
                             }
                             if self.kind(part) == NodeKind::PatternMatchArmBody {

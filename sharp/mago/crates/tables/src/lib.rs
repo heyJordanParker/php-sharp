@@ -188,6 +188,8 @@ impl<'arena> Reader<'_, 'arena> {
                 declaration.keyword.as_ref().map_or(0, |keyword| self.source(keyword))
             }
             Node::Literal(literal) => self.source(literal),
+            // Whether a constructor calls `super` or `this`, which its keyword alone says.
+            Node::ConstructorInitializer(initializer) => self.source(&initializer.keyword),
             Node::LiteralInteger(integer) => self.source(integer),
             Node::LiteralString(string) => self.source(string),
             Node::BinaryOperator(operator) => self.source(operator),

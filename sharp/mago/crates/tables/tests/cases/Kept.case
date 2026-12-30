@@ -79,3 +79,12 @@ public class Kept
         if (size < -1) {}
     }
 }
+
+public class Heir : Kept
+{
+    public int held = "no"; // expect: invalid-property-default-value
+
+    public Heir(int size = "no") : super(1) {} // expect: invalid-parameter-default-value, too-many-arguments
+
+    public int pick(int of) => match (of) { Kept.missing => 1, default => 2 }; // expect: non-existent-property
+}
