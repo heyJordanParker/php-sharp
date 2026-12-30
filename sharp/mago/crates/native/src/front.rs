@@ -7578,26 +7578,12 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Code::Lazy(value) => {
                 let kept = self.field_of_this(&body, &storage(method.name, true), &method.name_span)?;
-                let flag = self.field_of_this(&body, &lazy_flag(method.name), &method.name_span)?;
+                let (_, _, flag, _) = self.field_of_this(&body, &lazy_flag(method.name), &method.name_span)?;
                 let (object, class, index, kind) = kept;
                 let value = self.expression_as(&mut body, value, Some(kind))?;
-                let write = |index, value| {
-                    mir::Statement::Evaluate(mir::Expression::SetField(
-                        Box::new(object.clone()),
-                        class,
-                        index,
-                        Box::new(value),
-                    ))
-                };
-                // A body that throws leaves the flag, so the next read runs it again.
-                let computes = vec![write(index, value), write(flag.2, mir::Expression::Bool(true))];
-                let condition = mir::Expression::Field(Box::new(object.clone()), class, flag.2);
-                let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+                let named = [owner, b".", method.name].concat();
 
-                vec![
-                    mir::Statement::If { condition, then: Vec::new(), otherwise: computes },
-                    mir::Statement::Return(Some(read)),
-                ]
+                Self::lazy(&mut body, object, class, (index, flag), &named, value)
             }
             Code::Extern(key) => self.extern_body(&mut body, instance, signature, &method, key)?,
             Code::Store => {
@@ -7719,8 +7705,7 @@ impl<'program, 'check> Front<'program, 'check> {
         mir::Statement::Throw(mir::Expression::Exception(mir::Exception::Deadlock, Box::new(message)))
     }
 
-    /// The body of a `static lazy`: the first read computes the value, under the claim of its chain of calls, so others
-    /// wait, and a throw leaves it for the next read.
+    /// The body of a `static lazy`, which is that of a `lazy` property of the class's statics.
     fn static_lazy(
         &self,
         body: &mut Body<'_>,
@@ -7741,17 +7726,34 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(span, "This `static lazy`");
         };
         let object = body.temporary(Type::Object);
-        let held = || mir::Expression::Local(object);
+        let named = [owner, b".", name].concat();
+        let value = self.expression_as(body, value, Some(kind))?;
+        let mut statements = vec![mir::Statement::Set(object, mir::Expression::Call(function, Vec::new()))];
+        statements.extend(Self::lazy(body, mir::Expression::Local(object), class, (index, flag), &named, value));
+
+        Ok(statements)
+    }
+
+    /// The body of a `lazy` property of the object: the first read computes the value, under the claim of its chain of
+    /// calls, so others wait, and a throw leaves it for the next read.
+    fn lazy(
+        body: &mut Body<'_>,
+        object: mir::Expression,
+        class: mir::ClassId,
+        (index, flag): (usize, usize),
+        named: &[u8],
+        value: mir::Expression,
+    ) -> Vec<mir::Statement> {
+        let held = || object.clone();
         let computed = || mir::Expression::Field(Box::new(held()), class, flag);
         let slot = || mir::Expression::Int(i64::try_from(index).unwrap_or(0));
         let fence = |native| mir::Statement::Evaluate(mir::Expression::Runtime(native, Type::Bool, Vec::new()));
         let write = |index, value| {
             mir::Statement::Evaluate(mir::Expression::SetField(Box::new(held()), class, index, Box::new(value)))
         };
-        let value = self.expression_as(body, value, Some(kind))?;
         let fills = vec![write(index, value), fence("sharp_publish"), write(flag, mir::Expression::Bool(true))];
         let entry = body.temporary(Type::Int);
-        let named = mir::Expression::Text([owner, b".", name].concat());
+        let named = mir::Expression::Text(named.to_vec());
         let entered = mir::Expression::Runtime("sharp_lazy_enter", Type::Int, vec![held(), slot(), named]);
         let refused = mir::Statement::If {
             condition: mir::Expression::Binary(
@@ -7772,12 +7774,11 @@ impl<'program, 'check> Front<'program, 'check> {
             mir::Statement::Try { body: vec![again], catches: Vec::new(), finally: vec![leave] },
         ];
 
-        Ok(vec![
-            mir::Statement::Set(object, mir::Expression::Call(function, Vec::new())),
+        vec![
             mir::Statement::If { condition: computed(), then: Vec::new(), otherwise: first },
             fence("sharp_acquire"),
             mir::Statement::Return(Some(mir::Expression::Field(Box::new(held()), class, index))),
-        ])
+        ]
     }
 
     fn field_of_this(

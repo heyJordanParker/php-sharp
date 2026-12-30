@@ -45,6 +45,13 @@ const LASTING: i64 = 1 << 61;
 /// holder. Compiled code leaves it out as it asks whether an object lost its last one.
 const BUFFERED: i64 = 1 << 60;
 
+/// The bit of the count that says the object is app state, which the threads of an app share, so no collection looks at
+/// it. It counts no holder.
+const APP: i64 = 1 << 59;
+
+/// The bits of the count that count no holder.
+const MARKS: i64 = BUFFERED | APP;
+
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
 pub struct Header {
@@ -57,12 +64,25 @@ impl Header {
     /// The count of holders. It loads with `Acquire`, so a holder that finds itself the only one sees every read the
     /// last other holder made before it let go.
     pub(crate) fn holders(&self) -> i64 {
-        self.holders.load(Ordering::Acquire) & !BUFFERED
+        self.holders.load(Ordering::Acquire) & !MARKS
     }
 
     /// Whether the collector holds the object as a root.
     pub(crate) fn buffered(&self) -> bool {
         self.holders.load(Ordering::Relaxed) & BUFFERED != 0
+    }
+
+    /// Whether the object is app state.
+    pub(crate) fn app(&self) -> bool {
+        self.holders.load(Ordering::Relaxed) & APP != 0
+    }
+
+    /// Makes the object app state, and says whether it was not yet. What is never freed stays as it is, since no thread
+    /// writes its count.
+    pub(crate) fn share(&self) -> bool {
+        let held = self.holders.load(Ordering::Relaxed);
+
+        held < LASTING && held & APP == 0 && self.holders.fetch_or(APP, Ordering::Relaxed) & APP == 0
     }
 
     /// Says whether the collector holds the object as a root.
@@ -80,12 +100,12 @@ impl Header {
         // A text the source writes and a case are never freed, so no thread writes their counts.
         let held = self.holders.load(Ordering::Relaxed);
         if held >= LASTING {
-            return held & !BUFFERED;
+            return held & !MARKS;
         }
         if holders > 0 {
-            return (self.holders.fetch_add(holders, Ordering::Relaxed) + holders) & !BUFFERED;
+            return (self.holders.fetch_add(holders, Ordering::Relaxed) + holders) & !MARKS;
         }
-        let left = (self.holders.fetch_add(holders, Ordering::Release) + holders) & !BUFFERED;
+        let left = (self.holders.fetch_add(holders, Ordering::Release) + holders) & !MARKS;
         if left == 0 {
             // What frees the object sees every write its other holders made.
             fence(Ordering::Acquire);
@@ -517,6 +537,10 @@ impl Reference {
             let copy = Self::new(unsafe { self.body::<T>() }.clone());
             let table = self.header().table.get();
             copy.header().table.set(unrecorded(table).unwrap_or(table));
+            // A copy that stands where app state stood is app state, so what holds it never holds what is not.
+            if self.header().app() {
+                copy.header().share();
+            }
             // The old holder goes once the copy stands in its place, so the collector reads no freed one.
             drop(std::mem::replace(self, copy));
         }
@@ -944,7 +968,12 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::new(self.to_vec())));
+            let copy = Self::new(self.to_vec());
+            // As `Reference::own`.
+            if self.0.header().app() {
+                copy.0.header().share();
+            }
+            drop(std::mem::replace(self, copy));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
