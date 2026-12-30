@@ -7,17 +7,19 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 // The interpreter's functions, which a program that evals calls.
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, console, throw};
+use sharp_runtime::{budget, compiled, console, database, handlers, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
+
+mod request;
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
 type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
@@ -28,6 +30,8 @@ thread_local! {
     static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
     /// `request-timeout`'s seconds, which the log names.
     static SECONDS: Cell<i64> = const { Cell::new(0) };
+    /// When the request that runs passes `request-timeout`.
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Adds `length` bytes at `text` to the response, as PHP's `echo` does: into an output buffer that is open.
@@ -52,6 +56,73 @@ pub extern "C" fn sharp_response_write_int(value: i64) {
 fn exhausted() {
     if ANSWERING.get() {
         EXHAUSTED.set(true);
+        ENDED.with(|ended| set_ended(ended, true));
+    }
+}
+
+/// What this thread keeps for the request it answers, taken off it while that request waits.
+struct Kept {
+    answering: bool,
+    exhausted: bool,
+    ended: bool,
+    exiting: bool,
+    scopes: compiled::Scopes,
+    output: console::Output,
+    handlers: handlers::Handlers,
+    statics: statics::Statics,
+    request: request::Held,
+}
+
+impl Kept {
+    fn take() -> Self {
+        let ended = ENDED.with(|ended| {
+            let was = ended.load(Ordering::Relaxed);
+            set_ended(ended, false);
+
+            was
+        });
+        let was_exiting = exiting();
+        set_exiting(false);
+
+        Self {
+            answering: ANSWERING.replace(false),
+            exhausted: EXHAUSTED.replace(false),
+            ended,
+            exiting: was_exiting,
+            scopes: compiled::take_scopes(),
+            output: console::take_output(),
+            handlers: handlers::take(),
+            statics: statics::take(),
+            request: request::take(),
+        }
+    }
+
+    fn put_back(self) {
+        ANSWERING.set(self.answering);
+        EXHAUSTED.set(self.exhausted);
+        ENDED.with(|ended| set_ended(ended, self.ended));
+        set_exiting(self.exiting);
+        compiled::put_scopes(self.scopes);
+        console::put_output(self.output);
+        handlers::put(self.handlers);
+        statics::put(self.statics);
+        request::put(self.request);
+    }
+}
+
+/// Waits for a database call or `longest`, while this thread answers other requests. A request past `request-timeout`
+/// ends here.
+fn pause(longest: Option<Duration>) {
+    let left = DEADLINE.get().map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let longest = match (longest, left) {
+        (Some(longest), Some(left)) => Some(longest.min(left)),
+        (longest, left) => longest.or(left),
+    };
+    let (kept, deadline) = (Kept::take(), DEADLINE.get());
+    sharp_server::wait(database::waited(longest));
+    kept.put_back();
+    DEADLINE.set(deadline);
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         ENDED.with(|ended| set_ended(ended, true));
     }
 }
@@ -139,7 +210,12 @@ const PROBLEM: &[u8] = b"content-type: application/problem+json\n";
 impl App for Program {
     fn start_worker(&self, timeout_seconds: i64) -> bool {
         SECONDS.set(timeout_seconds);
+        waits::pause_with(pause);
         ran(self.start)
+    }
+
+    fn waits(&self) -> bool {
+        true
     }
 
     fn stop_worker(&self) {
@@ -159,11 +235,23 @@ impl App for Program {
         set_ended(unsafe { &*(timer as *const AtomicBool) }, true);
     }
 
-    fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
+    fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
         console::begin_page();
-        sharp_runtime::compiled::end_scopes();
-        sharp_runtime::statics::forget();
+        compiled::end_scopes();
+        let seconds = u64::try_from(SECONDS.get()).ok().filter(|seconds| *seconds > 0);
+        DEADLINE.set(seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds)));
+        statics::forget();
+        if let Err(status) = request::begin(request) {
+            request::end();
+            drop(console::take_page());
+            if status == 500 {
+                eprintln!("error: the request's uploaded files could not be kept: the temporary folder is unusable");
+                return end(500, PROBLEM, INTERNAL_ERROR);
+            }
+
+            return end(status, &request::take_head().lines(), &[]);
+        }
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };
@@ -176,9 +264,16 @@ impl App for Program {
         ENDED.with(|ended| set_ended(ended, false));
         // PHP runs the shutdown functions of each request as it ends, with `exit` or without.
         set_exiting(false);
+        // PHP runs no `__destruct` after a fatal error.
+        if thrown.is_some() || exhausted || timed_out {
+            sharp_runtime::destructors::forget();
+        }
         sharp_runtime::handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
+        statics::forget();
         set_exiting(false);
+        let head = request::take_head();
+        request::end();
         let body = console::take_page();
         if exhausted {
             eprintln!("error: Allowed memory size of {} bytes exhausted", self.limit);
@@ -191,7 +286,7 @@ impl App for Program {
             return end(504, PROBLEM, GATEWAY_TIMEOUT);
         }
         let Some(exception) = thrown else {
-            return end(200, b"content-type: text/html; charset=UTF-8\n", &body);
+            return end(head.status(), &head.lines(), &body);
         };
         // SAFETY: `handle` writes an exception and nothing else there.
         eprintln!("error: {}", unsafe { throw::describe(&exception) });

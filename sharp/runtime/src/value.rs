@@ -17,6 +17,9 @@ use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -30,7 +33,15 @@ use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::parallel;
 use crate::shared::SHARED;
+
+/// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
+const LASTING: i64 = 1 << 61;
+
+/// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
+/// holder. Compiled code leaves it out as it asks whether an object lost its last one.
+const BUFFERED: i64 = 1 << 60;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -38,6 +49,54 @@ pub struct Header {
     pub(crate) holders: Cell<i64>,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
     pub(crate) table: Cell<&'static Table>,
+}
+
+impl Header {
+    /// The count of holders as threads that share the object read and write it.
+    fn counted(&self) -> &AtomicI64 {
+        // SAFETY: a `Cell<i64>` is one aligned `i64`, and while threads share the object, each reads and writes it here.
+        unsafe { AtomicI64::from_ptr(self.holders.as_ptr()) }
+    }
+
+    pub(crate) fn holders(&self) -> i64 {
+        self.counted().load(Ordering::Relaxed) & !BUFFERED
+    }
+
+    /// Whether the collector holds the object as a root.
+    pub(crate) fn buffered(&self) -> bool {
+        self.counted().load(Ordering::Relaxed) & BUFFERED != 0
+    }
+
+    /// Says whether the collector holds the object as a root.
+    pub(crate) fn buffer(&self, buffered: bool) {
+        if parallel::running() {
+            // Other threads count its holders now, so the bit alone changes.
+            if buffered {
+                self.counted().fetch_or(BUFFERED, Ordering::Relaxed);
+            } else {
+                self.counted().fetch_and(!BUFFERED, Ordering::Relaxed);
+            }
+            return;
+        }
+        let held = self.holders.get() & !BUFFERED;
+        self.holders.set(if buffered { held | BUFFERED } else { held });
+    }
+
+    /// Counts `holders` more, or fewer, and gives how many there are then.
+    fn count(&self, holders: i64) -> i64 {
+        if parallel::running() {
+            // A text the source writes and a case are never freed, so no thread writes their counts.
+            let held = self.holders();
+            if held >= LASTING {
+                return held;
+            }
+            return (self.counted().fetch_add(holders, Ordering::AcqRel) + holders) & !BUFFERED;
+        }
+        let counted = self.holders.get() + holders;
+        self.holders.set(counted);
+
+        counted & !BUFFERED
+    }
 }
 
 /// The first entries of an object's table, which free it and visit what it holds. A class's methods follow.
@@ -50,14 +109,19 @@ pub(crate) struct Table {
     pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
+    /// How the object is compared as a key, or none for one that is its own key alone.
+    pub(crate) keyed: Option<&'static Keying>,
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
     /// for an object of no class of the program.
     pub(crate) value: usize,
+    /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
+    pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0 };
+    pub(crate) const NOTHING: Self =
+        Self { free: Self::keep, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: Self::keep };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -75,7 +139,9 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, visit),
         offset_of!(Table, numbered),
         offset_of!(Table, json),
+        offset_of!(Table, keyed),
         offset_of!(Table, value),
+        offset_of!(Table, shared),
     ],
     size: Some(size_of::<Table>()),
 };
@@ -97,9 +163,33 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0, json: None, value: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0, json: None, value: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0, json: None, value: 0 },
+            green: Table {
+                free: Object::<T>::drop_box,
+                visit: None,
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::drop_box,
+            },
+            colored: Table {
+                free: Object::<T>::free,
+                visit: Some(visit),
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
+            buffered: Table {
+                free: Object::<T>::free,
+                visit: None,
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
         }
     }
 
@@ -158,11 +248,20 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0 };
+    const TABLE: &'static Table = &Table {
+        free: Self::free,
+        visit: T::VISIT,
+        numbered: 0,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::free,
+    };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
-            sharp_cycle_forget(object);
+            // SAFETY: the object is not freed yet.
+            unsafe { sharp_cycle_forget(object) };
         }
         // SAFETY: the caller's contract, which is this function's.
         unsafe { Self::drop_box(object) };
@@ -204,7 +303,15 @@ impl Table {
     where
         T: 'static,
     {
-        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1, json: None, value: 0 }
+        Self {
+            free: Object::<Numbered<T>>::free,
+            visit: None,
+            numbered: 1,
+            json: None,
+            keyed: None,
+            value: 0,
+            shared: Object::<Numbered<T>>::free,
+        }
     }
 }
 
@@ -221,9 +328,17 @@ impl Reference {
     /// `object` is live.
     pub(crate) unsafe fn hold(object: NonNull<Header>) -> Self {
         // SAFETY: the caller's contract above.
-        let holders = unsafe { &object.as_ref().holders };
-        holders.set(holders.get() + 1);
+        unsafe { object.as_ref() }.count(1);
 
+        Self(object)
+    }
+
+    /// The holder of `object` that the caller gives.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live, and nothing else takes the holder.
+    pub(crate) unsafe fn given(object: NonNull<Header>) -> Self {
         Self(object)
     }
 
@@ -267,6 +382,58 @@ impl Reference {
         number.handle.get()
     }
 
+    /// Has [`Reference::disarm`] find the object, and gives its number, where it has one.
+    pub(crate) fn arm(&self) -> Option<u32> {
+        let number = self.numbered().filter(|number| number.handle.get() != 0)?;
+        number.flags.set(number.flags.get() | ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The number of the object where [`Reference::arm`] marked it, which it no longer is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn disarm(object: NonNull<Header>) -> Option<u32> {
+        let object = std::mem::ManuallyDrop::new(Self(object));
+        let number = object.numbered().filter(|number| number.flags.get() & ARMED != 0)?;
+        number.flags.set(number.flags.get() & !ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The reference compiled code holds, which the caller lets go of by no drop.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn unheld(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
+    pub(crate) fn object_pointer(&self) -> NonNull<Header> {
+        self.0
+    }
+
+    /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
+    pub(crate) fn let_go(self) -> i64 {
+        let left = self.holders() - 1;
+        let held = &self.header().holders;
+        held.set(held.get() - 1);
+        if left > 0 && self.header().table.get().visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+        std::mem::forget(self);
+
+        left
+    }
+
+    fn armed(&self) -> bool {
+        self.numbered().is_some_and(|number| number.flags.get() & ARMED != 0)
+    }
+
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
         (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
@@ -284,7 +451,7 @@ impl Reference {
     /// How many hold the object.
     #[must_use]
     pub fn holders(&self) -> i64 {
-        self.header().holders.get()
+        self.header().holders()
     }
 
     /// The text of the object's class value, or none for an object of no class of the program.
@@ -302,6 +469,28 @@ impl Reference {
     fn header(&self) -> &Header {
         // SAFETY: the object lives while it has a holder, as `self` is.
         unsafe { self.0.as_ref() }
+    }
+
+    /// Whether the two are one key: one object, or two of one class whose `==` says so.
+    fn same_key(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        let (Some(one), Some(two)) = (self.header().table.get().keyed, other.header().table.get().keyed) else {
+            return false;
+        };
+
+        // SAFETY: both live while they have a holder, and the two are of the class whose `==` this is.
+        std::ptr::fn_addr_eq(one.equals, two.equals) && unsafe { (one.equals)(self.0, other.0) != 0 }
+    }
+
+    /// The object's `hash()`, or its address where its class has no `==`.
+    fn key_hash(&self) -> i64 {
+        match self.header().table.get().keyed {
+            // SAFETY: the object lives while it has a holder, and is of the class whose `hash()` this is.
+            Some(keying) => unsafe { (keying.hash)(self.0) },
+            None => self.0.as_ptr() as i64,
+        }
     }
 
     /// What `Json.encode` writes for the object.
@@ -364,7 +553,7 @@ impl Reference {
 
 impl Clone for Reference {
     fn clone(&self) -> Self {
-        self.header().holders.set(self.holders() + 1);
+        self.header().count(1);
 
         Self(self.0)
     }
@@ -372,12 +561,12 @@ impl Clone for Reference {
 
 impl Drop for Reference {
     fn drop(&mut self) {
-        let holders = self.holders() - 1;
-        self.header().holders.set(holders);
-        if holders == 0 {
+        let table = self.header().table.get();
+        if self.header().count(-1) == 0 {
+            let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
-            unsafe { (self.header().table.get().free)(self.0) };
-        } else if self.header().table.get().visit.is_some() {
+            unsafe { free(self.0) };
+        } else if table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
@@ -520,7 +709,7 @@ impl Text {
 
     /// The hash of the bytes as a key, worked out once for each text.
     #[inline]
-    fn key_hash(&self) -> u64 {
+    pub(crate) fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
         let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
         if hash != 0 {
@@ -890,6 +1079,12 @@ pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> 
     List::new([&*left, &*right].concat())
 }
 
+/// Takes every value out of the list the slot holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_clear_mixed(list: &mut List<Held>) {
+    list.change(Vec::clear);
+}
+
 /// Adds a value of any type to the list the slot holds, which becomes its holder.
 ///
 /// # Safety
@@ -910,6 +1105,44 @@ pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *con
 pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
     // SAFETY: the caller's contract above.
     list.set(index, Held(unsafe { value.read() }));
+}
+
+/// Adds each value of `more` to the list the slot holds, which holds each one too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyDrop<List<Held>>) {
+    list.change(|values| values.extend_from_slice(&more));
+}
+
+/// Takes the value at an index the list the slot holds has out of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.remove(index));
+
+    true
+}
+
+/// Puts a null at an index the list the slot holds has, or just past its last.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.insert(index, Held([0, 0])));
+
+    true
+}
+
+/// The index of the first value of `list` identical to the one `value` holds, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, value: ManuallyDrop<List<Held>>) -> i64 {
+    // SAFETY: compiled code gives two `List`s of values of any type.
+    let read = |list: &ManuallyDrop<List<Held>>| unsafe { boxed(std::ptr::from_ref(list).cast(), b"La") };
+    let (Mixed::Array(values), Mixed::Array(wanted)) = (read(&list), read(&value)) else {
+        return -1;
+    };
+    let Some((_, wanted)) = wanted.iter().next() else {
+        return -1;
+    };
+    let found = values.iter().position(|(_, held)| held.identical(&wanted));
+
+    found.and_then(|index| i64::try_from(index).ok()).unwrap_or(-1)
 }
 
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
@@ -963,11 +1196,34 @@ pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: us
     list.set(index, value);
 }
 
-/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, and any other by its one word.
+/// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
+/// functions the runtime calls.
+pub struct Keying {
+    pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> u8,
+    pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
+}
+
+/// Whether the two objects are equal as values of an interface: one object, or two of one class whose `==` says so.
+/// The `==` leaves what it throws for the code that asked.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_equals(one: ManuallyDrop<Reference>, two: ManuallyDrop<Reference>) -> bool {
+    one.same_key(&two)
+}
+
+/// What a reader of PHP arrays does with a key that is an object: only a `Map` or a `Set` of a PHP# program holds one,
+/// and the checker gives none of those readers one.
+#[cold]
+pub(crate) fn no_object_key() -> ! {
+    unreachable!("a key that is an object is held by a `Map` or a `Set` of the program alone")
+}
+
+/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, an object of a class with `==` by that and its
+/// `hash()`, and any other by its one word.
 #[derive(Debug, Clone)]
 pub enum Key {
     Word(i64),
     Text(Text),
+    Object(Reference),
 }
 
 impl PartialEq for Key {
@@ -975,6 +1231,7 @@ impl PartialEq for Key {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
             (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
+            (Key::Object(left), Key::Object(right)) => left.same_key(right),
             _ => false,
         }
     }
@@ -990,6 +1247,7 @@ impl std::hash::Hash for Key {
         match self {
             Key::Word(word) => word.hash(state),
             Key::Text(text) => (**text).hash(state),
+            Key::Object(object) => object.key_hash().hash(state),
         }
     }
 }
@@ -1022,6 +1280,10 @@ const _: () = assert!(size_of::<Entry>() == 32, "an entry is as large as PHP's")
 
 /// The bit of an entry's mark that says its key is a `string`.
 const TEXT_KEY: u32 = 1 << 31;
+
+/// The bit of an entry's mark that says its key is an object compared by its class's `==`, set where [`TEXT_KEY`] is
+/// not.
+const OBJECT_KEY: u32 = 1 << 30;
 
 /// The `next` of an entry that was removed, whose place stays until the table makes room again.
 const GONE: u32 = u32::MAX - 1;
@@ -1066,9 +1328,20 @@ impl Entry {
 
                 (text.0.0.as_ptr() as u64, mark)
             }
+            Key::Object(object) => {
+                let object = ManuallyDrop::new(object);
+
+                (object.0.as_ptr() as u64, hash as u32)
+            }
         };
 
         Self { value, word, mark, next }
+    }
+
+    /// Whether the entry's key is an object, which the entry holds.
+    #[inline]
+    fn holds_object(&self) -> bool {
+        self.mark != 0 && self.mark & TEXT_KEY == 0
     }
 
     /// The place an entry that was removed leaves.
@@ -1084,7 +1357,8 @@ impl Entry {
     #[inline]
     fn key(&self) -> KeyRef<'_> {
         let key = match NonNull::new(self.word as *mut Header) {
-            Some(object) if self.mark != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark & TEXT_KEY != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark != 0 => Key::Object(Reference(object)),
             _ => Key::Word(self.word.cast_signed()),
         };
 
@@ -1096,7 +1370,7 @@ impl Entry {
         (!self.is_gone()).then(|| (self.key(), &self.value))
     }
 
-    /// What picks the entry's chain, whose low bits are those of its key's hash.
+    /// What picks the entry's chain: its key's [`Entries::hash`].
     #[inline]
     fn chained(&self) -> u64 {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
@@ -1111,6 +1385,9 @@ impl Entry {
                 self.mark == ((hash as u32) | TEXT_KEY)
                     && (self.word == text.0.0.as_ptr() as u64
                         || matches!(&*self.key(), Key::Text(held) if **held == **text))
+            }
+            Key::Object(object) => {
+                self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
             }
         }
     }
@@ -1148,8 +1425,8 @@ struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Elements<Entry>,
-    /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
-    /// and none until the first entry.
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
+    /// entry.
     heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
@@ -1171,19 +1448,29 @@ pub const KEYED: Layout = Layout {
     size: None,
 };
 
+/// The chain of `chains`, none or a power of two of them past one, that a hash is in: the top bits of its product with
+/// 2^64 divided by the golden ratio, which every bit of the hash reaches. It is Fibonacci hashing, as the Linux kernel's
+/// `hash_64` does it.
+#[inline]
+fn chain_of(hash: u64, chains: usize) -> usize {
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+}
+
 impl Entries {
+    /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
     #[inline]
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
-            Key::Text(text) => text.key_hash(),
+            Key::Text(text) => u64::from(text.key_hash() as u32 | TEXT_KEY),
+            Key::Object(object) => u64::from(object.key_hash() as u32 & (OBJECT_KEY - 1) | OBJECT_KEY),
         }
     }
 
     /// The chain a hash is in, when the table has any.
     #[inline]
     fn chain(&self, hash: u64) -> usize {
-        hash as usize & self.heads.len().wrapping_sub(1)
+        chain_of(hash, self.heads.len())
     }
 
     #[inline]
@@ -1243,10 +1530,10 @@ impl Entries {
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
-        let mask = self.heads.len() - 1;
+        let chains = self.heads.len();
         for (place, entry) in self.listed.iter_mut().enumerate() {
             if !entry.is_gone() {
-                let head = &mut self.heads[entry.chained() as usize & mask];
+                let head = &mut self.heads[chain_of(entry.chained(), chains)];
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -1301,9 +1588,15 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
     // SAFETY: only a `Map` or a `Set` has this visit in its table, and only the collector reads it now.
     let entries = unsafe { &mut object.cast::<Object<Entries>>().as_mut().body };
     let (counted, mixed) = (entries.counted, entries.mixed);
-    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone() && counts(counted, mixed, entry.value)) {
-        // SAFETY: the first word of a counted value's slot is its object or null.
-        unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone()) {
+        if counts(counted, mixed, entry.value) {
+            // SAFETY: the first word of a counted value's slot is its object or null.
+            unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+        }
+        if entry.holds_object() {
+            // SAFETY: the word of an entry keyed by an object is that object.
+            unsafe { each(std::ptr::from_mut(&mut entry.word).cast::<*mut Header>(), context) };
+        }
     }
 }
 
@@ -1395,11 +1688,72 @@ pub const HANDLES: Layout = Layout {
 
 unsafe extern "C" {
     safe fn sharp_handles_here() -> *mut Handles;
-    safe fn sharp_handles_grow();
+    safe fn sharp_handles_grow_list(list: *mut Handles);
+}
+
+/// This thread's own list of object numbers.
+pub(crate) fn handles_here() -> *mut c_void {
+    sharp_handles_here().cast()
+}
+
+/// Runs `with` on the list this thread takes object numbers from: its own, or the one the threads of a `parallel()`
+/// share, one thread at a time.
+fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
+    static SHARED_LIST: Mutex<()> = Mutex::new(());
+
+    let Some(list) = parallel::numbers() else {
+        return with(sharp_handles_here());
+    };
+    let _one = SHARED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+
+    with(list.cast())
+}
+
+/// A number for a new object, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_take")]
+#[must_use]
+pub extern "C" fn take_handle() -> u32 {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &mut *list };
+        if handles.count == 0 {
+            handles.last += 1;
+
+            handles.last
+        } else {
+            handles.count -= 1;
+            // SAFETY: `back` holds `count` numbers that were given.
+            let slot = unsafe { handles.back.add(handles.count as usize) };
+            // SAFETY: the slot holds the number.
+            unsafe { slot.read() }
+        }
+    })
+}
+
+/// Gives the number of a freed object back, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_give")]
+pub extern "C" fn give_handle(handle: u32) {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &*list };
+        if handles.count == handles.room {
+            sharp_handles_grow_list(list);
+        }
+        // SAFETY: as above, and `grow`, which writes the list, has returned.
+        let handles = unsafe { &mut *list };
+        // SAFETY: `back` has room for one more than it holds.
+        let slot = unsafe { handles.back.add(handles.count as usize) };
+        // SAFETY: the slot is inside `back`.
+        unsafe { slot.write(handle) };
+        handles.count += 1;
+    });
 }
 
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
+
+/// The flag of a numbered object whose `__destruct` has yet to run.
+const ARMED: u32 = 2;
 
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
@@ -1410,21 +1764,7 @@ struct Number {
 
 impl Number {
     fn take() -> Self {
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &mut *sharp_handles_here() };
-        let handle = if handles.count == 0 {
-            handles.last += 1;
-
-            handles.last
-        } else {
-            handles.count -= 1;
-            // SAFETY: `back` holds `count` numbers that were given.
-            let slot = unsafe { handles.back.add(handles.count as usize) };
-            // SAFETY: the slot holds the number.
-            unsafe { slot.read() }
-        };
-
-        Self { handle: Cell::new(handle), flags: Cell::new(0) }
+        Self { handle: Cell::new(take_handle()), flags: Cell::new(0) }
     }
 
     const fn none() -> Self {
@@ -1441,19 +1781,7 @@ impl Number {
         if self.flags.replace(0) & WATCHED != 0 {
             crate::classes::weak_map::sharp_weak_freed(handle);
         }
-        let list = sharp_handles_here();
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &*list };
-        if handles.count == handles.room {
-            sharp_handles_grow();
-        }
-        // SAFETY: as above, and `grow`, which writes the list, has returned.
-        let handles = unsafe { &mut *list };
-        // SAFETY: `back` has room for one more than it holds.
-        let slot = unsafe { handles.back.add(handles.count as usize) };
-        // SAFETY: the slot is inside `back`.
-        unsafe { slot.write(handle) };
-        handles.count += 1;
+        give_handle(handle);
     }
 }
 
@@ -1468,11 +1796,34 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
 
-static FIELDS: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
+
+/// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
+unsafe extern "C" fn free_fields(object: NonNull<Header>) {
+    // SAFETY: the object is live, and this is what frees it.
+    if !unsafe { crate::destructors::sharp_destruct(object) } {
+        // SAFETY: only an object of `Fields` has this free in its table.
+        unsafe { Object::<Fields>::free(object) };
+    }
+}
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1524,7 +1875,15 @@ impl Drop for Own {
     }
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1, json: None, value: 0 };
+static OWN: Table = Table {
+    free: Object::<Own>::free,
+    visit: Some(visit_own),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: Object::<Own>::free,
+};
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
@@ -1545,6 +1904,10 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
 ///
 /// `object` is live, and nothing else reads it now.
 pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    let held = std::mem::ManuallyDrop::new(Reference(object));
+    if held.armed() {
+        return Some(Reference::clone(&held));
+    }
     // SAFETY: the caller's contract above.
     let table = unsafe { &object.as_ref().table };
     if !std::ptr::eq(table.get(), &raw const OWN) {
@@ -1585,7 +1948,10 @@ impl Reference {
 
     /// Runs what `keeping`'s object has to run before it is freed.
     pub(crate) fn close(&self) {
-        if let Some(cell) = self.kept()
+        if self.armed() {
+            // SAFETY: this holder keeps the object live.
+            unsafe { crate::destructors::sharp_destruct(self.0) };
+        } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {
             kept.close();
@@ -1689,6 +2055,23 @@ impl Reference {
         Some(Mixed::clone(&crate::mixed::borrowed(&slot)))
     }
 
+    /// Whether the field of an object `instance` made has been written.
+    #[must_use]
+    pub fn field_is_written(&self, at: usize) -> Option<bool> {
+        let held = self.fields()?.values.get(at)?.get();
+
+        Some(crate::names::Words::from_slot(held).is_written())
+    }
+
+    /// Leaves the field holding nothing, which reads as null and no listing of the object's properties gives.
+    #[must_use]
+    pub fn unwrite_field(&self, at: usize) -> Option<()> {
+        self.set_field(at, Mixed::Null)?;
+        self.fields()?.values.get(at)?.set(crate::names::Words::unwritten().into_slot());
+
+        Some(())
+    }
+
     /// Writes the field of an object `instance` made, which every holder of the object reads from now on.
     #[must_use]
     pub fn set_field(&self, at: usize, value: Mixed) -> Option<()> {
@@ -1707,6 +2090,11 @@ impl Reference {
 pub struct Keyed(Reference);
 
 impl Keyed {
+    /// The table as a `List` of counted values holds it.
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
@@ -1837,6 +2225,7 @@ impl Keyed {
                 ManuallyDrop::into_inner(held(*value)).map(|value| (name.clone(), Text(value)))
             }
             Key::Word(_) => None,
+            Key::Object(_) => None,
         })
     }
 
@@ -1896,11 +2285,18 @@ impl Keyed {
         self.0.colour_as(&ENTRIES);
     }
 
+    /// Gives up a key and a value the table was to hold, and holds neither.
+    fn discard(&self, key: Key, value: Slot) {
+        let entries = self.entries();
+        let mut gone = if entries.mixed { Self::of_mixed() } else { Self::new(entries.counted) };
+        gone.put(key, value);
+    }
+
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
         // Past the tag of a `string` come an array and an object.
-        let cyclic = entries.mixed && value[1] > COUNTED_TAG;
+        let cyclic = entries.mixed && value[1] > COUNTED_TAG || matches!(key, Key::Object(_));
         let new = entries.put(key, value);
         if cyclic {
             self.0.colour_as(&ENTRIES);
@@ -1926,15 +2322,31 @@ pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
     ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(name) }))
 }
 
-/// The key compiled code passes as one word, which `text` says is a `string`'s pointer. The caller stays its holder.
-fn borrowed(text: bool, word: i64) -> ManuallyDrop<Key> {
-    ManuallyDrop::new(owned(text, word))
+/// What the word compiled code passes as a key is, where it is no number: a `string`'s pointer, or an object's.
+const TEXT: u8 = 1;
+const OBJECT: u8 = 2;
+
+/// The key compiled code passes as one word, which `kind` says what it is of. The caller stays its holder.
+fn borrowed(kind: u8, word: i64) -> ManuallyDrop<Key> {
+    ManuallyDrop::new(owned(kind, word))
 }
 
 /// The key compiled code passes as one word, whose holder the table becomes.
-fn owned(text: bool, word: i64) -> Key {
+fn owned(kind: u8, word: i64) -> Key {
     match NonNull::new(word as *mut Header) {
-        Some(object) if text => Key::Text(Text(Reference(object))),
+        Some(object) if kind == TEXT => Key::Text(Text(Reference(object))),
+        Some(object) if kind == OBJECT => {
+            let object = Reference(object);
+            // An enum's case is its one object, and so its own word.
+            match object.header().table.get().keyed {
+                Some(_) => Key::Object(object),
+                None => {
+                    std::mem::forget(object);
+
+                    Key::Word(word)
+                }
+            }
+        }
         _ => Key::Word(word),
     }
 }
@@ -1955,6 +2367,30 @@ unsafe fn slot(values: *const Slot, index: usize) -> Slot {
     unsafe { value.read() }
 }
 
+/// The slot of the `List` at `index`, inside the `List`, which becomes a copy first when it has other holders.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_element(list: &mut List<Reference>, index: i64) -> *mut Reference {
+    let index = usize::try_from(index).unwrap_or(usize::MAX);
+
+    &raw mut list.own()[index]
+}
+
+/// The text that stands for a `Set` where it is a key: its elements in order, each with where it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
+    let mut elements: Vec<Vec<u8>> = set
+        .iter()
+        .map(|(key, _)| match &*key {
+            Key::Word(word) => format!("{word};").into_bytes(),
+            Key::Text(text) => [format!("{}:", text.len()).as_bytes(), &**text].concat(),
+            Key::Object(_) => no_object_key(),
+        })
+        .collect();
+    elements.sort_unstable();
+
+    Text::new(elements.concat())
+}
+
 /// The `Map` or the `Set` of the `count` entries at `keys` and `values`, whose holder it becomes.
 ///
 /// # Safety
@@ -1965,7 +2401,7 @@ pub unsafe extern "C" fn sharp_table_new(
     keys: *const i64,
     values: *const Slot,
     count: usize,
-    text: bool,
+    kind: u8,
     values_are: u8,
 ) -> Keyed {
     // 0 for values with no holder to count, 1 for counted ones, 2 for values of any type.
@@ -1977,7 +2413,34 @@ pub unsafe extern "C" fn sharp_table_new(
         let key = unsafe { key.read() };
         // SAFETY: the caller's contract above.
         let value = unsafe { slot(values, index) };
-        table.put(owned(text, key), value);
+        table.put(owned(kind, key), value);
+    }
+
+    table
+}
+
+/// The `Map` of the `count` entries at `keys` and `values`, whose holder it becomes, each key an `int` or a `string`
+/// held as a value of any type.
+///
+/// # Safety
+///
+/// `keys` points at `count` values of any type, and `values` at `count` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new_any_keyed(
+    keys: *const Slot,
+    values: *const Slot,
+    count: usize,
+    values_are: u8,
+) -> Keyed {
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let [word, tag] = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(u8::from(tag == crate::mixed::STRING), word.cast_signed()), value);
     }
 
     table
@@ -1985,8 +2448,8 @@ pub unsafe extern "C" fn sharp_table_new(
 
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
-    table.find(&borrowed(text, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
+    table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// Adds or replaces a key of the table the slot holds, which takes the key and the value.
@@ -1995,16 +2458,25 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: b
 ///
 /// `value` points at a slot, or is null for a `Set`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, text: bool, value: *const Slot) -> bool {
+pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, value: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
     let value = unsafe { slot(value, 0) };
 
-    table.put(owned(text, key), value)
+    let key = owned(kind, key);
+    if matches!(key, Key::Object(_)) {
+        let _ = table.find(&key);
+        if crate::throw::pending() {
+            table.discard(key, value);
+
+            return false;
+        }
+    }
+    table.put(key, value)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) -> bool {
-    table.remove(&borrowed(text, key))
+pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, kind: u8) -> bool {
+    table.remove(&borrowed(kind, key))
 }
 
 #[unsafe(no_mangle)]
@@ -2014,11 +2486,12 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Reference {
-    if text {
+pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Reference {
+    if kind == TEXT {
         let keys = table.iter().filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
+            Key::Object(_) => None,
         });
 
         return List::new(keys.collect::<Vec<_>>()).0;
@@ -2026,8 +2499,24 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
+        Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
+/// added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference {
+    let keys = table.iter().map(|(key, _)| {
+        Held(match &*key {
+            Key::Word(word) => Mixed::Int(*word).into_slot(),
+            Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+            Key::Object(object) => Mixed::Object(object.clone()).into_slot(),
+        })
+    });
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 
@@ -2176,5 +2665,40 @@ impl<A: 'static, R: 'static> Closure<A, R> {
 impl<A, R> Clone for Closure<A, R> {
     fn clone(&self) -> Self {
         Self(self.0.clone(), PhantomData)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::END;
+    use super::Entries;
+    use super::Key;
+    use super::Keyed;
+
+    #[test]
+    fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
+        let keys: Vec<i64> = (0..4000).flat_map(|a| (0..40).map(move |b| a * 4096 + b)).collect();
+        let mut table = Keyed::new(false);
+        for &key in &keys {
+            table.put(Key::Word(key), [0; 2]);
+        }
+        let entries = table.entries();
+        let steps: usize = keys
+            .iter()
+            .map(|&key| {
+                let (key, hash) = (Key::Word(key), Entries::hash(&Key::Word(key)));
+                let mut place = entries.heads[entries.chain(hash)];
+                let mut steps = 1;
+                while !entries.listed[place as usize].is(hash, &key) {
+                    place = entries.listed[place as usize].next;
+                    assert_ne!(place, END);
+                    steps += 1;
+                }
+
+                steps
+            })
+            .sum();
+        assert!(steps <= keys.len() * 4, "{steps} steps to read {} keys", keys.len());
+        assert!(table.iter().map(|(key, _)| if let Key::Word(word) = *key { word } else { -1 }).eq(keys));
     }
 }

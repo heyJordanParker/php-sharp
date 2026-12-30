@@ -1,0 +1,84 @@
+namespace Sharp.Net;
+
+import Sharp.Internal;
+
+extern Internal.requestMethod uses any;
+extern Internal.requestUrl uses any;
+extern Internal.requestHeaders uses any;
+extern Internal.requestBody uses any;
+extern Internal.requestRemoteAddress uses any;
+extern Internal.requestHost uses any;
+extern Internal.requestForm uses any;
+extern Internal.requestFileCount uses any;
+extern Internal.requestFile uses any;
+extern Internal.requestFileSize uses any;
+extern Internal.responseStatus uses any;
+extern Internal.responseHeader uses any;
+extern Internal.responseBytes uses any;
+extern Internal.responseFlush uses any;
+extern Internal.responseFinish uses any;
+
+public effect class SystemHttpResponseFeature : HttpResponseFeature
+{
+    public override void status(int code)
+    {
+        Internal.responseStatus(code);
+    }
+
+    public override void header(string name, string value)
+    {
+        Internal.responseHeader(name, value);
+    }
+
+    public override void write(Bytes data)
+    {
+        Internal.responseBytes(data.data);
+    }
+
+    public override void flush()
+    {
+        Internal.responseFlush();
+    }
+
+    public override void finish()
+    {
+        Internal.responseFinish();
+    }
+
+    public static HttpContext context(HttpResponseFeature feature)
+    {
+        Map<string, string> headers = [:];
+        for (const line of Internal.requestHeaders().split("\n")) {
+            const colon = line.indexOf(":");
+            if (colon != null) {
+                headers[line.substring(0, colon)] = line.substring(colon + 1);
+            }
+        }
+        List<FormFile> files = [];
+        for (let at = 0; at < Internal.requestFileCount(); at++) {
+            files.add(
+                new FormFile(
+                    Internal.requestFile(at, 0),
+                    Internal.requestFile(at, 1),
+                    Internal.requestFile(at, 2),
+                    Internal.requestFileSize(at),
+                    Internal.requestFile(at, 3),
+                ),
+            );
+        }
+        const body = Internal.requestBody();
+        const request =
+            new HttpRequest(
+                HttpMethod.from(Internal.requestMethod()),
+                Internal.requestUrl(),
+                headers: headers,
+                body: body == "" ? null : body.toBytes(),
+                form: Internal.requestForm(),
+                files: files,
+                remoteAddress: Internal.requestRemoteAddress(),
+                host: Internal.requestHost(),
+            );
+
+        return new HttpContext(request, new HttpResponseWriter(feature));
+    }
+}

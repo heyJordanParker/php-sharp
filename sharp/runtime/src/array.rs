@@ -1,9 +1,11 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use crate::value::no_object_key;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
 
+use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::mbstring::ValueError as RangeError;
@@ -24,6 +26,7 @@ fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
@@ -31,6 +34,7 @@ fn owned_key_value(key: Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(word),
         Key::Text(text) => Mixed::String(text),
+        Key::Object(object) => Mixed::Object(object),
     }
 }
 
@@ -83,6 +87,7 @@ pub fn array_merge(arrays: &[Array]) -> Array {
             match key {
                 Key::Word(_) => merged.push(value),
                 Key::Text(_) => merged.insert(key, value),
+                Key::Object(_) => merged.insert(key, value),
             }
         }
     }
@@ -737,7 +742,7 @@ pub fn array_pop(array: &mut Array) -> Mixed {
 fn offset_of(value: &Mixed, warn: &mut Warn<'_>) -> Key {
     match value {
         Mixed::Null => {
-            warn("Using null as an array offset is deprecated, use an empty string instead");
+            warn(&format!("{DEPRECATION}Using null as an array offset is deprecated, use an empty string instead"));
             key_of(&Text::new(Vec::new()))
         }
         Mixed::Bool(flag) => Key::Word(i64::from(*flag)),
@@ -950,7 +955,7 @@ fn end_of(value: &Mixed, argument: usize, name: &str, warn: &mut Warn<'_>) -> Re
         }
         Mixed::Null => {
             warn(&format!(
-                "range(): Passing null to parameter #{argument} (${name}) of type string|int|float is deprecated"
+                "{DEPRECATION}range(): Passing null to parameter #{argument} (${name}) of type string|int|float is deprecated"
             ));
             Ok(End::Int(0))
         }
@@ -1344,6 +1349,7 @@ pub fn array_change_key_case(array: &Array, upper: bool) -> Array {
                 let cased = if upper { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() };
                 Key::Text(Text::new(cased))
             }
+            Key::Object(_) => no_object_key(),
         };
         changed.insert(key, value);
     }

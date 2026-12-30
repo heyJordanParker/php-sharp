@@ -15,6 +15,7 @@ use crate::names::Words;
 use crate::value;
 use crate::value::Body;
 use crate::value::Header;
+use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Tables;
@@ -141,6 +142,50 @@ pub extern "C" fn sharp_array_share(array: &mut Array, word: u64, tag: u64) -> S
     array.share(&compiled::key(&borrowed(&[word, tag])))
 }
 
+/// `&$array[]` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_share_next(array: &mut Array) -> Shared {
+    array.share_next()
+}
+
+/// `&$array[]` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_share_next(slot: &mut Slot) -> Shared {
+    within(slot, Array::share_next)
+}
+
+/// What passing `...$array` by reference does: each entry comes to hold a shared value.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_share_all(array: &mut Array) {
+    let mut position = 0;
+    while let Some((next, key, _)) = array.entry_from(position) {
+        drop(array.share(&key));
+        position = next;
+    }
+}
+
+/// [`sharp_array_share_all`] on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_share_all(slot: &mut Slot) {
+    within(slot, |array| sharp_array_share_all(array));
+}
+
+/// Adds each entry of an array whose entries hold shared values to the arguments a variadic parameter by reference
+/// takes: a string key stays, and an integer one takes the next place.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_bind_all(array: &mut Array, word: u64, tag: u64) {
+    let Mixed::Array(mut spread) = (*borrowed(&[word, tag])).clone() else {
+        return;
+    };
+    let mut position = 0;
+    while let Some((next, key, _)) = spread.entry_from(position) {
+        let shared = spread.share(&key);
+        let key = if matches!(key, Key::Text(_)) { key } else { Key::Word(array.len() as i64) };
+        array.bind(key, shared);
+        position = next;
+    }
+}
+
 /// `&$array[$key]` on a variable of a value of any type.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_share(slot: &mut Slot, word: u64, tag: u64) -> Shared {
@@ -157,6 +202,18 @@ pub extern "C" fn sharp_array_bind(array: &mut Array, word: u64, tag: u64, share
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_bind(slot: &mut Slot, word: u64, tag: u64, shared: ManuallyDrop<Shared>) {
     within(slot, |array| sharp_array_bind(array, word, tag, shared));
+}
+
+/// `$array[] = &$value` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_bind_next(array: &mut Array, shared: ManuallyDrop<Shared>) {
+    array.bind_next(Shared::clone(&shared));
+}
+
+/// `$array[] = &$value` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_bind_next(slot: &mut Slot, shared: ManuallyDrop<Shared>) {
+    within(slot, |array| sharp_array_bind_next(array, shared));
 }
 
 /// Runs `write` on the array the slot holds, which null becomes first, as PHP's write does.

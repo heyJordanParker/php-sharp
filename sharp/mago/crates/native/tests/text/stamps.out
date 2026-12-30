@@ -1,0 +1,1 @@
+O:8:"DateTime":3:{s:4:"date";s:26:"2024-03-05 10:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:12:"Europe/Sofia";} same {"timezone_type":3,"timezone":"Europe\/Sofia"} O:9:"App\Stamp":4:{s:4:"date";s:26:"2024-03-05 10:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:12:"Europe/Sofia";s:5:"extra";s:1:"e";} Invalid serialization data for DateTime object

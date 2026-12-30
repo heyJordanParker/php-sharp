@@ -45,26 +45,26 @@ foreach ([
 }
 
 for ($i = 0; $i < 100; $i++) {
-    Overflow::incProperty(new Cell(1));
-    Overflow::addProperty(new Cell(1), 2);
-    Overflow::incLoose(new LooseCounter(1));
-    Overflow::addLoose(new LooseCounter(1), 2);
-    Overflow::incAfterCall(1);
-    Overflow::addAfterCall(1, 2);
-    Overflow::sumAfterCall(1, 2);
+    CellOverflow::incProperty(new Cell(1));
+    CellOverflow::addProperty(new Cell(1), 2);
+    CellOverflow::incLoose(new LooseCounter(1));
+    CellOverflow::addLoose(new LooseCounter(1), 2);
+    CellOverflow::incAfterCall(1);
+    CellOverflow::addAfterCall(1, 2);
+    CellOverflow::sumAfterCall(1, 2);
 }
-attempt(fn () => Overflow::incProperty(new Cell(PHP_INT_MAX)));
-attempt(fn () => Overflow::addProperty(new Cell(PHP_INT_MAX), 1));
-attempt(fn () => Overflow::incLoose(new LooseCounter(PHP_INT_MAX)));
-attempt(fn () => Overflow::addLoose(new LooseCounter(PHP_INT_MAX), 1));
-attempt(fn () => Overflow::incAfterCall(PHP_INT_MAX));
-attempt(fn () => Overflow::addAfterCall(PHP_INT_MAX, 1));
-attempt(fn () => Overflow::sumAfterCall(PHP_INT_MAX, 1));
+attempt(fn () => CellOverflow::incProperty(new Cell(PHP_INT_MAX)));
+attempt(fn () => CellOverflow::addProperty(new Cell(PHP_INT_MAX), 1));
+attempt(fn () => CellOverflow::incLoose(new LooseCounter(PHP_INT_MAX)));
+attempt(fn () => CellOverflow::addLoose(new LooseCounter(PHP_INT_MAX), 1));
+attempt(fn () => CellOverflow::incAfterCall(PHP_INT_MAX));
+attempt(fn () => CellOverflow::addAfterCall(PHP_INT_MAX, 1));
+attempt(fn () => CellOverflow::sumAfterCall(PHP_INT_MAX, 1));
 
 $held = new Cell(PHP_INT_MAX);
 $reference = &$held->value;
-attempt(fn () => Overflow::addProperty($held, 1));
-attempt(fn () => Overflow::incProperty($held));
+attempt(fn () => CellOverflow::addProperty($held, 1));
+attempt(fn () => CellOverflow::incProperty($held));
 var_dump($held->value);
 
 foreach ([
@@ -72,9 +72,9 @@ foreach ([
     'mul' => [1, fn ($x) => Overflow::mul($x, 3)],
     'preInc' => [PHP_INT_MAX - 300, fn ($x) => Overflow::preInc($x)],
     'postDec' => [PHP_INT_MIN + 300, fn ($x) => Overflow::postDec($x)],
-    'incAfterCall' => [PHP_INT_MAX - 300, fn ($x) => Overflow::incAfterCall($x)],
-    'addAfterCall' => [PHP_INT_MAX - 300, fn ($x) => Overflow::addAfterCall($x, 1)],
-    'sumAfterCall' => [PHP_INT_MAX - 300, fn ($x) => Overflow::sumAfterCall($x, 1)],
+    'incAfterCall' => [PHP_INT_MAX - 300, fn ($x) => CellOverflow::incAfterCall($x)],
+    'addAfterCall' => [PHP_INT_MAX - 300, fn ($x) => CellOverflow::addAfterCall($x, 1)],
+    'sumAfterCall' => [PHP_INT_MAX - 300, fn ($x) => CellOverflow::sumAfterCall($x, 1)],
 ] as $method => [$x, $step]) {
     try {
         while (true) {
@@ -86,10 +86,10 @@ foreach ([
 }
 
 foreach ([
-    'incProperty' => [new Cell(PHP_INT_MAX - 300), fn ($counter) => Overflow::incProperty($counter)],
-    'addProperty' => [new Cell(PHP_INT_MAX - 300), fn ($counter) => Overflow::addProperty($counter, 1)],
-    'incLoose' => [new LooseCounter(PHP_INT_MAX - 300), fn ($counter) => Overflow::incLoose($counter)],
-    'addLoose' => [new LooseCounter(PHP_INT_MAX - 300), fn ($counter) => Overflow::addLoose($counter, 1)],
+    'incProperty' => [new Cell(PHP_INT_MAX - 300), fn ($counter) => CellOverflow::incProperty($counter)],
+    'addProperty' => [new Cell(PHP_INT_MAX - 300), fn ($counter) => CellOverflow::addProperty($counter, 1)],
+    'incLoose' => [new LooseCounter(PHP_INT_MAX - 300), fn ($counter) => CellOverflow::incLoose($counter)],
+    'addLoose' => [new LooseCounter(PHP_INT_MAX - 300), fn ($counter) => CellOverflow::addLoose($counter, 1)],
 ] as $method => [$counter, $step]) {
     try {
         while (true) {
@@ -141,11 +141,11 @@ try {
     echo 'preInc: ', $e->getMessage(), "\n";
 }
 
-Overflow::decLoose(new LooseCounter(1));
+CellOverflow::decLoose(new LooseCounter(1));
 $loose = new LooseCounter(PHP_INT_MIN);
 leaveInSecondSlot(1, $kept);
 try {
-    Overflow::decLoose($loose);
+    CellOverflow::decLoose($loose);
 } catch (\ArithmeticError $e) {
     echo 'decLoose: ', $e->getMessage(), "\n";
 }
@@ -182,27 +182,27 @@ postDec 0
 Sharp\OverflowException: Integer overflow in Overflow.sharp on line 94
 postDecValue 1
 Sharp\OverflowException: Integer overflow in Overflow.sharp on line 101
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 128
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 134
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 142
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 149
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 157
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 7
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 18
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 24
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 30
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 38
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 45
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 53
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 18
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 7
 int(9223372036854775807)
 add loop stopped at 4611686018427387904 on line 7
 mul loop stopped at 4052555153018976267 on line 17
 preInc loop stopped at 9223372036854775807 on line 69
 postDec loop stopped at -9223372036854775808 on line 94
-incAfterCall loop stopped at 9223372036854775807 on line 142
-addAfterCall loop stopped at 9223372036854775807 on line 149
-sumAfterCall loop stopped at 9223372036854775807 on line 157
-incProperty loop stopped at 9223372036854775807 on line 106
-addProperty loop stopped at 9223372036854775807 on line 117
-incLoose loop stopped at 9223372036854775807 on line 128
-addLoose loop stopped at 9223372036854775807 on line 134
+incAfterCall loop stopped at 9223372036854775807 on line 38
+addAfterCall loop stopped at 9223372036854775807 on line 45
+sumAfterCall loop stopped at 9223372036854775807 on line 53
+incProperty loop stopped at 9223372036854775807 on line 7
+addProperty loop stopped at 9223372036854775807 on line 18
+incLoose loop stopped at 9223372036854775807 on line 24
+addLoose loop stopped at 9223372036854775807 on line 30
 float(9.223372036854776E+18)
 float(9.223372036854776E+18)
 add: Integer overflow

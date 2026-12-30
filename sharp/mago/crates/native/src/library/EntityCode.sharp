@@ -1,0 +1,31 @@
+namespace Sharp.Data;
+
+import Sharp.Internal;
+
+extern Internal.entityMapping uses none;
+extern Internal.entityRow uses none;
+extern Internal.entityRowAt uses none;
+extern Internal.databaseCount uses none;
+extern Internal.databaseColumn uses none;
+
+internal static class EntityCode
+{
+    internal static Any? mapping(string written) => Internal.entityMapping(written);
+
+    internal static Any? row(string written, List<Any?> values) => Internal.entityRow(written, values);
+
+    // The driver keeps a query's rows as one `string`, and another database gives `ListRows`.
+    internal static int count(Any answer) =>
+        answer is string held ? Internal.databaseCount(held) : EntityCode.listed(answer).count();
+
+    internal static Any? column(Any answer, int row, int at) =>
+        answer is string held ? Internal.databaseColumn(held, row, at) : EntityCode.listed(answer)[row][at];
+
+    internal static Any? rowAt(string written, Any answer, int row) =>
+        answer is string held
+            ? Internal.entityRowAt(written, held, row)
+            : Internal.entityRow(written, EntityCode.listed(answer)[row]);
+
+    private static List<List<Any?>> listed(Any answer) =>
+        answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");
+}

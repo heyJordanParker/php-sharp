@@ -41,7 +41,7 @@ fn nested<'write, 'arena>(expression: &'write Expression<'arena>) -> Option<Nest
         Expression::Assignment(assignment) => {
             let lazy = matches!(assignment.operator, AssignmentOperator::Coalesce(_));
 
-            (assignment.lhs, Some(assignment.rhs), lazy, operators::compound(&assignment.operator, false))
+            (assignment.lhs, Some(assignment.rhs), lazy, operators::compound(&assignment.operator))
         }
         Expression::UnaryPostfix(unary) => match unary.operator {
             UnaryPostfixOperator::PostIncrement(_) => (unary.operand, None, false, Some(Some(mir::Binary::Add))),
@@ -163,6 +163,34 @@ impl Front<'_> {
         }
 
         Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
+    }
+
+    /// A reference to an entry of an array that another array holds, which is taken into a local, changed, and put
+    /// back. None where the entry is not one of an array on the way.
+    pub(super) fn referenced_nested(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        (target, source): (&Expression<'_>, &Expression<'_>),
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let entry =
+            if matches!(target, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) { target } else { source };
+        let found = levels(entry).filter(|(levels, _)| !self.script && !levels.is_empty());
+        let Some((levels, key)) = found else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        let keys = levels.iter().map(|level| level.2).chain(key);
+        let mut held = self.held_first(body, keys, &mut ran)?;
+        let taken = self.take(body, &levels, &mut ran, &mut held)?;
+        self.null_taken(body, &taken, &mut ran)?;
+        ran.push(self.referenced_entry(body, expression, target, source)?);
+        self.put_back(body, taken, &mut ran);
+        for place in held {
+            body.held.remove(&place);
+        }
+
+        Ok(Some(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() }))
     }
 
     /// `unset` of an entry of an array that another array holds, which does nothing where the way to it is not there.
@@ -292,8 +320,8 @@ impl Front<'_> {
         for &(entry, array, index) in levels {
             let place = self.array_place(body, array)?;
             let key = self.value_of(body, index, Type::Mixed)?;
-            let holds = self.value_of(body, array, Type::Mixed)?;
-            let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+            let holds = self.held_quietly(body, array)?;
+            let from = mir::Expression::Text(self.classes[self.class].full.to_vec());
             let passed = vec![holds, mir::Expression::Bool(false), key.clone(), from];
             let local = body.temporary((Type::Mixed, None));
             let read = mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed);
@@ -321,13 +349,26 @@ impl Front<'_> {
                 continue;
             }
             // An object's own `offsetSet` is not to see the null.
-            let holds = self.value_of(body, array, Type::Mixed)?;
+            let holds = self.held_quietly(body, array)?;
             let tested = vec![holds, mir::Expression::Int(ARRAY.cast_signed())];
             let condition = mir::Expression::Given("sharp_is_type", Type::Bool, tested);
             ran.push(mir::Statement::If { condition, then: vec![emptied], otherwise: Vec::new() });
         }
 
         Ok(())
+    }
+
+    /// The array a write goes into, read with no warning where it is a variable that holds nothing yet.
+    fn held_quietly(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Variable(Variable::Direct(variable)) = array
+            && self.is_unsettled(variable.name)
+            && !body.held.contains_key(&assign::place_of(array))
+            && let Some(&local) = body.names.get(variable.name)
+        {
+            return Ok(mir::Expression::Local(local));
+        }
+
+        self.value_of(body, array, Type::Mixed)
     }
 
     fn put_back(&mut self, body: &Body, taken: Vec<Taken<'_, '_>>, ran: &mut Vec<mir::Statement>) {

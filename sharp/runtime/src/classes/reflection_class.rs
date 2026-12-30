@@ -11,6 +11,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
@@ -32,6 +33,8 @@ const METHODS: &[(&[u8], names::Call)] = &[
     (b"getParentClass", get_parent_class),
     (b"hasMethod", has_method),
     (b"getMethod", get_method),
+    (b"getMethods", get_methods),
+    (b"getTraits", get_traits),
     (b"hasProperty", has_property),
     (b"getProperty", get_property),
     (b"getProperties", get_properties),
@@ -39,6 +42,7 @@ const METHODS: &[(&[u8], names::Call)] = &[
     (b"isSubclassOf", is_subclass_of),
     (b"newInstance", new_instance),
     (b"newInstanceArgs", new_instance_args),
+    (b"newInstanceWithoutConstructor", new_instance_without_constructor),
     (b"getAttributes", get_attributes),
 ];
 
@@ -69,7 +73,7 @@ fn described(value: &Mixed) -> Option<Vec<u8>> {
 /// # Safety
 ///
 /// `arguments` points at `count` of them, as `names::Call` says.
-pub(super) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
+pub(crate) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
     if count == 0 {
         return &[];
     }
@@ -79,7 +83,7 @@ pub(super) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'c
 }
 
 /// The values the words hold, each with the holder the call gave up.
-pub(super) fn taken(words: &[Words]) -> Vec<Mixed> {
+pub(crate) fn taken(words: &[Words]) -> Vec<Mixed> {
     // SAFETY: a call gives one holder of each argument.
     words.iter().map(|words| unsafe { words.take() }).collect()
 }
@@ -205,6 +209,27 @@ unsafe extern "C" fn get_method(_: *const c_void, arguments: *const Words, count
     })
 }
 
+unsafe extern "C" fn get_methods(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        let listed = names::methods_declared(class).into_iter().map(reflection_method::mirror);
+
+        Words::new(Mixed::Array(Array::list(listed)))
+    })
+}
+
+unsafe extern "C" fn get_traits(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        let mut traits = Array::new();
+        for name in names::uses_of(class) {
+            traits.insert(Key::Text(Text::new(name.clone())), mirror(name));
+        }
+
+        Words::new(Mixed::Array(traits))
+    })
+}
+
 unsafe extern "C" fn has_property(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |class, values| {
@@ -252,14 +277,20 @@ unsafe extern "C" fn is_subclass_of(_: *const c_void, arguments: *const Words, c
     })
 }
 
+/// PHP's `Error` for a class that has no objects.
+fn abstract_class(class: &[u8]) -> Words {
+    let message = format!("Cannot instantiate abstract class {}", String::from_utf8_lossy(class));
+    assert!(names::raise(b"error", &message), "{message}");
+
+    Words::default()
+}
+
 /// Makes an object of the class with the arguments, which it takes, where PHP's code may call its constructor.
 fn instance(class: &[u8], arguments: &[Words]) -> Words {
     if names::has_no_maker(class) {
         drop(taken(arguments));
-        let message = format!("Cannot instantiate abstract class {}", String::from_utf8_lossy(class));
-        assert!(names::raise(b"error", &message), "{message}");
 
-        return Words::default();
+        return abstract_class(class);
     }
     if names::constructor_is_hidden(class) {
         drop(taken(arguments));
@@ -290,6 +321,40 @@ unsafe extern "C" fn new_instance_args(_: *const c_void, arguments: *const Words
         };
 
         instance(class, &passed)
+    })
+}
+
+unsafe extern "C" fn new_instance_without_constructor(
+    _: *const c_void,
+    arguments: *const Words,
+    count: usize,
+) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        if names::has_no_maker(class) {
+            return abstract_class(class);
+        }
+        if names::has_method(class, names::BARE) {
+            if let Some(property) = names::unchecked_property(class) {
+                let (class, property) = (String::from_utf8_lossy(class), String::from_utf8_lossy(&property));
+                let message = format!(
+                    "ReflectionClass::newInstanceWithoutConstructor() is not answered yet for {class}, whose \
+                     property ${property} only its constructor writes"
+                );
+                assert!(names::raise(b"error", &message), "{message}");
+
+                return Words::default();
+            }
+            return Words::new(names::invoke_static(class, names::BARE, Vec::new(), class));
+        }
+        if class.eq_ignore_ascii_case(b"stdClass") {
+            return names::new(class, &[]);
+        }
+        let class = String::from_utf8_lossy(class);
+        let message = format!("ReflectionClass::newInstanceWithoutConstructor() of {class} is not answered yet");
+        assert!(names::raise(b"error", &message), "{message}");
+
+        Words::default()
     })
 }
 

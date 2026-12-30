@@ -44,9 +44,12 @@ public static class Int
             throw new ArgumentException(`Int.fromBytes: an int is 8 bytes, and the bytes hold ${bytes.length()}`);
         }
 
-        return global.unpack(order.value, bytes.data) is [int value]
-            ? value
-            : throw new ArgumentException("Int.fromBytes: the bytes write no int");
+        const written = bytes.toList();
+        let value = 0;
+        for (const byte of order == ByteOrder.Big ? written : written.reversed()) {
+            value = value << 8 | byte;
+        }
+        return value;
     }
 
     private static void checkRadix(int radix, string member)

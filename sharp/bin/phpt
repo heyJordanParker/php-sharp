@@ -61,7 +61,9 @@ if ($done === [] || count($done) >= count($tests)) {
     putenv("SHARP_EVAL_ARCHIVE=$archive");
     $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
     if (PHP_OS === 'Linux') {
-        $commands[] = escapeshellarg("$root/sharp/bin/intl-libraries") . ' ' . escapeshellarg(dirname($archive));
+        foreach (['intl', 'curl'] as $library) {
+            $commands[] = escapeshellarg("$root/sharp/bin/$library-libraries") . ' ' . escapeshellarg(dirname($archive));
+        }
     }
     $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
     $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '
@@ -145,8 +147,6 @@ function arguments(string $text): array
 /** What the program printed against what the test expects: its kind, and why where it did not pass. */
 function judged(string $text, string $printed, string $said, int $status): array
 {
-    // The host prints what its `run` gave after the text's own output.
-    $printed = str_ends_with($printed, "0\n") ? substr($printed, 0, -2) : $printed;
     $printed = trim(str_replace("\r\n", "\n", $printed));
     if (($expected = section($text, 'EXPECT')) !== null) {
         $passed = $printed === trim($expected);
@@ -219,7 +219,7 @@ while ($running !== [] || ($left !== [] && $in_time())) {
             $printed = ltrim(file_get_contents("$build/$worker/printed"));
             // As run-tests.php does, a `SKIPIF` that says nothing of a skip, or can't run, leaves the test to run.
             if (strncasecmp($printed, 'skip', 4) === 0) {
-                $note('skipped', $test, preg_replace('/0$/', '', strtok($printed, "\n")));
+                $note('skipped', $test, strtok($printed, "\n"));
                 unset($running[$worker]);
             } else {
                 $running[$worker] = $begin($worker, $test, $text, 'FILE');

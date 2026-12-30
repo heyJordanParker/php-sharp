@@ -36,6 +36,20 @@ const BASELINE = 'sharp/baseline/spec';
 const NATIVE_BASELINE = 'sharp/baseline/native-spec';
 const SELF_TEST = 'sharp/spec-self-test.md';
 const HARNESS = 'sharp/harness';
+
+// What a program catches where an example claims that PHP class: the PHP# type that extends it, which the spec's table of
+// exception types lists, or `Throwable` for the PHP classes a PHP# file can't name without an import.
+const NATIVE_CATCHES = [
+    'TypeError' => 'Throwable',
+    'ArgumentCountError' => 'Throwable',
+    'Error' => 'Throwable',
+    'ValueError' => 'ArgumentException',
+    'LogicException' => 'InvalidOperationException',
+    'UnexpectedValueException' => 'FormatException',
+    'DivisionByZeroError' => 'DivideByZeroException',
+    'ArithmeticError' => 'OverflowException',
+    'RuntimeException' => 'IOException',
+];
 // Records nothing itself: sharp's native compiler writes what each call of `value` is given.
 const NATIVE_OUTCOME = "namespace App;\n\ninternal class Outcome\n{\n    public static void value<T>(int line, T value) {}\n}\n";
 // What measures an example: this script. A pull request that changes it changes nothing else that runs, so a feature
@@ -1566,7 +1580,8 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
         static function (array $m) use ($claims): string {
-            $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            $claimed = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            $class = NATIVE_CATCHES[$claimed] ?? $claimed;
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
@@ -1609,7 +1624,7 @@ function native_harness(string $root, array $harness, array $files): array
     do {
         $found = false;
         foreach ($harness as $path => $names) {
-            if (isset($named[$path]) || !str_starts_with($path, 'app/') || !str_ends_with($path, '.sharp')) {
+            if (isset($named[$path]) || !str_starts_with($path, 'app/') || $path === 'app/Outcome.php') {
                 continue;
             }
             foreach ($names as $name) {
@@ -1624,6 +1639,32 @@ function native_harness(string $root, array $harness, array $files): array
     } while ($found);
 
     return $named;
+}
+
+/**
+ * The file that declares each plain PHP class of $named to a PHP# program: the `extern` line the harness's stub file
+ * holds for it, with its import.
+ */
+function native_externs(string $root, array $named): string
+{
+    $stubs = file_get_contents("$root/" . HARNESS . '/app/Stubs/Libraries.sharp');
+    $text = "namespace App.Stubs;\n\n";
+    $externs = '';
+    foreach (array_keys($named) as $path) {
+        if (!str_ends_with($path, '.php')) {
+            continue;
+        }
+        $class = basename($path, '.php');
+        foreach ($named[$path] as $full) {
+            $short = substr(strrchr('\\' . $full, '\\'), 1);
+            if (preg_match('~^extern ' . $short . ' uses \w+;$~m', $stubs, $m) === 1) {
+                $text .= 'import ' . str_replace('\\', '.', $full) . ";\n";
+                $externs .= $m[0] . "\n";
+            }
+        }
+    }
+
+    return $externs === '' ? '' : "$text\n$externs";
 }
 
 function native(string $root, string $runtime, string $system, string $sharp): int
@@ -1683,7 +1724,12 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         }
         $files[$entries[0]] = $entry;
         $folder = "$work/$id";
-        write_project($root, $folder, native_harness($root, $harness, $files), $files);
+        $named = native_harness($root, $harness, $files);
+        write_project($root, $folder, $named, $files);
+        $externs = native_externs($root, $named);
+        if ($externs !== '') {
+            put("$folder/app/Stubs/Libraries.sharp", $externs);
+        }
         // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
         // engine.
         file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
@@ -1717,6 +1763,10 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     foreach ($differ as $id => $problems) {
         echo "differs: $id: " . implode('; ', $problems) . "\n";
     }
+    ksort($refused);
+    foreach ($refused as $id => $error) {
+        echo "refused: $id: " . native_refusal($error) . "\n";
+    }
     echo count($same) . " of $total examples that run give the same on the native build.\n";
     echo count($refused) . ' are refused by the compiler, ' . ($total - count($examples)) . ' are left out by the runner, and '
         . count($differ) . " compile and give a different result.\n";
@@ -1727,6 +1777,19 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     }
 
     return $lost === [] ? 0 : 1;
+}
+
+/** The first line of what the native compiler said that is an error, or its first line. */
+function native_refusal(string $output): string
+{
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $output)), static fn (string $line): bool => $line !== ''));
+    foreach ($lines as $line) {
+        if (preg_match('/^(error|Error)\b|: error/', $line)) {
+            return $line;
+        }
+    }
+
+    return $lines[0] ?? 'no output';
 }
 
 /**

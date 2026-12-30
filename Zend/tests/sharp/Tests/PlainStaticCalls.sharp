@@ -1,0 +1,19 @@
+namespace Tests;
+
+import Arrivals.Statics;
+import Sharp.IO.Console;
+
+// A static method of a plain PHP class is called with none of its arguments, one and two.
+public class PlainStaticCalls
+{
+    public PlainStaticCalls(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        for (const line of Statics.read()) {
+            this.console.writeLine(line);
+        }
+    }
+}

@@ -33,10 +33,10 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
         await this.inTurn(this.database.query(sql, parameters));
 
     // A subclass may override `query` to see each statement, so only this class itself reads past it.
-    internal override async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
+    internal override async Any answer(string sql, List<Any?> parameters) =>
         Class.of(this) == typeof(SystemPostgresDatabase)
-            ? await this.inTurn(this.database.rows(sql, parameters))
-            : (await this.query(sql, parameters)).map(row => row.values());
+            ? await this.inTurn(this.database.answer(sql, parameters))
+            : new ListRows((await this.query(sql, parameters)).map(row => row.values()));
 
     public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.queryFirst(sql, parameters));

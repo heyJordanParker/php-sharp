@@ -1246,7 +1246,8 @@ impl<'analysis> Types<'analysis> {
     }
 
     /// The SQL of the lambda `arrow` that the method `method` takes as an `Expression<F>`, as the analysis typed it.
-    pub(crate) fn query_lambda<'arena>(
+    #[must_use]
+    pub fn query_lambda<'arena>(
         &self,
         arrow: &'arena ArrowFunction<'arena>,
         method: &str,
@@ -1840,8 +1841,9 @@ impl<'analysis> Types<'analysis> {
 
     /// The declaration the method call `call`, null-safe or not, runs, as the analysis resolved it when it checked the
     /// call: a method, a method the class's `__call` or `__callStatic` serves, or a property holding a function, as spec
-    /// section 14 calls one. Every class the receiver can be has the same kind of member, and the declaration is the
-    /// first the analysis recorded. A call of a property also records what the function it holds runs, such as an
+    /// section 14 calls one. The declaration is the first the analysis recorded: a `Map` the program makes with `new` is an object
+    /// beside the array a test of a value narrows to, so a call on their union has a static method for the array
+    /// and a method for the object, and runs the first. A call of a property also records what the function it holds runs, such as an
     /// object's `__invoke`, for the effects check, and lowers as the property alone. None for a call the analysis
     /// resolved to nothing, as one of a member no class declares in code with errors, which lowers as written and
     /// raises what PHP raises when it runs, as the hosts' compile lowers it, spec section 27.
@@ -1862,8 +1864,6 @@ impl<'analysis> Types<'analysis> {
             .map(|target| self.target_declaration(target))
             .collect();
         let declaration = *declarations.first()?;
-        agreed_kind(declarations.iter().map(|declaration| declaration.kind));
-
         Some(declaration)
     }
 
@@ -2260,7 +2260,8 @@ impl<'analysis> Types<'analysis> {
 
     /// Whether a value of `type` may hold a `Secret` at any depth, as a `List<Secret<string>>` does, so the field that
     /// holds it is written through `\Sharp\Internal\seal`, which encrypts each for that field.
-    pub(crate) fn holds_secret(r#type: &TUnion) -> bool {
+    #[must_use]
+    pub fn holds_secret(r#type: &TUnion) -> bool {
         r#type.get_all_child_nodes().into_iter().any(|node| {
             matches!(node, TypeRef::Atomic(TAtomic::Object(TObject::Named(object)))
                 if object.name.as_bytes().eq_ignore_ascii_case(SECRET_CLASS))

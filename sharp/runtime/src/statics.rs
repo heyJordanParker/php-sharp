@@ -15,6 +15,7 @@ use crate::mixed::key_of;
 use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 thread_local! {
     static HELD: RefCell<HashMap<Vec<u8>, Shared>> = RefCell::default();
@@ -22,6 +23,7 @@ thread_local! {
     static PLACES: RefCell<HashMap<Vec<u8>, usize>> = RefCell::default();
     static GLOBALS: RefCell<Vec<Global>> = RefCell::default();
     static IN_FUNCTION: Cell<bool> = const { Cell::new(true) };
+    static COPIED: RefCell<Vec<Copied>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where the table has a global's value.
@@ -114,6 +116,7 @@ fn give_back_all(all: &Array) {
         let name = match key {
             Key::Word(word) => word.to_string().into_bytes(),
             Key::Text(text) => text.to_vec(),
+            Key::Object(_) => no_object_key(),
         };
         // A key may be `GLOBALS` itself, which names no global.
         let place = place(&name);
@@ -204,9 +207,87 @@ fn first_of(name: &[u8]) -> Mixed {
     Mixed::Array(held)
 }
 
+/// A compiled object's header, whose table starts with what frees the object and what it holds. A statics object's
+/// count starts where no release can end it, since the code that reads it counts no holder.
+#[repr(C)]
+struct Header {
+    count: i64,
+    table: *const unsafe extern "C" fn(*mut Header),
+}
+
+/// A compiled class's statics as one request has them: the object the program holds them in, and the request's copy.
+struct Copied(*const u8, *mut Header);
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        // SAFETY: the copy is a compiled object, which only this holds.
+        let header = unsafe { &*self.1 };
+        // SAFETY: an object's table is there as long as the program.
+        let free = unsafe { header.table.read() };
+        // SAFETY: the first entry of an object's table frees it and releases what it holds.
+        unsafe { free(self.1) };
+    }
+}
+
+/// The running request's copy of the statics the program holds at `held`, which starts as that object does.
+///
+/// # Safety
+///
+/// `held` is an object of `size` bytes that no code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 {
+    if let Some(copy) = COPIED.with_borrow(|copied| copied.iter().find(|one| one.0 == held).map(|one| one.1)) {
+        return copy.cast();
+    }
+    // What a web program's compiled code frees is counted against its memory budget.
+    #[cfg(feature = "budget")]
+    let copy = crate::budget::sharp_budget_calloc(1, size).cast::<u8>();
+    // SAFETY: `calloc` takes any size.
+    #[cfg(not(feature = "budget"))]
+    let copy = unsafe { libc::calloc(1, size) }.cast::<u8>();
+    if copy.is_null() {
+        crate::throw::sharp_out_of_memory();
+    }
+    // SAFETY: the caller's contract above, and `calloc` just gave `size` bytes.
+    unsafe { copy.copy_from_nonoverlapping(held, size) };
+    #[expect(clippy::cast_ptr_alignment, reason = "`calloc` aligns for every type")]
+    let header = copy.cast::<Header>();
+    COPIED.with_borrow_mut(|copied| copied.push(Copied(held, header)));
+
+    copy
+}
+
+/// The values the statics and globals of one request hold. The places of the globals' names are the code's.
+pub struct Statics {
+    held: HashMap<Vec<u8>, Shared>,
+    globals: Vec<Global>,
+    in_function: bool,
+    copied: Vec<Copied>,
+}
+
+/// Takes the running request's values off the thread.
+#[must_use]
+pub fn take() -> Statics {
+    Statics {
+        held: HELD.take(),
+        globals: GLOBALS.take(),
+        in_function: IN_FUNCTION.replace(true),
+        copied: COPIED.take(),
+    }
+}
+
+/// Gives the thread the values of the request that runs again.
+pub fn put(statics: Statics) {
+    HELD.set(statics.held);
+    GLOBALS.set(statics.globals);
+    IN_FUNCTION.set(statics.in_function);
+    COPIED.set(statics.copied);
+}
+
 /// Lets go of every value, as PHP does when a request ends.
 pub fn forget() {
     // Each table is empty before its values go, whose destructors may declare one again.
     drop(HELD.take());
     drop(GLOBALS.take());
+    drop(COPIED.take());
 }

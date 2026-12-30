@@ -48,6 +48,19 @@ pub extern "C" fn sharp_offset_get(value: &Slot, key_slot: &Slot) -> Words {
         Mixed::Array(array) => array.get(&key(&at)).unwrap_or(Mixed::Null),
         Mixed::Null => Mixed::Null,
         object @ Mixed::Object(_) => call(object, b"offsetGet", &[&at]),
+        Mixed::String(text) => match *at {
+            Mixed::Int(index) => match string_offset(text.len(), index) {
+                Some(place) => Mixed::String(Text::new(vec![text[place]])),
+                None => {
+                    names::warn(&format!("Uninitialized string offset {index}"));
+                    Mixed::String(Text::new(Vec::new()))
+                }
+            },
+            _ => {
+                refuse(&held);
+                Mixed::Null
+            }
+        },
         other => {
             refuse(other);
             Mixed::Null
@@ -122,6 +135,11 @@ fn changed(slot: &mut Slot, change: impl FnOnce(&mut Mixed)) {
     *slot = value.into_slot();
 }
 
+/// Writes the value at the key of the array, object or text the slot holds.
+///
+/// # Panics
+///
+/// Panics for an empty text written to a text's offset in a program that holds no `Error` to throw.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64, value_word: u64, value_tag: u64) {
     let (at, value) = (borrowed(&[key_word, key_tag]), borrowed(&[value_word, value_tag]));
@@ -133,8 +151,44 @@ pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64,
             *held = Mixed::Array(array);
         }
         Mixed::Object(_) => drop(call(held, b"offsetSet", &[&at, &value])),
+        Mixed::String(text) => {
+            let Mixed::Int(index) = *at else {
+                return refuse(held);
+            };
+            let Some(byte) = (match &*value {
+                Mixed::String(written) => written.first().copied(),
+                _ => None,
+            }) else {
+                let message = "Cannot assign an empty string to a string offset";
+                assert!(names::raise(b"error", message), "{message}");
+
+                return;
+            };
+            let mut bytes = text.to_vec();
+            let place = match (string_offset(bytes.len(), index), usize::try_from(index)) {
+                (Some(place), _) => place,
+                (None, Ok(place)) => {
+                    bytes.resize(place + 1, b' ');
+                    place
+                }
+                (None, Err(_)) => {
+                    names::warn(&format!("Illegal string offset {index}"));
+
+                    return;
+                }
+            };
+            bytes[place] = byte;
+            *held = Mixed::String(Text::new(bytes));
+        }
         other => refuse(other),
     });
+}
+
+/// Where the offset `index` of a text of `length` bytes falls, a negative one counting from the end, or none outside it.
+fn string_offset(length: usize, index: i64) -> Option<usize> {
+    let place = if index < 0 { i64::try_from(length).ok()?.checked_add(index)? } else { index };
+
+    usize::try_from(place).ok().filter(|place| *place < length)
 }
 
 #[unsafe(no_mangle)]
@@ -171,6 +225,34 @@ pub extern "C" fn sharp_offset_unset(slot: &mut Slot, key_word: u64, key_tag: u6
         Mixed::Null => {}
         other => refuse(other),
     });
+}
+
+/// How many entries the array holds, and those of the arrays in it when the mode is `COUNT_RECURSIVE`.
+#[must_use]
+pub fn entries(array: &Array, mode: i64) -> i64 {
+    let mut count = i64::try_from(array.len()).unwrap_or(i64::MAX);
+    if mode == 1 {
+        for (_, value) in array.iter() {
+            if let Mixed::Array(inner) = value {
+                count += entries(&inner, mode);
+            }
+        }
+    }
+
+    count
+}
+
+/// `count($value, $mode)` of the value, as [`sharp_offset_count`] counts it.
+///
+/// # Panics
+///
+/// As [`sharp_offset_count`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_count_mode(value: &Slot, mode: i64) -> i64 {
+    match &*borrowed(value) {
+        Mixed::Array(array) => entries(array, mode),
+        _ => sharp_offset_count(value),
+    }
 }
 
 /// How many entries an array or a `Countable` object holds.

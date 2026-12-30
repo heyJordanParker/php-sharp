@@ -107,6 +107,45 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     value::Text::new(format!("{namespace}{name}").into_bytes())
 }
 
+/// The file an exception object was thrown in.
+///
+/// # Safety
+///
+/// `exception` points at an exception object whose file points at its bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_file(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &*exception };
+    // SAFETY: the exception's file points at its bytes.
+    let file = unsafe { exception.file.read() };
+
+    value::Text::new(file.into_owned().into_bytes())
+}
+
+/// The line an exception object was thrown at.
+///
+/// # Safety
+///
+/// `exception` points at an exception object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_line(exception: *const Exception) -> i64 {
+    // SAFETY: the caller's contract above.
+    unsafe { (*exception).line }
+}
+
+/// The class value of an exception object, as a class's table holds it, with `\` between its namespace's parts.
+///
+/// # Safety
+///
+/// As [`sharp_exception_class`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_class_value(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let named = unsafe { sharp_exception_class(exception) };
+
+    value::Text::new(named.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect())
+}
+
 thread_local! {
     /// The exception on its way through a call by name, which returns no place for one.
     static THROWN: std::cell::Cell<*const std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null()) };
@@ -116,6 +155,20 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_raise(exception: *const std::ffi::c_void) {
     THROWN.set(exception);
+}
+
+/// Sends what an `==` or a `hash()` the runtime called threw to the code that asked for the key, unless one already is
+/// on its way there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_key_threw(exception: *const std::ffi::c_void) {
+    if THROWN.get().is_null() {
+        THROWN.set(exception);
+    }
+}
+
+/// Whether an exception is on its way to the code that asked for what threw it.
+pub(crate) fn pending() -> bool {
+    !THROWN.get().is_null()
 }
 
 /// The exception the last call by name threw, with its holder, or null. The call's result is null then.
@@ -152,6 +205,24 @@ pub fn throwing() -> bool {
     !THROWN.get().is_null()
 }
 
+/// What is on its way out of a call by name, which is out of the way until [`put_back`].
+pub(crate) fn taken_aside() -> *const std::ffi::c_void {
+    THROWN.replace(std::ptr::null())
+}
+
+/// Sets what [`taken_aside`] gave on its way again.
+pub(crate) fn put_back(exception: *const std::ffi::c_void) {
+    THROWN.set(exception);
+}
+
+/// Ends the program as for an exception no code catches, where one is on its way out of a call by name.
+pub(crate) fn end_on_a_throw() {
+    if throwing() {
+        // SAFETY: what is thrown is an exception object.
+        unsafe { sharp_uncaught(sharp_thrown().cast()) };
+    }
+}
+
 /// Reports `exception` as the one that left `main`, and ends the process.
 ///
 /// # Safety
@@ -166,6 +237,8 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     });
     // What the program's handler threw is the one no code catches then.
     let exception = if throwing() { sharp_thrown().cast() } else { exception };
+    // PHP runs no `__destruct` once an exception no code catches ends it.
+    crate::destructors::forget();
     // SAFETY: the caller's contract above, and what compiled code raised is an exception object.
     let exception = unsafe { &*exception };
     // A PHP class's exception keeps its file and line in properties.
@@ -214,6 +287,21 @@ unsafe fn report(exception: &Exception) -> String {
     let line = exception.line;
 
     format!("{name}: {message}\n  at {file}:{line}")
+}
+
+/// Gives an exception with no place of its own the file and line of a call it left.
+///
+/// # Safety
+///
+/// `exception` is an exception object, and `file` points at `length` bytes the program always holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const u8, length: usize, line: i64) {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &mut *exception };
+    if exception.line == 0 {
+        exception.file = Text { bytes: file, length };
+        exception.line = line;
+    }
 }
 
 /// Ends the process when it has no memory left, which no code catches.

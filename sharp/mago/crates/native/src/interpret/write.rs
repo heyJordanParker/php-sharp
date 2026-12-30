@@ -3,6 +3,7 @@
 use std::cell::OnceCell;
 
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names;
 use sharp_runtime::statics;
 use sharp_runtime::value::Text;
 
@@ -41,8 +42,15 @@ pub(super) type Scope = Vec<(Text, Register)>;
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
     let mut scopes = Vec::new();
-    let functions = program.functions.iter().map(|function| code(program, function, &mut texts, &mut scopes));
-    let functions = functions.collect::<Result<_, _>>()?;
+    // A class the program compiled may close an object that the text lets go of.
+    let destructs = program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct"))
+        || names::any_destructor();
+    let functions =
+        program.functions.iter().map(|function| code(program, function, destructs, &mut texts, &mut scopes));
+    let mut functions: Vec<Code> = functions.collect::<Result<_, _>>()?;
+    if let Some(main) = functions.get_mut(program.main.0) {
+        main.listed.clear();
+    }
 
     let methods = program.classes.iter();
     let methods =
@@ -138,8 +146,11 @@ struct Writer<'program> {
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
     lines: Vec<(u32, u32, u32)>,
+    gave: Vec<(u32, u16)>,
     /// The registers that are globals, each with its name.
     globals: Vec<(usize, Register)>,
+    /// Whether an object may have a `__destruct`, so a statement lets go of what it held aside as it ends.
+    destructs: bool,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -160,6 +171,7 @@ struct Writer<'program> {
 fn code(
     program: &Program,
     function: &Function,
+    destructs: bool,
     texts: &mut Vec<Text>,
     scopes: &mut Vec<Scope>,
 ) -> Result<Code, String> {
@@ -169,8 +181,10 @@ fn code(
         texts,
         scopes,
         locals,
+        destructs,
         instructions: Vec::new(),
         lines: Vec::new(),
+        gave: Vec::new(),
         globals: Vec::new(),
         next,
         most: next,
@@ -202,10 +216,20 @@ fn code(
     let generator =
         instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
 
+    let shown = function.body.iter().find_map(|statement| match statement {
+        Statement::Shown(name) => Some(name),
+        _ => None,
+    });
+    let listed = shown.unwrap_or(&function.name).clone();
+    let instance = function.body.iter().any(|statement| matches!(statement, Statement::Instance));
+
     Ok(Code {
+        listed,
+        instance,
         class,
         instructions,
         lines: writer.lines,
+        gave: writer.gave,
         globals: writer.globals,
         parameters,
         returns: function.returns,
@@ -223,7 +247,11 @@ fn writes(expression: &Expression) -> bool {
         | Expression::Bool(_)
         | Expression::Text(_)
         | Expression::Local(_) => false,
-        Expression::Unary(_, value) | Expression::IntToFloat(value) | Expression::At(_, value) => writes(value),
+        Expression::Unary(_, value)
+        | Expression::IntToFloat(value)
+        | Expression::At(_, value)
+        | Expression::Called(_, value)
+        | Expression::Gave(_, value) => writes(value),
         Expression::Binary(_, _, left, right) | Expression::And(left, right) | Expression::Or(left, right) => {
             writes(left) || writes(right)
         }
@@ -248,7 +276,7 @@ const fn is_comparison(operator: Binary) -> bool {
 fn immediate(expression: &Expression) -> Option<i32> {
     match expression {
         Expression::Int(value) => i32::try_from(*value).ok(),
-        Expression::At(_, inner) => immediate(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) | Expression::Gave(_, inner) => immediate(inner),
         _ => None,
     }
 }
@@ -256,7 +284,7 @@ fn immediate(expression: &Expression) -> Option<i32> {
 /// Whether the condition is one comparison.
 fn compares(condition: &Expression) -> bool {
     match condition {
-        Expression::At(_, inner) => compares(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) | Expression::Gave(_, inner) => compares(inner),
         Expression::Binary(operator, Type::Int | Type::Bool, ..) => is_comparison(*operator),
         _ => false,
     }
@@ -282,7 +310,7 @@ fn looping(test: &Instruction, top: u32) -> Option<Instruction> {
 /// The expression under the sites that say where it is written.
 fn beneath(expression: &Expression) -> &Expression {
     match expression {
-        Expression::At(_, inner) => beneath(inner),
+        Expression::At(_, inner) | Expression::Called(_, inner) | Expression::Gave(_, inner) => beneath(inner),
         _ => expression,
     }
 }
@@ -363,7 +391,6 @@ impl Writer<'_> {
             | Expression::Mixed(..)
             | Expression::Checked(..)
             | Expression::Instance(..)
-            | Expression::InstanceOf(..)
             | Expression::Binary(_, Type::Mixed, ..)
             | Expression::Case(..)
             | Expression::Statics(_)
@@ -388,16 +415,21 @@ impl Writer<'_> {
                 | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
+                | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_exit"
+                | "sharp_arm"
                 | "sharp_silence"
                 | "sharp_unsilence"
                 | "sharp_call_value"
+                | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
+                | "sharp_trace"
+                | "sharp_trace_text"
                 | operators::NOT,
                 ..,
             )
@@ -416,9 +448,11 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
-            Expression::Then(_, value) | Expression::At(_, value) | Expression::Around(_, value, _) => {
-                self.file_of(value)?
-            }
+            Expression::Then(_, value)
+            | Expression::At(_, value)
+            | Expression::Called(_, value)
+            | Expression::Gave(_, value)
+            | Expression::Around(_, value, _) => self.file_of(value)?,
             Expression::Conditional(_, then, _) => self.file_of(then)?,
             Expression::Cast(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
@@ -465,6 +499,12 @@ impl Writer<'_> {
     }
 
     /// Gives the globals back before the function returns the value `kept`, which stays in its register.
+    fn leave_globals_for_now(&mut self) {
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Publish { kept: NONE, leaving: false });
+        }
+    }
+
     fn leave_globals(&mut self, kept: Option<Register>) {
         if !self.globals.is_empty() {
             self.instructions.push(Instruction::Publish { kept: kept.unwrap_or(NONE), leaving: true });
@@ -505,6 +545,11 @@ impl Writer<'_> {
 
     /// Writes the value to the object's field, which holds it as a value of any type.
     fn set_field(&mut self, object: Register, class: ClassId, at: usize, value: &Expression) -> Result<(), String> {
+        if matches!(value, Expression::Runtime("sharp_unwritten", ..)) {
+            self.instructions.push(Instruction::Unwrite { object, at: advance(0, at)? });
+
+            return Ok(());
+        }
         let kind = self.field(class, at)?;
         let from = self.operand(value)?;
         let from = match kind {
@@ -728,9 +773,42 @@ impl Writer<'_> {
     fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
         for statement in statements {
             let mark = self.next;
-            self.statement(statement)?;
+            if self.destructs && matches!(statement, Statement::Evaluate(_) | Statement::Set(..)) {
+                self.let_go_after(statement)?;
+            } else {
+                self.statement(statement)?;
+            }
+            if self.destructs {
+                self.instructions.push(Instruction::Pending);
+            }
             self.next = mark;
         }
+
+        Ok(())
+    }
+
+    /// Writes the statement, then empties each register it held a value aside in, so an object nothing else holds runs
+    /// its `__destruct` there. The method finds each global in its table, so the value a global had before is let go
+    /// once the frame has given its globals back.
+    fn let_go_after(&mut self, statement: &Statement) -> Result<(), String> {
+        let (values, mark, most) = (File::Value as usize, self.next[File::Value as usize], self.most);
+        self.most[values] = mark;
+        if let Statement::Set(local, _) = statement {
+            let written = self.local(*local)?;
+            if written.file == File::Value && self.globals.iter().any(|(_, register)| *register == written.at) {
+                let held = self.take(File::Value)?;
+                self.instructions.push(Instruction::CopyValue { to: held, from: written.at });
+            }
+        }
+        self.statement(statement)?;
+        self.leave_globals_for_now();
+        for at in mark..self.most[values] {
+            self.write_to(&Expression::Null(Type::Mixed), Slot { file: File::Value, at })?;
+        }
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Load);
+        }
+        self.most[values] = self.most[values].max(most[values]);
 
         Ok(())
     }
@@ -748,6 +826,7 @@ impl Writer<'_> {
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
             }
+            Statement::Instance | Statement::Shown(_) | Statement::Frame(..) | Statement::Reframe(_) => {}
             Statement::Label(name) => {
                 if self.labels.iter().any(|label| label.0 == *name) {
                     return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
@@ -973,7 +1052,9 @@ impl Writer<'_> {
     fn unless(&mut self, condition: &Expression, no: &mut Vec<usize>) -> Result<(), String> {
         let mark = self.next;
         match condition {
-            Expression::At(_, inner) => self.unless(inner, no)?,
+            Expression::At(_, inner) | Expression::Called(_, inner) | Expression::Gave(_, inner) => {
+                self.unless(inner, no)?
+            }
             Expression::And(left, right) => {
                 self.unless(left, no)?;
                 self.unless(right, no)?;
@@ -1124,7 +1205,7 @@ impl Writer<'_> {
     fn operand(&mut self, expression: &Expression) -> Result<Register, String> {
         match expression {
             Expression::Local(local) => Ok(self.local(*local)?.at),
-            Expression::At(_, inner) => self.operand(inner),
+            Expression::At(_, inner) | Expression::Called(_, inner) | Expression::Gave(_, inner) => self.operand(inner),
             _ => {
                 let file = self.file_of(expression)?;
                 let at = self.take(file)?;
@@ -1318,6 +1399,13 @@ impl Writer<'_> {
                 let number = Expression::Text(number.to_string().into_bytes());
                 self.call_named(std::iter::once(&number), By::Row, arguments, to)?;
             }
+            Expression::Runtime("sharp_library_row_from", _, passed) => {
+                let [Expression::Int(number), class, called, arguments @ ..] = passed.as_slice() else {
+                    return Err("A call of the library names no row and caller".to_owned());
+                };
+                let number = Expression::Text(number.to_string().into_bytes());
+                self.call_named([&number, class, called].into_iter(), By::RowFrom, arguments, to)?;
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"
@@ -1338,13 +1426,16 @@ impl Writer<'_> {
                 | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
+                | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
+                | "sharp_new_of"
                 | "sharp_callable"
                 | "sharp_exit"
+                | "sharp_arm"
                 | "sharp_silence"
                 | "sharp_unsilence"),
                 _,
@@ -1369,14 +1460,17 @@ impl Writer<'_> {
                     "sharp_to_object" => By::ToObject,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_declare" => By::Declare,
+                    "sharp_bind_class" => By::Bind,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_silence" => By::Silence,
                     "sharp_exit" => By::Exit,
+                    "sharp_arm" => By::Arm,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
+                    "sharp_new_of" => By::NewOf,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
                 };
@@ -1390,13 +1484,16 @@ impl Writer<'_> {
                     | By::ToObject
                     | By::StdClass
                     | By::Declare
+                    | By::Bind
                     | By::Unpack
                     | By::Iterable
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::NewOf
                     | By::Silence
                     | By::Exit
+                    | By::Arm
                     | By::Unsilence
                     | By::Callable
                     | By::Clone
@@ -1427,7 +1524,15 @@ impl Writer<'_> {
                 let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
                 let shared = self.shared_part(passed.get(1))?;
-                self.instructions.push(Instruction::BindEntry { array, key, shared });
+                self.instructions.push(Instruction::BindEntry { array, key: Some(key), shared });
+            }
+            Expression::Mutate("sharp_array_bind_next" | "sharp_mixed_bind_next", place, passed, _) => {
+                let Place::Local(array) = &**place else {
+                    return Err("A reference into a property's array is not interpreted yet".to_owned());
+                };
+                let array = self.local(*array)?.at;
+                let shared = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::BindEntry { array, key: None, shared });
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;
@@ -1487,13 +1592,17 @@ impl Writer<'_> {
                 self.call_out(Instruction::Call { function, words, values, to: unused })?;
                 self.copy(into, object);
             }
-            Expression::IsWritten(object, class, at) => {
-                let held = self.take(File::Value)?;
+            Expression::IsWritten(object, _, at) => {
                 let object = self.operand(object)?;
-                self.get_field(object, *class, *at, held)?;
-                self.instructions.push(Instruction::IsNull { to, from: held });
-                self.instructions.push(Instruction::Unary { operator: Unary::Not, to, from: to });
+                self.instructions.push(Instruction::Written { to, object, at: advance(0, *at)? });
             }
+            Expression::Runtime("sharp_is_written", _, read) => match read.as_slice() {
+                [Expression::Field(object, _, at)] => {
+                    let object = self.operand(object)?;
+                    self.instructions.push(Instruction::Written { to, object, at: advance(0, *at)? });
+                }
+                _ => return Err("A check of what holds nothing that reads no property".to_owned()),
+            },
             Expression::Field(object, class, at) => {
                 let object = self.operand(object)?;
                 self.get_field(object, *class, *at, to)?;
@@ -1611,7 +1720,25 @@ impl Writer<'_> {
                 let array = self.operand(array)?;
                 self.instructions.push(Instruction::Count { to, array });
             }
-            Expression::At(_, value) => self.write_to(value, into)?,
+            Expression::At(_, value) | Expression::Called(_, value) => self.write_to(value, into)?,
+            Expression::Gave(count, value) => {
+                let from = self.instructions.len();
+                self.write_to(value, into)?;
+                // The call of the function is the last one written, after those that work out its arguments.
+                let made = self
+                    .instructions
+                    .get(from..)
+                    .and_then(|made| made.iter().rposition(|one| matches!(one, Instruction::Call { .. })));
+                if let Some(at) = made {
+                    let count = u16::try_from(*count).unwrap_or(u16::MAX);
+                    self.gave.push(((from + at) as u32, count));
+                }
+            }
+            // The interpreter's calls are on no stack a trace is read from, so its exceptions keep none.
+            Expression::Runtime("sharp_trace", ..) => self.write_to(&Expression::ArrayOf(Vec::new()), into)?,
+            Expression::Runtime("sharp_trace_text", ..) => {
+                self.write_to(&Expression::Text(b"#0 {main}".to_vec()), into)?;
+            }
             _ => return Err(format!("This expression is not interpreted yet: {expression:?}")),
         }
         self.next = mark;

@@ -1,4 +1,5 @@
-//! The signals a program catches: what `pcntl_signal` installs, and what `pcntl_signal_dispatch` takes.
+//! The signals a program catches: what `pcntl_signal` installs, what `pcntl_signal_dispatch` takes, and what
+//! `Process.waitForSignal` waits for.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
@@ -124,9 +125,46 @@ pub fn handle(signal: i32, action: Action, restart: bool) -> std::io::Result<()>
     Ok(())
 }
 
+/// How often each signal arrived since a program first waited for it.
+static COUNTED: [AtomicI64; KEPT] = [const { AtomicI64::new(0) }; KEPT];
+
+extern "C" fn count(signal: libc::c_int) {
+    if let Some(counted) = usize::try_from(signal).ok().and_then(|at| COUNTED.get(at)) {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// How often `signal` arrived. From the first time it is asked, the signal no longer ends the process, as a wait for
+/// it means.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_signal_count(signal: i64) -> i64 {
+    let Some(counted) = usize::try_from(signal).ok().and_then(|at| COUNTED.get(at)) else {
+        return 0;
+    };
+    // SAFETY: `count` only adds to an atomic, which a signal may do at any time.
+    unsafe { libc::signal(signal as libc::c_int, count as *const () as libc::sighandler_t) };
+
+    counted.load(Ordering::SeqCst)
+}
+
 /// PHP's `posix_kill`: sends the signal to the process.
 #[must_use]
 pub fn kill(process: i32, signal: i32) -> bool {
     // SAFETY: the call takes two numbers.
     unsafe { libc::kill(process, signal) == 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sharp_signal_count;
+
+    #[test]
+    fn a_signal_waited_for_is_counted_and_ends_no_process() {
+        let before = sharp_signal_count(i64::from(libc::SIGHUP));
+
+        // SAFETY: the signal is counted from the call above, so raising it ends nothing.
+        unsafe { libc::raise(libc::SIGHUP) };
+
+        assert_eq!(sharp_signal_count(i64::from(libc::SIGHUP)), before + 1);
+    }
 }

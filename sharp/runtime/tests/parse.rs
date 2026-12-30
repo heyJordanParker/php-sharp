@@ -15,6 +15,7 @@ fn problems(value: &Mixed, shape: &[u8]) -> Vec<(String, String)> {
             let path = match &*key {
                 Key::Text(text) => String::from_utf8_lossy(text).into_owned(),
                 Key::Word(word) => word.to_string(),
+                Key::Object(_) => unreachable!("an array of PHP values has no key that is an object"),
             };
             // SAFETY: a problem is a `string`.
             let problem = unsafe { std::mem::transmute_copy::<u64, ManuallyDrop<Text>>(&slot[0]) };
@@ -50,6 +51,14 @@ fn a_map_of_lists_reads_each_entry_under_its_key() {
     let value = list([list([Mixed::Bool(true)])]);
 
     assert_eq!(problems(&value, b"MsLf"), [("[\"0\"][0]".to_owned(), "expected float, got bool true".to_owned())]);
+}
+
+#[test]
+fn a_map_of_int_keys_reads_a_list_under_its_places() {
+    let value = list([Mixed::text(b"a")]);
+
+    assert_eq!(problems(&value, b"Mis"), []);
+    assert_eq!(problems(&value, b"Mib"), [("[0]".to_owned(), "expected bool, got string 'a'".to_owned())]);
 }
 
 #[test]

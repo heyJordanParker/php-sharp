@@ -3,12 +3,12 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use crate::value::no_object_key;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
-use crate::classes::date_time;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
@@ -62,6 +62,7 @@ pub fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
@@ -431,7 +432,7 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
-        (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => Some(order),
+        (Mixed::Object(_), Mixed::Object(_)) => crate::mixed::object_order(one, two),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
@@ -669,14 +670,19 @@ pub(crate) fn mask(written: &str) -> u64 {
     })
 }
 
+/// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
+/// PHP deprecates it.
+pub(crate) fn reads_null(mask: u64) -> bool {
+    mask != self::mask("mixed") && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+}
+
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
     if mask == self::mask("mixed") {
         return Ok(value);
     }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+    if matches!(value, Mixed::Null) && reads_null(mask) {
         if mask & STRING != 0 {
             return Ok(Mixed::String(Text::new(Vec::new())));
         }
@@ -791,6 +797,14 @@ pub struct Words {
     tag: u64,
 }
 
+impl Words {
+    pub(crate) fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+
+        Self { word, tag }
+    }
+}
+
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
     static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
@@ -889,6 +903,22 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
     held.is_some()
 }
 
+/// The scopes and holds of one call chain.
+#[derive(Default)]
+pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+
+/// Takes the running chain's scopes and holds off the thread.
+#[must_use]
+pub fn take_scopes() -> Scopes {
+    Scopes(SCOPES.take(), HELD_EMITS.take())
+}
+
+/// Gives the thread the scopes and holds of the chain that runs again.
+pub fn put_scopes(scopes: Scopes) {
+    SCOPES.set(scopes.0);
+    HELD_EMITS.set(scopes.1);
+}
+
 /// Ends every scope and hold, for a request that ended with no `finally` run.
 pub fn end_scopes() {
     SCOPES.with_borrow_mut(Vec::clear);
@@ -945,6 +975,7 @@ pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
         Key::Text(name) => name,
         // PHP keys a name such as `1` by its number.
         Key::Word(word) => Text::new(word.to_string().into_bytes()),
+        Key::Object(_) => no_object_key(),
     });
 
     List::new(names.collect())
@@ -967,4 +998,53 @@ pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
     });
 
     List::new(values.collect())
+}
+
+/// The hash of a struct that declares none, which takes one part more of its value.
+fn hashed(held: i64, part: u64) -> i64 {
+    held.wrapping_mul(31).wrapping_add(part.cast_signed())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_int(held: i64, value: i64) -> i64 {
+    hashed(held, value.cast_unsigned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_bool(held: i64, value: bool) -> i64 {
+    hashed(held, u64::from(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_float(held: i64, value: f64) -> i64 {
+    // `-0.0 == 0.0`, so the two hash as one.
+    hashed(held, if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_text(held: i64, value: ManuallyDrop<Text>) -> i64 {
+    hashed(held, value.key_hash())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_object(held: i64, value: *const std::ffi::c_void) -> i64 {
+    hashed(held, value as u64)
+}
+
+/// The hash of a field of any type, which `==` compares where it holds a built-in value: one number is one part,
+/// whether it is held as an `int` or a `float`.
+///
+/// # Safety
+///
+/// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_hash_any(held: i64, value: *const Slot) -> i64 {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Bool(value) => sharp_hash_bool(held, value),
+        Mixed::Int(value) => sharp_hash_float(held, value as f64),
+        Mixed::Float(value) => sharp_hash_float(held, value),
+        Mixed::String(text) => hashed(held, text.key_hash()),
+        _ => held,
+    }
 }

@@ -21,6 +21,7 @@ use hashbrown::HashSet;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::parallel;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
@@ -92,21 +93,29 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
+    // SAFETY: the caller's contract above.
+    let header = unsafe { object.as_ref() };
+    // Most objects that lose a holder lose another one before a collection runs.
+    if header.buffered() {
+        return;
+    }
     // A thread that ends lets go of its arrays after its roots are gone.
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
         roots.insert(object);
-        // SAFETY: the caller's contract above.
-        let table = unsafe { &object.as_ref().table };
-        if let Some(recorded) = value::recorded(table.get()) {
-            table.set(recorded);
+        header.buffer(true);
+        // Other threads read the object while a `parallel()` runs, so it keeps its table then.
+        if let Some(recorded) = value::recorded(header.table.get())
+            && !parallel::running()
+        {
+            header.table.set(recorded);
         }
         roots.len()
     }) else {
         return;
     };
     let threshold = THRESHOLD.get();
-    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() {
+    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() && !parallel::running() {
         // PHP's `gc_adjust_threshold`: runs that free little come further apart.
         let next = if gc_collect_cycles() < TOO_FEW {
             (threshold + THRESHOLD_STEP).min(THRESHOLD_MOST)
@@ -119,7 +128,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
 
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
-    if COLLECTING.get() || ROOTS.with_borrow(HashSet::is_empty) {
+    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
@@ -183,9 +192,28 @@ pub fn gc_status() -> Array {
     status
 }
 
+/// Takes what this thread keeps to look at later, for the thread that waits on it.
+pub(crate) fn take_roots() -> Vec<usize> {
+    ROOTS.take().into_iter().map(|object| object.as_ptr().expose_provenance()).collect()
+}
+
+/// Keeps what `take_roots` took from another thread.
+pub(crate) fn keep_roots(roots: Vec<usize>) {
+    let roots = roots.into_iter().filter_map(|object| NonNull::new(std::ptr::with_exposed_provenance_mut(object)));
+    ROOTS.with_borrow_mut(|kept| kept.extend(roots));
+}
+
 /// Forgets `object`, which is about to be freed.
+///
+/// # Safety
+///
+/// `object` is not freed yet.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
+pub unsafe extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
+    // SAFETY: the caller's contract above. Every root has its bit set, so one without it is no root.
+    if !unsafe { object.as_ref() }.buffered() {
+        return;
+    }
     // As above: with the roots gone, there is nothing to forget.
     let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
@@ -246,9 +274,10 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
         // SAFETY: each root is live.
-        let table = unsafe { &root.as_ref().table };
-        if let Some(seen) = value::unrecorded(table.get()) {
-            table.set(seen);
+        let header = unsafe { root.as_ref() };
+        header.buffer(false);
+        if let Some(seen) = value::unrecorded(header.table.get()) {
+            header.table.set(seen);
         }
         if colors.insert(root, Color::Gray).is_none() {
             pending.push(root);
@@ -271,7 +300,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
             continue;
         }
         // SAFETY: no object is freed yet.
-        if unsafe { object.as_ref() }.holders.get() > 0 {
+        if unsafe { object.as_ref() }.holders() > 0 {
             // SAFETY: as above.
             unsafe { hold_again(object, &mut colors) };
         } else {
@@ -286,7 +315,9 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     };
     let mut garbage = white(&colors);
     // SAFETY: no object is freed yet.
-    let generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    let mut generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    // PHP runs them in the order it numbered them.
+    generators.sort_by_key(Reference::number);
     if !generators.is_empty() {
         for &object in &garbage {
             // SAFETY: as above.
@@ -317,10 +348,12 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
             }
         }
         if !closes {
-            ROOTS.with_borrow_mut(|roots| roots.extend(closing.iter().map(|(object, _)| *object)));
+            // SAFETY: no object is freed yet.
+            unsafe { keep(closing.iter().map(|(object, _)| *object)) };
             garbage = white(&colors);
         } else {
-            ROOTS.with_borrow_mut(|roots| roots.extend(garbage.iter().copied()));
+            // SAFETY: no object is freed yet.
+            unsafe { keep(garbage.iter().copied()) };
             // SAFETY: each is live, and held here until every block ran.
             let held: Vec<_> = closing.iter().map(|(object, _)| unsafe { Reference::hold(*object) }).collect();
             for (object, close) in closing {
@@ -356,6 +389,21 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
 
     Some(freed)
+}
+
+/// Keeps each of `objects` as a root for a later run.
+///
+/// # Safety
+///
+/// Each of `objects` is live.
+unsafe fn keep(objects: impl Iterator<Item = NonNull<Header>>) {
+    ROOTS.with_borrow_mut(|roots| {
+        for object in objects {
+            // SAFETY: the caller's contract above.
+            unsafe { object.as_ref() }.buffer(true);
+            roots.insert(object);
+        }
+    });
 }
 
 /// Gives `object` and what it reaches their holders back, since something outside holds it.
@@ -538,6 +586,21 @@ mod tests {
         drop(object);
 
         assert_eq!((gc_collect_cycles(), CLOSED.get()), (1, 1));
+    }
+
+    #[test]
+    fn a_cycle_let_go_after_a_collection_kept_it_is_freed() {
+        LIVE.set(1);
+        let parent = Reference::new(Parent { children: Array::new() });
+        // SAFETY: the object is a `Parent`, which nothing reads now.
+        let object = unsafe { NonNull::new_unchecked(parent.object().cast_mut().cast()) };
+        // SAFETY: as above.
+        unsafe { value::body_of::<Parent>(object) }.children.push(Mixed::Object(parent.clone()));
+        drop(parent.clone());
+        assert_eq!((gc_collect_cycles(), parent.holders()), (0, 2));
+        drop(parent);
+        // The object and the array that holds it.
+        assert_eq!((gc_collect_cycles(), LIVE.get()), (2, 0));
     }
 
     #[test]

@@ -55,15 +55,26 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
 }
 
 /// The first entries of an object's table: what frees it, what visits what it holds, whether it is numbered,
-/// what `Json.encode` writes, and its class value.
+/// what `Json.encode` writes, how it is compared as a key, and its class value.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[pointer.into(), pointer.into(), context.i64_type().into(), pointer.into(), pointer.into()],
+        &[
+            pointer.into(),
+            pointer.into(),
+            context.i64_type().into(),
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+        ],
         false,
     )
 }
+
+/// Where [`table`] holds the function that frees an object while its holders are counted atomically.
+pub(super) const SHARED_DROP: u32 = 6;
 
 /// The thread's numbers of its objects: the last one, how many were given back and have room, and those.
 pub(super) fn handles(context: &Context) -> StructType<'_> {
@@ -76,7 +87,7 @@ pub(super) fn handles(context: &Context) -> StructType<'_> {
 }
 
 /// Where [`table`] holds the class value.
-pub(super) const CLASS_VALUE: u32 = 4;
+pub(super) const CLASS_VALUE: u32 = 5;
 
 /// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
 pub(super) fn string(context: &Context) -> StructType<'_> {

@@ -1,6 +1,7 @@
 //! `Class<T>.properties()` and `fields()`: a `Property` or a `Field` of each member the class of a class value
 //! declares, its own first and then those it inherits, in the order they are declared, spec section 25.
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Call;
@@ -14,19 +15,27 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookList;
+use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Sequence;
 use mago_word::word;
 
 use super::Body;
 use super::CONSTRUCTOR;
+use super::ClassInfo;
 use super::Concrete;
+use super::Declared;
+use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
+use super::SELF;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
+use super::facts::parameters;
+use super::names_self;
+use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
@@ -50,21 +59,52 @@ pub(super) struct Member {
     pub(super) visibility: &'static [u8],
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
     pub(super) writer: Option<&'static [u8]>,
-    is_init: bool,
-    is_static: bool,
+    pub(super) is_init: bool,
+    pub(super) is_static: bool,
     is_extern: bool,
     is_virtual: bool,
     is_abstract: bool,
     is_override: bool,
-    is_field: bool,
+    pub(super) is_field: bool,
+    /// Whether it keeps a value of its own.
+    has_storage: bool,
     /// Whether it is storage a `Field` reads.
-    stored: bool,
+    pub(super) stored: bool,
     /// The text of the class value of its type, where its type names no type parameter.
     spelled: Option<Vec<u8>>,
+    /// The name of each element of its tuple type, empty for a type with no named element.
+    names: Vec<Option<Vec<u8>>>,
     /// The type it is written with, none for one that is not compiled.
     pub(super) written: Option<Written>,
+    /// Its type where it names `Self`, which reflection reads as the class it reads the member of.
+    own: Option<Written>,
     /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
     pub(super) accessors: Option<[bool; 2]>,
+    /// The initial value it declares, when it declares one: `None` for one that runs code.
+    pub(super) initial: Option<Option<Fallback>>,
+}
+
+impl Member {
+    /// Whether its initial value is no written one, so a function of its class gives it.
+    pub(super) fn runs_initial(&self) -> bool {
+        self.initial.as_ref().is_some_and(|initial| initial.as_ref().and_then(boxed_default).is_none())
+    }
+}
+
+/// The initial value `class` declares for its member `name`.
+fn initial_of<'program>(class: Item<'program>, name: &[u8]) -> Option<&'program Expression<'program>> {
+    class.members.iter().find_map(|member| match member {
+        ClassLikeMember::Property(Property::Plain(plain)) => plain.items.iter().find_map(|item| match item {
+            PropertyItem::Concrete(item) if variable_name(item.variable.name) == name => Some(item.value),
+            _ => None,
+        }),
+        ClassLikeMember::Property(Property::Hooked(hooked)) => {
+            let initial = hooked.initial_value.as_ref().filter(|_| variable_name(hooked.item.variable().name) == name);
+
+            initial.map(|initial| initial.value)
+        }
+        _ => None,
+    })
 }
 
 /// What a declaration writes of one member.
@@ -73,9 +113,11 @@ struct Declaration<'declaration, 'arena> {
     modifiers: &'declaration Sequence<'arena, Modifier<'arena>>,
     hint: Option<&'declaration Hint<'arena>>,
     is_field: bool,
+    has_storage: bool,
     runs_accessor: bool,
     /// Whether it runs a `get` and a `set`.
     hooks: [bool; 2],
+    initial: Option<&'declaration Expression<'arena>>,
 }
 
 /// The members a class value's class holds, each with the class that declares it, and the type arguments their types
@@ -83,6 +125,61 @@ struct Declaration<'declaration, 'arena> {
 pub(super) type Listed<'tables> = (Vec<(&'tables [u8], &'tables Member)>, Vec<(Vec<u8>, Concrete)>);
 
 impl<'program> Front<'program, '_> {
+    /// The function of each initial value of `instance` that runs code, which `defaultValue` calls.
+    pub(super) fn initials(
+        &self,
+        tables: &Tables,
+        class: Item<'program>,
+        instance: &Instance,
+        info: &ClassInfo,
+    ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
+        let mut wanted: Vec<(&Vec<u8>, mir::FunctionId)> =
+            tables.initials.iter().filter(|((of, _), _)| of == instance).map(|((_, name), &id)| (name, id)).collect();
+        wanted.sort_by_key(|(_, id)| id.0);
+
+        let mut functions = Vec::new();
+        for (name, id) in wanted {
+            let Some(value) = initial_of(class, name) else {
+                return self.refuse(class.name, "The default value of this member");
+            };
+            let mut body = Body {
+                awaits: false,
+                tables,
+                this: None,
+                arguments: &info.arguments,
+                locals: Vec::new(),
+                scopes: vec![HashMap::default()],
+                loops: Vec::new(),
+                cells: HashMap::default(),
+                captured: Vec::new(),
+                returns: Some(Type::Mixed),
+                yields: None,
+                any_items: false,
+                copies: Vec::new(),
+                field: None,
+            };
+            let held = info.fields.get(name).or_else(|| info.statics.as_ref()?.fields.get(name));
+            let kind = match held {
+                Some(&(_, kind)) => kind,
+                None => self.type_of(&body, value)?,
+            };
+            let written = self.expression_as(&mut body, value, Some(kind))?;
+            let boxed = self.boxed_as(&body, value, kind, written)?;
+            let function = mir::Function {
+                name: [class.name.value, b"::", name.as_slice(), b"#initial"].concat(),
+                parameters: 0,
+                locals: body.locals,
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(boxed))],
+            };
+            functions.push((id, function));
+        }
+
+        Ok(functions)
+    }
+
     /// The properties and fields `class` declares, in the order it declares them.
     pub(super) fn declared_members(&self, class: Item<'program>, type_parameters: &[Vec<u8>]) -> Vec<Member> {
         let mut members = Vec::new();
@@ -95,8 +192,13 @@ impl<'program> Front<'program, '_> {
                             modifiers: &plain.modifiers,
                             hint: plain.hint.as_ref(),
                             is_field: true,
+                            has_storage: true,
                             runs_accessor: false,
                             hooks: [false; 2],
+                            initial: match item {
+                                PropertyItem::Concrete(item) => Some(item.value),
+                                PropertyItem::Abstract(_) => None,
+                            },
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -107,8 +209,10 @@ impl<'program> Front<'program, '_> {
                         modifiers: &hooked.modifiers,
                         hint: hooked.hint.as_ref(),
                         is_field: false,
+                        has_storage: self.checked.names().has_storage(&hooked.hook_list),
                         runs_accessor: runs_accessor(&hooked.hook_list),
                         hooks: accessors_run(&hooked.hook_list),
+                        initial: hooked.initial_value.as_ref().map(|initial| initial.value),
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -118,8 +222,10 @@ impl<'program> Front<'program, '_> {
                         modifiers: &computed.modifiers,
                         hint: computed.hint.as_ref(),
                         is_field: false,
+                        has_storage: false,
                         runs_accessor: true,
                         hooks: [true, false],
+                        initial: None,
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -133,8 +239,10 @@ impl<'program> Front<'program, '_> {
                             modifiers: &parameter.modifiers,
                             hint: parameter.hint.as_ref(),
                             is_field: parameter.hooks.is_none(),
+                            has_storage: true,
                             runs_accessor: parameter.hooks.as_ref().is_some_and(runs_accessor),
                             hooks: parameter.hooks.as_ref().map_or([false; 2], accessors_run),
+                            initial: None,
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -190,12 +298,20 @@ impl<'program> Front<'program, '_> {
         let is_override = declared.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_)));
         let stored = is_field || (!is_extern && !declared.runs_accessor && !is_abstract && !is_virtual);
         let written = declared.hint.and_then(|hint| self.written(hint, type_parameters).ok());
-        let spelled = declared.hint.and_then(|hint| self.hint_text(hint));
+        let own = declared
+            .hint
+            .filter(|hint| names_self(hint))
+            .and_then(|hint| self.written(hint, &[type_parameters, &[SELF.to_vec()]].concat()).ok());
+        let spelled = declared.hint.filter(|hint| !names_self(hint)).and_then(|hint| self.hint_text(hint));
+        let names = declared.hint.map_or_else(Vec::new, element_names);
 
         // Which accessors the other kinds run is not followed.
-        let accessors = (!is_abstract && !is_static && !is_extern).then_some(declared.hooks);
+        let accessors = (!is_abstract && !is_extern).then_some(declared.hooks);
+
+        let initial = declared.initial.map(|value| self.written_value(value).ok());
 
         Some(Member {
+            initial,
             accessors,
             name: declared.name,
             visibility,
@@ -207,9 +323,12 @@ impl<'program> Front<'program, '_> {
             is_abstract,
             is_override,
             is_field,
+            has_storage: declared.has_storage,
             stored,
             spelled,
+            names,
             written,
+            own,
         })
     }
 
@@ -365,10 +484,17 @@ impl<'program> Front<'program, '_> {
             };
             let found = members.into_iter().map(|(declaring, member)| {
                 let late = tables.templates.get(declaring).is_some_and(|class| class.unset.contains(&member.name));
-                if !late {
+                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                // An object made with no member set leaves an `init` one empty, which only a counted value can say.
+                let empty = member.is_init
+                    && member.initial.is_none()
+                    && !matches!(member.written, Some(Written::Nullable(_)))
+                    && self
+                        .info(tables, &declaring)
+                        .is_some_and(|class| class.fields.get(&member.name).is_some_and(|(_, kind)| kind.is_counted()));
+                if !late && !empty {
                     return (member.name.clone(), mir::Expression::Bool(true));
                 }
-                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
                 let written = self.info(tables, &declaring).and_then(|class| {
                     let (index, _) = class.fields.get(&member.name)?;
                     let classes = self.classes_extending(tables, &declaring.class)?;
@@ -448,6 +574,11 @@ impl<'program> Front<'program, '_> {
 
                 thrown(&message, gives)
             };
+            // An interface stores no field.
+            if fields && tables.interfaces.contains_key(&instance.class) {
+                arms.push((text, empty()));
+                continue;
+            }
             let Some((members, arguments)) = listed(tables, &instance) else {
                 arms.push((text, none()));
                 continue;
@@ -455,8 +586,13 @@ impl<'program> Front<'program, '_> {
             let wanted =
                 members.into_iter().filter(|(_, member)| if fields { member.stored } else { !member.is_field });
             let described = wanted.map(|(declaring, member)| {
-                let declaring = Concrete::Object(library(declaring));
-                let declaring = type_text(&tables.templates, &tables.interfaces, &declaring)?;
+                // Each set of type arguments keeps statics of its own, so a static names the class that holds them.
+                let held = if member.is_static && declaring == instance.class.as_slice() {
+                    instance.clone()
+                } else {
+                    library(declaring)
+                };
+                let declaring = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(held))?;
                 let mut values = Vec::new();
                 if !fields {
                     values.push(mir::Expression::Text(text.clone()));
@@ -512,7 +648,14 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
             continue;
         };
         let types = members.into_iter().filter(|(_, member)| !member.is_field).map(|(_, member)| {
-            let kind = member_type(tables, member, &arguments);
+            let read = || {
+                let declared = tables.templates.get(&instance.class)?;
+                let text = |written: &Written| definition_text(tables, declared, written);
+                let written = member.written.as_ref()?;
+
+                if member.names.is_empty() { text(written) } else { tuple_text(&member.names, written, &text) }
+            };
+            let kind = member_type(tables, member, &arguments).or_else(|| instance.arguments.is_empty().then(read)?);
 
             (member.name.clone(), kind.map_or_else(unread, mir::Expression::Text))
         });
@@ -525,9 +668,83 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
 
 /// The text of the class value of the type of `member`, with `arguments` for its class's type parameters.
 fn member_type(tables: &Tables, member: &Member, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
-    let read = || declared_text(tables, &member.written.as_ref()?.with(arguments)?);
+    let text = |written: &Written| {
+        let text = type_text(&tables.templates, &tables.interfaces, &written.with(arguments)?)?;
+        // The bound of a type parameter says `Any?` where none is written, which no other type does.
+        let kept = text.windows(7).filter(|window| *window == b" : Any?").count();
+        let rest = text.len() - kept * 7;
+        let alone = text.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'\\').filter(|word| *word == b"Any");
 
-    member.spelled.clone().or_else(read)
+        (alone.count() == kept && rest > 0).then_some(text)
+    };
+    let written = member.own.as_ref().or(member.written.as_ref());
+    // The checker's text leaves out the names of a tuple's elements, which the class value keeps.
+    if !member.names.is_empty() {
+        return tuple_text(&member.names, written?, &text);
+    }
+
+    member.spelled.clone().or_else(|| text(written?))
+}
+
+/// The names of the elements of the tuple type `hint` writes, empty where it names none.
+fn element_names(hint: &Hint<'_>) -> Vec<Option<Vec<u8>>> {
+    match hint {
+        Hint::Nullable(nullable) => element_names(nullable.hint),
+        Hint::Tuple(tuple) if tuple.elements.iter().any(|element| element.name.is_some()) => {
+            tuple.elements.iter().map(|element| element.name.as_ref().map(|name| name.value.to_vec())).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The text of the class value of a tuple type whose elements have these names, each element's type as `text` gives it.
+fn tuple_text(
+    names: &[Option<Vec<u8>>],
+    written: &Written,
+    text: &impl Fn(&Written) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    match written {
+        Written::Nullable(held) => Some([tuple_text(names, held, text)?.as_slice(), b"?"].concat()),
+        Written::Tuple(elements) => {
+            let elements = elements.iter().zip(names).map(|(element, name)| {
+                let suffix = name.as_ref().map(|name| [b" ".as_slice(), name].concat());
+
+                Some([text(element)?, suffix.unwrap_or_default()].concat())
+            });
+            let elements = elements.collect::<Option<Vec<_>>>()?;
+
+            Some([b"[".as_slice(), &elements.join(&b", "[..]), b"]"].concat())
+        }
+        _ => None,
+    }
+}
+
+/// The text of the class value of a type as `declared`, a generic class named without its arguments, writes it: each
+/// type parameter by its name and its bound. None for a type that is not compiled.
+fn definition_text(tables: &Tables, declared: &Declared, written: &Written) -> Option<Vec<u8>> {
+    let text = |written: &Written| definition_text(tables, declared, written);
+    let wrapped = |name: &[u8], arguments: &[&Written]| {
+        let arguments = arguments.iter().copied().map(text).collect::<Option<Vec<_>>>()?;
+
+        Some([name, b"<", &arguments.join(&b", "[..]), b">"].concat())
+    };
+
+    match written {
+        Written::Parameter(name) => {
+            let at = declared.type_parameters.iter().position(|parameter| parameter == name)?;
+            let bound = declared.bounds.get(at)?.as_ref()?.with(&[])?;
+            let bound = type_text(&tables.templates, &tables.interfaces, &bound)?;
+
+            Some([name.as_slice(), b" : ", &bound].concat())
+        }
+        Written::Nullable(held) if matches!(**held, Written::Parameter(_)) => {
+            Some([b"(", text(held)?.as_slice(), b")?"].concat())
+        }
+        Written::List(element) => wrapped(b"List", &[element]),
+        Written::Set(element) => wrapped(b"Set", &[element]),
+        Written::Map(key, value) => wrapped(b"Map", &[key, value]),
+        written => declared_text(tables, &written.with(&[])?),
+    }
 }
 
 /// The text of the class value of a type that names a type parameter, or none for one that holds a value of any type,
@@ -558,10 +775,17 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 }
 
 /// The members of the class of `instance`, its own first and then those it inherits, or none for a class whose members
-/// are not compiled yet: an interface's, and those of a generic class named without its arguments.
+/// are not compiled yet: an interface's. A generic class named without its arguments gives none for its parameters.
 pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
-    let arguments = bound(&template.type_parameters, &instance.arguments)?;
+    // A class value without type arguments reads each type parameter as itself.
+    let given = if instance.arguments.is_empty() {
+        parameters(&tables.templates, &tables.interfaces, template)
+    } else {
+        instance.arguments.clone()
+    };
+    let mut arguments = bound(&template.type_parameters, &given)?;
+    arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
     let mut members: Vec<(&[u8], &Member)> = Vec::new();
     let mut class = template;
     loop {
@@ -580,7 +804,8 @@ pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> O
         }
     }
     // PHP declares no property of an `extern` one's name, so it follows the others.
-    members.sort_by_key(|(_, member)| member.is_extern);
+    // A static that keeps no value is no property of PHP's, so it follows the others too.
+    members.sort_by_key(|(_, member)| (member.is_extern, member.is_static && !member.has_storage));
 
     Some((members, arguments))
 }
