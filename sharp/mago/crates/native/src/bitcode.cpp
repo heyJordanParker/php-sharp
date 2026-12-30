@@ -13,6 +13,7 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/IRMover.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
@@ -249,6 +250,13 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     if (Error failed = take(module, path, /*memory=*/false))
       return refuse(Twine(path) + ": " + toString(std::move(failed)));
 
+  // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
+  static bool ordered = [] {
+    auto &options = cl::getRegisteredOptions();
+    auto found = options.find("force-ordered-reductions");
+    return found != options.end() && !found->second->addOccurrence(0, "force-ordered-reductions", "true");
+  }();
+  (void)ordered;
   PipelineTuningOptions tuning;
   tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
   auto run = [&](function_ref<ModulePassManager(PassBuilder &)> passes) {

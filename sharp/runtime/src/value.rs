@@ -957,6 +957,22 @@ impl<T: 'static> List<T> {
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
     }
 
+    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
+    fn expect(&mut self, more: i64) {
+        // A list as long as this grows in place, and a loop may end long before it added as many.
+        const MOST: usize = 1 << 20;
+        let more = usize::try_from(more).unwrap_or(0).min(MOST);
+        if more == 0 || self.holders() > 1 {
+            return;
+        }
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
+        let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
+        if elements.capacity - elements.length < more {
+            // One that has elements may be added to again and again, so it at least doubles.
+            elements.change(|held| if held.capacity() == 0 { held.reserve_exact(more) } else { held.reserve(more) });
+        }
+    }
+
     /// The list with one holder and room for one more element: a copy of one with other holders.
     fn with_room(mut self) -> Self
     where
@@ -1163,11 +1179,18 @@ pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<
     List::new([&*left, &*right].concat())
 }
 
-/// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, and the
-/// same with room for one more element.
+/// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, the same
+/// with room for one more element, and one that makes room in `list` for what a loop is about to add.
 macro_rules! changes {
-    ($($element:ty: $own:ident $grow:ident,)*) => {
+    ($($element:ty: $own:ident $grow:ident $expect:ident,)*) => {
         $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $expect(list: ManuallyDrop<Option<List<$element>>>, more: i64) {
+                if let Some(list) = ManuallyDrop::into_inner(list) {
+                    ManuallyDrop::new(list).expect(more);
+                }
+            }
+
             #[unsafe(no_mangle)]
             pub extern "C" fn $own(mut list: List<$element>) -> List<$element> {
                 list.own();
@@ -1184,10 +1207,11 @@ macro_rules! changes {
 }
 
 changes! {
-    i64: sharp_list_own_words sharp_list_grow_words,
-    bool: sharp_list_own_bytes sharp_list_grow_bytes,
-    Reference: sharp_list_own_references sharp_list_grow_references,
-    Held: sharp_list_own_mixed sharp_list_grow_mixed,
+    i64: sharp_list_own_words sharp_list_grow_words sharp_list_expect_words,
+    bool: sharp_list_own_bytes sharp_list_grow_bytes sharp_list_expect_bytes,
+    Reference: sharp_list_own_references sharp_list_grow_references
+        sharp_list_expect_references,
+    Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed,
 }
 
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as

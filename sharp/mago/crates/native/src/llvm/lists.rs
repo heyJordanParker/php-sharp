@@ -15,6 +15,7 @@ use inkwell::values::PointerValue;
 use super::Failure;
 use super::Memory;
 use super::Writer;
+use super::borrow;
 use super::is_mixed;
 use super::layouts;
 use super::value_type;
@@ -188,6 +189,46 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         self.owned.push(local);
+
+        Ok(())
+    }
+
+    /// Gives each list a loop adds to on every turn the room for all of it, so it neither moves nor keeps room it never
+    /// fills.
+    pub(super) fn make_room(&mut self, growth: &borrow::Growth) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let index = self.load(growth.index.0)?.into_int_value();
+        let end = match &growth.end {
+            Expression::Int(end) => integer.const_int(end.cast_unsigned(), true),
+            Expression::Count(list) => {
+                let Expression::Local(list) = **list else {
+                    return Ok(());
+                };
+                let list = self.load(list.0)?.into_pointer_value();
+
+                self.part(list, LENGTH, Memory::Length)?
+            }
+            Expression::Local(end) => self.load(end.0)?.into_int_value(),
+            _ => return Ok(()),
+        };
+        let turns = self.builder.build_int_sub(end, index, "")?;
+        let one = integer.const_int(u64::from(growth.through), false);
+        let turns = self.builder.build_int_add(turns, one, "")?;
+        for (list, times) in &growth.lists {
+            let Some(Type::List(element)) = self.types.get(list.0).copied() else {
+                continue;
+            };
+            let count = self.builder.build_int_mul(turns, integer.const_int(*times, false), "")?;
+            let name = format!("sharp_list_expect_{}", NAMES[element as usize]);
+            let signature = self.context.void_type().fn_type(&[pointer.into(), integer.into()], false);
+            let function = self
+                .module
+                .get_function(&name)
+                .unwrap_or_else(|| self.module.add_function(&name, signature, None));
+            let held = self.load(list.0)?;
+            self.builder.build_call(function, &[held.into(), count.into()], "")?;
+        }
 
         Ok(())
     }

@@ -16,12 +16,14 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
 use crate::walk::Node;
 use crate::walk::each;
 use crate::walk::each_in;
@@ -226,6 +228,83 @@ pub(super) fn written_alone(condition: &Expression, body: &[Statement], step: &[
     each_in(step, &mut look);
 
     written.into_iter().zip(kept).filter(|(_, kept)| *kept == 0).map(|(local, _)| local).collect()
+}
+
+/// How many elements a loop adds to a list, where code before it can tell.
+pub(super) struct Growth {
+    /// Each list, with how many elements a turn adds to it.
+    pub(super) lists: Vec<(Local, u64)>,
+    /// The local that counts the turns, and what it stays below, or gets to where `through` is set.
+    pub(super) index: Local,
+    pub(super) end: Expression,
+    pub(super) through: bool,
+}
+
+/// What a loop that counts up by one adds to each list on every turn.
+pub(super) fn growth(condition: &Expression, body: &[Statement], step: &[Statement]) -> Option<Growth> {
+    fn bare(mut expression: &Expression) -> &Expression {
+        while let Expression::At(_, inner) = expression {
+            expression = inner;
+        }
+
+        expression
+    }
+    let mut lists: Vec<(Local, u64)> = Vec::new();
+    for statement in body {
+        if let Statement::Append(Place::Local(list), _) = statement {
+            match lists.iter_mut().find(|(found, _)| found == list) {
+                Some((_, times)) => *times += 1,
+                None => lists.push((*list, 1)),
+            }
+        }
+    }
+    let Expression::Binary(operator @ (Binary::Less | Binary::LessOrEqual), Type::Int, index, end) = bare(condition)
+    else {
+        return None;
+    };
+    let &Expression::Local(index) = bare(index) else {
+        return None;
+    };
+    let end = bare(end);
+    let steady = match end {
+        Expression::Int(_) => None,
+        Expression::Local(local) => Some(*local),
+        Expression::Count(list) => match bare(list) {
+            Expression::Local(local) => Some(*local),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let (stepped, next) = match step {
+        [Statement::Set(stepped, next)] => (stepped, next),
+        [Statement::Evaluate(value)] => match bare(value) {
+            Expression::Assign(stepped, next) | Expression::Replace(stepped, next) => (stepped, &**next),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let counts = matches!(bare(next), Expression::Binary(Binary::Add, Type::Int, from, by)
+        if matches!(bare(from), Expression::Local(from) if from == stepped) && matches!(bare(by), Expression::Int(1)));
+    if lists.is_empty() || *stepped != index || !counts {
+        return None;
+    }
+    let (mut whole, mut changed) = (true, Vec::new());
+    each_in(body, &mut |node| {
+        whole &= !matches!(
+            node,
+            Node::Statement(
+                Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) | Statement::Goto(_)
+            ) | Node::Expression(Expression::Leave(..))
+        );
+        changed_by(node, &mut |local| changed.push((local, matches!(node, Node::Statement(Statement::Append(..))))));
+    });
+    let kept = |local: Local| !changed.iter().any(|(found, _)| *found == local);
+    lists.retain(|(list, _)| changed.iter().all(|(found, appends)| found != list || *appends));
+    if !whole || !kept(index) || !steady.is_none_or(kept) || lists.is_empty() {
+        return None;
+    }
+
+    Some(Growth { lists, index, end: end.clone(), through: *operator == Binary::LessOrEqual })
 }
 
 /// How the function uses each of its locals.

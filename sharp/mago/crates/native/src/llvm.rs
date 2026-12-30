@@ -1992,6 +1992,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Statement::Loop { condition, body, step, test_first } => {
+                if *test_first && let Some(growth) = borrow::growth(condition, body, step) {
+                    self.make_room(&growth)?;
+                }
                 let owned = self.owned.len();
                 for local in borrow::written_alone(condition, body, step) {
                     if let Some(Type::List(element)) = self.types.get(local.0).copied()

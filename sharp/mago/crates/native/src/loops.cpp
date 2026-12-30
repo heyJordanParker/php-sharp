@@ -503,9 +503,19 @@ void simplify(Loop &loop, Plan &plan, function_ref<Value *(Value *)> in) {
     }
     if (original->getOpcode() == Instruction::SIToFP && original->getOperand(0)->getType()->isIntegerTy(64)) {
       Found held = plan.of(original->getOperand(0));
-      if (held && held->fits(32))
-        instruction->replaceAllUsesWith(builder.CreateSIToFP(
-            builder.CreateTrunc(instruction->getOperand(0), builder.getInt32Ty()), instruction->getType()));
+      if (!held)
+        continue;
+      if (!held->fits(32)) {
+        // x86 has no instruction for a vector of longer ones, but the bits of one below 2^52 are those of 2^52 plus it.
+        if (held->least >= 0 && held->most < Wide(1) << 52 && instruction->getType()->isDoubleTy()) {
+          Value *bits = builder.CreateOr(instruction->getOperand(0), builder.getInt64(0x4330000000000000));
+          Value *base = ConstantFP::get(builder.getDoubleTy(), 4503599627370496.0);
+          instruction->replaceAllUsesWith(builder.CreateFSub(builder.CreateBitCast(bits, builder.getDoubleTy()), base));
+        }
+        continue;
+      }
+      instruction->replaceAllUsesWith(builder.CreateSIToFP(
+          builder.CreateTrunc(instruction->getOperand(0), builder.getInt32Ty()), instruction->getType()));
     }
   }
 }
@@ -595,7 +605,8 @@ constexpr char Done[] = "sharp.loop.checked";
 
 bool isDone(Loop &loop) { return findOptionMDForLoop(&loop, Done) != nullptr; }
 
-bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &loops, ScalarEvolution &evolution,
+// Gives the loop its copy, and says in `touched` whether it changed the function.
+void split(Loop &loop, Function &function, bool &touched, DominatorTree &dominators, LoopInfo &loops, ScalarEvolution &evolution,
            AssumptionCache &assumptions, const TargetTransformInfo &costs, AAResults &aliases) {
   addStringMetadataToLoop(&loop, Done, 1);
   unsigned size = 0;
@@ -604,25 +615,28 @@ bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &
     size += block->size();
     for (Instruction &instruction : *block) {
       if (auto *call = dyn_cast<CallBase>(&instruction); call && !isa<IntrinsicInst>(call))
-        return false;
+        return;
       if (isa<IndirectBrInst, SwitchInst, CallBrInst>(&instruction))
-        return false;
+        return;
       if (!instruction.isTerminator() && instruction.getType()->isTokenTy())
-        return false;
+        return;
     }
     checks |= loop.isLoopExiting(block) && block != loop.getLoopLatch();
   }
   if (!checks || size > Largest)
-    return false;
+    return;
+  if (!countedExit(loop, evolution))
+    return;
+  touched = true;
   simplifyLoop(&loop, &dominators, &loops, &evolution, &assumptions, nullptr, /*PreserveLCSSA=*/false);
   formLCSSARecursively(loop, dominators, &loops, &evolution);
   if (!loop.isLoopSimplifyForm())
-    return false;
+    return;
   readBefore(loop, aliases);
   evolution.forgetLoop(&loop);
   BasicBlock *counted = countedExit(loop, evolution);
   if (!counted)
-    return false;
+    return;
 
   // The largest numbers that prove the most checks.
   std::unique_ptr<Plan> best;
@@ -634,7 +648,7 @@ bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &
         best = std::move(plan);
     }
   if (best->passed.empty())
-    return false;
+    return;
 
   SCEVExpander expander(evolution, "checks");
   Instruction *before = loop.getLoopPreheader()->getTerminator();
@@ -647,7 +661,7 @@ bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &
   for (const SCEV *each : written)
     if (!expander.isSafeToExpandAt(each, before) ||
         expander.isHighCostExpansion(each, &loop, 8, &costs, before))
-      return false;
+      return;
 
   IRBuilder<> builder(before);
   Value *passes = nullptr;
@@ -683,7 +697,7 @@ bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &
     for (auto [branch, stays] : best->passed)
       branch->setCondition(ConstantInt::getBool(branch->getContext(), stays));
     evolution.forgetLoop(&loop);
-    return true;
+    return;
   }
 
   // What the loop gives the code after it goes through a phi of each exit, which the copy joins.
@@ -719,7 +733,7 @@ bool split(Loop &loop, Function &function, DominatorTree &dominators, LoopInfo &
   // The loop as written runs seldom, so it stays short.
   addStringMetadataToLoop(&loop, "llvm.loop.vectorize.enable", 0);
   addStringMetadataToLoop(&loop, "llvm.loop.unroll.disable");
-  return true;
+  return;
 }
 
 } // namespace
@@ -741,9 +755,11 @@ PreservedAnalyses CheckedLoops::run(Function &function, FunctionAnalysisManager 
       break;
     auto &aliases = analyses.getResult<AAManager>(function);
     auto &costs = analyses.getResult<TargetIRAnalysis>(function);
-    split(*next, function, dominators, loops, evolution, assumptions, costs, aliases);
-    changed = true;
-    analyses.invalidate(function, PreservedAnalyses::none());
+    bool touched = false;
+    split(*next, function, touched, dominators, loops, evolution, assumptions, costs, aliases);
+    changed |= touched;
+    if (touched)
+      analyses.invalidate(function, PreservedAnalyses::none());
   }
   return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

@@ -21,6 +21,7 @@ fn lld() {
     cc::Build::new()
         .cpp(true)
         .std("c++17")
+        .opt_level(2)
         .flag("-fno-exceptions")
         .flag("-fno-rtti")
         .flag("-isystem")
