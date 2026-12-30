@@ -1,0 +1,51 @@
+namespace App;
+
+internal class Machine
+{
+    private List<int> stack = [];
+
+    private List<int> slots = [0, 0, 0, 0];
+
+    internal int run(List<Step> steps)
+    {
+        let at = 0;
+        while (true) {
+            const step = steps[at];
+            at++;
+            match (step) {
+                Step.Push(int value) => this.stack.add(value),
+                Step.Load(int slot) => this.stack.add(this.slots[slot]),
+                Step.Store(int slot) => {
+                    this.slots[slot] = this.stack.removeLast();
+                },
+                Step.Add => {
+                    const right = this.stack.removeLast();
+                    this.stack.add(this.stack.removeLast() + right);
+                },
+                Step.Multiply => {
+                    const right = this.stack.removeLast();
+                    this.stack.add(this.stack.removeLast() * right);
+                },
+                Step.Remainder => {
+                    const right = this.stack.removeLast();
+                    this.stack.add(this.stack.removeLast() % right);
+                },
+                Step.Less => {
+                    const right = this.stack.removeLast();
+                    this.stack.add(this.stack.removeLast() < right ? 1 : 0);
+                },
+                Step.JumpUnless(int to) => {
+                    if (this.stack.removeLast() == 0) {
+                        at = to;
+                    }
+                },
+                Step.Jump(int to) => {
+                    at = to;
+                },
+                Step.Halt => {
+                    return this.slots[1];
+                },
+            }
+        }
+    }
+}

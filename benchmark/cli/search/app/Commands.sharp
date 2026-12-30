@@ -1,0 +1,28 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const search = new Search();
+        let seed = 5;
+        for (let index = 0; index < 200000; index++) {
+            seed = seed * 16807 % 2147483647;
+            search.put(seed % 300000, index);
+        }
+        let total = 0;
+        for (let key = 0; key < 300000; key++) {
+            total += search.get(key) ?? 1;
+        }
+        this.console.writeLine(`${search.size} ${total}`);
+
+        return ExitCode.success;
+    }
+}

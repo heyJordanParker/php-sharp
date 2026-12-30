@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Branch
+{
+    internal Branch? left { get; set; } = null;
+
+    internal Branch? right { get; set; } = null;
+
+    public Branch(
+        internal int key { get; },
+        internal int value { get; set; },
+    ) {}
+}

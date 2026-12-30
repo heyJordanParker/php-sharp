@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct Item
+{
+    public Item(
+        internal int id { get; },
+        internal string name { get; },
+        internal float price { get; },
+        internal List<string> tags { get; },
+    ) {}
+}

@@ -1,0 +1,47 @@
+namespace App;
+
+internal class Search
+{
+    private Branch? root = null;
+
+    internal int size { get; private set; } = 0;
+
+    internal void put(int key, int value)
+    {
+        Branch? at = this.root;
+        if (at == null) {
+            this.root = new Branch(key, value);
+            this.size++;
+            return;
+        }
+        while (at != null) {
+            if (key == at.key) {
+                at.value = value;
+                return;
+            }
+            const next = key < at.key ? at.left : at.right;
+            if (next == null) {
+                if (key < at.key) {
+                    at.left = new Branch(key, value);
+                } else {
+                    at.right = new Branch(key, value);
+                }
+                this.size++;
+            }
+            at = next;
+        }
+    }
+
+    internal int? get(int key)
+    {
+        Branch? at = this.root;
+        while (at != null) {
+            if (key == at.key) {
+                return at.value;
+            }
+            at = key < at.key ? at.left : at.right;
+        }
+
+        return null;
+    }
+}

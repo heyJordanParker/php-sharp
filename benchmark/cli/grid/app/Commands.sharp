@@ -1,0 +1,44 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Cell> around(Cell cell) => [
+        new Cell(cell.x + 1, cell.y),
+        new Cell(cell.x - 1, cell.y),
+        new Cell(cell.x, cell.y + 1),
+        new Cell(cell.x, cell.y - 1),
+    ];
+
+    private bool open(Cell cell) =>
+        cell.x >= 0 && cell.y >= 0 && cell.x < 500 && cell.y < 500 && cell.x * cell.y % 5 != 3;
+
+    public ExitCode main()
+    {
+        Set<Cell> seen = [new Cell(0, 0)];
+        List<Cell> edge = [new Cell(0, 0)];
+        let steps = 0;
+        while (edge.isNotEmpty()) {
+            List<Cell> next = [];
+            for (const cell of edge) {
+                for (const near of this.around(cell)) {
+                    if (this.open(near) && !seen.contains(near)) {
+                        seen.add(near);
+                        next.add(near);
+                    }
+                }
+            }
+            edge = next;
+            steps++;
+        }
+        this.console.writeLine(`${seen.count()} ${steps}`);
+
+        return ExitCode.success;
+    }
+}
