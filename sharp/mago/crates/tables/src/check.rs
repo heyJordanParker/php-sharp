@@ -1868,9 +1868,9 @@ impl Checker<'_> {
         };
         let owner = self.declarations.members[member as usize].class;
         let sort = self.declarations.members[member as usize].sort;
-        if !named && sort == Sort::Const {
+        if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
-        } else if self.declarations.members[member as usize].private && !self.shares(owner) && sort != Sort::Const {
+        } else if self.declarations.members[member as usize].private && !self.shares(owner) && sort != Sort::Constant {
             let code = if self.writing == Some(at) { "invalid-property-write" } else { "invalid-property-read" };
             self.found(code, at);
         }
