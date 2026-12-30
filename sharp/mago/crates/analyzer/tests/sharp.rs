@@ -30356,8 +30356,8 @@ fn two_migrations_that_create_the_same_table_are_not_refused() {
 
         shop(name, &source)
     };
-    let first = migration("src/App/Shop/M1_Books.sharp", "M1_Books");
-    let second = migration("src/App/Shop/M2_Authors.sharp", "M2_Authors");
+    let first = migration("src/App/Shop/CreateBooks.sharp", "CreateBooks");
+    let second = migration("src/App/Shop/CreateAuthors.sharp", "CreateAuthors");
 
     assert_eq!(repeated(&[base, first, second]), Vec::<String>::new());
 }
