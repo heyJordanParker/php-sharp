@@ -11,6 +11,7 @@ use inkwell::values::PointerValue;
 
 use super::Failure;
 use super::Writer;
+use super::layouts;
 use super::memory::Memory;
 use crate::mir::Expression;
 use crate::mir::Local;
@@ -19,6 +20,9 @@ use crate::walk::each;
 
 /// What a part has in place of a length where it is an `int`, as sharp/runtime reads it.
 const INT: u64 = u64::MAX;
+
+/// The bits of the word of a `string` that a part takes beside its length.
+const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 
 /// Parts worked out for the runtime: where they are, how many, and the objects to let go of after it read them.
 struct Parts<'context> {
@@ -32,7 +36,7 @@ struct Parts<'context> {
 /// A part as it is worked out.
 enum Value<'context> {
     Text(PointerValue<'context>),
-    /// Where the bytes start, and how many there are.
+    /// Where the bytes start, and how many there are with what is known of them.
     Bytes([BasicValueEnum<'context>; 2]),
     Int(BasicValueEnum<'context>),
 }
@@ -336,6 +340,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(equal.as_basic_value().into_int_value())
     }
 
+    /// Where the bytes of the `string` start, and how many there are with what is known of them.
+    fn known_words(&self, object: PointerValue<'context>) -> Result<[BasicValueEnum<'context>; 2], Failure> {
+        let integer = self.context.i64_type();
+        let [start, _] = self.text_words(object)?;
+        let word = self.builder.build_struct_gep(layouts::string(self.context), object, 2, "")?;
+        let word = self.builder.build_load(integer, word, "")?.into_int_value();
+        let part = integer.const_int(layouts::TEXT_LENGTH | KNOWN, false);
+
+        Ok([start, self.builder.build_and(word, part, "")?.into()])
+    }
+
     fn runtime_function(&self, name: &str, signature: FunctionType<'context>) -> FunctionValue<'context> {
         self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None))
     }
@@ -355,8 +370,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 values.push(Value::Int(self.value(number)?));
                 continue;
             }
-            if let Some(bytes) = self.in_place(leaf)? {
-                values.push(Value::Bytes(bytes));
+            if let Some([start, length]) = self.in_place(leaf)? {
+                let known = match bare(leaf) {
+                    Expression::Text(bytes) => integer.const_int(layouts::known(bytes), false),
+                    _ => integer.const_zero(),
+                };
+                let length = self.builder.build_or(length.into_int_value(), known, "")?;
+                values.push(Value::Bytes([start, length.into()]));
                 continue;
             }
             let (value, lent) = if glances { self.glance(leaf)? } else { self.lend(leaf)? };
@@ -370,7 +390,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mut words = Vec::with_capacity(values.len() * 2);
         for value in &values {
             match *value {
-                Value::Text(text) => words.extend(self.text_words(text)?),
+                Value::Text(text) => words.extend(self.known_words(text)?),
                 Value::Bytes([start, length]) => {
                     let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
                     words.extend([start.into(), length]);

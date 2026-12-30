@@ -562,11 +562,11 @@ impl Text {
     fn view_of(&self, part: &[u8]) -> Self {
         // A view takes as much memory as this many bytes do, and holds the whole text.
         if part.len() <= size_of::<Object<View>>() - size_of::<Object<Bytes>>() {
-            return Self::of(part);
+            return Self::of(part).plain_as(self.bytes().known());
         }
         let apart = Apart::new(NonNull::from(part).cast(), part.len());
 
-        Self(Reference::tabled(&VIEW, View { apart, of: self.owner().clone() }))
+        Self(Reference::tabled(&VIEW, View { apart, of: self.owner().clone() })).plain_as(self.bytes().known())
     }
 
     /// The text of `part`, some of this one's bytes: this one where that is all of them, a copy of a few, and else a view.
@@ -788,6 +788,16 @@ impl Text {
                 }
             })
         }
+        .knowing(pieces.iter().fold(known_of_bytes(separator), |known, piece| known & piece.bytes().known()))
+    }
+
+    /// The text once it holds what is known of its bytes, of which the bits of [`UTF8_ASCII`] of `known` alone say
+    /// something.
+    #[inline(always)]
+    fn knowing(self, known: u64) -> Self {
+        self.bytes().keep(known & UTF8_ASCII);
+
+        self
     }
 
     /// The text whose bytes these are.
@@ -971,12 +981,24 @@ impl Text {
         self
     }
 
-    /// This text and then `more` bytes that `write` writes, in the room behind its own where nobody else reads it.
+    /// This text and then `more` bytes that `write` writes, in the room behind its own where nobody else reads it, of
+    /// which `known` says what is known.
     ///
     /// # Safety
     ///
     /// `write` writes each of the bytes from the place it is given.
-    unsafe fn longer(self, more: usize, write: impl FnOnce(*mut u8)) -> Self {
+    unsafe fn longer(self, more: usize, known: u64, write: impl FnOnce(*mut u8)) -> Self {
+        let known = known & self.bytes().known();
+        // SAFETY: the caller's contract above.
+        unsafe { self.with_more(more, write) }.knowing(known)
+    }
+
+    /// [`Self::longer`], which says nothing of the bytes.
+    ///
+    /// # Safety
+    ///
+    /// As there.
+    unsafe fn with_more(self, more: usize, write: impl FnOnce(*mut u8)) -> Self {
         let length = self.len();
         let total = length + more;
         if self.has_room(total) {
@@ -1041,14 +1063,26 @@ fn same_for(one: &[u8], other: &[u8], are_whole: bool) -> bool {
 }
 
 /// A part of a `string` compiled code joins: where its bytes start and how many there are, or an `int`, which
-/// [`INT`] stands beside.
+/// [`INT`] stands beside. The bits of [`UTF8_ASCII`] beside the length say what is known of the bytes, as in a text's word.
 type Part = [u64; 2];
 
 /// What a part has in place of a length where it is an `int`.
 const INT: u64 = u64::MAX;
 
 fn length_of([word, length]: Part) -> usize {
-    if length == INT { digits_of(word.cast_signed()) } else { length as usize }
+    if length == INT { digits_of(word.cast_signed()) } else { (length & LENGTH) as usize }
+}
+
+/// What is known of a few bytes, which are looked at.
+#[inline]
+fn known_of_bytes(bytes: &[u8]) -> u64 {
+    if bytes.is_ascii() { UTF8_ASCII } else { 0 }
+}
+
+/// What is known of the bytes of every part, and so of the text they make.
+#[inline]
+fn known_of(parts: &[Part]) -> u64 {
+    parts.iter().fold(UTF8_ASCII, |known, part| known & part[1])
 }
 
 /// How many bytes the `int` takes in decimal.
@@ -1141,7 +1175,7 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Part, count: usize) -> Te
     let length = parts.iter().map(|part| length_of(*part)).sum();
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { Text::written(length, |room| write_parts(parts, room)) }
+    unsafe { Text::written(length, |room| write_parts(parts, room)) }.knowing(known_of(parts))
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`, which are no parts of it. It is taken to
@@ -1168,6 +1202,7 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
             write_parts(parts, room.add(length));
         })
     }
+    .knowing(known_of(parts) & text.bytes().known())
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`.
@@ -1186,29 +1221,32 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     let _kept = within.then(|| text.clone());
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { text.longer(length, |room| write_parts(parts, room)) }
+    unsafe { text.longer(length, known_of(parts), |room| write_parts(parts, room)) }
 }
 
-/// `text`, whose holder this takes, and then the `length` bytes at `start`.
+/// `text`, whose holder this takes, and then the bytes at `start`, whose length and what is known of them `word` holds as
+/// a [`Part`] does.
 ///
 /// # Safety
 ///
 /// The bytes stay unchanged during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, length: usize) -> Text {
+pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, word: u64) -> Text {
     let known = text.bytes().known();
     let before = (known & LENGTH) as usize;
+    let length = (word & LENGTH) as usize;
     let total = before + length;
+    let kept = known & word & UTF8_ASCII;
     // SAFETY: nobody else holds the text that changes. One that ends in its bytes has zeros up to the end of the last
     // word, and only a text with a buffer has the table.
     unsafe {
         if text.holders() != 1 {
-            return append_with_room(text, start, length);
+            return append_with_room(text, start, word);
         }
         if known & APART == 0 && total <= before.next_multiple_of(8) {
             let object = text.0.0.cast::<Object<Bytes>>();
             copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
-            (*object.as_ptr()).body = Bytes::new(total);
+            (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept) };
 
             return text;
         }
@@ -1218,11 +1256,12 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
                 let to = held.apart.start;
                 copy(start, to.as_ptr().add(before), length);
                 held.apart.place(to, total);
+                held.apart.bytes.keep(kept);
 
                 return text;
             }
         }
-        append_with_room(text, start, length)
+        append_with_room(text, start, word)
     }
 }
 
@@ -1232,12 +1271,13 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, len
 ///
 /// As there.
 #[inline(never)]
-unsafe fn append_with_room(text: Text, start: *const u8, length: usize) -> Text {
+unsafe fn append_with_room(text: Text, start: *const u8, word: u64) -> Text {
+    let length = (word & LENGTH) as usize;
     // A text added to itself is read as it grows, so another holder keeps it as it is.
     let _kept = text.as_ptr_range().contains(&start).then(|| text.clone());
 
     // SAFETY: the caller's contract above.
-    unsafe { text.longer(length, |room| copy(start, room, length)) }
+    unsafe { text.longer(length, word, |room| copy(start, room, length)) }
 }
 
 /// Adds `value` in decimal to `out`, digit by digit where they end up.

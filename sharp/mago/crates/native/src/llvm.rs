@@ -1198,7 +1198,7 @@ fn literal_object<'context>(
         &[
             integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
             table.into(),
-            integer.const_int(text.len() as u64, false).into(),
+            integer.const_int(text.len() as u64 | layouts::known(text), false).into(),
             context.const_string(&bytes, false).into(),
         ],
         false,

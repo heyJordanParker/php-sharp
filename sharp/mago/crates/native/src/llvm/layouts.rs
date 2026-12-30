@@ -107,6 +107,19 @@ pub(super) const TEXT_LENGTH: u64 = (1 << 36) - 1;
 /// The bit of it that says its bytes are elsewhere.
 pub(super) const TEXT_APART: u64 = 1 << 36;
 
+/// The bits of it that say its bytes are UTF-8, and that each character is one byte.
+pub(super) const TEXT_UTF8: u64 = 1 << 38;
+pub(super) const TEXT_ASCII: u64 = 1 << 37;
+
+/// What is known of the bytes, as the bits of the word of their `string` say it.
+pub(super) fn known(bytes: &[u8]) -> u64 {
+    match std::str::from_utf8(bytes) {
+        Ok(_) if bytes.is_ascii() => TEXT_UTF8 | TEXT_ASCII,
+        Ok(_) => TEXT_UTF8,
+        Err(_) => 0,
+    }
+}
+
 /// A `List`: its elements, their number, and the number there is room for.
 pub(super) fn list(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
