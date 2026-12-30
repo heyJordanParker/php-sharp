@@ -595,16 +595,16 @@ unsafe impl GlobalAlloc for Heap {
                     give_spares();
                     chunks::give_empty(new - old);
                 }
-                count(signed(size) - signed(layout.size()));
                 // SAFETY: the mapping is the memory's own, and its caller gives the old place up.
                 let moved = unsafe { libc::mremap(memory.cast::<c_void>(), old, new, libc::MREMAP_MAYMOVE) };
+                // The kernel moves no memory that lies in two of its mappings, as what grew into a spare may, so its
+                // bytes are copied below.
+                if !std::ptr::eq(moved, libc::MAP_FAILED) {
+                    count(signed(size) - signed(layout.size()));
+                    widen(moved.cast(), new);
 
-                if std::ptr::eq(moved, libc::MAP_FAILED) {
-                    return null_mut();
+                    return moved.cast();
                 }
-                widen(moved.cast(), new);
-
-                return moved.cast();
             }
             _ => {}
         }
@@ -736,6 +736,33 @@ mod tests {
             assert!(piece >= size, "{size} bytes take {piece}");
             assert!(size < 16 || piece < size * 5 / 4 + 8, "{size} bytes take {piece}");
             assert!(!size.is_multiple_of(16) || piece.is_multiple_of(16), "{size} bytes take {piece}");
+        }
+    }
+
+    /// The kernel moves no memory that lies in two of its mappings, which is what grows into the place of another.
+    #[test]
+    fn memory_that_grew_into_a_spare_grows_on() {
+        let layout = |size: usize| Layout::from_size_align(size, 8).unwrap();
+        let mut held = [(std::ptr::null_mut::<u8>(), 0); 3];
+        for round in 0..300 {
+            let (start, size) = held[round % 3];
+            // SAFETY: the memory is this test's own, which it reads and writes where it is each time.
+            unsafe {
+                if size == 0 {
+                    held[round % 3] = (Heap.alloc(layout(MAPPED)), MAPPED);
+                    held[round % 3].0.write_bytes(7, MAPPED);
+                } else if size > MAPPED * 16 {
+                    Heap.dealloc(start, layout(size));
+                    held[round % 3] = (std::ptr::null_mut(), 0);
+                } else {
+                    let more = size + MAPPED * (1 + round % 5);
+                    let grown = Heap.realloc(start, layout(size), more);
+                    assert!(!grown.is_null(), "memory grows from {size} bytes to {more}");
+                    assert_eq!(std::slice::from_raw_parts(grown, size), vec![7; size]);
+                    grown.add(size).write_bytes(7, more - size);
+                    held[round % 3] = (grown, more);
+                }
+            }
         }
     }
 
