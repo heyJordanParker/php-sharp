@@ -400,6 +400,8 @@ fn lower_reached(
                     }
                 }
                 if !method.is_empty() {
+                    // The program calls it by its name, so each class below the one that declares it runs it by that name too.
+                    front.named.insert(method.to_ascii_lowercase());
                     // A method the class takes from the one it extends is written for this class.
                     let held = front.method_of(class, method).map_or(class, |(held, _)| held);
                     front.function_bound(held, method, class);
