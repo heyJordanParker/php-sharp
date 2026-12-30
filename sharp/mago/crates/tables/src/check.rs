@@ -307,6 +307,19 @@ impl Checker<'_> {
         }
     }
 
+    /// Refuses `at` once, when no row inside it or around it is refused so already.
+    fn found_over(&mut self, code: &'static str, at: At) {
+        let inside =
+            |outer: u32, row: u32| outer <= row && row < self.tables.files[at.file as usize][outer as usize].end;
+        let found =
+            self.report.found.iter().any(|one| {
+                one.file == at.file && one.code == code && (inside(at.row, one.row) || inside(one.row, at.row))
+            });
+        if !found {
+            self.found(code, at);
+        }
+    }
+
     fn found(&mut self, code: &'static str, at: At) {
         self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
     }
@@ -368,7 +381,7 @@ impl Checker<'_> {
         }
         // The name is a library's, which code reaches through the namespace its line gives.
         if hid {
-            self.found_once("non-existent-class-like", at);
+            self.found_over("non-existent-class-like", at);
         }
 
         None
