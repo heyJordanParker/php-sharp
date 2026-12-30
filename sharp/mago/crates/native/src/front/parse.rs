@@ -1277,7 +1277,11 @@ impl Front<'_, '_> {
 }
 
 /// The union the field of the class holds, which a class it extends may declare.
-pub(super) fn union_of<'tables>(tables: &'tables Tables, template: &'tables Declared, field: &[u8]) -> Option<&'tables Union> {
+pub(super) fn union_of<'tables>(
+    tables: &'tables Tables,
+    template: &'tables Declared,
+    field: &[u8],
+) -> Option<&'tables Union> {
     template.unions.iter().find(|union| union.field == field).or_else(|| {
         let base = tables.templates.get(template.base.as_ref()?)?;
 

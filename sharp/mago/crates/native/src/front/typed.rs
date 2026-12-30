@@ -46,7 +46,9 @@ impl Planner<'_, '_, '_> {
             Concrete::Value(Type::Float) => vec![b'f'],
             Concrete::Value(Type::Bool) => vec![b'b'],
             Concrete::Value(Type::Text) => vec![b's'],
-            Concrete::Nullable(held) if !matches!(**held, Concrete::Nullable(_)) => [vec![b'?'], self.shape(held)?].concat(),
+            Concrete::Nullable(held) if !matches!(**held, Concrete::Nullable(_)) => {
+                [vec![b'?'], self.shape(held)?].concat()
+            }
             // An element that can be null is held as a value of any type.
             Concrete::List(element) if !matches!(**element, Concrete::Nullable(_)) => {
                 [vec![b'L'], self.shape(element)?].concat()
@@ -86,12 +88,8 @@ impl Planner<'_, '_, '_> {
             return None;
         };
         self.classes.push(instance.clone());
-        let planned = mir::PlannedClass {
-            class: info.id,
-            constructor: signature.id,
-            arguments: Vec::new(),
-            fields: Vec::new(),
-        };
+        let planned =
+            mir::PlannedClass { class: info.id, constructor: signature.id, arguments: Vec::new(), fields: Vec::new() };
         self.plan.classes.push(planned);
 
         // As the reader of the class takes them, in `read_fields`.

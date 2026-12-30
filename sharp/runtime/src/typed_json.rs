@@ -355,8 +355,7 @@ impl Reader<'_> {
                     [b'i'] => self.int()?.cast_unsigned(),
                     [b'f'] => self.float()?.to_bits(),
                     [b'b'] => u64::from(self.bool()?),
-                    _ => ManuallyDrop::new(self.counted(element)?).object_pointer().as_ptr().addr()
-                        as u64,
+                    _ => ManuallyDrop::new(self.counted(element)?).object_pointer().as_ptr().addr() as u64,
                 };
                 table.put(Key::Text(key), [value, 0]);
                 if !self.takes(b',') {
@@ -391,11 +390,7 @@ impl Reader<'_> {
     }
 
     fn bool(&mut self) -> Option<bool> {
-        if self.word(b"true") {
-            Some(true)
-        } else {
-            self.word(b"false").then_some(false)
-        }
+        if self.word(b"true") { Some(true) } else { self.word(b"false").then_some(false) }
     }
 
     /// Reads the digits at `at`, and gives the number they are and how many they were, or none past what 18 hold.
@@ -424,9 +419,8 @@ impl Reader<'_> {
     }
 
     fn float(&mut self) -> Option<f64> {
-        const POWERS: [f64; 19] = [
-            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18,
-        ];
+        const POWERS: [f64; 19] =
+            [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18];
 
         let from = self.at;
         let negative = self.word(b"-");

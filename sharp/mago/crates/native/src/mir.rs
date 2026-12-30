@@ -47,7 +47,7 @@ pub struct Worker {
 }
 
 /// A function's place in [`Program::functions`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClassId(pub usize);
 
 /// The value a case of an enum holds in a field.
@@ -700,6 +700,9 @@ pub enum Expression {
     Statics(ClassId),
     /// A new `List` of the values, each held as the element says.
     List(Element, Vec<Expression>),
+    /// As [`Expression::List`], of values that are not counted, for a loop that alone reads it. It lies in the function
+    /// itself, and no release ends it.
+    Fixed(Element, Vec<Expression>),
     /// A value of the type as a value of any type.
     Boxed(Type, Box<Expression>),
     /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. Any

@@ -22,9 +22,7 @@ impl Front<'_, '_> {
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
             b"requestMethod" => ("sharp_request_method", Type::Text, &[]),
             b"requestUrl" => ("sharp_request_url", Type::Text, &[]),
-            b"requestHeaders" => {
-                ("sharp_request_headers", Type::Table { text: true, values: Element::Counted }, &[])
-            }
+            b"requestHeaders" => ("sharp_request_headers", Type::Table { text: true, values: Element::Counted }, &[]),
             b"requestBody" => ("sharp_request_body", Type::Text, &[]),
             b"requestRemoteAddress" => ("sharp_request_remote_address", Type::Text, &[]),
             b"requestHost" => ("sharp_request_host", Type::Text, &[]),

@@ -546,7 +546,10 @@ impl<'program> Front<'program, '_> {
                     .any(|interface| interface.class == class)
             };
             templates.iter().filter(|(_, template)| implements(template)).map(|(key, _)| key).collect()
-        } else if templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct | Kind::Enum)) {
+        } else if templates
+            .get(class)
+            .is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct | Kind::Enum))
+        {
             templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect()
         } else {
             return self.refuse(hint, "A type test of an `Any` for this type");

@@ -8757,7 +8757,12 @@ impl<'program, 'check> Front<'program, 'check> {
                                 _ => return self.refuse(each.expression, "A literal that has keys or holes"),
                             });
                         }
-                        self.listed(body, each.expression, element, &items)?
+                        match self.listed(body, each.expression, element, &items)? {
+                            mir::Expression::List(held @ (mir::Element::Word | mir::Element::Byte), values) => {
+                                mir::Expression::Fixed(held, values)
+                            }
+                            list => list,
+                        }
                     }
                     _ => self.expression(body, each.expression)?,
                 };
@@ -12413,6 +12418,16 @@ impl<'program, 'check> Front<'program, 'check> {
                 builtin = builtins::PACK_INTS;
                 variadic = Some(Type::Int);
             }
+            if builtin.symbol == "sharp_compare"
+                && let [Argument::Positional(one), Argument::Positional(other)] = arguments.arguments.as_slice()
+                && self.type_of(body, one.value)? == Type::Int
+                && self.type_of(body, other.value)? == Type::Int
+            {
+                let one = Box::new(self.expression(body, one.value)?);
+                let other = Box::new(self.expression(body, other.value)?);
+
+                return Ok(mir::Expression::Binary(mir::Binary::Compare, Type::Int, one, other));
+            }
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
             // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.
@@ -13289,9 +13304,11 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let reads_points = name.value == b"codePoints"
             && values.len() == 1
-            && self.checked.types().call_target(expression).is_some_and(|target| {
-                target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\StringMembers")
-            });
+            && self
+                .checked
+                .types()
+                .call_target(expression)
+                .is_some_and(|target| target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\StringMembers"));
         let called = if reads_points {
             // The method itself answers for a text that is not UTF-8, which it throws for.
             let text = body.temporary(Type::Text);

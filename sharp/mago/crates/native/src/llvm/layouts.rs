@@ -95,10 +95,7 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(
-        &[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()],
-        false,
-    )
+    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into(), integer.into()], false)
 }
 
 /// A `List`, which compiled code reads: its elements, their number, and how many it has room for.

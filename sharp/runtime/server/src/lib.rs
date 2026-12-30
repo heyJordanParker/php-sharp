@@ -2100,8 +2100,8 @@ async fn connection(
                     return Ok(());
                 }
             }
-            let deadline = *head_deadline
-                .get_or_insert_with(|| tokio::time::Instant::now() + settings().request_headers_timeout);
+            let deadline =
+                *head_deadline.get_or_insert_with(|| tokio::time::Instant::now() + settings().request_headers_timeout);
             match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2144,8 +2144,7 @@ async fn connection(
             Body::Length(length) => {
                 while buffer.len() < head.length + length {
                     let started = *body_started.get_or_insert_with(tokio::time::Instant::now);
-                    let deadline =
-                        settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
+                    let deadline = settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
                     match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2171,8 +2170,7 @@ async fn connection(
                         break;
                     }
                     let started = *body_started.get_or_insert_with(tokio::time::Instant::now);
-                    let deadline =
-                        settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
+                    let deadline = settings().min_request_body_data_rate.deadline(started, buffer.len() - head.length);
                     match read_by(&transport, &mut buffer, &mut clock, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;

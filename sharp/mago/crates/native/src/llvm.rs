@@ -79,6 +79,7 @@ mod declared;
 mod facts;
 mod goto;
 mod keys;
+mod known;
 mod layouts;
 mod loops;
 mod parse;
@@ -366,11 +367,7 @@ fn families(classes: &[Class]) -> Vec<usize> {
 const FAMILY: &str = "sharp";
 
 /// Declares the function that frees what [`allocator`]'s gave.
-fn deallocator<'context>(
-    context: &'context Context,
-    module: &Module<'context>,
-    name: &str,
-) -> FunctionValue<'context> {
+fn deallocator<'context>(context: &'context Context, module: &Module<'context>, name: &str) -> FunctionValue<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
     let function = module.add_function(name, context.void_type().fn_type(&[pointer.into()], false), None);
     let attribute = |name, value| context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), value);
@@ -389,6 +386,8 @@ fn emit<'context>(
     program: &Program,
     settings: Option<&[u8]>,
 ) -> Result<trace::Traces<'context>, Failure> {
+    let program = &known::with_copies(program);
+    let runs = known::run_by_slot(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -586,6 +585,7 @@ fn emit<'context>(
         families: &families,
         declared: &program.classes,
         program: &program.functions,
+        runs: &runs,
         objects: Vec::new(),
         locals: Vec::new(),
         kinds: Vec::new(),
@@ -942,7 +942,8 @@ fn emit<'context>(
         let [plain, atomically] = exception.drops;
         atomically.replace_all_uses_with(plain);
     }
-    for (((class, layout), described), &cyclic) in program.classes.iter().zip(&mut classes).zip(described).zip(&cyclic) {
+    for (((class, layout), described), &cyclic) in program.classes.iter().zip(&mut classes).zip(described).zip(&cyclic)
+    {
         let drop = if shares {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
@@ -1604,13 +1605,7 @@ impl<'context, 'module> Counting<'context, 'module> {
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(
-        &self,
-        name: &str,
-        before: u32,
-        class: &Class,
-        cyclic: bool,
-    ) -> Result<Layout<'context>, Failure> {
+    fn class(&self, name: &str, before: u32, class: &Class, cyclic: bool) -> Result<Layout<'context>, Failure> {
         let (fields, numbered) = (class.fields.as_slice(), class.numbered);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
@@ -1901,6 +1896,8 @@ struct Writer<'context, 'program, 'body> {
     families: &'program [usize],
     declared: &'program [Class],
     program: &'program [Function],
+    /// The functions that each slot runs on an object the program makes.
+    runs: &'program [BTreeSet<usize>],
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
@@ -1951,6 +1948,9 @@ struct Writer<'context, 'program, 'body> {
 /// The [`key_kind`] of a key that is a number, and of a `string`.
 const WORD_KEY: u64 = 0;
 const TEXT_KEY: u64 = 1;
+
+/// The most functions a call through a table looks for before it runs what the table says.
+const FEW: usize = 2;
 
 /// How many more times a small function that calls itself is written.
 const AGAIN: usize = 2;
@@ -2696,6 +2696,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.called(self.runtime.lists[element as usize], &[array.into(), count.into()])
     }
 
+    fn fixed(&mut self, element: Element, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let values = self.values(values)?;
+        let slot: BasicTypeEnum<'context> =
+            if element == Element::Byte { self.context.bool_type().into() } else { integer.into() };
+        let array = self.array(slot, &values)?;
+        let length = integer.const_int(values.len() as u64, false);
+        let parts: [BasicValueEnum<'context>; 5] =
+            [integer.const_int(1 << 62, false).into(), self.literal.into(), array.into(), length.into(), length.into()];
+
+        Ok(self.array(integer.into(), &parts)?.into())
+    }
+
     fn list_join(
         &mut self,
         element: Element,
@@ -3317,11 +3330,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Moves the local to the first entry at the place it holds or after it, and gives whether there is one.
-    fn next_entry(
-        &mut self,
-        table: &'body Expression,
-        place: Local,
-    ) -> Result<IntValue<'context>, Failure> {
+    fn next_entry(&mut self, table: &'body Expression, place: Local) -> Result<IntValue<'context>, Failure> {
         const GONE: u64 = u32::MAX as u64 - 1;
 
         let integer = self.context.i64_type();
@@ -3728,9 +3737,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let kind =
             self.context.metadata_node(&[self.context.metadata_string(&memory.name()).into(), root.into(), zero]);
         let tag = self.context.metadata_node(&[kind.into(), kind.into(), zero]);
-        access
-            .set_metadata(tag, self.context.get_kind_id("tbaa"))
-            .map_err(|_| Failure::new("an access takes no type"))
+        access.set_metadata(tag, self.context.get_kind_id("tbaa")).map_err(|_| Failure::new("an access takes no type"))
     }
 
     fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
@@ -3784,7 +3791,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some((first, added)) = flat.split_first() else {
             return Ok(false);
         };
-        if *borrow::without_site(first) != Expression::Local(local) || added.iter().any(|part| borrow::writes(part, local))
+        if *borrow::without_site(first) != Expression::Local(local)
+            || added.iter().any(|part| borrow::writes(part, local))
         {
             return Ok(false);
         }
@@ -3868,8 +3876,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let (integer, text) = (self.context.i64_type().into(), layouts::text(self.context).into());
         let shape = self.context.struct_type(&[integer, text, text, integer], false);
-        let fields =
-            [ExceptionLayout::KIND, ExceptionLayout::NAME, ExceptionLayout::FILE, ExceptionLayout::LINE];
+        let fields = [ExceptionLayout::KIND, ExceptionLayout::NAME, ExceptionLayout::FILE, ExceptionLayout::LINE];
         for (from, to) in (0..).zip(fields) {
             let slot = self.builder.build_struct_gep(shape, said, from, "")?;
             let kind = shape.get_field_type_at_index(from).ok_or_else(missing)?;
@@ -3996,9 +4003,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.set_field(object, (*class, *index), value, false).map(drop)
             }
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, false).map(drop),
-            Expression::Put(place, key, value, kind) => {
-                self.put(place, key, value.as_deref(), *kind, false).map(drop)
-            }
+            Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind, false).map(drop),
             Expression::Then(first, second) => {
                 self.evaluate(first)?;
                 self.evaluate(second)
@@ -4100,6 +4105,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
+            Expression::Fixed(element, values) => self.fixed(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
@@ -5673,17 +5679,74 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             0
         };
         let position = self.context.i64_type().const_int((row + slot) as u64 + u64::from(entries), false);
+        self.tag(table.into(), Memory::Table)?;
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
+        // No code changes a table.
+        if let Some(read) = method.as_instruction() {
+            read.set_metadata(self.context.metadata_node(&[]), self.context.get_kind_id("invariant.load"))
+                .map_err(|_| Failure::new("a load takes no mark"))?;
+        }
         let parameters: Vec<BasicMetadataTypeEnum<'context>> =
             values.iter().map(|value| value.get_type().into()).collect();
         let signature = signature(self.context, returns, &parameters);
         let values: Vec<BasicMetadataValueEnum<'context>> = values.iter().map(|value| (*value).into()).collect();
-        let call = self.builder.build_indirect_call(signature, method, &values, "")?;
+        // LLVM puts a function it knows in the code that calls it, so the few the slot can run are each called as such.
+        let runs = self.runs.get(slot).filter(|_| !self.shared);
+        let known: Vec<FunctionValue<'context>> = runs
+            .into_iter()
+            .flatten()
+            .map(|id| self.functions[*id])
+            .filter(|function| function.get_type() == signature)
+            .take(FEW + 1)
+            .collect();
+        let given = if known.is_empty() || known.len() > FEW {
+            self.builder.build_indirect_call(signature, method, &values, "")?.try_as_basic_value().basic()
+        } else {
+            self.invoke_known(signature, method, &values, &known)?
+        };
         self.returned(mark)?;
 
-        self.result(call.try_as_basic_value().basic())
+        self.result(given)
+    }
+
+    /// A call of `method`, which is mostly one of the `known` ones.
+    fn invoke_known(
+        &self,
+        signature: FunctionType<'context>,
+        method: PointerValue<'context>,
+        values: &[BasicMetadataValueEnum<'context>],
+        known: &[FunctionValue<'context>],
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let after = self.block("invoked");
+        let mut given = Vec::with_capacity(known.len() + 1);
+        for function in known {
+            let (runs, other) = (self.block("runs"), self.block("other"));
+            let at = function.as_global_value().as_pointer_value();
+            let is_it = self.builder.build_int_compare(IntPredicate::EQ, method, at, "")?;
+            self.builder.build_conditional_branch(is_it, runs, other)?;
+            self.builder.position_at_end(runs);
+            given.push((self.builder.build_call(*function, values, "")?.try_as_basic_value().basic(), runs));
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(other);
+        }
+        let other = self.builder.get_insert_block().ok_or(Failure::new("a call stands in no block"))?;
+        let call = self.builder.build_indirect_call(signature, method, values, "")?;
+        given.push((call.try_as_basic_value().basic(), other));
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let Some(kind) = signature.get_return_type() else {
+            return Ok(None);
+        };
+        let phi = self.builder.build_phi(kind, "")?;
+        for (value, from) in &given {
+            if let Some(value) = value {
+                phi.add_incoming(&[(value, *from)]);
+            }
+        }
+
+        Ok(Some(phi.as_basic_value()))
     }
 
     /// What [`Expression::Parallel`] gives. Each thread calls the function with its own holders of the values, which

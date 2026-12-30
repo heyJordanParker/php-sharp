@@ -784,7 +784,8 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         if breaks(value) {
             return refusal(&[b"HttpRequest: the value of the header \"", name, b"\" holds a line break"]);
         }
-        if !all_lower && let Some((first, _)) = headers[..at].iter().find(|(first, _)| first.eq_ignore_ascii_case(name)) {
+        if !all_lower && let Some((first, _)) = headers[..at].iter().find(|(first, _)| first.eq_ignore_ascii_case(name))
+        {
             return refusal(&[b"HttpRequest: the headers `", first, b"` and `", name, b"` differ only in case"]);
         }
     }

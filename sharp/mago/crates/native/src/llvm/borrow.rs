@@ -40,7 +40,8 @@ pub(super) struct Lender<'program> {
 impl<'program> Lender<'program> {
     pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
         let count = function.locals.len();
-        let mut lender = Self { locals: vec![false; count], fixed: vec![false; count], written, constructs, jumps: false };
+        let mut lender =
+            Self { locals: vec![false; count], fixed: vec![false; count], written, constructs, jumps: false };
         // The collector reads the locals of a paused `yield`, and takes each for a holder.
         if function.yields.is_some() {
             return lender;
@@ -284,9 +285,7 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
 /// Calls `found` with each local the node itself writes.
 pub(super) fn each_written(node: Node<'_>, found: &mut dyn FnMut(Local)) {
     match node {
-        Node::Expression(
-            Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local),
-        )
+        Node::Expression(Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local))
         | Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
             found(*local);
         }
@@ -474,9 +473,7 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, kind:
                 found += usize::from(same);
                 same && matches!(held, Type::Int | Type::Float | Type::Bool)
             }
-            Node::Expression(Expression::Assign(local, _)) => {
-                *local != holder && *key != Expression::Local(*local)
-            }
+            Node::Expression(Expression::Assign(local, _)) => *local != holder && *key != Expression::Local(*local),
             Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
             Node::Expression(
                 Expression::At(..)
@@ -761,12 +758,7 @@ fn comes_back(program: &Program, class: usize, late: &Written) -> bool {
 }
 
 /// Whether the constructor lets other code name the object it is still writing.
-fn gives_itself_away(
-    program: &Program,
-    constructors: &BTreeSet<usize>,
-    id: usize,
-    seen: &mut BTreeSet<usize>,
-) -> bool {
+fn gives_itself_away(program: &Program, constructors: &BTreeSet<usize>, id: usize, seen: &mut BTreeSet<usize>) -> bool {
     if !seen.insert(id) {
         return false;
     }
@@ -950,7 +942,8 @@ pub(super) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
-        | Expression::List(_, values) => {
+        | Expression::List(_, values)
+        | Expression::Fixed(_, values) => {
             for value in values {
                 each(value, found);
             }

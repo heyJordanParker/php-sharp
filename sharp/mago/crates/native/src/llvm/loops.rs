@@ -260,9 +260,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Held::of(list).filter(|held| self.is_steady(*held, list, changes))
                 }
                 Node::Expression(Expression::SetElement(place, ..)) => match place.as_ref() {
-                    Place::Local(local) => {
-                        (!changes.written.contains(local)).then_some(Held::Local(*local))
-                    }
+                    Place::Local(local) => (!changes.written.contains(local)).then_some(Held::Local(*local)),
                     _ => None,
                 },
                 _ => None,
@@ -359,9 +357,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let Some(list) = list.filter(|list| self.headers.iter().any(|header| header.list == *list)) else {
                 return;
             };
-            let followed = movers.iter().zip(moved).position(|(mover, moved)| {
-                !moved && self.follows(index, mover.local, changes, 0).is_some()
-            });
+            let followed = movers
+                .iter()
+                .zip(moved)
+                .position(|(mover, moved)| !moved && self.follows(index, mover.local, changes, 0).is_some());
             if let Some(mover) = followed {
                 indexes.push((list, index.as_ref(), mover));
             }
@@ -391,12 +390,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The locals on the sides of the condition that the loop only steps towards the other side.
-    fn movers(
-        &self,
-        turns: Turns<'body>,
-        changes: &Changes<'body>,
-        condition: &'body Expression,
-    ) -> Vec<Mover<'body>> {
+    fn movers(&self, turns: Turns<'body>, changes: &Changes<'body>, condition: &'body Expression) -> Vec<Mover<'body>> {
         let Expression::Binary(operator, Type::Int, left, right) = borrow::without_site(condition) else {
             return Vec::new();
         };
@@ -513,7 +507,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         exact: &mut Vec<*const Expression>,
     ) -> Result<IntValue<'context>, Failure> {
         Ok(match number {
-            Expression::At(_, value) | Expression::Assign(_, value) => self.number_at(value, at, changes, holds, exact)?,
+            Expression::At(_, value) | Expression::Assign(_, value) => {
+                self.number_at(value, at, changes, holds, exact)?
+            }
             Expression::Local(local) if *local == at.0 => at.1,
             Expression::Local(local) => match changes.named.iter().find(|(named, _)| named == local) {
                 Some((_, value)) => self.number_at(value, at, changes, holds, exact)?,

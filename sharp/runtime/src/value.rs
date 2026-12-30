@@ -616,8 +616,7 @@ impl Drop for Reference {
 static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
 
 /// The seed of the hash of a short `string`.
-static TEXT_SEED: LazyLock<(u64, u64)> =
-    LazyLock::new(|| (TEXT_HASHER.hash_one(1_u8), TEXT_HASHER.hash_one(2_u8)));
+static TEXT_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (TEXT_HASHER.hash_one(1_u8), TEXT_HASHER.hash_one(2_u8)));
 
 /// The longest text that keeps no hash.
 const UNKEPT: usize = 2 * WORD;
@@ -1474,11 +1473,8 @@ impl<T: Element> List<T> {
             unsafe { start.add(length).write(element) };
             length += 1;
         }
-        let table = if T::COUNTS && !leads {
-            Object::<Elements<T>>::BESIDE_GREEN
-        } else {
-            Object::<Elements<T>>::BESIDE
-        };
+        let table =
+            if T::COUNTS && !leads { Object::<Elements<T>>::BESIDE_GREEN } else { Object::<Elements<T>>::BESIDE };
         let header = Header { holders: Cell::new(1), table: Cell::new(table) };
         let object = object.cast::<Object<Elements<T>>>();
         // SAFETY: the memory is the object's, and nothing else names it.
@@ -1490,7 +1486,8 @@ impl<T: Element> List<T> {
     /// Has the collector look at the list from now on, as it holds what leads to others.
     #[cold]
     fn lead(&self) {
-        let beside = self.0.header().table.get().free as usize == Object::<Elements<T>>::drop_beside as *const () as usize;
+        let beside =
+            self.0.header().table.get().free as usize == Object::<Elements<T>>::drop_beside as *const () as usize;
         let table = if beside { Object::<Elements<T>>::BESIDE } else { Object::<Elements<T>>::TABLE };
         self.0.header().table.set(table);
     }
@@ -1944,11 +1941,7 @@ const _: () = assert!(size_of::<Entry>() + size_of::<Slot>() == 32, "an entry is
 
 pub const ENTRY: Layout = Layout {
     name: "Map's entry",
-    offsets: &[
-        offset_of!(Entry, word),
-        offset_of!(Entry, mark),
-        offset_of!(Entry, next),
-    ],
+    offsets: &[offset_of!(Entry, word), offset_of!(Entry, mark), offset_of!(Entry, next)],
     size: Some(size_of::<Entry>()),
 };
 
