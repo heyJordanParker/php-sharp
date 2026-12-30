@@ -27,6 +27,28 @@ pub(crate) struct Curl {
     pub mime_name: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     pub mime_data: unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int,
     pub mime_free: unsafe extern "C" fn(*mut c_void),
+    pub version_info: unsafe extern "C" fn(c_int) -> *const Version,
+}
+
+/// The `curl_version_info_data` of curl.h, up to the fields PHP's `curl_version` gives.
+#[repr(C)]
+pub(crate) struct Version {
+    pub age: c_int,
+    pub version: *const c_char,
+    pub version_num: std::ffi::c_uint,
+    pub host: *const c_char,
+    pub features: c_int,
+    pub ssl_version: *const c_char,
+    pub ssl_version_num: c_long,
+    pub libz_version: *const c_char,
+    pub protocols: *const *const c_char,
+    pub ares: *const c_char,
+    pub ares_num: c_int,
+    pub libidn: *const c_char,
+    pub iconv_ver_num: c_int,
+    pub libssh_version: *const c_char,
+    pub brotli_ver_num: std::ffi::c_uint,
+    pub brotli_version: *const c_char,
 }
 
 unsafe extern "C" {
