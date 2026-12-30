@@ -38,7 +38,7 @@ The frozen project a thread names is run, never read: a run reads only mago's ou
 
 IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
-Build it, and measure before and after on the thread's scenario in `benchmark/speed.php`'s counts the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
+Build it, and measure before and after on the thread's scenario in `sharp-perf`'s counts, as test-host.md says, the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
 
 When the after binary can't be built locally within 3 minutes, measure the one the land run built against the newest release, from the run's artifacts and the release's assets.
 
