@@ -16,7 +16,10 @@ for root, dirs, names in os.walk(tests):
             continue
         source = open(os.path.join(root, name), encoding="utf-8").read()
         namespace = re.search(r"^namespace\s+([\\\w]+)\s*;", source, re.M)
-        declared = re.search(r"^(?:(final|abstract)\s+)?class\s+(\w+)(?:\s+extends\s+([\\\w]+))?", source, re.M)
+        # The class of the file's name, as PHPUnit takes it, which other classes may stand before.
+        declared = re.search(
+            r"^(?:(final|abstract)\s+)?class\s+(%s)\b(?:\s+extends\s+([\\\w]+))?" % re.escape(name[:-4]), source, re.M
+        )
         if not declared:
             continue
         class_name = "\\" + (namespace.group(1) + "\\" if namespace else "") + declared.group(2)
