@@ -486,7 +486,7 @@ build_engine() {
   # @@PREFIX@@, which its install writes back as this tree's $deps/install, as Homebrew relocates a bottle's
   # @@HOMEBREW_PREFIX@@. A staging run, whose MAGO_DEPS_PUBLISH is set, publishes each package it built, a prerelease
   # never marked latest, so sharp's self-update never offers it. The Mac job's checkout empties sharp/build, so each run
-  # built all seven from source, 86 to 137 s of its 213 to 289 s engine step (#1023), and BUILD_MAGO_ENGINE's three
+  # built all seven from source, 86 to 137 s of its 213 to 289 s engine step (#1023), and BUILD_ENGINE's three
   # took 41.7 s of its 204.8 s build step on staging run 47075372745 (#1568). A package is published only after a clean
   # copy of the checkout installs it, as brew test-bot pours a bottle into a clean prefix before it uploads it, so the
   # packages this run built are published together once every library is built, below.

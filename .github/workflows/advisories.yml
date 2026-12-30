@@ -1,0 +1,115 @@
+name: Advisories
+
+# Scans the lockfiles of sharp/mago, ext/sharp and sapi/http against the RustSec database every day, on master, since a
+# land run reads the database only when it changes a manifest, a lockfile or a deny.toml, and release.yml reads it for
+# each release. An advisory published after a land passed is found here, in one issue for each, where it fails no land
+# that doesn't add it. sharp/bin/check advisories exits 1 with an advisory found and 3 when it couldn't scan, so a run that
+# couldn't reach the database or run cargo-deny says that, and opens no issue for a crate.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: advisories
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ADVISORIES:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    steps:
+      # As sharp.yml's CHANGES checkout explains: the files cargo metadata reads for the three workspaces.
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 11 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &advisories-checkout
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /.gitignore
+            /sharp/.gitignore
+            /sharp/.cargo/
+            /ext/sharp/
+            /sapi/http/
+            !/sapi/http/vendor/
+            /sharp/mago/
+            /sharp/runtime/
+            /benchmark/sharp-perf/
+            /ext/pcre/pcre2lib/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *advisories-checkout
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Read the toolchain sharp/mago/Cargo.toml's rust-version names
+        id: rust
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' sharp/mago/Cargo.toml)
+          if [[ -z $version ]]; then
+            echo "::error::sharp/mago/Cargo.toml's [package] names no rust-version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      # cargo-deny 0.20.2 is the newest this install-action's manifest holds, which checks each download's SHA-256.
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        with:
+          tool: cargo-deny@0.20.2
+      - name: Scan the three lockfiles
+        id: scan
+        run: |
+          status=0
+          sharp/bin/check advisories > "$RUNNER_TEMP/advisories.txt" || status=$?
+          cat "$RUNNER_TEMP/advisories.txt"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # One issue for each advisory, which a later run of the same advisory updates, so the list of open issues is the
+      # list of advisories master holds.
+      - name: Open or update an issue for each advisory
+        if: steps.scan.outputs.status == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep '^error ' "$RUNNER_TEMP/advisories.txt" | while read -r _ lock id crate version text; do
+            title="$id: $crate ${version%:}"
+            run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            body="sharp/bin/check advisories found $id in the lockfile of $lock on master: $text. Run: $run"
+            number=$(sharp/bin/network gh issue list --state open --search "$id in:title" --json number --jq '.[0].number // empty')
+            if [[ -n $number ]]; then
+              sharp/bin/network gh issue edit "$number" --body "$body"
+            else
+              sharp/bin/network gh issue create --title "$title" --body "$body"
+            fi
+          done
+      - name: The scan found each advisory, or says it couldn't scan
+        if: always()
+        env:
+          STATUS: ${{ steps.scan.outputs.status }}
+        run: |
+          case $STATUS in
+            0) ;;
+            1) grep '^error ' "$RUNNER_TEMP/advisories.txt" | while read -r line; do echo "::error title=Advisory::$line"; done; exit 1 ;;
+            *) echo "::error title=Scan failed::sharp/bin/check advisories couldn't scan (exit ${STATUS:-none}), so the lockfiles are unchecked, which is no advisory."; exit 1 ;;
+          esac
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
