@@ -60,29 +60,29 @@ function powCases(): void
 powCases();
 --EXPECT--
 int(4611686018427387904)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 256
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 253
 int(-9223372036854775808)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 256
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 261
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 253
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 258
 int(9223372030926249001)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 267
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 342
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 349
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 264
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 253
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 253
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 339
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 346
 float(0.5)
 float(0.5)
 float(0.25)
 float(0.5)
 float(0.5)
 int(9223372030926249001)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 313
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 310
 int(3037000500)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 319
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 313
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 316
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 310
 int(2)
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 319
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 316
 int(2)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 325
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 325
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 307
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 322
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 322
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 304

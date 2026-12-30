@@ -8736,12 +8736,12 @@ fn a_view_s_parameter_an_async_lambda_reaches_is_one_the_developer_writes_by_han
         "app/Card.sharphtml",
         &card
             .replace(
-                "int count(Function<bool(int)> check) => check(1)",
-                "async int count(Function<Async<bool>(int)> check) => (await check(1))",
+                "int count(Function<bool(int)> check) => check(1) ? 1 : 0",
+                "async int count(Function<Async<bool>(int)> check) => await Checks.counted(check)",
             )
             .replace(
-                "int forwarded(Function<bool(int)> given) => Checks",
-                "async int forwarded(Function<Async<bool>(int)> given) => await Checks",
+                "int forwarded(Function<bool(int)> given) => Checks.counted(given)",
+                "async int forwarded(Function<Async<bool>(int)> given) => await this.count(given)",
             ),
     );
     write(

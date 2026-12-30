@@ -93,7 +93,9 @@ fn a_method_prints_its_declaration_and_its_own_uses_alone() {
          public string total(string currency)\n\
          \n\
          1 use\n\
-         app/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"
+         app/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n\
+         \n\
+         Like it:\n  100%  App.Shop.Refund.total   app/Shop/Refund.sharp:5\n"
     );
 }
 
@@ -115,7 +117,7 @@ fn a_call_on_an_unknown_type_is_listed_apart_and_a_property_lists_its_reads_and_
 
     let total = String::from_utf8_lossy(&total.stdout).into_owned();
     assert!(
-        total.ends_with(
+        total.contains(
             "1 more place may use it, because its type is unknown:\n\
              app/Shop/Cart.sharp:9  in Cart.add  const sum = order.total(\"EUR\");\n"
         ),
@@ -157,7 +159,9 @@ fn a_member_of_a_class_named_in_the_code_is_no_use_of_the_same_name_elsewhere() 
 
     let shown = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
-        shown.ends_with("1 use\napp/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"),
+        shown.contains(
+            "1 use\napp/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n\nLike it:\n"
+        ),
         "{}",
         printed(&output)
     );
@@ -486,4 +490,157 @@ fn a_method_a_map_keys_by_prints_with_the_uses_its_code_writes() {
     assert!(shown.starts_with("app/Shop/Key.sharp:6\npublic int hash()\n"), "{shown}");
     assert!(shown.contains("app/Shop/Stock.sharp:8"), "{shown}");
     assert!(shown.contains("1 use"), "{shown}");
+}
+
+const PRICE: &str = r#"namespace App.Shop;
+
+public class Price
+{
+    public string cell(string? value, bool flag)
+    {
+        if (value == null) {
+            return "none";
+        }
+        if (flag) {
+            return value.trim();
+        }
+
+        return value.uppercase();
+    }
+}
+"#;
+
+const LABEL: &str = r#"namespace App.Shop;
+
+public class Label
+{
+    public string text(string? raw, bool short)
+    {
+        if (raw == null) {
+            return "none";
+        }
+        if (short) {
+            return raw.trim();
+        }
+
+        return raw.lowercase();
+    }
+
+    public int count(List<int> sales)
+    {
+        let sum = 0;
+        for (const sale of sales) {
+            sum = sum + sale;
+        }
+
+        return sum;
+    }
+}
+"#;
+
+#[test]
+fn a_method_lists_the_methods_like_it_and_no_other() {
+    let project = shop();
+    write(project.path(), "app/Shop/Price.sharp", PRICE);
+    write(project.path(), "app/Shop/Label.sharp", LABEL);
+    let built = compile(project.path());
+    assert!(built.status.success(), "{}", printed(&built));
+
+    let output = show(project.path(), "Price.cell");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    let (_, like) = shown.split_once("\nLike it:\n").unwrap_or_else(|| panic!("{}", printed(&output)));
+    let rows = like.lines().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1, "{shown}");
+    assert!(rows[0].ends_with("%  App.Shop.Label.text   app/Shop/Label.sharp:5"), "{shown}");
+
+    let alone = show(project.path(), "Label.count");
+    assert!(!String::from_utf8_lossy(&alone.stdout).contains("Like it:"), "{}", printed(&alone));
+}
+
+const ORDER_TESTS: &str = r#"namespace Tests;
+
+import App.Shop.Order;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class OrderTests
+{
+    [Test]
+    public void totalsInEuros()
+    {
+        const order = new Order();
+        Expect.that(order.total("EUR") == "EUR");
+        Expect.that(order.total("USD") == "USD");
+    }
+
+    public string of(Order order) => order.total("CHF");
+}
+"#;
+
+fn tested_shop(tests: &str) -> tempfile::TempDir {
+    let project = shop();
+    let manifest = "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \
+                    \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n";
+    write(project.path(), "composer.json", manifest);
+    write(project.path(), "tests/OrderTests.sharp", tests);
+
+    project
+}
+
+#[test]
+fn the_tests_that_call_a_method_stand_under_its_signature_and_apart_from_its_uses() {
+    let project = tested_shop(ORDER_TESTS);
+
+    let output = show(project.path(), "Order.total");
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "app/Shop/Order.sharp:6\n\
+         // The price of every line, with tax.\n\
+         public string total(string currency)\n\
+         \n\
+         Its tests:\n  totalsInEuros   tests/OrderTests.sharp:10\n\
+         \n\
+         2 uses\n\
+         app/Shop/Invoice.sharp:7   in Invoice.print  const sum = order.total(\"EUR\");\n\
+         tests/OrderTests.sharp:17  in OrderTests.of  public string of(Order order) => order.total(\"CHF\");\n\
+         \n\
+         Like it:\n  100%  App.Shop.Refund.total   app/Shop/Refund.sharp:5\n"
+    );
+}
+
+#[test]
+fn a_test_that_creates_a_class_is_listed_under_the_class() {
+    let project = tested_shop(ORDER_TESTS);
+
+    let output = show(project.path(), "App.Shop.Order");
+
+    let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(shown.contains("\nIts tests:\n  totalsInEuros   tests/OrderTests.sharp:10\n"), "{shown}");
+    assert!(!shown.contains("new Order()"), "{shown}");
+    assert!(shown.contains("public string of(Order order)"), "{shown}");
+}
+
+#[test]
+fn more_than_ten_tests_print_the_first_ten_and_their_number() {
+    let methods: String = (10..21)
+        .map(|number| {
+            format!(
+                "    [Test]\n    public void t{number}() {{ Expect.that(new Order().total(\"EUR\") == \"EUR\"); }}\n"
+            )
+        })
+        .collect();
+    let tests = format!(
+        "namespace Tests;\n\nimport App.Shop.Order;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n\
+         public class OrderTests\n{{\n{methods}}}\n"
+    );
+    let project = tested_shop(&tests);
+
+    let output = show(project.path(), "Order.total");
+
+    let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(shown.contains("  t19   tests/OrderTests.sharp:28\n  11 tests in all.\n"), "{shown}");
+    assert!(!shown.contains("t20 "), "{shown}");
 }
