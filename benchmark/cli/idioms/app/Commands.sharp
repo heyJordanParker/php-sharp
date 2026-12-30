@@ -44,5 +44,19 @@ public class Commands
         this.measured("sorted", () => words.sorted());
         this.measured("query", () => words.query());
         this.measured("palindromes", () => words.palindromes());
+        const checks = new Checks();
+        this.measured("flood", () => checks.flood());
+        this.measured("keyed", () => checks.keyed());
+        this.measured("shapes", () => checks.shapes());
+        this.measured("thrown", () => checks.thrown());
+        this.measured("updated", () => checks.updated());
+        this.measured("piped", () => checks.piped());
+        this.measured("front", () => checks.front());
+        const lines = new Lines();
+        this.measured("settings", () => lines.settings());
+        this.measured("longest", () => lines.longest());
+        this.measured("wrapped", () => lines.wrapped());
+        this.measured("columns", () => lines.columns());
+        this.measured("caesar", () => lines.caesar());
     }
 }

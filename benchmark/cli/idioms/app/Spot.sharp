@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct Spot
+{
+    internal Spot(
+        internal int x { get; },
+        internal int y { get; },
+    ) {}
+
+    internal Spot moved(int right, int down) => new Spot(this.x + right, this.y + down);
+}
