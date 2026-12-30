@@ -1726,6 +1726,7 @@ import Sharp.WeakMap;
 public class Web
 {
     private static Node? kept = null;
+    private static Function<void(Node)> keeper = Web.keeping();
     private static int visits = 0;
     private static List<string> seen = [];
     private static List<int> rates = [];
@@ -1745,6 +1746,7 @@ public class Web
         Web.visits += 1;
         Web.seen.add("after");
         const WeakMap<Node, bool> watched = new WeakMap();
+        this.capture(watched);
         this.letGo(watched, false);
         this.letGo(watched, true);
         // Enough cycles that the collector runs on its own.
@@ -1767,6 +1769,28 @@ public class Web
                 Web.kept = null;
             }
         }
+    }
+
+    private static Function<void(Node)> keeping()
+    {
+        Node? held = null;
+
+        return (Node node) => {
+            held = node;
+            if (held != null) {
+                held = null;
+            }
+        };
+    }
+
+    // A cycle that a variable a static's function captured held is app state too.
+    private void capture(WeakMap<Node, bool> watched)
+    {
+        const node = new Node();
+        node.next = node;
+        watched.set(node, true);
+        const keep = Web.keeper;
+        keep(node);
     }
 
     private void churn()
@@ -1801,8 +1825,8 @@ done
 "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > counted-last
 kill "$server"
 wait "$server"
-if [[ $(<counted-first) != "visits 2, seen 2, fills 1, cycles left 1" ||
-  $(<counted-last) != "visits 132, seen 132, fills 1, cycles left 1" ]]; then
+if [[ $(<counted-first) != "visits 2, seen 2, fills 1, cycles left 2" ||
+  $(<counted-last) != "visits 132, seen 132, fills 1, cycles left 2" ]]; then
   echo "The native web program's statics counted: $(<counted-first), then $(<counted-last)" >&2
   exit 1
 fi
