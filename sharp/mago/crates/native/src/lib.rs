@@ -15,6 +15,7 @@ pub mod interpret;
 pub mod mir;
 pub mod package;
 pub mod php;
+mod walk;
 pub mod web;
 
 #[cfg(feature = "llvm")]

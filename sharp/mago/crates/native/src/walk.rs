@@ -1,0 +1,280 @@
+//! Every statement and expression of a body, at any depth.
+
+use crate::mir::Expression;
+use crate::mir::Item;
+use crate::mir::Part;
+use crate::mir::Place;
+use crate::mir::Statement;
+
+/// A statement or an expression of a body.
+#[derive(Clone, Copy)]
+pub(crate) enum Node<'body> {
+    Statement(&'body Statement),
+    Expression(&'body Expression),
+    /// What follows runs on each turn of a loop, until its `Left`.
+    Entered,
+    Left,
+}
+
+/// Calls `found` on each statement and each expression of the statements, at any depth.
+pub(crate) fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
+    for statement in statements {
+        each_statement(statement, found);
+    }
+}
+
+fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node<'body>)) {
+    found(Node::Statement(statement));
+    match statement {
+        Statement::Yield(value) | Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Throw(value) => {
+            each(value, found);
+        }
+        Statement::Frame(object, arguments) => {
+            each(object, found);
+            each(arguments, found);
+        }
+        Statement::Reframe(arguments) => each(arguments, found),
+        Statement::Instance
+        | Statement::Shown(_)
+        | Statement::Start(_)
+        | Statement::Resume(_)
+        | Statement::Label(_)
+        | Statement::Goto(_)
+        | Statement::Line(_)
+        | Statement::Global(_)
+        | Statement::Break(_)
+        | Statement::Continue(_) => {}
+        Statement::WriteLine(parts) | Statement::Respond(parts) => {
+            for part in parts {
+                if let Part::Int(value) | Part::Value(value) = part {
+                    each(value, found);
+                }
+            }
+        }
+        Statement::If { condition, then, otherwise } => {
+            each(condition, found);
+            each_in(then, found);
+            each_in(otherwise, found);
+        }
+        Statement::Loop { condition, body, step, .. } => {
+            found(Node::Entered);
+            each(condition, found);
+            each_in(body, found);
+            each_in(step, found);
+            found(Node::Left);
+        }
+        Statement::Return(value) => {
+            if let Some(value) = value {
+                each(value, found);
+            }
+        }
+        Statement::Message(exception, message) => {
+            each(exception, found);
+            each(message, found);
+        }
+        Statement::Record { line, value, .. } => {
+            each(line, found);
+            each(value, found);
+        }
+        Statement::Clear(place) => each_place(place, found),
+        Statement::Append(place, value)
+        | Statement::ArrayPush(place, value)
+        | Statement::ArrayIncrement(place, value) => {
+            each_place(place, found);
+            each(value, found);
+        }
+        Statement::ArraySet(place, key, value) => {
+            each_place(place, found);
+            each(key, found);
+            each(value, found);
+        }
+        Statement::ForEach { body, .. } => {
+            found(Node::Entered);
+            each_in(body, found);
+            found(Node::Left);
+        }
+        Statement::Try { body, catches, finally } => {
+            each_in(body, found);
+            for catch in catches {
+                each_in(&catch.body, found);
+            }
+            each_in(finally, found);
+        }
+    }
+}
+
+fn each_place<'body>(place: &'body Place, found: &mut dyn FnMut(Node<'body>)) {
+    match place {
+        Place::Local(_) => {}
+        Place::Field(object, ..) => each(object, found),
+        Place::Element(outer, index) => {
+            each_place(outer, found);
+            each(index, found);
+        }
+    }
+}
+
+fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
+    found(Node::Expression(expression));
+    match expression {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Local(_)
+        | Expression::Allocate(_)
+        | Expression::Case(..)
+        | Expression::Facts
+        | Expression::Address(_)
+        | Expression::Pause
+        | Expression::Valid(_)
+        | Expression::Current(..)
+        | Expression::Statics(_)
+        | Expression::Null(_) => {}
+        Expression::Join(values)
+        | Expression::New(_, _, values)
+        | Expression::Invoke(_, _, values)
+        | Expression::Call(_, values)
+        | Expression::Runtime(_, _, values)
+        | Expression::Given(_, _, values)
+        | Expression::List(_, values) => {
+            for value in values {
+                each(value, found);
+            }
+        }
+        Expression::IntToText(value)
+        | Expression::Assign(_, value)
+        | Expression::Replace(_, value)
+        | Expression::Unary(_, value)
+        | Expression::Copy(_, value)
+        | Expression::Field(value, ..)
+        | Expression::IsWritten(value, ..)
+        | Expression::ClassOf(value)
+        | Expression::Throw(value, _)
+        | Expression::Await(value, _)
+        | Expression::Wait(value)
+        | Expression::Begin(value)
+        | Expression::Poll(value)
+        | Expression::Failed(value)
+        | Expression::Taken(value, _)
+        | Expression::Cancel(value)
+        | Expression::Origin(value)
+        | Expression::Exception(_, value)
+        | Expression::ExceptionMessage(value)
+        | Expression::ExceptionPrevious(value)
+        | Expression::ExceptionClass(value)
+        | Expression::Boxed(_, value)
+        | Expression::Instance(value, ..)
+        | Expression::Some(value)
+        | Expression::Unwrap(value)
+        | Expression::IsNull(value)
+        | Expression::Collected(_, value)
+        | Expression::Parsed(_, value, ..)
+        | Expression::IsKind(_, value)
+        | Expression::IsOf(_, value)
+        | Expression::ThrownIs(_, value)
+        | Expression::Unboxed(_, value)
+        | Expression::Size(value)
+        | Expression::Keys(value, _)
+        | Expression::Values(value, _)
+        | Expression::Count(value)
+        | Expression::At(_, value)
+        | Expression::Called(_, value)
+        | Expression::Gave(_, value)
+        | Expression::IntToFloat(value)
+        | Expression::ArrayCount(value)
+        | Expression::TextLength(value)
+        | Expression::Cast(_, value)
+        | Expression::Checked(_, value, ..)
+        | Expression::FloatToInt(value) => each(value, found),
+        Expression::Then(one, two)
+        | Expression::SetField(one, _, _, two)
+        | Expression::Binary(_, _, one, two)
+        | Expression::And(one, two)
+        | Expression::Or(one, two)
+        | Expression::Caused(one, two)
+        | Expression::Kept(one, two)
+        | Expression::InstanceOf(one, two)
+        | Expression::ListJoin(_, one, two)
+        | Expression::Index(one, two, _)
+        | Expression::Find(one, two, _)
+        | Expression::Lookup(one, two, ..)
+        | Expression::Has(one, two, _)
+        | Expression::ArrayGet(one, two)
+        | Expression::ArrayIsset(one, two)
+        | Expression::Mixed(_, one, two) => {
+            each(one, found);
+            each(two, found);
+        }
+        Expression::Conditional(one, two, three) => {
+            each(one, found);
+            each(two, found);
+            each(three, found);
+        }
+        Expression::Initialize(object, _, values) => {
+            each(object, found);
+            for (_, value) in values {
+                each(value, found);
+            }
+        }
+        Expression::Parallel(_, values, count) => {
+            for value in values {
+                each(value, found);
+            }
+            each(count, found);
+        }
+        Expression::Mutate(_, place, values, _) => {
+            each_place(place, found);
+            for value in values {
+                each(value, found);
+            }
+        }
+        Expression::Named(name, values) => {
+            each(name, found);
+            for value in values {
+                each(value, found);
+            }
+        }
+        Expression::Around(before, value, after) => {
+            each_in(before, found);
+            each(value, found);
+            each_in(after, found);
+        }
+        Expression::Leave(statement, _) => each_statement(statement, found),
+        Expression::SetElement(place, index, value) => {
+            each_place(place, found);
+            each(index, found);
+            each(value, found);
+        }
+        Expression::Table { entries, .. } => {
+            for (key, value) in entries {
+                each(key, found);
+                if let Some(value) = value {
+                    each(value, found);
+                }
+            }
+        }
+        Expression::Put(place, key, value, _) => {
+            each_place(place, found);
+            each(key, found);
+            if let Some(value) = value {
+                each(value, found);
+            }
+        }
+        Expression::Remove(place, key, _) => {
+            each_place(place, found);
+            each(key, found);
+        }
+        Expression::ArrayOf(items) => {
+            for item in items {
+                match item {
+                    Item::Next(value) | Item::Spread(value) => each(value, found),
+                    Item::At(key, value) => {
+                        each(key, found);
+                        each(value, found);
+                    }
+                }
+            }
+        }
+    }
+}

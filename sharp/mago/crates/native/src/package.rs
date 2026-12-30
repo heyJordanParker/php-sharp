@@ -549,6 +549,11 @@ pub fn join(
         links: None,
     };
     shift(&mut classes, &mut functions, base);
+    // The package's code writes fields of the program's objects by rules of its own.
+    program.acyclic = false;
+    for class in &mut program.classes {
+        class.cyclic |= class.fields.iter().copied().any(Type::may_hold_objects);
+    }
     let signed: std::collections::BTreeMap<usize, &Vec<Taken>> =
         classes.iter().flat_map(|class| class.signatures.iter().map(|(function, taken)| (function.0, taken))).collect();
     let links: Vec<Linked> = functions

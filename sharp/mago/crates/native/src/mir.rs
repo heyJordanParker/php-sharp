@@ -12,6 +12,8 @@ pub struct Program {
     pub facts: Vec<Facts>,
     /// What each thread of a web app that answers requests runs around them.
     pub worker: Option<Worker>,
+    /// Whether no objects can ever lead back to themselves, so none is kept for the cycle collector.
+    pub acyclic: bool,
 }
 
 /// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.

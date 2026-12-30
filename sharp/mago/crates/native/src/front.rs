@@ -923,6 +923,8 @@ pub struct Tables {
     templates: HashMap<Vec<u8>, Declared>,
     classes: HashMap<Instance, Arc<ClassInfo>>,
     layouts: Vec<mir::Class>,
+    /// What each field of the first of them can hold, which says whether their objects can be in a cycle.
+    reaches: Vec<Vec<cycles::Reach>>,
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
     interfaces: HashMap<Vec<u8>, Declared>,
@@ -2316,9 +2318,8 @@ impl Tables {
                 .map(|instance| classes[instance].id.0)
                 .collect()
         };
-        for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
-            layout.cyclic = cyclic;
-        }
+        let reaches =
+            holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, made)).collect()).collect();
         layouts.append(&mut statics_layouts);
         let worker = worker.map(|(class, building, ending)| {
             layouts.push(class);
@@ -2417,6 +2418,7 @@ impl Tables {
             templates,
             classes,
             layouts,
+            reaches,
             signatures,
             interfaces,
             slots,
@@ -2643,9 +2645,13 @@ impl Tables {
             mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
         });
 
-        let classes = self.layouts.iter().chain(&added.classes).cloned().collect();
+        let mut classes: Vec<mir::Class> = self.layouts.iter().chain(&added.classes).cloned().collect();
+        for (index, cyclic) in cycles::taking_part(&self.reaches, &classes, &functions).into_iter().enumerate() {
+            classes[index].cyclic = cyclic;
+        }
+        let acyclic = classes.iter().all(|class| !class.cyclic);
 
-        mir::Program { classes, functions, main, worker, facts: self.facts.clone() }
+        mir::Program { classes, functions, main, worker, facts: self.facts.clone(), acyclic }
     }
 
     /// Gives the added class a slot for each of `functions`, after the ones it has.
@@ -2664,7 +2670,6 @@ impl Tables {
         });
         let index = found.unwrap_or_else(|| {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
-            let cyclic = cycles::holds_objects(&fields);
             let class = mir::Class {
                 late: Vec::new(),
                 name: name.to_vec(),
@@ -2672,7 +2677,7 @@ impl Tables {
                 methods,
                 cases: Vec::new(),
                 exception: None,
-                cyclic,
+                cyclic: false,
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),

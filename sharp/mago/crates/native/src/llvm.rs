@@ -337,9 +337,9 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
-    let counting = Counting::new(context, module, &runtime, false)?;
+    let counting = Counting::new(context, module, &runtime, program.acyclic, false)?;
     // The counts of the copy that `parallel()` runs.
-    let atomic = Counting::new(context, module, &runtime, true)?;
+    let atomic = Counting::new(context, module, &runtime, program.acyclic, true)?;
     let mut classes = program
         .classes
         .iter()
@@ -413,6 +413,7 @@ fn emit<'context>(
     let copies = Copies::new(context, module, program);
     let constructors = borrow::constructors(program);
     let written_fields = borrow::written(program, &constructors);
+    let reads = !program.classes.iter().any(|class| class.destructs);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
@@ -451,7 +452,7 @@ fn emit<'context>(
         closing: false,
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
+        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), reads, &written_fields[id]));
         let written = Writer { lender, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
@@ -1275,6 +1276,8 @@ struct Counting<'context, 'module> {
     module: &'module Module<'context>,
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
+    /// Releases an object that leads to no other, such as a `string`.
+    release_plain: FunctionValue<'context>,
     free: FunctionValue<'context>,
     forget: FunctionValue<'context>,
     /// Takes PHP's number of a new object.
@@ -1288,6 +1291,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         context: &'context Context,
         module: &'module Module<'context>,
         runtime: &Runtime<'context>,
+        acyclic: bool,
         shared: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
@@ -1295,8 +1299,10 @@ impl<'context, 'module> Counting<'context, 'module> {
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
+        // A value whose type can lead back to nothing is never kept for the collector.
+        let release_plain = module.add_function("release.plain", signature, Some(Linkage::Internal));
         let header = layouts::header(context);
-        for (function, step) in [(retain, 1i64), (release, -1)] {
+        for (function, step, quiet) in [(retain, 1i64, true), (release, -1, acyclic), (release_plain, -1, true)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
             let counts = context.append_basic_block(function, "counts");
@@ -1334,7 +1340,6 @@ impl<'context, 'module> Counting<'context, 'module> {
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
-                let roots = context.append_basic_block(function, "roots");
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
                 let holders = builder.build_and(count, integer.const_int(!(1 << 60), false), "")?;
@@ -1349,6 +1354,13 @@ impl<'context, 'module> Counting<'context, 'module> {
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
+                if quiet {
+                    builder.build_unconditional_branch(done)?;
+                    builder.position_at_end(done);
+                    builder.build_return(None)?;
+                    continue;
+                }
+                let roots = context.append_basic_block(function, "roots");
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
                 let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
                 let entry = builder.build_struct_gep(entries, table, 1, "")?;
@@ -1365,7 +1377,15 @@ impl<'context, 'module> Counting<'context, 'module> {
 
         let (take, give) = numbers(context, module, shared)?;
 
-        Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
+        Ok(Self { context, module, retain, release, release_plain, free: runtime.free, forget: runtime.cycle_forget, take, give })
+    }
+
+    /// What releases a value of the type.
+    fn releases(&self, kind: Type) -> FunctionValue<'context> {
+        match kind {
+            Type::Text | Type::List(Element::Word | Element::Byte) => self.release_plain,
+            _ => self.release,
+        }
     }
 
     /// Writes what gives the memory of the object at `held` back.
@@ -1473,7 +1493,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             } else if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
-                builder.build_call(self.release, &[field.into()], "")?;
+                builder.build_call(self.releases(kind), &[field.into()], "")?;
             }
         }
         if before > HEADER {
@@ -1659,7 +1679,7 @@ struct Writer<'context, 'program, 'body> {
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
     /// The locals that hold an object, with the type of each, which each return releases.
-    objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
+    objects: Vec<(PointerValue<'context>, Type)>,
     locals: Vec<PointerValue<'context>>,
     /// The type of the value each local holds.
     kinds: Vec<BasicTypeEnum<'context>>,
@@ -1718,7 +1738,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 // A local that only holds what another holder keeps is never released.
                 if !self.lender.as_ref().is_some_and(|lender| lender.local(Local(index))) {
-                    self.objects.push((local, value_type(self.context, *kind)));
+                    self.objects.push((local, *kind));
                 }
             }
             self.locals.push(local);
@@ -3897,8 +3917,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.call_runtime("sharp_frame_leave", &[])?;
         }
         let paused = self.coroutine.is_some_and(|frame| frame.generates());
-        for (local, kind) in &self.objects {
-            let held = self.builder.build_load(*kind, *local, "")?;
+        for (local, of) in &self.objects {
+            let kind = value_type(self.context, *of);
+            let held = self.builder.build_load(kind, *local, "")?;
             // The collector reads and writes a paused body's locals, so each is read from its slot again, and emptied
             // before its object is let go.
             if paused {
@@ -3907,7 +3928,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.builder.build_store(*local, kind.const_zero())?;
             }
-            self.release(held)?;
+            self.release_as(*of, held)?;
+        }
+
+        Ok(())
+    }
+
+    /// Releases a value of the type.
+    fn release_as(&self, kind: Type, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        if let Some(object) = self.counted(value)? {
+            self.builder.build_call(self.counting.releases(kind), &[object.into()], "")?;
         }
 
         Ok(())

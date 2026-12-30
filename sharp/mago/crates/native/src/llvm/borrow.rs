@@ -1,23 +1,29 @@
 //! What a function only reads, and so counts nowhere, as Swift counts no argument.
 //!
 //! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
-//! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
-//! nothing changes it: a field that neither the function nor anything it calls writes, and an element of a `List` held
-//! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
-//! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
-//! is kept.
+//! to. What is read from such a value stays held too while nothing changes it: a field that neither the function nor
+//! anything it calls writes, and an element of a `List` held that way. A `List` changes only through the one place that
+//! holds it, as every other holder has it copied first.
+//!
+//! A local that is set once and never changed holds its value until the function ends, or until the loop it stands in
+//! comes to it again. So it lends its value too, to each local that is read in that loop alone. Every other local lends
+//! its value for the statement that reads it, where that statement does not change it. Every other value is counted, as
+//! is a lent one once it is kept.
+//!
+//! A `__destruct` can write any field as any object is released, so a program that has one lends a function's
+//! parameters alone, but in a copy that `parallel()` runs: the build refuses a run's write to what was made before it.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::mir::Expression;
 use crate::mir::Function;
-use crate::mir::Item;
 use crate::mir::Local;
-use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::walk::Node;
+use crate::walk::each_in;
 
 /// The class and the index of each field that is written while a function runs, after its object is made.
 pub(super) type Written = BTreeSet<(usize, usize)>;
@@ -26,19 +32,37 @@ pub(super) type Written = BTreeSet<(usize, usize)>;
 pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
+    uses: Vec<Use>,
     written: &'program Written,
-    /// Whether the function is the copy that `parallel()` runs.
-    shared: bool,
+    /// Whether what is read from a lent value is lent.
+    reads: bool,
     constructs: bool,
 }
 
+/// The loops a place in a function is in, the outermost first.
+type Loops = Vec<usize>;
+
+/// How a function uses one of its locals.
+#[derive(Debug, Clone, Default)]
+struct Use {
+    /// The loops every use is in, or none for a local nothing uses.
+    within: Option<Loops>,
+    /// How many statements set it.
+    sets: usize,
+    /// Whether anything else changes it.
+    changes: bool,
+    /// Whether it changes while a statement still works out its values.
+    nested: bool,
+}
+
 impl<'program> Lender<'program> {
-    pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
+    /// `reads` says whether what a lent value holds is lent, too.
+    pub(super) fn new(function: &Function, constructs: bool, reads: bool, written: &'program Written) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
-        // Only a copy lends what a local took from elsewhere.
-        let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
-        let mut lender = Self { locals, written, shared, constructs };
+        let locals = (0..function.locals.len()).map(|local| lends && (reads || local < function.parameters)).collect();
+        let uses = if lends && reads { uses(function) } else { vec![Use::default(); function.locals.len()] };
+        let mut lender = Self { locals, uses, written, reads: lends && reads, constructs };
         if !lends {
             return lender;
         }
@@ -56,18 +80,44 @@ impl<'program> Lender<'program> {
         self.locals[local.0]
     }
 
-    /// Whether the value of the expression is one that another holder keeps for as long as it is read.
+    /// Whether the value of the expression is one that another holder keeps until its statement is done.
     pub(super) fn lends(&self, expression: &Expression) -> bool {
+        self.keeps(expression, &|local| self.local(local) || self.reads && !self.uses[local.0].nested)
+    }
+
+    /// Whether the value of the expression is one that another holder keeps for as long as the local `to` is read.
+    fn lends_to(&self, expression: &Expression, to: Local) -> bool {
+        self.keeps(expression, &|local| {
+            let from = &self.uses[local.0];
+            // A lent local holds what the loops around it can't take away, as each value it was given was checked so.
+            let steady = self.local(local) || self.reads && from.sets == 1 && !from.changes && !from.nested;
+
+            steady && (!self.reads || self.within(local, to))
+        })
+    }
+
+    /// Whether each use of `to` is in every loop that all uses of `from` are in.
+    fn within(&self, from: Local, to: Local) -> bool {
+        match (&self.uses[from.0].within, &self.uses[to.0].within) {
+            (Some(from), Some(to)) => to.starts_with(from),
+            _ => true,
+        }
+    }
+
+    fn keeps(&self, expression: &Expression, local: &dyn Fn(Local) -> bool) -> bool {
         match expression {
-            Expression::Local(local) => self.local(*local),
+            Expression::Local(read) => local(*read),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
-                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.lends(object)
+                self.reads
+                    && !self.constructs
+                    && !self.written.contains(&(class.0, *index))
+                    && self.keeps(object, local)
             }
-            Expression::Index(list, ..) => self.shared && self.lends(list),
-            Expression::At(_, value) | Expression::Then(_, value) => self.lends(value),
-            Expression::Conditional(_, then, otherwise) => self.lends(then) && self.lends(otherwise),
+            Expression::Index(list, ..) => self.reads && self.keeps(list, local),
+            Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value, local),
+            Expression::Conditional(_, then, otherwise) => self.keeps(then, local) && self.keeps(otherwise, local),
             _ => false,
         }
     }
@@ -75,35 +125,103 @@ impl<'program> Lender<'program> {
     /// Adds each local that the node gives a value it holds itself.
     fn owns(&self, node: Node<'_>, parameters: usize, owned: &mut Vec<Local>) {
         // A parameter is its caller's only until it is given another value.
-        let set = |local: &Local, value: &Expression| local.0 < parameters || !self.lends(value);
+        let set = |local: &Local, value: &Expression| local.0 < parameters || !self.lends_to(value, *local);
         match node {
             Node::Expression(Expression::Assign(local, value)) if set(local, value) => owned.push(*local),
-            Node::Expression(Expression::Replace(local, _) | Expression::Address(local)) => owned.push(*local),
-            Node::Expression(Expression::Parsed(_, _, read, problems)) => owned.extend([*read, *problems]),
-            Node::Expression(Expression::Mutate(_, place, ..)) => owned.extend(local_of(place)),
-            Node::Expression(Expression::Put(place, ..) | Expression::Remove(place, ..)) => {
-                owned.extend(local_of(place));
-            }
-            Node::Expression(Expression::SetElement(place, ..)) => owned.extend(local_of(place)),
             Node::Statement(Statement::Set(local, value)) if set(local, value) => owned.push(*local),
-            Node::Statement(Statement::Start(local) | Statement::Resume(local)) => owned.push(*local),
-            Node::Statement(Statement::Global(globals)) => owned.extend(globals.iter().map(|(_, local)| *local)),
-            Node::Statement(Statement::ForEach { array, key, value, .. }) => {
-                owned.extend([Some(*array), *key, Some(*value)].into_iter().flatten());
-            }
-            Node::Statement(Statement::Try { catches, .. }) => {
-                owned.extend(catches.iter().filter_map(|catch| catch.local));
-            }
-            Node::Statement(
-                Statement::Clear(place)
-                | Statement::Append(place, _)
-                | Statement::ArraySet(place, ..)
-                | Statement::ArrayPush(place, _)
-                | Statement::ArrayIncrement(place, _),
-            ) => owned.extend(local_of(place)),
-            _ => {}
+            Node::Expression(Expression::Assign(..)) | Node::Statement(Statement::Set(..)) => {}
+            _ => changed_by(node, &mut |local| owned.push(local)),
         }
     }
+}
+
+/// Calls `changed` with each local the node changes, itself or in the value it holds.
+fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
+    match node {
+        Node::Expression(Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local))
+        | Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
+            changed(*local);
+        }
+        Node::Expression(Expression::Parsed(_, _, read, problems)) => {
+            changed(*read);
+            changed(*problems);
+        }
+        Node::Expression(
+            Expression::Mutate(_, place, ..)
+            | Expression::Put(place, ..)
+            | Expression::Remove(place, ..)
+            | Expression::SetElement(place, ..),
+        ) => local_of(place).into_iter().for_each(changed),
+        Node::Statement(Statement::Global(globals)) => globals.iter().for_each(|(_, local)| changed(*local)),
+        Node::Statement(Statement::ForEach { array, key, value, .. }) => {
+            [Some(*array), *key, Some(*value)].into_iter().flatten().for_each(changed);
+        }
+        Node::Statement(Statement::Try { catches, .. }) => {
+            catches.iter().filter_map(|caught| caught.local).for_each(changed);
+        }
+        Node::Statement(
+            Statement::Clear(place)
+            | Statement::Append(place, _)
+            | Statement::ArraySet(place, ..)
+            | Statement::ArrayPush(place, _)
+            | Statement::ArrayIncrement(place, _),
+        ) => local_of(place).into_iter().for_each(changed),
+        _ => {}
+    }
+}
+
+/// How the function uses each of its locals.
+fn uses(function: &Function) -> Vec<Use> {
+    let mut uses = vec![Use::default(); function.locals.len()];
+    let mut loops = Loops::new();
+    let mut entered = 0;
+    // The expression that is a statement of its own, which has worked out its values once it changes a local.
+    let mut alone: Option<*const Expression> = None;
+    for used in &mut uses[..function.parameters] {
+        used.within = Some(Loops::new());
+    }
+    each_in(&function.body, &mut |node| {
+        match node {
+            Node::Entered => {
+                loops.push(entered);
+                entered += 1;
+            }
+            Node::Left => {
+                loops.pop();
+            }
+            Node::Statement(Statement::Evaluate(expression)) => {
+                let mut inner = expression;
+                while let Expression::At(_, within) = inner {
+                    inner = within;
+                }
+                alone = Some(std::ptr::from_ref(inner));
+            }
+            _ => {}
+        }
+        let mut read = |local: Local| {
+            let used = &mut uses[local.0];
+            let shared = used.within.as_ref().map_or(loops.len(), |within| {
+                within.iter().zip(&loops).take_while(|(one, other)| one == other).count()
+            });
+            used.within = Some(loops[..shared].to_vec());
+        };
+        match node {
+            Node::Expression(Expression::Local(local) | Expression::Valid(local) | Expression::Current(local, _)) => {
+                read(*local);
+            }
+            _ => changed_by(node, &mut read),
+        }
+        let nested = matches!(node, Node::Expression(expression) if alone != Some(std::ptr::from_ref(expression)));
+        let set = matches!(node, Node::Statement(Statement::Set(..)));
+        changed_by(node, &mut |local| {
+            let used = &mut uses[local.0];
+            used.sets += usize::from(set);
+            used.changes |= !set;
+            used.nested |= nested;
+        });
+    });
+
+    uses
 }
 
 /// The local a change of the place changes, or none for a place in a field.
@@ -249,268 +367,4 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
     found.truncate(functions);
 
     found
-}
-
-/// A statement or an expression of a body.
-#[derive(Clone, Copy)]
-enum Node<'body> {
-    Statement(&'body Statement),
-    Expression(&'body Expression),
-}
-
-/// Calls `found` on each statement and each expression of the statements, at any depth.
-fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
-    for statement in statements {
-        each_statement(statement, found);
-    }
-}
-
-fn each_statement<'body>(statement: &'body Statement, found: &mut dyn FnMut(Node<'body>)) {
-    found(Node::Statement(statement));
-    match statement {
-        Statement::Yield(value) | Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Throw(value) => {
-            each(value, found);
-        }
-        Statement::Frame(object, arguments) => {
-            each(object, found);
-            each(arguments, found);
-        }
-        Statement::Reframe(arguments) => each(arguments, found),
-        Statement::Instance
-        | Statement::Shown(_)
-        | Statement::Start(_)
-        | Statement::Resume(_)
-        | Statement::Label(_)
-        | Statement::Goto(_)
-        | Statement::Line(_)
-        | Statement::Global(_)
-        | Statement::Break(_)
-        | Statement::Continue(_) => {}
-        Statement::WriteLine(parts) | Statement::Respond(parts) => {
-            for part in parts {
-                if let Part::Int(value) | Part::Value(value) = part {
-                    each(value, found);
-                }
-            }
-        }
-        Statement::If { condition, then, otherwise } => {
-            each(condition, found);
-            each_in(then, found);
-            each_in(otherwise, found);
-        }
-        Statement::Loop { condition, body, step, .. } => {
-            each(condition, found);
-            each_in(body, found);
-            each_in(step, found);
-        }
-        Statement::Return(value) => {
-            if let Some(value) = value {
-                each(value, found);
-            }
-        }
-        Statement::Message(exception, message) => {
-            each(exception, found);
-            each(message, found);
-        }
-        Statement::Record { line, value, .. } => {
-            each(line, found);
-            each(value, found);
-        }
-        Statement::Clear(place) => each_place(place, found),
-        Statement::Append(place, value)
-        | Statement::ArrayPush(place, value)
-        | Statement::ArrayIncrement(place, value) => {
-            each_place(place, found);
-            each(value, found);
-        }
-        Statement::ArraySet(place, key, value) => {
-            each_place(place, found);
-            each(key, found);
-            each(value, found);
-        }
-        Statement::ForEach { body, .. } => each_in(body, found),
-        Statement::Try { body, catches, finally } => {
-            each_in(body, found);
-            for catch in catches {
-                each_in(&catch.body, found);
-            }
-            each_in(finally, found);
-        }
-    }
-}
-
-fn each_place<'body>(place: &'body Place, found: &mut dyn FnMut(Node<'body>)) {
-    match place {
-        Place::Local(_) => {}
-        Place::Field(object, ..) => each(object, found),
-        Place::Element(outer, index) => {
-            each_place(outer, found);
-            each(index, found);
-        }
-    }
-}
-
-fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(Node<'body>)) {
-    found(Node::Expression(expression));
-    match expression {
-        Expression::Int(_)
-        | Expression::Float(_)
-        | Expression::Bool(_)
-        | Expression::Text(_)
-        | Expression::Local(_)
-        | Expression::Allocate(_)
-        | Expression::Case(..)
-        | Expression::Facts
-        | Expression::Address(_)
-        | Expression::Pause
-        | Expression::Valid(_)
-        | Expression::Current(..)
-        | Expression::Statics(_)
-        | Expression::Null(_) => {}
-        Expression::Join(values)
-        | Expression::New(_, _, values)
-        | Expression::Invoke(_, _, values)
-        | Expression::Call(_, values)
-        | Expression::Runtime(_, _, values)
-        | Expression::Given(_, _, values)
-        | Expression::List(_, values) => {
-            for value in values {
-                each(value, found);
-            }
-        }
-        Expression::IntToText(value)
-        | Expression::Assign(_, value)
-        | Expression::Replace(_, value)
-        | Expression::Unary(_, value)
-        | Expression::Copy(_, value)
-        | Expression::Field(value, ..)
-        | Expression::IsWritten(value, ..)
-        | Expression::ClassOf(value)
-        | Expression::Throw(value, _)
-        | Expression::Await(value, _)
-        | Expression::Wait(value)
-        | Expression::Begin(value)
-        | Expression::Poll(value)
-        | Expression::Failed(value)
-        | Expression::Taken(value, _)
-        | Expression::Cancel(value)
-        | Expression::Origin(value)
-        | Expression::Exception(_, value)
-        | Expression::ExceptionMessage(value)
-        | Expression::ExceptionPrevious(value)
-        | Expression::ExceptionClass(value)
-        | Expression::Boxed(_, value)
-        | Expression::Instance(value, ..)
-        | Expression::Some(value)
-        | Expression::Unwrap(value)
-        | Expression::IsNull(value)
-        | Expression::Collected(_, value)
-        | Expression::Parsed(_, value, ..)
-        | Expression::IsKind(_, value)
-        | Expression::IsOf(_, value)
-        | Expression::ThrownIs(_, value)
-        | Expression::Unboxed(_, value)
-        | Expression::Size(value)
-        | Expression::Keys(value, _)
-        | Expression::Values(value, _)
-        | Expression::Count(value)
-        | Expression::At(_, value)
-        | Expression::Called(_, value)
-        | Expression::Gave(_, value)
-        | Expression::IntToFloat(value)
-        | Expression::ArrayCount(value)
-        | Expression::TextLength(value)
-        | Expression::Cast(_, value)
-        | Expression::Checked(_, value, ..)
-        | Expression::FloatToInt(value) => each(value, found),
-        Expression::Then(one, two)
-        | Expression::SetField(one, _, _, two)
-        | Expression::Binary(_, _, one, two)
-        | Expression::And(one, two)
-        | Expression::Or(one, two)
-        | Expression::Caused(one, two)
-        | Expression::Kept(one, two)
-        | Expression::InstanceOf(one, two)
-        | Expression::ListJoin(_, one, two)
-        | Expression::Index(one, two, _)
-        | Expression::Find(one, two, _)
-        | Expression::Lookup(one, two, ..)
-        | Expression::Has(one, two, _)
-        | Expression::ArrayGet(one, two)
-        | Expression::ArrayIsset(one, two)
-        | Expression::Mixed(_, one, two) => {
-            each(one, found);
-            each(two, found);
-        }
-        Expression::Conditional(one, two, three) => {
-            each(one, found);
-            each(two, found);
-            each(three, found);
-        }
-        Expression::Initialize(object, _, values) => {
-            each(object, found);
-            for (_, value) in values {
-                each(value, found);
-            }
-        }
-        Expression::Parallel(_, values, count) => {
-            for value in values {
-                each(value, found);
-            }
-            each(count, found);
-        }
-        Expression::Mutate(_, place, values, _) => {
-            each_place(place, found);
-            for value in values {
-                each(value, found);
-            }
-        }
-        Expression::Named(name, values) => {
-            each(name, found);
-            for value in values {
-                each(value, found);
-            }
-        }
-        Expression::Around(before, value, after) => {
-            each_in(before, found);
-            each(value, found);
-            each_in(after, found);
-        }
-        Expression::Leave(statement, _) => each_statement(statement, found),
-        Expression::SetElement(place, index, value) => {
-            each_place(place, found);
-            each(index, found);
-            each(value, found);
-        }
-        Expression::Table { entries, .. } => {
-            for (key, value) in entries {
-                each(key, found);
-                if let Some(value) = value {
-                    each(value, found);
-                }
-            }
-        }
-        Expression::Put(place, key, value, _) => {
-            each_place(place, found);
-            each(key, found);
-            if let Some(value) = value {
-                each(value, found);
-            }
-        }
-        Expression::Remove(place, key, _) => {
-            each_place(place, found);
-            each(key, found);
-        }
-        Expression::ArrayOf(items) => {
-            for item in items {
-                match item {
-                    Item::Next(value) | Item::Spread(value) => each(value, found),
-                    Item::At(key, value) => {
-                        each(key, found);
-                        each(value, found);
-                    }
-                }
-            }
-        }
-    }
 }
