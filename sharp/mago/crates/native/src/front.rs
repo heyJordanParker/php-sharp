@@ -12742,13 +12742,41 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
         // `super.name(…)` runs the method of the class above, on this object.
-        if let Some(Expression::Parent(_)) = object {
-            let Some((this, base)) = self.base_of(body) else {
+        if let Some(Expression::Parent(keyword)) = object {
+            // A static method holds no object: its `Self` is the class it runs for, and its base is that class's.
+            let own = || {
+                let late = self.late_self.borrow().clone();
+                late.or_else(|| {
+                    Some(Instance { class: self.enclosing(keyword.span.start.offset)?, arguments: Vec::new() })
+                })
+            };
+            let (this, base, from) = match self.base_of(body) {
+                Some((this, base)) => (Some(this), base, None),
+                None => {
+                    let Some(own) = own() else {
+                        return self.refuse(expression, "A call of a base method");
+                    };
+                    let Some(base) = tables.templates.get(&own.class).and_then(|template| template.base.clone()) else {
+                        return self.refuse(expression, "A call of a base method");
+                    };
+                    (None, Instance { class: base, arguments: Vec::new() }, Some(own))
+                }
+            };
+            // A base method that reads `Self` has a copy for the class that calls it.
+            let copy = from.filter(|_| {
+                tables
+                    .templates
+                    .get(&base.class)
+                    .is_some_and(|template| template.late_clones.iter().any(|held| held == name.value))
+            });
+            let taken = match copy {
+                Some(own) => tables.signatures.get(&(own, name.value.to_vec(), Vec::new())).map(Arc::clone),
+                None => self.method_of(tables, &base, name.value, Vec::new()),
+            };
+            let Some(taken) = taken else {
                 return self.refuse(expression, "A call of a base method");
             };
-            let Some(taken) = self.method_of(tables, &base, name.value, Vec::new()) else {
-                return self.refuse(expression, "A call of a base method");
-            };
+            let this = this.unwrap_or(mir::Expression::Null(Type::Object));
             let mut values = if taken.is_static { Vec::new() } else { vec![this] };
             values.append(&mut self.arguments(
                 body,
