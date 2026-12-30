@@ -1232,9 +1232,14 @@ function responseFinish(): void {}
 function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
 
 /**
- * The number of the calling thread, which no other thread of the process has.
+ * What `databaseHold` keeps under `$key` for the calling thread, null when it keeps nothing.
  */
-function databaseThread(): int {}
+function databaseHeld(string $key): mixed {}
+
+/**
+ * Keeps `$value` under `$key` for the calling thread alone, and nothing for null.
+ */
+function databaseHold(string $key, mixed $value): void {}
 
 /**
  * @param list<mixed> $parameters
