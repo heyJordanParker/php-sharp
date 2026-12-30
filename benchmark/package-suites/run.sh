@@ -11,7 +11,7 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -c safe.directory='*' -C "$scripts" rev-parse --show-toplevel)"
 package="$(cd "$1" && pwd)"
 work=$2
-sharp="$root/sharp/build/linux-x86_64/mago-native/debug/sharp"
+sharp="$root/sharp/build/linux-x86_64/mago-native/release/sharp"
 triple=x86_64-unknown-linux-musl
 runtime="$root/sharp/build/linux-x86_64/pkg5-lib/$triple/release/libmago_native.a"
 
