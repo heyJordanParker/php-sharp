@@ -34,6 +34,17 @@ pub(super) fn called(entry: u32) -> (u32, u32) {
     if entry >= CHANGE_THIS { (entry, 0) } else { (entry & !(THIS | OWN), entry & (THIS | OWN)) }
 }
 
+/// What holds a body to having no effect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    /// It builds a value.
+    Builds,
+    /// It is a law, which changes nothing either.
+    Law,
+    /// It is a `when`, which changes nothing either.
+    Condition,
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     /// What the method being checked has called, in the order it runs.
@@ -52,15 +63,15 @@ pub(super) struct Effects {
     after: Vec<(u32, At, Vec<u32>)>,
     /// Whether each `extern` line gives an effect: to a class and its method, or to a class or function and no method.
     externs: HashMap<(Vec<u8>, Vec<u8>), bool>,
-    /// The number of the body being walked, when it may have no effect, with whether it may change nothing either.
-    pub(super) pure: Option<(u32, bool)>,
+    /// The number of the body being walked, when it may have no effect, with what holds it to that.
+    pub(super) pure: Option<(u32, Held)>,
     /// Whether the body being walked builds an object, which its writes of `this` are part of.
     pub(super) building: bool,
     /// Where a law the class owes is refused, as no line of the file states it.
     pub(super) owed: Option<At>,
     bodies: u32,
     /// The calls of such bodies, with what running each one calls.
-    held: Vec<(u32, bool, At, Vec<u32>)>,
+    held: Vec<(u32, Held, At, Vec<u32>)>,
 }
 
 impl Checker<'_> {
@@ -104,13 +115,13 @@ impl Checker<'_> {
     /// Records the call at `at`, which reaches `callee`, and whose parts called what `made` holds past `start`. A
     /// call that `maps` is on a `Routes`, gives one or takes one.
     pub(super) fn ran(&mut self, at: At, maps: bool, callee: u32, start: usize) {
-        if let Some((body, law)) = self.effects.pure
+        if let Some((body, held)) = self.effects.pure
             && self.lambdas == 0
         {
             let mut ran = self.effects.made[start..].to_vec();
             ran.push(callee);
             let at = self.effects.owed.unwrap_or(at);
-            self.effects.held.push((body, law, at, ran));
+            self.effects.held.push((body, held, at, ran));
         }
         // The standard library builds the routes themselves.
         if self.in_library() {
@@ -177,15 +188,9 @@ impl Checker<'_> {
     }
 
     /// Says the body being walked may have no effect.
-    pub(super) fn hold_pure(&mut self) {
+    pub(super) fn hold(&mut self, held: Held) {
         self.effects.bodies += 1;
-        self.effects.pure = Some((self.effects.bodies, false));
-    }
-
-    /// Says the law being walked may have no effect and change nothing.
-    pub(super) fn hold_law(&mut self) {
-        self.effects.bodies += 1;
-        self.effects.pure = Some((self.effects.bodies, true));
+        self.effects.pure = Some((self.effects.bodies, held));
     }
 
     /// Records the call a comparison at `at` makes of the operator `called` that `of`'s class declares.
@@ -291,8 +296,8 @@ impl Checker<'_> {
         let (writes, own_writes) = self.reaching_change();
         self.refuse_sites(&has, &writes, &own_writes);
         let effect = |entry: u32| entry == EFFECT || has.get(called(entry).0 as usize) == Some(&true);
-        let mut first: HashMap<u32, (bool, At)> = HashMap::default();
-        for (body, law, at, ran) in held {
+        let mut first: HashMap<u32, (Held, At)> = HashMap::default();
+        for (body, holds, at, ran) in held {
             let changes = |entry: u32| {
                 let (callee, on) = called(entry);
                 let callee = callee as usize;
@@ -302,17 +307,22 @@ impl Checker<'_> {
                     || writes.get(callee) == Some(&true)
                     || (on != OWN && own_writes.get(callee) == Some(&true))
             };
-            if ran.iter().any(|&entry| effect(entry) || (law && changes(entry))) {
-                let kept = first.entry(body).or_insert((law, at));
+            if ran.iter().any(|&entry| effect(entry) || (holds != Held::Builds && changes(entry))) {
+                let kept = first.entry(body).or_insert((holds, at));
                 if at.row < kept.1.row {
                     kept.1 = at;
                 }
             }
         }
-        let mut first: Vec<(u32, (bool, At))> = first.into_iter().collect();
+        let mut first: Vec<(u32, (Held, At))> = first.into_iter().collect();
         first.sort_unstable_by_key(|&(body, _)| body);
-        for (_, (law, at)) in first {
-            self.found(if law { "impure-law" } else { "incompatible-effects" }, at);
+        for (_, (holds, at)) in first {
+            let code = match holds {
+                Held::Builds => "incompatible-effects",
+                Held::Law => "impure-law",
+                Held::Condition => "invalid-condition",
+            };
+            self.found(code, at);
         }
         let mut refused = HashSet::default();
         for (method, at, ran) in after {

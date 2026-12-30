@@ -9,6 +9,7 @@ use crate::types::BOOL;
 use crate::types::VOID;
 
 use super::Checker;
+use super::effects::Held;
 
 impl Checker<'_> {
     /// Checks the attributes, the bindings and the module laws of every file.
@@ -106,7 +107,7 @@ impl Checker<'_> {
     /// The condition and the claim of the law at `at`, of the class `class`.
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
-        self.hold_law();
+        self.hold(Held::Law);
         let named = self.child(at, NodeKind::LocalIdentifier).map_or(0, |one| self.name(one));
         if OWED_LAW_NAMES.iter().any(|owed| owed.as_bytes() == self.text(named)) {
             let declared = self.declarations.classes[class as usize].at;
@@ -135,5 +136,18 @@ impl Checker<'_> {
             self.returns = VOID;
             self.statement(proof);
         }
+    }
+
+    /// The `when` of the method at `at`: a test with no effect, which its body starts from.
+    pub(super) fn when(&mut self, at: At) {
+        let Some(condition) = self.child(at, NodeKind::Parenthesized) else {
+            return;
+        };
+        let (pure, building) = (self.effects.pure, self.effects.building);
+        self.effects.building = false;
+        self.hold(Held::Condition);
+        self.value(condition, BOOL);
+        (self.effects.pure, self.effects.building) = (pure, building);
+        self.assume(condition, true);
     }
 }

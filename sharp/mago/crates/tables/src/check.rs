@@ -811,7 +811,7 @@ impl Checker<'_> {
                 NodeKind::PropertyConcreteItem | NodeKind::ClassLikeConstantItem => {
                     self.start(class, u32::MAX);
                     if builds && self.kind(one) == NodeKind::PropertyConcreteItem {
-                        self.hold_pure();
+                        self.hold(effects::Held::Builds);
                     }
                     if let Some(&value) = self.parts(one).get(1) {
                         let got = self.value(value, held);
@@ -823,7 +823,7 @@ impl Checker<'_> {
                 }
                 NodeKind::PropertyHookConcreteExpressionBody => {
                     self.start(class, u32::MAX);
-                    self.hold_pure();
+                    self.hold(effects::Held::Builds);
                     self.report.bodies += 1;
                     for part in self.parts(one) {
                         self.value(part, held);
@@ -831,7 +831,7 @@ impl Checker<'_> {
                 }
                 NodeKind::Block => {
                     self.start(class, u32::MAX);
-                    self.hold_pure();
+                    self.hold(effects::Held::Builds);
                     self.report.bodies += 1;
                     self.returns = held;
                     self.statement(one);
@@ -862,7 +862,7 @@ impl Checker<'_> {
                 continue;
             }
             self.start(class, u32::MAX);
-            self.hold_pure();
+            self.hold(effects::Held::Builds);
             self.report.bodies += 1;
             let sets =
                 self.child(accessor, NodeKind::LocalIdentifier).is_some_and(|one| self.text(self.name(one)) == b"set");
@@ -892,7 +892,9 @@ impl Checker<'_> {
         let Some(&inner) = self.parts(body).first() else {
             return;
         };
-        if self.kind(inner) == NodeKind::MethodAbstractBody {
+        // A method with no body still states its `when`.
+        let abstracted = self.kind(inner) == NodeKind::MethodAbstractBody;
+        if abstracted && self.child(at, NodeKind::Parenthesized).is_none() {
             return;
         }
         let member = self.declarations.by_row.get(&(at.file, at.row)).copied().unwrap_or(u32::MAX);
@@ -900,9 +902,9 @@ impl Checker<'_> {
             return;
         }
         self.start(class, member);
-        self.report.bodies += 1;
+        self.report.bodies += usize::from(!abstracted);
         if self.builds_data(class, member, at) {
-            self.hold_pure();
+            self.hold(effects::Held::Builds);
             let called = self.declarations.classes[class as usize].name;
             self.effects.building = self.kind(at) == NodeKind::NamedConstructor
                 || self.declarations.members[member as usize].name == self.short_name(called);
@@ -919,6 +921,10 @@ impl Checker<'_> {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let taken = self.parameter_of(member, number);
             self.declare(called, taken, taken);
+        }
+        self.when(at);
+        if abstracted {
+            return;
         }
         if let Some(initializer) = self.child(at, NodeKind::ConstructorInitializer) {
             self.constructor_call(initializer);
