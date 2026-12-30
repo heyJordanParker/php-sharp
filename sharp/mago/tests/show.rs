@@ -664,7 +664,7 @@ public class RanksTests
 "#;
 
 #[test]
-fn a_library_method_names_the_librarys_tests_of_it_in_a_project_without_tests() {
+fn a_library_method_names_its_library_tests_in_a_project_without_tests() {
     let project = shop();
 
     let shown = printed(&show(project.path(), "SortedSet.last"));
@@ -674,7 +674,7 @@ fn a_library_method_names_the_librarys_tests_of_it_in_a_project_without_tests() 
 }
 
 #[test]
-fn the_projects_own_tests_of_a_library_method_stand_before_the_librarys() {
+fn the_projects_own_tests_of_a_library_method_stand_first() {
     let project = tested_shop(RANKS_TESTS);
 
     let shown = printed(&show(project.path(), "SortedSet.last"));
