@@ -8,6 +8,7 @@ mod php;
 mod query;
 mod routes;
 mod shape;
+mod stored;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -151,6 +152,7 @@ pub fn check(tables: &mut Tables) -> Report {
     checker.route_paths();
     checker.mcp_tools();
     checker.project_shape();
+    checker.family_keys();
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -2251,6 +2253,7 @@ impl Checker<'_> {
             Some((constructor, _)) => self.given(constructor, arguments, &mut given, at),
             None => self.loose(arguments),
         }
+        self.required_properties(class, at);
 
         self.apply(instance, &given)
     }

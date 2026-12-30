@@ -27,12 +27,18 @@ impl Checker<'_> {
         let column = attributes.iter().any(|&one| self.is_data_attribute(one, b"ColumnType"));
         let filter = self.text(name) == b"hasQueryFilter"
             && self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Data\\EntityTypeBuilder";
-        if !entity && !column && !filter {
+        let cookie = self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Net\\ProtectedCookie";
+        if !entity && !column && !filter && !cookie {
             return;
         }
         let parameter = self.types.make(Shape::Parameter, member << 8, &[]);
         let value = self.apply(parameter, given);
         if value == crate::types::ANY || self.types.shape(value) == Shape::Parameter {
+            return;
+        }
+        if cookie {
+            self.protected_cookie(value, at);
+
             return;
         }
         let bare = self.types.without(value, NULL);
@@ -80,7 +86,7 @@ impl Checker<'_> {
         all
     }
 
-    fn class_has(&mut self, class: u32, name: &[u8]) -> bool {
+    pub(super) fn class_has(&mut self, class: u32, name: &[u8]) -> bool {
         let attributes = self.declarations.classes[class as usize].attributes.clone();
 
         attributes.into_iter().any(|at| self.is_data_attribute(at, name))
@@ -102,7 +108,7 @@ impl Checker<'_> {
     }
 
     /// The properties `class` declares that are no static, each with its name, in the order they are written.
-    fn properties_of(&self, class: u32) -> Vec<(Name, u32)> {
+    pub(super) fn properties_of(&self, class: u32) -> Vec<(Name, u32)> {
         let mut all: Vec<(Name, u32)> = self.declarations.classes[class as usize]
             .members
             .iter()

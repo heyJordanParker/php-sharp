@@ -1,0 +1,49 @@
+namespace Sharp.Net;
+
+import Sharp.Key;
+import Sharp.Tag;
+import Sharp.Data.Table;
+
+public static class ProtectedCookie
+{
+    public static string protect<T>(T value) => "";
+}
+
+public struct Open
+{
+    public Open(public string draft { get; }) {}
+}
+
+public struct Sealed
+{
+    public Sealed(public Secret draft { get; }) {}
+}
+
+[Table("integrations")]
+[Tag("type")]
+public abstract class Integration {}
+
+public class Mailgun : Integration {} // expect: invalid-struct
+
+[Key("stripe")] // expect: invalid-struct
+public class Stripe : Integration {}
+
+[Key("stripe")] // expect: invalid-struct
+public class Second : Integration {}
+
+public class Post
+{
+    public required late Post parent { get; set; }
+
+    public Post() {}
+}
+
+public class Creator
+{
+    public void run(Open open, Sealed secret)
+    {
+        ProtectedCookie.protect(open); // expect: invalid-struct
+        ProtectedCookie.protect(secret);
+        const made = new Post() { parent: new Post() }; // expect: missing-required-property
+    }
+}
