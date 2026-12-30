@@ -15,12 +15,11 @@ extern Internal.databaseRows uses any;
 extern Internal.databaseAnswer uses any;
 extern Internal.databaseFirst uses any;
 extern Internal.databaseScalar uses any;
+extern Internal.databaseHeld uses none;
+extern Internal.databaseHold uses none;
 
 internal class DriverConnection
 {
-    private PerThread<int> opened = new PerThread<int>();
-    private PerThread<DatabaseTurn> turns = new PerThread<DatabaseTurn>();
-
     public DriverConnection(
         private string driver,
         private string settings,
@@ -30,21 +29,21 @@ internal class DriverConnection
 
     public void close()
     {
-        if (this.opened.get() is int id) {
+        if (Internal.databaseHeld(this.key("opened")) is int id) {
             Internal.databaseClose(id);
-            this.opened.remove();
+            Internal.databaseHold(this.key("opened"), null);
         }
-        this.turns.remove();
+        Internal.databaseHold(this.key("turn"), null);
     }
 
     // Each thread has a connection of its own, so its statements take turns with each other alone.
     public DatabaseTurn turn()
     {
-        if (this.turns.get() is DatabaseTurn turn) {
+        if (Internal.databaseHeld(this.key("turn")) is DatabaseTurn turn) {
             return turn;
         }
         const turn = new DatabaseTurn();
-        this.turns.set(turn);
+        Internal.databaseHold(this.key("turn"), turn);
 
         return turn;
     }
@@ -92,7 +91,7 @@ internal class DriverConnection
 
     private async int connected()
     {
-        if (this.opened.get() is int id) {
+        if (Internal.databaseHeld(this.key("opened")) is int id) {
             return id;
         }
         const call = Internal.databaseOpen(this.driver, this.settings, this.user ?? "", this.password ?? "");
@@ -103,10 +102,12 @@ internal class DriverConnection
             throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
         }
         const id = Internal.databaseOpened(call);
-        this.opened.set(id);
+        Internal.databaseHold(this.key("opened"), id);
 
         return id;
     }
+
+    private string key(string what) => `${what}.${global.spl_object_id(this)}`;
 
     private static void checked(List<Any?> failure)
     {
