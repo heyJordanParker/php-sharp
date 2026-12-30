@@ -31,7 +31,7 @@ fn main() -> std::io::Result<()> {
 
     if std::env::var_os("TABLES_DUMP").is_some() {
         let mut texts = vec![String::new(); tables.names.len() + 1];
-        for (text, &name) in tables.names.iter() {
+        for (text, name) in tables.names.iter() {
             texts[name as usize] = String::from_utf8_lossy(text).into_owned();
         }
         for rows in &tables.files {
