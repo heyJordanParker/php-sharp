@@ -1,0 +1,65 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Job> jobs = [];
+        let x = 3;
+        for (let i = 0; i < 1500; i++) {
+            List<string> after = [];
+            for (let k = 0; k < 3; k++) {
+                x = x * 48271 % 2147483647;
+                if (i > 0) {
+                    after.add(`job${x % i}`);
+                }
+            }
+            jobs.add(new Job(`job${i}`, x % 50 + 1, after));
+        }
+        let sum = 0;
+        for (let round = 0; round < 10; round++) {
+            const waits = new Map<string, int>();
+            const followers = new Map<string, List<string>>();
+            const costs = new Map<string, int>();
+            for (const job of jobs) {
+                const names = job.after.toSet();
+                waits[job.name] = names.count();
+                costs[job.name] = job.cost;
+                for (const name of names) {
+                    let known = followers[name] ?? [];
+                    known.add(job.name);
+                    followers[name] = known;
+                }
+            }
+            List<string> ready = jobs.filter(job => (waits[job.name] ?? 0) == 0).map(job => job.name);
+            const ends = new Map<string, int>();
+            let done = 0;
+            while (done < ready.count()) {
+                const name = ready[done];
+                done++;
+                const end = (ends[name] ?? 0) + (costs[name] ?? 0);
+                sum = (sum + end) % 1000000007;
+                for (const next of followers[name] ?? []) {
+                    if (end > (ends[next] ?? 0)) {
+                        ends[next] = end;
+                    }
+                    const left = (waits[next] ?? 0) - 1;
+                    waits[next] = left;
+                    if (left == 0) {
+                        ready.add(next);
+                    }
+                }
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

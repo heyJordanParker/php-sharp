@@ -1,0 +1,15 @@
+namespace App;
+
+internal class Node
+{
+    internal int key { get; }
+    internal int value { get; set; }
+    internal Node? left { get; set; } = null;
+    internal Node? right { get; set; } = null;
+
+    internal Node(int key, int value)
+    {
+        this.key = key;
+        this.value = value;
+    }
+}

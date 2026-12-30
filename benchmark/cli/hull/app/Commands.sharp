@@ -1,0 +1,57 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<Spot> half(List<Spot> spots)
+    {
+        List<Spot> kept = [];
+        for (const spot of spots) {
+            while (kept.count() >= 2 && kept[kept.count() - 2].turn(kept[kept.count() - 1], spot) <= 0) {
+                kept.removeLast();
+            }
+            kept.add(spot);
+        }
+        kept.removeLast();
+
+        return kept;
+    }
+
+    private static List<Spot> around(List<Spot> spots)
+    {
+        const ordered = spots.sortedWith((one, two) => one.x == two.x ? one.y - two.y : one.x - two.x);
+
+        return [...Commands.half(ordered), ...Commands.half(ordered.reversed())];
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let x = 17;
+        for (let round = 0; round < 20; round++) {
+            List<Spot> spots = [];
+            for (let i = 0; i < 3000; i++) {
+                x = x * 48271 % 2147483647;
+                const across = x % 10000;
+                x = x * 48271 % 2147483647;
+                spots.add(new Spot { x: across, y: x % 10000 });
+            }
+            const hull = Commands.around(spots);
+            let area = 0;
+            for (let i = 0; i < hull.count(); i++) {
+                const next = hull[(i + 1) % hull.count()];
+                area += hull[i].x * next.y - next.x * hull[i].y;
+            }
+            sum = (sum + area + hull.count()) % 1000000007;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

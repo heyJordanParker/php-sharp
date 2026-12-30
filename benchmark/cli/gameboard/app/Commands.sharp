@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let x = 5;
+        let sum = 0;
+        for (let game = 0; game < 60; game++) {
+            const board = new Board(4);
+            board.place(3, 2);
+            for (let turn = 0; turn < 400; turn++) {
+                let moved = false;
+                for (let side = 0; side < 4; side++) {
+                    if (!moved) {
+                        moved = board.slide();
+                    }
+                    board.turn();
+                }
+                if (!moved) {
+                    break;
+                }
+                x = x * 48271 % 2147483647;
+                const free = board.free();
+                if (free > 0) {
+                    board.place(x % free, x % 10 == 0 ? 4 : 2);
+                }
+            }
+            sum += board.score;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

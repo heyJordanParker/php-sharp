@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let text = "";
+        let x = 3;
+        const names = ["north", "south", "east", "west"];
+        for (let i = 0; i < 8000; i++) {
+            x = x * 48271 % 2147483647;
+            text += `${i},${names[x % 4]},${x % 500},${x % 7}\n`;
+        }
+        const totals = new Map<string, int>();
+        const sold = new Map<int, int>();
+        let bad = 0;
+        for (const line of text.lines()) {
+            const fields = line.split(",");
+            if (fields.count() != 4) {
+                bad++;
+                continue;
+            }
+            const price = Int.parse(fields[2]).unwrap();
+            const count = Int.parse(fields[3]).unwrap();
+            totals[fields[1]] = (totals[fields[1]] ?? 0) + price * count;
+            sold[count] = (sold[count] ?? 0) + 1;
+        }
+        for (const name of totals.keys().sortedBy(name => name)) {
+            this.console.writeLine(`${name}: ${totals[name] ?? 0}`);
+        }
+        this.console.writeLine(`${bad} ${sold.count()} ${sold[0] ?? 0}`);
+
+        return ExitCode.success;
+    }
+}
