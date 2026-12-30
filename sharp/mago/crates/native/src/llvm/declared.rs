@@ -104,6 +104,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
     let wrapper = |(place, function): (usize, &Function)| {
         let at = function.name.windows(2).position(|pair| pair == b"::")?;
         let taken = &function.locals[..function.parameters];
+        if function.name.windows(7).any(|w| w == b"static$") { eprintln!("DBG8 {:?} {:?} {} {}", String::from_utf8_lossy(&function.name), function.returns, function.asynchronous, function.parameters); }
         let gives = function.returns.iter().all(|kind| casts(*kind) || *kind == Type::Object);
         // PHP's own exceptions take another as `?Throwable`, which the trampoline checks.
         let thrown = function.name[at + 2..] == *MAKES && THROWN_BY_PHP.contains(&&function.name[..at]);
