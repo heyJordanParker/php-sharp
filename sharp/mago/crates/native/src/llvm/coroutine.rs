@@ -172,13 +172,20 @@ impl<'context> Writer<'context, '_, '_> {
         let size = intrinsic(&self.builder, self.module, c"llvm.coro.size", &mut sized, &mut [])?;
         // SAFETY: `llvm.coro.size.i64` gives an `i64`.
         let size = unsafe { IntValue::new(size) };
-        let memory = self.memory(size)?;
+        // The collector reads the locals of a paused `yield` before its body wrote them. No code reads those of an
+        // `async` body before that.
+        let memory = if generator { self.memory(size)? } else { self.memory_of(self.runtime.allocate, size)? };
         let begin = c"llvm.coro.begin";
         let handle = intrinsic(&self.builder, self.module, begin, &mut [], &mut [id, memory.as_value_ref()])?;
 
         let layout = layout(self.context, gives, taken);
         let size = layout.size_of().ok_or(Failure::new("an `Async` has no size"))?;
-        let object = self.memory(size)?;
+        let object = self.memory_of(self.runtime.allocate, size)?;
+        for (index, kind) in layout.get_field_types().into_iter().enumerate().skip(2) {
+            let index = u32::try_from(index).map_err(|_| Failure::new("a method has too many locals"))?;
+            let slot = self.builder.build_struct_gep(layout, object, index, "")?;
+            self.builder.build_store(slot, kind.const_zero())?;
+        }
         let entries = match (generator, gives) {
             (true, Some(gives)) => self.table_of_generators(gives, taken)?,
             _ => self.table_of_asyncs(gives, taken)?,

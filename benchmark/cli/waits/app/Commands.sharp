@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static async int doubled(int x) => x * 2 % 1000003;
+
+    private static async int stepped(int x)
+    {
+        const once = await Commands.doubled(x);
+
+        return once + await Commands.doubled(once + 1);
+    }
+
+    public async ExitCode main()
+    {
+        let total = 0;
+        for (let i = 0; i < 1000000; i++) {
+            total = (total + await Commands.stepped(i)) % 1000003;
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}
