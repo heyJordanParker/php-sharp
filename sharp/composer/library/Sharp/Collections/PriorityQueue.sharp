@@ -21,22 +21,18 @@ public class PriorityQueue<TElement, TPriority>
 
     public void enqueue(TElement element, TPriority priority)
     {
-        let place = this.elements.count();
+        const place = this.placeOf(this.priorities, priority);
+        let last = this.elements.count();
         this.elements.add(element);
         this.priorities.add(priority);
-        try {
-            while (place > 0) {
-                const parent = (place - 1) / 2;
-                if (this.order(priority, this.priorities[parent]) >= 0) {
-                    break;
-                }
-                this.move(parent, place);
-                place = parent;
-            }
-        } finally {
-            this.elements[place] = element;
-            this.priorities[place] = priority;
+        while (last > place) {
+            const parent = (last - 1) / 2;
+            this.elements[last] = this.elements[parent];
+            this.priorities[last] = this.priorities[parent];
+            last = parent;
         }
+        this.elements[place] = element;
+        this.priorities[place] = priority;
     }
 
     public TElement peek() =>
@@ -50,36 +46,60 @@ public class PriorityQueue<TElement, TPriority>
             throw new InvalidOperationException("PriorityQueue.dequeue: the queue is empty");
         }
         const lowest = this.elements[0];
-        const element = this.elements.removeLast();
-        const priority = this.priorities.removeLast();
-        const count = this.elements.count();
-        if (count == 0) {
-            return lowest;
+        const count = this.elements.count() - 1;
+        const place = this.placeOfLast(this.priorities, count);
+        // Each element on the way moves up one. The bits of a place, counted from 1, are the way to it.
+        let left = 0;
+        while ((place + 1) >> left > 1) {
+            left++;
         }
-        let place = 0;
-        try {
-            while (2 * place + 1 < count) {
-                let child = 2 * place + 1;
-                if (child + 1 < count && this.order(this.priorities[child + 1], this.priorities[child]) < 0) {
-                    child++;
-                }
-                if (this.order(this.priorities[child], priority) >= 0) {
-                    break;
-                }
-                this.move(child, place);
-                place = child;
-            }
-        } finally {
-            this.elements[place] = element;
-            this.priorities[place] = priority;
+        for (let to = 0; to < place; left--) {
+            const from = ((place + 1) >> (left - 1)) - 1;
+            this.elements[to] = this.elements[from];
+            this.priorities[to] = this.priorities[from];
+            to = from;
         }
+        this.elements[place] = this.elements[count];
+        this.priorities[place] = this.priorities[count];
+        this.elements.removeLast();
+        this.priorities.removeLast();
 
         return lowest;
     }
 
-    private void move(int from, int to)
+    // Where the last element goes once the first one is gone, which leaves `count` of them. It takes the first one's
+    // place, and goes down past each that is before it. It mostly goes far, so the way down is found first, by the lower
+    // child each time, and its place then from the end of that way.
+    private int placeOfLast(List<TPriority> priorities, int count)
     {
-        this.elements[to] = this.elements[from];
-        this.priorities[to] = this.priorities[from];
+        const last = priorities[count];
+        let place = 0;
+        while (2 * place + 2 < count) {
+            const right = 2 * place + 2;
+            place = this.order(priorities[right], priorities[right - 1]) < 0 ? right : right - 1;
+        }
+        if (2 * place + 1 < count) {
+            place = 2 * place + 1;
+        }
+        while (place > 0 && this.order(priorities[place], last) >= 0) {
+            place = (place - 1) / 2;
+        }
+
+        return place;
+    }
+
+    // Where a new element goes, which goes up from the end past each that is after it.
+    private int placeOf(List<TPriority> priorities, TPriority priority)
+    {
+        let place = priorities.count();
+        while (place > 0) {
+            const parent = (place - 1) / 2;
+            if (this.order(priority, priorities[parent]) >= 0) {
+                break;
+            }
+            place = parent;
+        }
+
+        return place;
     }
 }
