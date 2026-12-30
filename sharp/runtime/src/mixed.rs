@@ -19,7 +19,6 @@ use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
 use crate::value::Elements;
-use crate::value::Entry;
 use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -765,7 +764,7 @@ impl Array {
     fn places(&self) -> usize {
         match self.store() {
             Store::List(values) => values.len(),
-            Store::Table(table) => table.listed().len(),
+            Store::Table(table) => table.places(),
         }
     }
 
@@ -1339,10 +1338,10 @@ impl Array {
     pub(crate) fn table_entries(&self) -> impl Iterator<Item = (Key, Mixed, Option<*const c_void>)> {
         let table = match self.store() {
             Store::List(_) => None,
-            Store::Table(table) => Some(table.listed()),
+            Store::Table(table) => Some(table),
         };
 
-        table.into_iter().flatten().filter_map(Entry::pair).map(|(key, slot)| {
+        table.into_iter().flat_map(Keyed::iter).map(|(key, slot)| {
             let shared = (slot[1] == SHARED).then_some(slot[0] as *const c_void);
 
             (Key::clone(&key), Mixed::of_slot(slot), shared)
@@ -1359,7 +1358,7 @@ impl Array {
     pub fn iter(&self) -> Iter<'_> {
         match self.store() {
             Store::List(values) => Iter(Walk::List(values.iter().enumerate())),
-            Store::Table(table) => Iter(Walk::Table(table.listed().iter())),
+            Store::Table(table) => Iter(Walk::Table(table, 0)),
         }
     }
 }
@@ -1379,7 +1378,8 @@ pub struct Iter<'array>(Walk<'array>);
 
 enum Walk<'array> {
     List(std::iter::Enumerate<std::slice::Iter<'array, Mixed>>),
-    Table(std::slice::Iter<'array, Entry>),
+    /// The table, and the place it goes on from.
+    Table(&'array Keyed, usize),
 }
 
 impl Iterator for Iter<'_> {
@@ -1389,8 +1389,11 @@ impl Iterator for Iter<'_> {
     fn next(&mut self) -> Option<(Key, Mixed)> {
         match &mut self.0 {
             Walk::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
-            Walk::Table(entries) => {
-                entries.find_map(Entry::pair).map(|(key, slot)| (Key::clone(&key), Mixed::of_slot(slot)))
+            Walk::Table(table, place) => {
+                let (found, key, slot) = table.entry_from(*place)?;
+                *place = found + 1;
+
+                Some((Key::clone(&key), Mixed::of_slot(slot)))
             }
         }
     }

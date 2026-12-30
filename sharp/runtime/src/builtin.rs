@@ -624,6 +624,9 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_split(text: Taken, length: i64, encoding: Taken) -> List<Text> {
+        if length == 1 && encoding.eq_ignore_ascii_case(b"UTF-8") && crate::value::Chars::utf8(&*text).is_some() {
+            return each_character(&text);
+        }
         let parts = quietly(|warn| mbstring::mb_str_split(&text, length, Some(&encoding), warn));
         let parts = parts.ok().into_iter().flat_map(|parts| {
             parts
@@ -636,6 +639,41 @@ mod text {
         });
 
         List::new(parts.collect())
+    }
+
+    /// The characters of a text that is UTF-8. Those of one byte are the one text each thread has for it.
+    fn each_character(text: &Text) -> List<Text> {
+        let Some(characters) = crate::value::Chars::utf8(text) else {
+            return List::new(Vec::new());
+        };
+        if characters.is_ascii() {
+            return List::new(Text::of_each_byte(text.iter().copied(), |character| character));
+        }
+        let mut made = Vec::with_capacity(text.len());
+        let mut ends = [0; 4];
+        for character in characters.chars() {
+            if character.is_ascii() {
+                made.extend(Text::of_each_byte(std::iter::once(character as u8), |character| character));
+            } else {
+                made.push(Text::copied(character.encode_utf8(&mut ends).as_bytes()));
+            }
+        }
+        made.shrink_to_fit();
+
+        List::new(made)
+    }
+
+    /// The code point of each character, or null for a text that is not UTF-8.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_code_points(text: Taken) -> Option<List<i64>> {
+        let characters = crate::value::Chars::utf8(&*text)?;
+        if characters.is_ascii() {
+            return Some(List::new(text.iter().map(|&byte| i64::from(byte)).collect()));
+        }
+        let mut points = Vec::with_capacity(characters.chars().count());
+        points.extend(characters.chars().map(|character| i64::from(u32::from(character))));
+
+        Some(List::new(points))
     }
 
     /// Where `needle` first stands in `text`, or -1 where PHP gives `false`.

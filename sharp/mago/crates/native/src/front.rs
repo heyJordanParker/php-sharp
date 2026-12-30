@@ -326,6 +326,17 @@ fn boxed_as_any(kind: Type, value: mir::Expression) -> Option<mir::Expression> {
     }
 }
 
+/// Whether the expression only works a number out of literals and locals, so it gives the same each time it is read.
+fn runs_nothing(expression: &Expression<'_>) -> bool {
+    match expression.unparenthesized() {
+        Expression::Literal(_) | Expression::ConstantAccess(_) => true,
+        Expression::Binary(binary) => {
+            binary.operator.is_arithmetic() && runs_nothing(binary.lhs) && runs_nothing(binary.rhs)
+        }
+        _ => false,
+    }
+}
+
 /// The value the `table` holds under a `key` it has.
 fn stored(table: mir::Expression, key: mir::Expression, kind: Type, value: Type) -> mir::Expression {
     let found = mir::Expression::Lookup(Box::new(table), Box::new(key), kind, value);
@@ -3767,51 +3778,41 @@ impl Tables {
         self.written("fold", 3, locals, result, body)
     }
 
-    /// The function of `groupBy`: each value of a list, in the `List` of its key. The map lets go of a group while the
-    /// value is added, so the group is added to in place.
+    /// The function of `groupBy`: each value of a list, in the `List` of its key, which grows where the map holds it.
     fn group(&self, element: Type, kind: Type, given: Type) -> Option<mir::FunctionId> {
         let text = match given {
             Type::Int => false,
             Type::Text => true,
             _ => return None,
         };
-        let [list, function, result, index, held, key, members] = [0, 1, 2, 3, 4, 5, 6].map(mir::Local);
+        let adds = match (text, element.element()) {
+            (true, mir::Element::Word) => "sharp_table_group_text_word",
+            (true, mir::Element::Byte) => "sharp_table_group_text_byte",
+            (true, mir::Element::Counted) => "sharp_table_group_text_reference",
+            (true, mir::Element::Mixed) => "sharp_table_group_text_mixed",
+            (false, mir::Element::Word) => "sharp_table_group_word_word",
+            (false, mir::Element::Byte) => "sharp_table_group_word_byte",
+            (false, mir::Element::Counted) => "sharp_table_group_word_reference",
+            (false, mir::Element::Mixed) => "sharp_table_group_word_mixed",
+        };
+        let [list, function, result, index, held, key] = [0, 1, 2, 3, 4, 5].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
-        let group = Type::List(element.element());
         let grouped = Type::Table { text, values: mir::Element::Counted };
-        let empty = || mir::Expression::List(element.element(), Vec::new());
-        let put = |value: mir::Expression| {
-            mir::Statement::Evaluate(mir::Expression::Put(
-                Box::new(mir::Place::Local(result)),
-                read(key),
-                Some(Box::new(value)),
-                given,
-            ))
-        };
-        let taken = mir::Statement::If {
-            condition: mir::Expression::Has(read(result), read(key), given),
-            then: vec![
-                mir::Statement::Set(members, mir::Expression::Lookup(read(result), read(key), given, group)),
-                put(empty()),
-            ],
-            otherwise: vec![mir::Statement::Set(members, empty())],
-        };
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
         let count = Box::new(mir::Expression::Count(read(list)));
+        let place = Box::new(mir::Place::Local(result));
         let each = mir::Statement::Loop {
             condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
             body: vec![
                 mir::Statement::Set(held, mir::Expression::Index(read(list), read(index), element)),
                 mir::Statement::Set(key, mir::Expression::Invoke(0, Some(given), vec![*read(function), *read(held)])),
-                taken,
-                mir::Statement::Append(mir::Place::Local(members), *read(held)),
-                put(*read(members)),
+                mir::Statement::Evaluate(mir::Expression::Mutate(adds, place, vec![*read(key), *read(held)], None)),
             ],
             step: vec![mir::Statement::Set(index, next)],
             test_first: true,
         };
-        let locals = vec![group, kind, grouped, Type::Int, element, given, group];
+        let locals = vec![Type::List(element.element()), kind, grouped, Type::Int, element, given];
         let body = vec![
             mir::Statement::Set(
                 result,
@@ -9249,7 +9250,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 // Its index is read once more by a write that reads the value first, so it runs nothing.
                 if self.is_list(body, access.array)
                     && self.holds_lists_of_values(body, access.array)
-                    && matches!(access.index.unparenthesized(), Expression::Literal(_) | Expression::ConstantAccess(_)) =>
+                    && runs_nothing(access.index) =>
             {
                 let outer = self.place(body, access.array)?;
                 let list = self.expression(body, access.array)?;
@@ -13286,7 +13287,27 @@ impl<'program, 'check> Front<'program, 'check> {
             (Some((class, index)), Some(held)) => Self::through_cell(tables, &signature, held, class, index),
             _ => signature.id,
         };
-        let called = mir::Expression::Call(function, values);
+        let reads_points = name.value == b"codePoints"
+            && values.len() == 1
+            && self.checked.types().call_target(expression).is_some_and(|target| {
+                target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\StringMembers")
+            });
+        let called = if reads_points {
+            // The method itself answers for a text that is not UTF-8, which it throws for.
+            let text = body.temporary(Type::Text);
+            let points = body.temporary(Type::List(mir::Element::Word));
+            let read = |local| mir::Expression::Local(local);
+            let kept = mir::Expression::Assign(text, Box::new(values.remove(0)));
+            let given = Type::List(mir::Element::Word);
+            let read_at_once = mir::Expression::Runtime("sharp_text_code_points", given, vec![kept]);
+            mir::Expression::Conditional(
+                Box::new(mir::Expression::IsNull(Box::new(mir::Expression::Assign(points, Box::new(read_at_once))))),
+                Box::new(mir::Expression::Call(function, vec![read(text)])),
+                Box::new(read(points)),
+            )
+        } else {
+            mir::Expression::Call(function, values)
+        };
 
         // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
         Ok(match signature.returns {

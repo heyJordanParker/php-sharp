@@ -126,10 +126,10 @@ impl Reader {
                 for (at, each) in entries.iter().enumerate() {
                     match (self.read(each, element, &format!("{path}[{at}]")), each) {
                         (Some([word, _]), Mixed::Int(_)) => {
-                            table.put(Key::Word(word.cast_signed()), [0, 0]);
+                            table.put_element(Key::Word(word.cast_signed()));
                         }
                         (Some(held), Mixed::String(text)) => {
-                            table.put(Key::Text(text.clone()), [0, 0]);
+                            table.put_element(Key::Text(text.clone()));
                             drop_held(Some(held), element);
                         }
                         _ => {}

@@ -2995,11 +2995,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let signature = pointer.fn_type(&[pointer.into(), index.get_type().into()], false);
             self.module.add_function("sharp_list_element", signature, None)
         });
+        // A list with one holder changes where it lies. The runtime copies any other first, and stops at an index the
+        // list has not, as what is worked out since the index was looked at may have changed it.
+        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let index = index.into_int_value();
+        let (start, length) = self.elements(list)?;
+        let inside = self.builder.build_int_compare(IntPredicate::ULT, index, length, "")?;
+        let stays = self.builder.build_and(self.held_alone(list)?, inside, "")?;
+        let (lies, copies, after) = (self.block("lies"), self.block("copies"), self.block("after"));
+        self.expect(stays, lies, copies)?;
+        self.builder.position_at_end(lies);
+        // SAFETY: the list has the element.
+        let place = unsafe { self.builder.build_in_bounds_gep(pointer, start, &[index], "")? };
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(copies);
         let moved = self.give_slot(slot)?;
         let found = self.builder.build_call(function, &[moved.into(), index.into()], "")?;
         self.take_slot(slot, moved)?;
+        let found = found.try_as_basic_value().unwrap_basic();
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(pointer, "")?;
+        phi.add_incoming(&[(&place, lies), (&found, copies)]);
 
-        Ok((object, found.try_as_basic_value().unwrap_basic().into_pointer_value()))
+        Ok((object, phi.as_basic_value().into_pointer_value()))
     }
 
     /// The one word the runtime takes a key of the type as, and whether it is a `string`, which a key held as a value of
@@ -3306,7 +3325,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         const GONE: u64 = u32::MAX as u64 - 1;
 
         let integer = self.context.i64_type();
-        let (entries, count) = self.entries(table)?;
+        let (entries, count, stride) = self.entries(table)?;
         let first = self.load(place.0)?.into_int_value();
         let before = self.current()?;
         let (looks, reads, passes, done) =
@@ -3318,10 +3337,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let there = self.builder.build_int_compare(IntPredicate::ULT, here, count, "")?;
         self.builder.build_conditional_branch(there, reads, done)?;
         self.builder.position_at_end(reads);
-        let layout = layouts::entry(self.context);
-        // SAFETY: the place is one the table has.
-        let entry = unsafe { self.builder.build_in_bounds_gep(layout, entries, &[here], "")? };
-        let next = self.builder.build_struct_gep(layout, entry, 3, "")?;
+        let entry = self.entry_after(entries, here, stride)?;
+        let next = self.builder.build_struct_gep(layouts::entry(self.context), entry, 2, "")?;
         let half = self.context.i32_type();
         let next = self.builder.build_load(half, next, "")?.into_int_value();
         let gone = self.builder.build_int_compare(IntPredicate::EQ, next, half.const_int(GONE, false), "")?;
@@ -3344,21 +3361,42 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         is_key: bool,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (entries, _) = self.entries(table)?;
+        let (entries, _, stride) = self.entries(table)?;
         let at = self.load(place.0)?.into_int_value();
-        let layout = layouts::entry(self.context);
-        // SAFETY: the place is one the table has.
-        let entry = unsafe { self.builder.build_in_bounds_gep(layout, entries, &[at], "")? };
-        let slot = self.builder.build_struct_gep(layout, entry, u32::from(is_key), "")?;
+        let part = if is_key {
+            self.entry_after(entries, at, stride)?
+        } else {
+            let from = self.builder.build_int_nuw_mul(at, stride, "")?;
+            // SAFETY: the place is one the table has.
+            unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), entries, &[from], "")? }
+        };
 
-        Ok(self.builder.build_load(value_type(self.context, kind), slot, "")?)
+        Ok(self.builder.build_load(value_type(self.context, kind), part, "")?)
     }
 
-    /// Where the entries of a table that a local of the loop holds are, and how many places they take.
+    /// The entry at the place, which ends where the next place starts.
+    fn entry_after(
+        &self,
+        entries: PointerValue<'context>,
+        place: IntValue<'context>,
+        stride: IntValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
+        const ENTRY: u64 = 16;
+
+        let integer = self.context.i64_type();
+        let next = self.builder.build_int_nuw_add(place, integer.const_int(1, false), "")?;
+        let end = self.builder.build_int_nuw_mul(next, stride, "")?;
+        let from = self.builder.build_int_nuw_sub(end, integer.const_int(ENTRY, false), "")?;
+
+        // SAFETY: the place is one the table has.
+        Ok(unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), entries, &[from], "")? })
+    }
+
+    /// Where the entries of a table that a local of the loop holds are, how many places they take, and the bytes of one.
     fn entries(
         &mut self,
         table: &'body Expression,
-    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+    ) -> Result<(PointerValue<'context>, IntValue<'context>, IntValue<'context>), Failure> {
         let table = self.borrowed(table)?.into_pointer_value();
         let layout = layouts::keyed(self.context);
         let start = self.builder.build_struct_gep(layout, table, 3, "")?;
@@ -3366,7 +3404,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let count = self.builder.build_struct_gep(layout, table, 4, "")?;
         let count = self.builder.build_load(self.context.i64_type(), count, "")?;
 
-        Ok((start.into_pointer_value(), count.into_int_value()))
+        let stride = self.builder.build_struct_gep(layout, table, 5, "")?;
+        let stride = self.builder.build_load(self.context.i64_type(), stride, "")?;
+
+        Ok((start.into_pointer_value(), count.into_int_value(), stride.into_int_value()))
     }
 
     fn remove(

@@ -110,20 +110,23 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
 }
 
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries, where they are, and how many
-/// places they take, those of the removed ones among them.
+/// places they take, those of the removed ones among them, and the bytes from one to the next.
 pub(super) fn keyed(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()], false)
+    context.struct_type(
+        &[integer.into(), pointer.into(), integer.into(), pointer.into(), integer.into(), integer.into()],
+        false,
+    )
 }
 
-/// An entry of a `Map` or a `Set`: its value's slot, the word of its key, what the word is, and the entry after it in
-/// its chain.
+/// An entry of a `Map` or a `Set`, which stands last in its place, after its value's slot in a `Map`: the word of its
+/// key, what the word is, and the entry after it in its chain.
 pub(super) fn entry(context: &Context) -> StructType<'_> {
     let half = context.i32_type();
 
-    context.struct_type(&[slot(context), context.i64_type().into(), half.into(), half.into()], false)
+    context.struct_type(&[context.i64_type().into(), half.into(), half.into()], false)
 }
 
 /// The bytes compiled code writes a value of a `Map` in.
