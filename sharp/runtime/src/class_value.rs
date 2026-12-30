@@ -270,7 +270,7 @@ fn without_null(value: &[u8]) -> &[u8] {
 }
 
 /// The type arguments of the class value, each whole.
-fn arguments(value: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn arguments(value: &[u8]) -> Vec<&[u8]> {
     if parameter(value).is_some() {
         return Vec::new();
     }

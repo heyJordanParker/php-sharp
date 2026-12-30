@@ -21,40 +21,58 @@ const NAME: &[u8] = b"ReflectionClass";
 /// The name of the described class, as it declares it.
 struct Mirror {
     class: Vec<u8>,
+    /// The object a `ReflectionObject` describes.
+    object: Option<Mixed>,
 }
 
 static TABLE: Table = Table::built_in::<Mirror>();
 static OBJECT_TABLE: Table = Table::built_in::<Mirror>();
 
-const METHODS: &[(&[u8], names::Call)] = &[
-    (b"getName", get_name),
-    (b"getShortName", get_short_name),
-    (b"getNamespaceName", get_namespace_name),
-    (b"getParentClass", get_parent_class),
-    (b"hasMethod", has_method),
-    (b"getMethod", get_method),
-    (b"getMethods", get_methods),
-    (b"getTraits", get_traits),
-    (b"hasProperty", has_property),
-    (b"getProperty", get_property),
-    (b"getProperties", get_properties),
-    (b"isInstance", is_instance),
-    (b"isSubclassOf", is_subclass_of),
-    (b"newInstance", new_instance),
-    (b"newInstanceArgs", new_instance_args),
-    (b"newInstanceWithoutConstructor", new_instance_without_constructor),
-    (b"getAttributes", get_attributes),
-];
+/// The methods of `ReflectionClass`, then the ones `$extra` adds.
+macro_rules! methods {
+    ($($extra:tt)*) => {
+        &[
+            (b"getName", get_name),
+            (b"getShortName", get_short_name),
+            (b"getNamespaceName", get_namespace_name),
+            (b"getParentClass", get_parent_class),
+            (b"hasMethod", has_method),
+            (b"getMethod", get_method),
+            (b"getMethods", get_methods),
+            (b"getTraits", get_traits),
+            (b"hasProperty", has_property),
+            (b"getProperty", get_property),
+            (b"getProperties", get_properties),
+            (b"isInstance", is_instance),
+            (b"isSubclassOf", is_subclass_of),
+            (b"newInstance", new_instance),
+            (b"newInstanceArgs", new_instance_args),
+            (b"newInstanceWithoutConstructor", new_instance_without_constructor),
+            (b"getAttributes", get_attributes),
+            $($extra)*
+        ]
+    };
+}
+
+const METHODS: &[(&[u8], names::Call)] = methods![];
+
+/// The methods of `ReflectionObject`, which reads what only an object holds.
+const OBJECT_METHODS: &[(&[u8], names::Call)] = methods![(b"getTypeArguments", get_type_arguments),];
 
 pub(crate) static CLASS: BuiltIn =
     BuiltIn { name: NAME, table: &TABLE, make: construct, methods: METHODS, statics: &[] };
 
 /// `ReflectionObject`, a `ReflectionClass` made of an object, which has every method of it.
-pub(crate) static OBJECT_CLASS: BuiltIn =
-    BuiltIn { name: b"ReflectionObject", table: &OBJECT_TABLE, make: construct_object, methods: METHODS, statics: &[] };
+pub(crate) static OBJECT_CLASS: BuiltIn = BuiltIn {
+    name: b"ReflectionObject",
+    table: &OBJECT_TABLE,
+    make: construct_object,
+    methods: OBJECT_METHODS,
+    statics: &[],
+};
 
 pub(super) fn mirror(class: Vec<u8>) -> Mixed {
-    Mixed::Object(Reference::built_in(&TABLE, Mirror { class }))
+    Mixed::Object(Reference::built_in(&TABLE, Mirror { class, object: None }))
 }
 
 /// The class the object describes, where it is a `ReflectionClass`.
@@ -150,7 +168,10 @@ unsafe extern "C" fn construct_object(_: *const c_void, arguments: *const Words,
     if let Mixed::Object(_) = value {
         let class = names::class_of(value, b"");
 
-        return Words::new(Mixed::Object(Reference::built_in(&OBJECT_TABLE, Mirror { class })));
+        return Words::new(Mixed::Object(Reference::built_in(
+            &OBJECT_TABLE,
+            Mirror { class, object: Some(value.clone()) },
+        )));
     }
     let given = names::type_name(value);
     let message =
@@ -228,6 +249,27 @@ unsafe extern "C" fn get_traits(_: *const c_void, arguments: *const Words, count
 
         Words::new(Mixed::Array(traits))
     })
+}
+
+/// `ReflectionObject::getTypeArguments()`: the type of each type argument of the object's class, as its class value
+/// writes it.
+unsafe extern "C" fn get_type_arguments(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let Some(Mixed::Object(mirror)) = values.first() else {
+        panic!("a method of ReflectionObject runs on its object");
+    };
+    let held = mirror.held_by::<Mirror>(&OBJECT_TABLE);
+    let value = held.as_ref().and_then(|held| match held.object.as_ref()? {
+        Mixed::Object(object) => object.class_value(),
+        _ => None,
+    });
+    let mut listed = Array::new();
+    for argument in value.iter().flat_map(|value| crate::class_value::arguments(value)) {
+        listed.push(Mixed::String(Text::new(argument.to_vec())));
+    }
+
+    Words::new(Mixed::Array(listed))
 }
 
 unsafe extern "C" fn has_property(_: *const c_void, arguments: *const Words, count: usize) -> Words {
