@@ -2055,7 +2055,7 @@ impl Checker<'_> {
         }
         // `??=` writes the same value on each run.
         let counts = match operator.as_slice() {
-            b"=" => self.made_from(value, target, 0),
+            b"=" => self.countable(target) && self.made_from(value, target, &mut Vec::new()),
             b"??=" => false,
             _ => true,
         };

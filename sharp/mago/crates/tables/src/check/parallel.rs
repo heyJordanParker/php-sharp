@@ -184,20 +184,28 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the value at `value` is made from the place `target` names.
-    pub(super) fn made_from(&mut self, value: At, target: At, through: usize) -> bool {
+    /// Whether a count of `target` could be refused: inside a transaction's body, or by a caller of this one.
+    pub(super) fn countable(&mut self, target: At) -> bool {
+        self.sites_open.iter().any(|site| site.again) || !self.owned(target, 0)
+    }
+
+    /// Whether the value at `value` is made from the place `target` names, itself or through the locals it reads.
+    /// `walked` holds the locals read already.
+    pub(super) fn made_from(&mut self, value: At, target: At, walked: &mut Vec<usize>) -> bool {
         if self.same(value, target) {
             return true;
         }
-        if through < 8
-            && let Some(local) = self.read(value)
+        if let Some(local) = self.read(value)
+            && !walked.contains(&local)
             && let Some(from) = self.locals[local].from
-            && self.made_from(from, target, through + 1)
         {
-            return true;
+            walked.push(local);
+            if self.made_from(from, target, walked) {
+                return true;
+            }
         }
 
-        self.parts(value).into_iter().any(|part| self.made_from(part, target, through))
+        self.parts(value).into_iter().any(|part| self.made_from(part, target, walked))
     }
 
     fn same(&self, one: At, other: At) -> bool {
