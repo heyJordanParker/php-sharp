@@ -28456,7 +28456,7 @@ fn a_readonly_value_calls_no_plain_php_method() {
             "7:15 missing-readonly-marker render cannot call order.save: order is readonly. | save is a plain PHP method of Model, which PHP# does not check.",
             "8:15 missing-readonly-marker render cannot call order.touch: order is readonly. | touch is a plain PHP method of Model, which PHP# does not check.",
             "9:15 missing-readonly-marker render cannot call order.publish: order is readonly. | publish is a plain PHP method of Model, which PHP# does not check.",
-            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | Ensure the method `Order.publish` is defined.",
+            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | `Order` has `parse`, `save` and `touch`.",
         ]
     );
 }
