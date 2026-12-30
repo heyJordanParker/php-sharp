@@ -145,6 +145,8 @@ struct Checker<'tables> {
     routes: Vec<u32>,
     effects: effects::Effects,
     values: values::Values,
+    /// Each member reached while this is kept.
+    noted: Option<Vec<u32>>,
 }
 
 /// Checks every body of the program.
@@ -190,6 +192,7 @@ pub fn check(tables: &mut Tables) -> Report {
         routes: Vec::new(),
         effects: effects::Effects::default(),
         values: values::Values::default(),
+        noted: None,
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
     checker.externs();

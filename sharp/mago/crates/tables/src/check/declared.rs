@@ -6,6 +6,7 @@ use mago_syntax::parser::OWED_LAW_NAMES;
 use crate::declarations::At;
 use crate::types::ANY;
 use crate::types::BOOL;
+use crate::types::NEVER;
 use crate::types::VOID;
 
 use super::Checker;
@@ -166,8 +167,47 @@ impl Checker<'_> {
         let (pure, building) = (self.effects.pure, self.effects.building);
         self.effects.building = false;
         self.hold(Held::Condition);
-        self.value(condition, BOOL);
+        let noted = self.noted.replace(Vec::new());
+        let got = self.value(condition, BOOL);
+        let named = std::mem::replace(&mut self.noted, noted).unwrap_or_default();
         (self.effects.pure, self.effects.building) = (pure, building);
         self.assume(condition, true);
+        if !matches!(got, BOOL | NEVER | ANY) {
+            self.found("invalid-condition", condition);
+        }
+        // A caller reaches each member the condition names, or it could not show that it holds.
+        let needs = self.visibility(self.member);
+        if named.into_iter().any(|member| self.visibility(member) < needs) {
+            self.found("invalid-condition", condition);
+        }
+        if self.overrides(self.member) {
+            self.found("invalid-condition", condition);
+        }
+    }
+
+    /// How far `member` is reached: everywhere, from the classes below its own, or from its own alone.
+    fn visibility(&self, member: u32) -> u8 {
+        let one = &self.declarations.members[member as usize];
+        if one.private {
+            0
+        } else if (one.at.file as usize) < self.tables.files.len() && self.modified(one.at, b"protected") {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// Whether `member` is a method that a class or an interface above its own declares too.
+    fn overrides(&mut self, member: u32) -> bool {
+        let one = &self.declarations.members[member as usize];
+        let (class, called, fixed) = (one.class, one.name, one.is_static);
+        let own = self.declarations.classes[class as usize].name;
+
+        !fixed
+            && called != self.short_name(own)
+            && self
+                .ancestors(class)
+                .into_iter()
+                .any(|above| self.declarations.classes[above as usize].members.contains_key(&called))
     }
 }

@@ -201,28 +201,9 @@ impl Checker<'_> {
     /// Holds the method `called` of `class` to what each declaration it overrides allows: the effects its `uses`
     /// lists, and the abstract effect it is written in, spec section 29.
     pub(super) fn hold_to_declarations(&mut self, class: u32, called: Name) {
-        // Reading a class's hints again here checks no expression again.
-        let counted = (self.report.unknown, self.report.why.clone());
-        self.hold_above(class, called);
-        (self.report.unknown, self.report.why) = counted;
-    }
-
-    fn hold_above(&mut self, class: u32, called: Name) {
         let mut allowed = Vec::new();
-        let mut walked = HashSet::default();
-        let mut next =
-            self.declarations.classes[class as usize].above.iter().map(|&hint| (class, hint)).collect::<Vec<_>>();
         let effect_class = self.is_effect_class(class);
-        while let Some((below, hint)) = next.pop() {
-            let above = self.hint(hint, below, u32::MAX);
-            if self.types.shape(above) != Shape::Class {
-                continue;
-            }
-            let above = self.types.all[above as usize].key;
-            if !walked.insert(above) {
-                continue;
-            }
-            next.extend(self.declarations.classes[above as usize].above.iter().map(|&hint| (above, hint)));
+        for above in self.ancestors(class) {
             let Some(&member) = self.declarations.classes[above as usize].members.get(&called) else {
                 continue;
             };
@@ -257,6 +238,30 @@ impl Checker<'_> {
     }
 
     /// Whether `class` is written `effect`, or extends or implements a class that is.
+    /// Every class and interface above `class`.
+    pub(super) fn ancestors(&mut self, class: u32) -> Vec<u32> {
+        // Reading a class's hints again here checks no expression again.
+        let counted = (self.report.unknown, self.report.why.clone());
+        let mut found: Vec<u32> = Vec::new();
+        let mut next = vec![class];
+        while let Some(below) = next.pop() {
+            for hint in self.declarations.classes[below as usize].above.clone() {
+                let above = self.hint(hint, below, u32::MAX);
+                if self.types.shape(above) != Shape::Class {
+                    continue;
+                }
+                let above = self.types.all[above as usize].key;
+                if !found.contains(&above) {
+                    found.push(above);
+                    next.push(above);
+                }
+            }
+        }
+        (self.report.unknown, self.report.why) = counted;
+
+        found
+    }
+
     fn is_effect_class(&mut self, class: u32) -> bool {
         if let Some(&known) = self.effects.effect_classes.get(&class) {
             return known;
