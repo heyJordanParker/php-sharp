@@ -644,3 +644,42 @@ fn more_than_ten_tests_print_the_first_ten_and_their_number() {
     assert!(shown.contains("  t19   tests/OrderTests.sharp:28\n  11 tests in all.\n"), "{shown}");
     assert!(!shown.contains("t20 "), "{shown}");
 }
+
+const RANKS_TESTS: &str = r#"namespace Tests;
+
+import Sharp.Collections.SortedSet;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class RanksTests
+{
+    [Test]
+    public void lastIsTheGreatest()
+    {
+        const ranks = new SortedSet<int>();
+        ranks.add(2);
+        Expect.that(ranks.last() == 2);
+    }
+}
+"#;
+
+#[test]
+fn a_library_method_names_its_library_tests_in_a_project_without_tests() {
+    let project = shop();
+
+    let shown = printed(&show(project.path(), "SortedSet.last"));
+
+    assert!(shown.contains("\nIts tests:\n  theFirstAndTheLastOfAnEmptySortedSetThrow"), "{shown}");
+    assert!(shown.contains("Sharp.Tests.Collections, SortedCollectionTests.sharp:"), "{shown}");
+}
+
+#[test]
+fn the_projects_own_tests_of_a_library_method_stand_first() {
+    let project = tested_shop(RANKS_TESTS);
+
+    let shown = printed(&show(project.path(), "SortedSet.last"));
+
+    let own = shown.find("lastIsTheGreatest").expect("the project's test is listed");
+    let library = shown.find("theFirstAndTheLastOfAnEmptySortedSetThrow").expect("the library's test is listed");
+    assert!(own < library, "{shown}");
+}

@@ -25,6 +25,7 @@ pub mod generate_key;
 pub mod guard;
 pub mod guide;
 pub mod init;
+pub mod library_tests;
 pub mod lint;
 pub mod list;
 pub mod list_files;
