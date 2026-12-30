@@ -292,6 +292,16 @@ pub(super) fn referenced_value<'arena>(target: &Expression<'arena>) -> Option<&'
     }
 }
 
+/// Whether the expression is `$target = &$source`, which binds the target to the source's reference.
+pub(super) fn binds_reference(expression: &Expression<'_>) -> bool {
+    let Expression::Assignment(assignment) = expression else {
+        return false;
+    };
+
+    assignment.operator.is_assign()
+        && matches!(assignment.rhs, Expression::UnaryPrefix(prefix) if matches!(prefix.operator, UnaryPrefixOperator::Reference(_)))
+}
+
 /// The shared variable the expression writes a part of, as `$one[] = 2` does.
 pub(super) fn written_in_part<'arena>(body: &Body, expression: &Expression<'arena>) -> Option<&'arena [u8]> {
     match expression {
