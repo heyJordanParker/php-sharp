@@ -96,7 +96,7 @@ impl Checker<'_> {
         let (from, to) = (self.types.shape(value), self.types.shape(wanted));
         if from == Shape::Union || to == Shape::Union {
             let all = |of: TypeId, shape: Shape| {
-                if shape == Shape::Union { self.types.all[of as usize].arguments.clone() } else { vec![of] }
+                if shape == Shape::Union { self.types.all[of as usize].arguments.to_vec() } else { vec![of] }
             };
             let (values, places) = (all(value, from), all(wanted, to));
             for &one in &values {
