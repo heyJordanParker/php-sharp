@@ -221,6 +221,10 @@ pub struct FunctionLikeMetadata {
     /// object.
     pub writes_this: bool,
 
+    /// The fields of `this` the PHP# method calls `add`, `set` or another member on that changes a collection, spec
+    /// section 34: where such a field holds a collection, the call changes the object.
+    pub grows: Vec<Word>,
+
     pub closed_test: bool,
 
     pub flags: MetadataFlags,
@@ -304,6 +308,7 @@ impl FunctionLikeMetadata {
             is_async: false,
             kept_result: None,
             writes_this: false,
+            grows: Vec::new(),
             closed_test: false,
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),

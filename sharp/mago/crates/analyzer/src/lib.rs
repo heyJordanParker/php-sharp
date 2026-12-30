@@ -87,6 +87,7 @@ mod readonly_types;
 mod reconciler;
 mod resolver;
 mod sdk_names;
+mod shared_state;
 mod statement;
 mod utils;
 mod visibility;
