@@ -280,6 +280,7 @@ fn lower_reached(
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
         constant::declared(Node::Program(program), &mut constants);
+        constant::literals(program.statements.as_slice(), b"", &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         texts.push(source);

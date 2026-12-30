@@ -6016,6 +6016,54 @@ class Posting
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code, with the file of constants loaded as composer's `files` loads it: a constant
+/// of another file, read by its import and by `namespace\\`.
+#[test]
+fn a_compiled_package_reads_the_constants_another_file_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let constants = b"<?php
+namespace App\\Time;
+
+const PER_HOUR = 3_600;
+const UNIT = 'h';
+";
+    let relative = b"<?php
+namespace App\\Time;
+
+class Hours
+{
+    public static function seconds(int $hours): int
+    {
+        return $hours * namespace\\PER_HOUR;
+    }
+}
+";
+    let source = b"<?php
+namespace App;
+
+use App\\Time\\Hours;
+use const App\\Time\\PER_HOUR;
+use const App\\Time\\UNIT;
+
+class Posting
+{
+    public static function run(int $turns): string
+    {
+        return Hours::seconds(2) . ' ' . PER_HOUR . UNIT;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let files: [(&str, &[u8]); 3] = [("constants.php", constants), ("Hours.php", relative), ("Posting.php", source)];
+    let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Posting", b"run", 1)?;
+    functions.insert(0, main);
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "7200 3600h\n"));
+
+    Ok(())
+}
+
 /// What PHP 8.5 prints: a function that calls what it is given reaches the methods the class that calls it reaches.
 #[test]
 fn a_compiled_package_hands_its_protected_method_to_array_map() -> Result<(), Box<dyn std::error::Error>> {
