@@ -1415,7 +1415,7 @@ impl Checker<'_> {
     /// value that is no class, and a class whose subclasses need not keep a constructor the call fits.
     fn class_of_value(&mut self, written: At, at: At) -> Option<u32> {
         let held = self.value(written, ANY);
-        if self.types.is_any(held) || held == NEVER {
+        if held == NEVER {
             return None;
         }
         let class = self.prelude(b"Sharp\\Class");
@@ -3788,7 +3788,12 @@ impl Checker<'_> {
         } else {
             "invalid-local-assignment-value"
         };
+        // What a call returns is no place to write.
+        if matches!(self.kind(target), NodeKind::MethodCall | NodeKind::NullSafeMethodCall) {
+            self.found("invalid-assignment", target);
+        }
         match operator.as_slice() {
+            b"=" | b"??=" if matches!(self.kind(target), NodeKind::MethodCall | NodeKind::NullSafeMethodCall) => {}
             b"=" | b"??=" => self.take(got, wanted, value, code, code),
             _ => {
                 let current = local.map_or(wanted, |local| self.now.types[local]);
@@ -4589,6 +4594,19 @@ impl Checker<'_> {
             return ANY;
         }
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
+            // A class value reflects, and reads no static.
+            if !named
+                && self.types.shape(of) == Shape::Class
+                && Some(self.types.all[of as usize].key) == self.prelude(b"Sharp\\Class")
+                && let Some(&held) = self.types.all[of as usize].arguments.first()
+                && let Some((member, _)) = self.find(held, called)
+                && (self.declarations.members[member as usize].is_static
+                    || self.declarations.members[member as usize].sort == Sort::Constant)
+            {
+                self.found("invalid-class-string-expression", at);
+
+                return ANY;
+            }
             let of = match self.types.shape(of) {
                 // A type parameter bound to `Object` has no more members than one.
                 Shape::Parameter if self.bound_of(of) == Some(OBJECT) => OBJECT,
