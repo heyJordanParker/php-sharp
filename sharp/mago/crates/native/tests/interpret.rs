@@ -680,6 +680,61 @@ final class Polyfilled
     Ok(())
 }
 
+/// What PHP 8.5 prints as it reads a serialized enum case.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_unserializes_an_enum_case() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+enum Source: int
+{
+    case Unspecified = 0;
+    case Dialed = 5;
+
+    public const Home = self::Dialed;
+}
+
+final class PhoneNumber
+{
+    public ?Source $source = Source::Unspecified;
+
+    public function __serialize(): array
+    {
+        return [$this->source];
+    }
+
+    public function __unserialize(array $data): void
+    {
+        [$this->source] = $data;
+    }
+}
+
+final class Reads
+{
+    public static function run(int $turns): int
+    {
+        $number = new PhoneNumber();
+        $number->source = Source::Dialed;
+        $read = unserialize(serialize($number));
+        echo (int) ($read->source === Source::Dialed), ' ', $read->source->value, ' ',
+            (int) (unserialize('E:18:"source:Unspecified";') === Source::Unspecified), PHP_EOL;
+        echo (int) @unserialize('E:11:"Source:Nope";'), (int) @unserialize('E:11:"Source:Home";'),
+            (int) @unserialize('E:6:"Nope:A";'), (int) @unserialize('E:13:"PhoneNumber:A";'), PHP_EOL;
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1 5 1\n0000\n0\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {
