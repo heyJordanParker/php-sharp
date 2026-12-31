@@ -12,7 +12,9 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -67,8 +69,13 @@ bool isDefinition(const GlobalValue &value) {
 // there are `least` instructions in the module, and `most` at the most. A unit holds the definitions of its
 // functions, and of the globals that its functions use first. The one global named `outside`, which another module
 // defines, is a declaration in each. Gives 0 when it can't: when the module holds an alias.
+static double since(std::chrono::steady_clock::time_point at) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - at).count();
+}
+
 extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, const char *outside,
                               void (*ready)(void *, size_t, const char *, size_t), void *user) {
+  auto begin = std::chrono::steady_clock::now();
   Module &module = *unwrap(source);
   if (most == 0 || most > 64 || least == 0 || !module.alias_empty() || !module.ifunc_empty()) {
     return 0;
@@ -100,6 +107,7 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     home[&variable] = found == 0 ? 0 : unsigned(__builtin_ctzll(found));
   }
 
+  fprintf(stderr, "SPLIT plan %.1f\n", since(begin));
   // What another unit uses is a symbol every unit sees. The rest stays local to its unit.
   unsigned unnamed = 0;
   auto promote = [&](GlobalValue &value) {
@@ -125,12 +133,15 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     promote(variable);
   }
 
+  fprintf(stderr, "SPLIT promoted %.1f\n", since(begin));
   for (size_t unit = 0; unit < units; unit++) {
+    auto started = std::chrono::steady_clock::now();
     ValueToValueMapTy map;
     std::unique_ptr<Module> part = CloneModule(module, map, [&](const GlobalValue *value) {
       auto at = home.find(value);
       return at != home.end() && at->second == unit;
     });
+    double cloned = since(started);
     // What the unit declares and never uses is left out, with the information of the code it would name.
     for (Function &function : make_early_inc_range(*part)) {
       if (!function.isDeclaration()) {
@@ -152,9 +163,11 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
         variable.clearMetadata();
       }
     }
+    double cleaned = since(started);
     SmallVector<char, 0> bytes;
     raw_svector_ostream stream(bytes);
     WriteBitcodeToFile(*part, stream);
+    fprintf(stderr, "SPLIT unit %zu clone %.1f clean %.1f write %.1f\n", unit, cloned, cleaned - cloned, since(started) - cleaned);
     ready(user, unit, bytes.data(), bytes.size());
   }
   return units;
