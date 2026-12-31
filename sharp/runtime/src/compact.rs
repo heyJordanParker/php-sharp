@@ -136,13 +136,14 @@ fn of_any(
     to: &mut i64,
     of: impl FnOnce(&Number, &Number) -> Option<Number>,
 ) -> Option<Text> {
-    let (one, other) = (whole(one.0, one.1), whole(other.0, other.1));
-    let made = one.zip(other).and_then(|(one, other)| of(one.get(), other.get()));
-
-    match made {
-        Some(number) => give_number(number, to),
-        None => give(NONE, to),
+    if let Some(one) = whole(one.0, one.1)
+        && let Some(other) = whole(other.0, other.1)
+        && let Some(made) = of(one.get(), other.get())
+    {
+        return give_number(made, to);
     }
+
+    give(NONE, to)
 }
 
 /// Whether both numbers are in their first word, with as many decimals.
@@ -322,8 +323,8 @@ pub extern "C" fn sharp_number_compact_mod(
     {
         return give_number(Number::Few(rest), to);
     }
-    let most = [whole(one, &more), whole(other, &others)].iter().flatten().map(|number| number.get().scale()).max();
-    if scale < 0 || most.is_some_and(|most| scale == i64::from(most)) {
+    let scale_of = |word, more| whole(word, more).map_or(0, |number| number.get().scale());
+    if scale < 0 || scale == i64::from(scale_of(one, &more).max(scale_of(other, &others))) {
         return of_any((one, &more), (other, &others), to, Number::rest);
     }
 
@@ -380,9 +381,13 @@ fn compare(one: i64, more: More, other: i64, others: More) -> i64 {
         return order as i64;
     }
 
-    let order = whole(one, &more).zip(whole(other, &others)).map(|(one, other)| one.get().order(other.get()));
+    if let Some(one) = whole(one, &more)
+        && let Some(other) = whole(other, &others)
+    {
+        return one.get().order(other.get()) as i64;
+    }
 
-    order.map_or(0, |order| order as i64)
+    0
 }
 
 #[cfg(test)]

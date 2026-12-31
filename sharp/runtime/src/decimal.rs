@@ -103,15 +103,21 @@ impl Number {
         }
     }
 
+    /// The integer of the number with `scale` decimals, which are no less than its own.
+    #[inline(always)]
+    fn raised(&self, scale: u32) -> Value<'_> {
+        match scale - self.scale() {
+            0 => self.value(),
+            missing => Value::Made(self.value().lent().times(Whole::power_of_ten(missing).lent())),
+        }
+    }
+
     /// Both as integers with as many decimals.
+    #[inline(always)]
     fn aligned<'number>(&'number self, other: &'number Self) -> (Value<'number>, Value<'number>, u32) {
         let scale = self.scale().max(other.scale());
-        let raised = |number: &'number Self| match scale - number.scale() {
-            0 => number.value(),
-            missing => Value::Made(number.value().lent().times(Whole::power_of_ten(missing).lent())),
-        };
 
-        (raised(self), raised(other), scale)
+        (self.raised(scale), other.raised(scale), scale)
     }
 
     pub(crate) fn plus(&self, other: &Self) -> Self {
