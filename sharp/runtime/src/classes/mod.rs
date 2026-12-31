@@ -7,7 +7,7 @@ pub(crate) mod date_time;
 pub(crate) mod directory;
 pub(crate) mod dom;
 pub(crate) mod dual_iterator;
-pub(crate) mod fiber;
+pub mod fiber;
 pub(crate) mod fixed_array;
 pub(crate) mod hash_context;
 pub(crate) mod heap;
