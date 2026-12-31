@@ -3205,6 +3205,20 @@ impl Checker<'_> {
                 self.cast(at, of, wanted)
             }
             NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
+            // A copy takes each value it names as a write to the property of its name.
+            NodeKind::With if !parts.is_empty() => {
+                let of = self.value(parts[0], ANY);
+                let class = (self.types.shape(of) == Shape::Class).then(|| self.types.all[of as usize].key);
+                let cased = class.is_some_and(|class| {
+                    matches!(self.declarations.classes[class as usize].kind, NodeKind::Enum | NodeKind::EnumCase)
+                });
+                if cased {
+                    self.found("invalid-operand", parts[0]);
+                }
+                self.initializer(at, of, &Given::new());
+
+                of
+            }
             NodeKind::Throw => {
                 for one in parts {
                     let thrown = self.value(one, ANY);

@@ -27,4 +27,9 @@ public class Basket // expect: too-wide-member, unused-class
         }
         return fresh with { copied: bad.copied };
     }
+
+    public void cased(Ticket ticket) // expect: too-wide-member
+    {
+        const kept = ticket with { }; // expect: invalid-operand, write-only-local
+    }
 }
