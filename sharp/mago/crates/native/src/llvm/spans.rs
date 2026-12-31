@@ -212,8 +212,36 @@ impl Change for Mentions {
     }
 }
 
-const fn is_number(kind: Type) -> bool {
-    matches!(kind, Type::Int | Type::MaybeInt)
+/// Whether what a value of the type holds is known: the number, or every number in the list, at any depth.
+const fn is_known(kind: Type) -> bool {
+    matches!(kind, Type::Int | Type::MaybeInt | Type::List(_) | Type::Numbers(_))
+}
+
+/// sharp/runtime's functions that make a list of no element.
+const EMPTY: [&str; 4] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_", "sharp_list_some_"];
+/// Those that give what the list, their first operand, holds, in another order or in part.
+const SAME: [&str; 6] = [
+    "sharp_list_slice_",
+    "sharp_list_chunk_",
+    "sharp_list_reversed_",
+    "sharp_list_sorted_",
+    "sharp_list_copy_",
+    "sharp_list_distinct_",
+];
+/// Those that change a list, and put in it only what they are given.
+const CHANGES: [&str; 6] = [
+    "sharp_list_insert_",
+    "sharp_list_extend_",
+    "sharp_list_set_",
+    "sharp_list_remove_",
+    "sharp_list_clear_",
+    "sharp_list_fit_",
+];
+/// Those that give the next part of the list that is their first operand, and change the place they read it from.
+const PARTS: [&str; 2] = ["sharp_list_next_chunk_", "sharp_list_next_window_"];
+
+fn is_of(symbol: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|start| symbol.starts_with(start))
 }
 
 impl<'program> Finds<'program> {
@@ -221,8 +249,11 @@ impl<'program> Finds<'program> {
         let families = families(&program.classes);
         let mut fields: HashMap<(usize, usize), Cell> = HashMap::default();
         for (class, family) in program.classes.iter().zip(&families) {
-            for (field, _) in class.fields.iter().enumerate().filter(|(_, kind)| is_number(**kind)) {
-                fields.entry((*family, field)).or_default().takes(Span::one(0));
+            for (field, kind) in class.fields.iter().enumerate().filter(|(_, kind)| is_known(**kind)) {
+                let cell: &mut Cell = fields.entry((*family, field)).or_default();
+                if matches!(kind, Type::Int | Type::Numbers(_)) {
+                    cell.takes(Span::one(0));
+                }
             }
             for values in &class.cases {
                 for (field, value) in values.iter().enumerate() {
@@ -245,10 +276,10 @@ impl<'program> Finds<'program> {
         };
         let open = found.called_from_elsewhere();
         for (id, function) in program.functions.iter().enumerate() {
-            for (local, kind) in function.locals.iter().enumerate().filter(|(_, kind)| is_number(**kind)) {
+            for (local, kind) in function.locals.iter().enumerate().filter(|(_, kind)| is_known(**kind)) {
                 let first = if local >= function.parameters {
                     // A local holds 0 before its first write.
-                    if *kind == Type::Int { Some(Span::one(0)) } else { None }
+                    matches!(kind, Type::Int | Type::Numbers(_)).then_some(Span::one(0))
                 } else if open[id] {
                     Some(WHOLE)
                 } else {
@@ -456,11 +487,16 @@ impl<'program> Finds<'program> {
                 self.pass(function.0, 0, values, Some(index));
             }
             Node::Statement(Statement::Return(Some(value))) => {
-                if self.program.functions[self.at].returns.is_some_and(is_number)
+                if self.program.functions[self.at].returns.is_some_and(is_known)
                     && let Some(given) = self.span(value)
                 {
                     self.changed |= self.results[self.at].takes(given);
                 }
+            }
+            Node::Expression(Expression::SetElement(place, _, value)) => self.fill(place, std::slice::from_ref(value)),
+            Node::Statement(Statement::Append(place, value)) => self.fill(place, std::slice::from_ref(value)),
+            Node::Expression(Expression::Mutate(symbol, place, values, _)) if is_of(symbol, &CHANGES) => {
+                self.fill(place, values);
             }
             node => {
                 if let Node::Expression(Expression::TypedJson(_, plan, _)) = node {
@@ -479,7 +515,7 @@ impl<'program> Finds<'program> {
                     | Expression::Remove(place, ..)
                     | Expression::SetElement(place, ..),
                 ) = node
-                    && let Place::Field(_, class, field) = place.as_ref()
+                    && let Place::Field(_, class, field) = root(place)
                     && let Some(cell) = self.fields.get_mut(&(self.families[class.0], *field))
                 {
                     self.changed |= cell.takes(WHOLE);
@@ -493,15 +529,29 @@ impl<'program> Finds<'program> {
         }
     }
 
+    /// Gives what the values hold to the local or the field that holds the list at the place.
+    fn fill(&mut self, place: &Place, values: &'program [Expression]) {
+        for value in values {
+            let Some(given) = self.span(value) else {
+                continue;
+            };
+            match root(place) {
+                Place::Field(_, class, field) => self.give_field(class.0, *field, given),
+                Place::Local(local) => self.give(*local, Some(given)),
+                Place::Element(..) => {}
+            }
+        }
+    }
+
     fn write(&mut self, local: Local, value: &'program Expression) {
-        if self.kind(local).is_some_and(is_number) {
+        if self.kind(local).is_some_and(is_known) {
             let given = self.span(value);
             self.give(local, given);
         }
     }
 
     fn give(&mut self, local: Local, given: Option<Span>) {
-        if self.kind(local).is_some_and(is_number)
+        if self.kind(local).is_some_and(is_known)
             && let Some(given) = given
         {
             self.changed |= self.locals[self.at][local.0].takes(given);
@@ -509,10 +559,13 @@ impl<'program> Finds<'program> {
     }
 
     fn write_field(&mut self, class: usize, field: usize, value: &'program Expression) {
-        if !self.program.classes[class].fields.get(field).copied().is_some_and(is_number) {
-            return;
-        }
         if let Some(given) = self.span(value) {
+            self.give_field(class, field, given);
+        }
+    }
+
+    fn give_field(&mut self, class: usize, field: usize, given: Span) {
+        if self.program.classes[class].fields.get(field).copied().is_some_and(is_known) {
             self.changed |= self.fields.entry((self.families[class], field)).or_default().takes(given);
         }
     }
@@ -522,7 +575,7 @@ impl<'program> Finds<'program> {
         let called = &self.program.functions[function];
         let given: Vec<Option<Span>> = values.iter().map(|value| self.span(value)).chain(last).collect();
         for parameter in first..called.parameters {
-            if is_number(called.locals[parameter]) {
+            if is_known(called.locals[parameter]) {
                 let given = given.get(parameter - first).copied().unwrap_or(Some(WHOLE));
                 if let Some(given) = given {
                     self.changed |= self.locals[function][parameter].takes(given);
@@ -540,7 +593,7 @@ impl<'program> Finds<'program> {
         Some(match expression {
             Expression::Int(number) => Span::one(*number),
             Expression::Local(local) | Expression::Replace(local, _) => {
-                if !self.kind(*local).is_some_and(is_number) {
+                if !self.kind(*local).is_some_and(is_known) {
                     return Some(WHOLE);
                 }
                 let span = self.locals[self.at][local.0].span?;
@@ -563,6 +616,38 @@ impl<'program> Finds<'program> {
 
                 Span { low: index.low.clamp(0, LENGTHS), high: index.high.clamp(0, LENGTHS) }
             }
+            Expression::List(_, values) | Expression::Fixed(_, values) | Expression::Numbers(_, values) => {
+                return self.every(values);
+            }
+            Expression::ListJoin(_, first, second) => return joined(self.span(first), self.span(second)),
+            Expression::Index(list, _, kind) | Expression::Held(list, _, kind) | Expression::Find(list, _, kind)
+                if is_known(*kind) =>
+            {
+                return self.span(list);
+            }
+            Expression::Number(numbers, _) => return self.span(numbers),
+            Expression::Runtime(symbol, _, _) | Expression::Given(symbol, _, _) if is_of(symbol, &EMPTY) => {
+                return None;
+            }
+            Expression::Runtime(symbol, _, values)
+            | Expression::Given(symbol, _, values)
+            | Expression::Mutate(symbol, _, values, _)
+                if is_of(symbol, &SAME) || is_of(symbol, &PARTS) =>
+            {
+                return values.first().map_or(Some(WHOLE), |list| self.span(list));
+            }
+            Expression::Mutate(symbol, place, _, Some(kind))
+                if is_known(*kind)
+                    && (symbol.starts_with("sharp_list_remove_at_") || symbol.starts_with("sharp_list_set_")) =>
+            {
+                match root(place) {
+                    Place::Local(local) => self.locals[self.at][local.0].span?,
+                    Place::Field(_, class, field) => {
+                        self.fields.get(&(self.families[class.0], *field)).map_or(Some(WHOLE), |cell| cell.span)?
+                    }
+                    Place::Element(..) => WHOLE,
+                }
+            }
             Expression::Count(_) | Expression::Size(_) | Expression::ArrayCount(_) | Expression::TextLength(_) => {
                 LENGTH
             }
@@ -578,10 +663,7 @@ impl<'program> Finds<'program> {
                 }
                 self.results[function.0].span?
             }
-            Expression::Conditional(_, first, second) => match (self.span(first), self.span(second)) {
-                (Some(first), Some(second)) => first.with(second),
-                (first, second) => return first.or(second),
-            },
+            Expression::Conditional(_, first, second) => return joined(self.span(first), self.span(second)),
             Expression::Unary(Unary::NegateInt, value) => self.span(value)?.turned().held(),
             Expression::Unary(Unary::BitwiseNot, value) => {
                 let value = self.span(value)?;
@@ -596,6 +678,11 @@ impl<'program> Finds<'program> {
             Expression::Null(_) | Expression::Throw(..) | Expression::Leave(..) => return None,
             _ => WHOLE,
         })
+    }
+
+    /// Between which numbers the values are, or none where there is none.
+    fn every(&self, values: &[Expression]) -> Option<Span> {
+        values.iter().fold(None, |span, value| joined(span, self.span(value)))
     }
 
     /// Keeps what is known of the operator, once every span is found.
@@ -632,6 +719,21 @@ impl<'program> Finds<'program> {
                 marks.natural.insert(std::ptr::from_ref(expression), is_half);
             }
         }
+    }
+}
+
+fn joined(first: Option<Span>, second: Option<Span>) -> Option<Span> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.with(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+/// The local or the field that holds the list that holds the place.
+fn root(place: &Place) -> &Place {
+    match place {
+        Place::Element(outer, _) => root(outer),
+        place => place,
     }
 }
 

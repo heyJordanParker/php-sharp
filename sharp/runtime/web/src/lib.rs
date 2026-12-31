@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, compiled, console, database, handlers, statics, throw, waits};
+use sharp_runtime::{budget, compiled, console, handlers, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
 mod request;
