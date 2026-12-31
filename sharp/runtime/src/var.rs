@@ -1057,8 +1057,8 @@ impl<'text> Reader<'text> {
             return self.array(start, true);
         }
         // A compiled class's object is there before its data, which may name it.
-        let date = date_time::properties_of(class);
-        let bare = if date { None } else { Some(names::bare_of(class).ok_or_else(|| unmade(class))?) };
+        let dated = date_time::properties_of(class);
+        let bare = if dated { None } else { Some(names::bare_of(class).ok_or_else(|| unmade(class))?) };
         if let Some(object) = &bare {
             self.objects.insert(number, object.clone());
         }
