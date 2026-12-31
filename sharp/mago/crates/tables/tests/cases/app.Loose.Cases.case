@@ -1,0 +1,14 @@
+namespace App.Loose;
+
+import App.Loose.names; // expect: non-existent-class-like
+
+public class Cases // expect: too-wide-member, unused-class
+{
+    public void all() // expect: too-wide-member
+    {
+        const a = new datetimeimmutable(); // expect: non-existent-class-like
+        this.use(a);
+    }
+
+    private void use(Any? ...all) {}
+}
