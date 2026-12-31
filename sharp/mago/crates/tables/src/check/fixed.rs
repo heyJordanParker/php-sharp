@@ -82,7 +82,7 @@ impl Checker<'_> {
         // A member's name comes from the code, and is no data.
         let member_name = self.kind(compared) == NodeKind::PropertyAccess
             && self.parts(compared).last().is_some_and(|&one| self.text(self.name(one)) == b"name");
-        if true || member_name || self.library(at.file) || self.in_tests(at.file) {
+        if member_name || self.library(at.file) || self.in_tests(at.file) {
             return;
         }
         if callees.is_empty() {
