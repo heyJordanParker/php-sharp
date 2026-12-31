@@ -491,8 +491,8 @@ unsafe extern "C" fn item(_: *const c_void, arguments: *const Words, count: usiz
 /// What a `foreach` walks: the elements the list holds as the loop starts.
 unsafe extern "C" fn get_iterator(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     let answer = |_: &Mixed, list: &List, _: &[Mixed]| {
-        let found: Vec<usize> = list.0.borrow().named(list.1, &list.2).collect();
-        let nodes = found.into_iter().map(|at| object(&list.0, at));
+        let tree = list.0.borrow();
+        let nodes = tree.named(list.1, &list.2).map(|at| object(&list.0, at));
 
         Words::new(Mixed::Array(Array::list(nodes)))
     };
