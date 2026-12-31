@@ -11,6 +11,7 @@ use mago_database::file::File;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
@@ -177,6 +178,16 @@ struct Reader<'tables, 'arena> {
 impl<'arena> Reader<'_, 'arena> {
     fn node(&mut self, node: Node<'_, 'arena>) {
         let kind = node.kind();
+
+        // `super` as a value is a keyword alone, so it is the one keyword with a row: what follows it names its member.
+        if let Node::Expression(Expression::Parent(keyword)) = node {
+            let row = self.tables.reading.len();
+            let name = self.source(keyword);
+            self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: row as u32 + 1 });
+            self.tables.offsets.push(keyword.span.start.offset);
+
+            return;
+        }
 
         match kind {
             // A keyword and a statement's end say nothing that the kind of their parent doesn't.
