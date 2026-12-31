@@ -9,7 +9,7 @@ public class Values // expect: too-wide-member, unused-class
         return Falls.number(); // expect: falsable-return-statement, invalid-return-statement, missing-extern
     }
 
-    public void reads(int n, Object thing, Any other) // expect: too-wide-member
+    public void reads(int n, Object thing, Any other) // expect: imprecise-type, imprecise-type, too-wide-member
     {
         this.take(Falls.text()); // expect: missing-extern, possibly-false-argument
         const a = Falls.number() + 1; // expect: missing-extern, possibly-false-operand
@@ -40,7 +40,7 @@ public class Values // expect: too-wide-member, unused-class
 
     public void thrown() // expect: too-wide-member
     {
-        this.take(throw new IOException("x")); // expect: no-value
+        this.take(Falls.stop()); // expect: missing-extern, no-value
     }
 
     private void take(string one) {}

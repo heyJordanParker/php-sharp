@@ -887,10 +887,7 @@ impl Checker<'_> {
                 self.fits(one, other)
             }
             (Shape::Map, Shape::Iterable) => true,
-            // A plain `array<int, T>`, a list whose key is 1, is a map by number too.
-            (Shape::List, Shape::Map) if self.types.all[value as usize].key == 1 => {
-                self.fits(INT, asked[0]) && self.fits(taken[0], asked[1])
-            }
+            // A plain `array<int, T>`, a list whose key is 1, takes a map by number too.
             (Shape::Map, Shape::List) if self.types.all[wanted as usize].key == 1 => {
                 self.fits(taken[0], INT) && self.fits(taken[1], asked[0])
             }
