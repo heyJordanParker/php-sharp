@@ -14586,7 +14586,6 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
-            let is_null_safe = receiver.is_some();
             if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
                 return Ok(called);
             }
