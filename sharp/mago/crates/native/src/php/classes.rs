@@ -558,7 +558,6 @@ impl Front<'_> {
         body: &mut Body,
         subject: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
-        self.named.insert(b"elements".to_vec());
         let value = self.value_of(body, subject, Type::Mixed)?;
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(subject))));

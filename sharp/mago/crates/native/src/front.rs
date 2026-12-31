@@ -2341,9 +2341,26 @@ impl Tables {
             } else {
                 None
             };
+            // Plain PHP walks an `Iterable` class of the program by the array its `elements` gives.
+            let iterator = template.iterates.as_ref().and_then(|_| {
+                let method = inheritance::implementation(&templates, &signatures, instance, b"elements")?;
+                let declared = template.methods.iter().find(|held| held.name == b"elements")?;
+                let gives = declared.returns.as_ref()?.with(&info.arguments)?;
+
+                json_read(&template.name, b"getIterator", method.id, &gives)
+            });
+            let iterator = iterator.map(|mut written| {
+                let function = mir::FunctionId(next);
+                next += 1;
+                written.name = [template.name.as_slice(), b"::getIterator"].concat();
+                equality_functions.push((function, written));
+
+                function
+            });
             let layout = &mut layouts[info.id.0];
             layout.json = json;
             layout.writes = writes;
+            layout.inherited.extend(iterator.map(|function| (b"getIterator".to_vec(), function)));
             // A call by name finds each method under the class's full name, which its function's name leaves out.
             let named = template.methods.iter().filter(|method| !method.computed && method.name != CONSTRUCTOR);
             for method in named.filter(|method| !method.name.contains(&b'#')) {
