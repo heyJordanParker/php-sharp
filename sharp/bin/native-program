@@ -5438,11 +5438,19 @@ echo "The native program's parse of text ran as expected."
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
 php_globals() {
-# A plain PHP file a program includes runs, what it throws is caught by the program, and a missing one throws an
-# `IOException`.
+# A plain PHP file a program includes runs and may implement the program's interfaces, what it throws is caught by the
+# program, and a missing one throws an `IOException`.
 cd "$project"
 "$sharp" new console php-globals-app
 cd php-globals-app
+cat > app/Greeter.sharp <<'SHARP'
+namespace App;
+
+public interface Greeter
+{
+    string greet();
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -5456,6 +5464,7 @@ public class Commands
     public void main()
     {
         this.globals.include("says.php");
+        this.globals.include("implements.php");
         try {
             this.globals.include("throws.php");
         } catch (Throwable failure) {
@@ -5471,9 +5480,25 @@ public class Commands
 SHARP
 printf '<?php\n\necho "included\\n";\n' > says.php
 printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
+cat > implements.php <<'PHP'
+<?php
+
+final class Hi implements App\Greeter
+{
+    public function greet(): string
+    {
+        return "hi";
+    }
+}
+
+echo (new Hi())->greet(), "\n";
+var_dump(new Hi() instanceof App\Greeter);
+PHP
 "$sharp" debug native "$project/globals" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 diff <("$project/globals") - <<'OUTPUT'
 included
+hi
+bool(true)
 thrown by the file
 PhpGlobals.include: "none.php" cannot be read
 OUTPUT

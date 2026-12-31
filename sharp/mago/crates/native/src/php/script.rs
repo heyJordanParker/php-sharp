@@ -198,6 +198,8 @@ pub fn parse_error(file: &str, source: &[u8]) -> Option<(String, i64)> {
 pub struct Compiled {
     /// Whether the program compiled a class of the name.
     pub class: fn(&[u8]) -> bool,
+    /// Whether an interface of the name is declared, which a class of the text may implement.
+    pub interface: fn(&[u8]) -> bool,
     /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
     pub writes: Writes,
     /// Whether the program compiled the declaration whose text has this hash.
@@ -308,6 +310,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
     let foreign = built_in.map(|(at, _)| at).collect();
+    let implemented = classes.iter().flat_map(|held| &held.implements);
+    let interfaces = implemented.filter(|name| (compiled.interface)(name));
+    let interfaces = interfaces.map(|name| name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase()).collect();
+    let outside = super::Outside { classes: interfaces, ..Default::default() };
     let mut front = Front {
         file: name,
         class: top,
@@ -377,7 +383,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         asked: Vec::new(),
         made_by_name: Vec::new(),
         stubs: false,
-        outside: super::Outside::default(),
+        outside,
     };
     front.find_functions_within(statements)?;
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
