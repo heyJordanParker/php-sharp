@@ -208,7 +208,7 @@ impl Checker<'_> {
         {
             self.bound_name(named);
         }
-        let service = service.filter(|&one| one != ANY);
+        let service = service.filter(|&one| !self.types.is_any(one));
         let target = self.child(at, NodeKind::BindingTarget).and_then(|one| self.child(one, NodeKind::Identifier));
         let target = target.and_then(|named| self.bound_class(named));
         let parts = self.child(at, NodeKind::BindingValue).map(|one| self.parts(one)).unwrap_or_default();
@@ -396,7 +396,7 @@ impl Checker<'_> {
                 let taken = self.parameter_of(constructor, slot);
                 let parameter = &self.declarations.members[constructor as usize].parameters[slot];
 
-                ((parameter.hint.is_some() || taken != ANY).then_some(taken), parameter.hint)
+                ((parameter.hint.is_some() || !self.types.is_any(taken)).then_some(taken), parameter.hint)
             })
             .collect()
     }
@@ -502,7 +502,7 @@ impl Checker<'_> {
     fn served(&self, space: &[u8], requester: Option<u32>, taken: &[Taken], overrides: &[usize]) -> Vec<Node> {
         taken
             .iter()
-            .filter_map(|one| one.0.filter(|&of| of != ANY))
+            .filter_map(|one| one.0.filter(|&of| !self.types.is_any(of)))
             .filter_map(|of| self.serving(space, of, requester, overrides))
             .collect()
     }

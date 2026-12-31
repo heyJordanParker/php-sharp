@@ -46,6 +46,8 @@ pub const ANY: TypeId = 7;
 pub const OBJECT: TypeId = 8;
 pub const TRUE: TypeId = 9;
 pub const FALSE: TypeId = 10;
+/// `Any` as code writes it, apart from [`ANY`], which also stands for what nothing types.
+pub const MIXED: TypeId = 11;
 
 #[derive(Clone)]
 pub struct Type {
@@ -81,6 +83,7 @@ impl Default for Types {
         }
         types.make(Shape::Literal, 1, &[]);
         types.make(Shape::Literal, 0, &[]);
+        types.make(Shape::Any, 2, &[]);
 
         types
     }

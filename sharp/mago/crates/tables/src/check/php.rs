@@ -33,6 +33,7 @@ use crate::types::BOOL;
 use crate::types::FALSE;
 use crate::types::FLOAT;
 use crate::types::INT;
+use crate::types::MIXED;
 use crate::types::NEVER;
 use crate::types::NULL;
 use crate::types::OBJECT;
@@ -462,6 +463,7 @@ impl Checker<'_> {
     fn atom(&mut self, of: &TAtomic, scope: Scope) -> TypeId {
         match of {
             TAtomic::Null => NULL,
+            TAtomic::Mixed(_) => MIXED,
             TAtomic::Void => VOID,
             TAtomic::Never => NEVER,
             TAtomic::Scalar(scalar) => match scalar {

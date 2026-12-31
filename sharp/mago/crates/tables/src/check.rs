@@ -57,6 +57,7 @@ use crate::types::BOOL;
 use crate::types::FALSE;
 use crate::types::FLOAT;
 use crate::types::INT;
+use crate::types::MIXED;
 use crate::types::NEVER;
 use crate::types::NULL;
 use crate::types::OBJECT;
@@ -555,12 +556,12 @@ impl Checker<'_> {
             b"void" => return VOID,
             b"never" => return NEVER,
             b"null" => return NULL,
-            b"mixed" => return ANY,
+            b"mixed" => return MIXED,
             b"array" | b"iterable" | b"callable" => return ANY,
             b"false" | b"true" => return BOOL,
             b"object" => return OBJECT,
             b"self" | b"static" => return self.instance(class),
-            b"Any" => return ANY,
+            b"Any" => return MIXED,
             b"Object" => return OBJECT,
             b"Self" => return self.instance(class),
             b"List" => return self.types.make(Shape::List, 0, given),
@@ -3248,7 +3249,7 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
-            if !named && (of == OBJECT || of == ANY) {
+            if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-property-access" } else { "mixed-property-access" };
                 self.found(code, at);
 
@@ -3597,7 +3598,7 @@ impl Checker<'_> {
                 return ANY;
             }
 
-            if !named && (of == OBJECT || of == ANY) {
+            if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-method-access" } else { "mixed-method-access" };
                 self.found(code, at);
 
