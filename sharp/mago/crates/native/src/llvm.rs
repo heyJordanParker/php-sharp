@@ -92,6 +92,7 @@ use crate::mir::Width;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
+use crate::presence::Presence;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
 use crate::settled;
@@ -300,7 +301,8 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     flat::flatten(&mut program);
     compact::hold(&mut program);
     let ranges = Ranges::of(&mut program);
-    let traces = emit(&context, &module, &program, &ranges, settings).map_err(|failure| failure.0)?;
+    let presence = Presence::of(&program);
+    let traces = emit(&context, &module, &program, (&ranges, &presence), settings).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
@@ -455,7 +457,7 @@ fn emit<'context>(
     context: &'context Context,
     module: &Module<'context>,
     program: &Program,
-    ranges: &Ranges,
+    (ranges, presence): (&Ranges, &Presence),
     settings: Option<&[u8]>,
 ) -> Result<Option<trace::Traces<'context>>, Failure> {
     let integer = context.i64_type();
@@ -620,7 +622,7 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
-    memory::take(context, program, &functions, ranges);
+    memory::take(context, program, &functions, (ranges, presence));
     let lists = alone::Alone::of(program);
     let lenders: Vec<_> = program
         .functions
@@ -661,6 +663,7 @@ fn emit<'context>(
         kills: &kills,
         tags: &tags,
         ranges,
+        presence,
         lists: &lists,
         alone: mago_hash::HashSet::default(),
         found: None,
@@ -1992,6 +1995,7 @@ struct Writer<'context, 'program, 'body> {
     /// How many cases each enum with data has.
     tags: &'program tags::Tags,
     ranges: &'program Ranges,
+    presence: &'program Presence,
     /// The fields that hold a list alone, and the locals of the function that do.
     lists: &'program alone::Alone,
     alone: mago_hash::HashSet<Local>,
@@ -5824,6 +5828,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             memory::below(self.context, load, end)?;
         }
         memory::among(self.context, value, self.ranges.field(class.0, index))?;
+        if self.presence.field(class.0, index) {
+            memory::present(self.context, value)?;
+        }
         let classes = self.classes;
         let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());

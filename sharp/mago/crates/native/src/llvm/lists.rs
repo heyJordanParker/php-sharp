@@ -20,6 +20,7 @@ use super::Writer;
 use super::borrow;
 use super::is_mixed;
 use super::layouts;
+use super::memory;
 use super::value_type;
 use crate::mir::Element;
 use crate::mir::Expression;
@@ -122,8 +123,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        let element = self.load_element(held, slot)?;
+        if self.presence.element(kind) {
+            memory::present(self.context, element)?;
+        }
 
-        self.load_element(held, slot)
+        Ok(element)
     }
 
     /// The element at the index of the list whose elements start there and are as many.
@@ -141,8 +146,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        let element = self.load_element(held, slot)?;
+        if self.presence.element(kind) {
+            memory::present(self.context, element)?;
+        }
 
-        self.load_element(held, slot)
+        Ok(element)
     }
 
     /// The index in the whole list of an element that a part of it has.

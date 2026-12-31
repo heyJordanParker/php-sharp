@@ -25,6 +25,7 @@ use super::Failure;
 use super::borrow::is_plain;
 use crate::mir::Program;
 use crate::mir::Type;
+use crate::presence::Presence;
 use crate::range::Range;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
@@ -95,6 +96,17 @@ pub(super) fn among<'context>(
         .map_err(|_| Failure::new("a load takes no metadata"))
 }
 
+/// Says that the object a load gives is there.
+pub(super) fn present<'context>(context: &'context Context, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+    let load = value.as_instruction_value().filter(|load| load.get_opcode() == InstructionOpcode::Load);
+    let Some(load) = load.filter(|_| value.is_pointer_value()) else {
+        return Ok(());
+    };
+
+    load.set_metadata(context.metadata_node(&[]), context.get_kind_id("nonnull"))
+        .map_err(|_| Failure::new("a load takes no metadata"))
+}
+
 /// Says how large the number is that the division divides, which `divisions.cpp` reads.
 pub(super) fn divided<'context>(
     context: &'context Context,
@@ -111,19 +123,26 @@ pub(super) fn divided<'context>(
     Ok(result.into())
 }
 
-/// Says of each parameter of the program's functions that is an `int` which numbers it can be.
+/// Says of each parameter of the program's functions that is an `int` which numbers it can be, and of each that is an
+/// object whether it is always there.
 pub(super) fn take<'context>(
     context: &'context Context,
     program: &Program,
     functions: &[FunctionValue<'context>],
-    ranges: &Ranges,
+    (ranges, presence): (&Ranges, &Presence),
 ) {
     let kind = Attribute::get_named_enum_kind_id("range");
+    let there = context.create_enum_attribute(Attribute::get_named_enum_kind_id("nonnull"), 0);
     for (id, (function, value)) in program.functions.iter().zip(functions).enumerate() {
         if value.count_params() as usize != function.parameters {
             continue;
         }
         for (index, parameter) in (0u32..).zip(&function.locals[..function.parameters]) {
+            if value.get_nth_param(index).is_some_and(|given| given.is_pointer_value())
+                && presence.parameter(id, index as usize)
+            {
+                value.add_attribute(AttributeLoc::Param(index), there);
+            }
             let range = ranges.parameter(id, index as usize);
             if *parameter != Type::Int || !range.is_known() {
                 continue;
