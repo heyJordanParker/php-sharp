@@ -1936,6 +1936,24 @@ impl IncrementalAnalysisService {
             checked_laws: checked_laws.and_then(|(reach, _)| reach).map(|name| *name.as_bytes()),
             hosted_alone: self.hosted_alone.as_deref().map(Cow::Borrowed),
         };
+        {
+            let sizes = [
+                ("codebase", encode_part(&state.codebase)?.len()),
+                ("pass_reads", encode_part(&state.pass_reads)?.len()),
+                ("codebase_issues", encode_part(&state.codebase_issues)?.len()),
+                ("lifecycle_issues", encode_part(&state.lifecycle_issues)?.len()),
+                ("before_issues", encode_part(&state.before_issues)?.len()),
+                ("namespace_classes", encode_part(&state.namespace_classes)?.len()),
+                ("changing_members", encode_part(&state.changing_members)?.len()),
+                ("extern_namespaces", encode_part(&state.extern_namespaces)?.len()),
+                ("declared_returns", encode_part(&state.declared_returns)?.len()),
+                ("class_logs", encode_part(&state.class_logs)?.len()),
+                ("scan_files", encode_part(&state.codebase_scan_files)?.len()),
+                ("refinements", encode_part(&state.refinements)?.len()),
+                ("autoloaded", encode_part(&state.autoloaded)?.len()),
+            ];
+            tracing::debug!("STATESIZES {sizes:?}");
+        }
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
         let mut tree = Tree::new();
