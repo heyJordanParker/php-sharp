@@ -12,7 +12,6 @@ use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_database::file::File;
 use mago_hash::HashSet;
-use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::parser::parse_file;
 use mago_word::Word;
