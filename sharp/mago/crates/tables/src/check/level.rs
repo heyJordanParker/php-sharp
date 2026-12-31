@@ -39,7 +39,7 @@ impl Checker<'_> {
     }
 
     /// Whether a `null` is written at or below `at`.
-    fn names_null(&mut self, at: At) -> bool {
+    fn names_null(&self, at: At) -> bool {
         let end = self.tables.files[at.file as usize][at.row as usize].end;
 
         (at.row..end)

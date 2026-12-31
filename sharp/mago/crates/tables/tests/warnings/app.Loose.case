@@ -15,7 +15,8 @@ internal class Loose
         if (1 == 1) {} // warning: warning redundant-condition, help redundant-comparison
         if (1 > 2) {} // warning: warning impossible-condition, help redundant-comparison
         if (text == null) {} // warning: warning impossible-condition, warning redundant-comparison
-        const c = text?.length; // warning: warning redundant-nullsafe-operator
+        const made = new Loose();
+        const c = made?.matches(Tone.Dark); // warning: warning redundant-nullsafe-operator
     }
 
     internal int matches(Tone tone) => match (tone) {
