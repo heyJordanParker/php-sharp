@@ -585,7 +585,7 @@ class Xml
     private static function walk(DOMElement $element): void
     {
         $formats = $element->getElementsByTagName('format');
-        echo $formats->length, ' ', $formats->item(0)->firstChild->nodeValue, PHP_EOL;
+        echo $formats->length, ' ', count($formats), ' ', $formats->item(0)->firstChild->nodeValue, PHP_EOL;
         echo (int) (null === $formats->item(2)), ' ', (int) ($formats->item(0) instanceof DOMElement), PHP_EOL;
         foreach ($formats as $at => $format) {
             echo $at, ' [', $format->getAttribute('pattern'), '] ', (int) $format->hasAttribute('pattern'), ' ',
@@ -634,7 +634,7 @@ class Xml
 
     assert_eq!(
         compiled(&program)?,
-        "33 []\n2 $1 & <2>\n1 1\n0 [(\\d)     x] 1 $1 & <2>\n1 [] 0 $2\n1 2\n1\n0\n0\nDOMDocument::loadXML(): Argument #1 ($source) must not be empty\none\n0\n"
+        "33 []\n2 2 $1 & <2>\n1 1\n0 [(\\d)     x] 1 $1 & <2>\n1 [] 0 $2\n1 2\n1\n0\n0\nDOMDocument::loadXML(): Argument #1 ($source) must not be empty\none\n0\n"
     );
 
     Ok(())
