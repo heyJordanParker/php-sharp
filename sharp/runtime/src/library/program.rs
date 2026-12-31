@@ -249,15 +249,16 @@ fn each(
     mut take: impl FnMut(Option<Mixed>, Mixed) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let mut iterated = at(a, 0).clone();
-    if let Mixed::Array(array) = &iterated {
-        for (key, value) in array.iter() {
-            take(keyed.then(|| key_value(&key)), value)?;
-        }
-
-        return Ok(());
-    }
-    // An `IteratorAggregate` gives another, which can give another in turn.
+    // An `IteratorAggregate` gives another, which can give another in turn, and a class of the program that is an
+    // `Iterable` gives the array of its elements.
     while !names::has_method(&names::class_of(&iterated, b""), b"valid") {
+        if let Mixed::Array(array) = &iterated {
+            for (key, value) in array.iter() {
+                take(keyed.then(|| key_value(&key)), value)?;
+            }
+
+            return Ok(());
+        }
         if !names::has_method(&names::class_of(&iterated, b""), b"getIterator") {
             let given = String::from_utf8_lossy(iterated.gettype()).into_owned();
             let why = format!("{function}(): Argument #1 ($iterator) must be of type Traversable|array, {given} given");
