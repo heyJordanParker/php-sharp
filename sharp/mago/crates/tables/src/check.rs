@@ -92,8 +92,8 @@ pub struct Report {
     pub expressions: usize,
     pub unknown: usize,
     pub types: usize,
-    /// The type of each expression a body writes, by file and row, which compiling and law proving read. A file
-    /// with no body has no rows here.
+    /// The type of each expression a body writes, each written type and each local declared without one, by file
+    /// and row, which compiling and law proving read. A file where none was checked has no rows here.
     pub answers: Vec<Vec<TypeId>>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
@@ -547,7 +547,17 @@ impl Checker<'_> {
     }
 
     /// The type a `Hint` row, or any row of a hint, writes, seen from `class` and `member`.
+    /// The type the type written at `at` names, inside `class` and `member`, which its row answers.
     fn hint(&mut self, at: At, class: u32, member: u32) -> TypeId {
+        let named = self.named_by(at, class, member);
+        if (at.file as usize) < self.tables.files.len() {
+            self.answer(at, named);
+        }
+
+        named
+    }
+
+    fn named_by(&mut self, at: At, class: u32, member: u32) -> TypeId {
         match self.kind(at) {
             NodeKind::Hint | NodeKind::ParenthesizedHint | NodeKind::TupleElementHint => match self.parts(at).first() {
                 Some(&inner) => self.hint(inner, class, member),
@@ -2939,6 +2949,8 @@ impl Checker<'_> {
                 other => other,
             };
             let now = if value.is_some() && !self.declared_read { got } else { declared };
+            // A local written without a type takes one for its whole life, which its name answers.
+            self.answer(named, declared);
             self.declare(called, declared, now);
             if let Some(from) = from
                 && self.run(now) != now
