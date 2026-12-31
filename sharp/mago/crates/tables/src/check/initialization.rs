@@ -152,7 +152,7 @@ impl Checker<'_> {
                 continue;
             };
             let mut returned = None;
-            let end = self.assigns(body, Some(Vec::new()), &mut returned);
+            let end = self.gives(body, Some(Vec::new()), &mut returned);
             all.extend(meet(end, returned).unwrap_or_default());
         }
 
@@ -161,7 +161,7 @@ impl Checker<'_> {
 
     /// What is assigned once `at` is done, from what `assigned` holds before it. A `return` adds what it had to
     /// `returned`.
-    fn assigns(&mut self, at: At, mut assigned: Assigned, returned: &mut Assigned) -> Assigned {
+    fn gives(&mut self, at: At, mut assigned: Assigned, returned: &mut Assigned) -> Assigned {
         if assigned.is_none() {
             return None;
         }
@@ -170,17 +170,17 @@ impl Checker<'_> {
             NodeKind::Throw => None,
             NodeKind::Return => {
                 for part in parts {
-                    assigned = self.assigns(part, assigned, returned);
+                    assigned = self.gives(part, assigned, returned);
                 }
                 *returned = meet(returned.take(), assigned);
 
                 None
             }
             NodeKind::Block | NodeKind::ExpressionStatement | NodeKind::Parenthesized => {
-                parts.into_iter().fold(assigned, |assigned, part| self.assigns(part, assigned, returned))
+                parts.into_iter().fold(assigned, |assigned, part| self.gives(part, assigned, returned))
             }
             NodeKind::Assignment if parts.len() == 3 && self.text(self.name(parts[1])) == b"=" => {
-                let mut assigned = self.assigns(parts[2], assigned, returned);
+                let mut assigned = self.gives(parts[2], assigned, returned);
                 if let (Some(all), Some(named)) = (&mut assigned, self.assigned_property(parts[0])) {
                     all.push(named);
                 }
@@ -198,17 +198,17 @@ impl Checker<'_> {
                     match self.kind(part) {
                         NodeKind::IfStatementBodyElseClause => {
                             for one in self.parts(part) {
-                                otherwise = self.assigns(one, assigned.clone(), returned);
+                                otherwise = self.gives(one, assigned.clone(), returned);
                             }
                         }
                         NodeKind::IfStatementBodyElseIfClause => {
                             if let Some(&one) = self.parts(part).last() {
-                                let arm = self.assigns(one, assigned.clone(), returned);
+                                let arm = self.gives(one, assigned.clone(), returned);
                                 arms = meet(arms, arm);
                             }
                         }
                         _ if number == 0 => {
-                            let arm = self.assigns(part, assigned.clone(), returned);
+                            let arm = self.gives(part, assigned.clone(), returned);
                             arms = meet(arms, arm);
                         }
                         _ => {}
@@ -225,13 +225,13 @@ impl Checker<'_> {
                     match self.kind(part) {
                         NodeKind::TryCatchClause => {
                             if let Some(block) = self.child(part, NodeKind::Block) {
-                                let caught = self.assigns(block, assigned.clone(), returned);
+                                let caught = self.gives(block, assigned.clone(), returned);
                                 after = meet(after, caught);
                             }
                         }
                         NodeKind::TryFinallyClause => finally = self.child(part, NodeKind::Block),
                         _ if number == 0 => {
-                            let tried = self.assigns(part, assigned.clone(), returned);
+                            let tried = self.gives(part, assigned.clone(), returned);
                             after = meet(after, tried);
                         }
                         _ => {}
@@ -239,7 +239,7 @@ impl Checker<'_> {
                 }
 
                 match finally {
-                    Some(block) => self.assigns(block, after, returned),
+                    Some(block) => self.gives(block, after, returned),
                     None => after,
                 }
             }
@@ -247,7 +247,7 @@ impl Checker<'_> {
             NodeKind::PatternMatch => {
                 let mut parts = parts.into_iter();
                 if let Some(matched) = parts.next() {
-                    assigned = self.assigns(matched, assigned, returned);
+                    assigned = self.gives(matched, assigned, returned);
                 }
                 let mut arms = None;
                 for arm in parts {
@@ -259,7 +259,7 @@ impl Checker<'_> {
                     else {
                         continue;
                     };
-                    let done = self.assigns(body, assigned.clone(), returned);
+                    let done = self.gives(body, assigned.clone(), returned);
                     arms = meet(arms, done);
                 }
 

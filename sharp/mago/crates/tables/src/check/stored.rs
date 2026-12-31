@@ -102,7 +102,7 @@ impl Checker<'_> {
     }
 
     /// Whether a creation of its class must set the property `member`.
-    fn must_set(&self, class: u32, member: u32) -> bool {
+    pub(super) fn must_set(&self, class: u32, member: u32) -> bool {
         let property = &self.declarations.members[member as usize];
         if property.sort != Sort::Property || property.is_static {
             return false;
