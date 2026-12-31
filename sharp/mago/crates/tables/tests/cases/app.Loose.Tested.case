@@ -1,0 +1,17 @@
+namespace App.Loose;
+
+public class Tested // expect: too-wide-member, unused-class
+{
+    private Low kept = new Low();
+
+    public void go([int, int?] pair) // expect: too-wide-member
+    {
+        if (pair[0] != null) { this.keep("a"); } // expect: redundant-comparison, redundant-condition
+        if (this.kept == null) { this.keep("b"); } // expect: redundant-comparison, impossible-condition
+        if (pair[1] != null) { this.keep("c"); }
+        const a = pair[0] ?? 1; // expect: invalid-array-access
+        this.keep("{a}");
+    }
+
+    private void keep(string held) {}
+}

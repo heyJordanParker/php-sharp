@@ -3772,8 +3772,27 @@ impl Checker<'_> {
                     self.found("invalid-operand", at);
                 }
                 self.compares_written(at, first, &operator, second);
+                let null = |checker: &Self, one: At| checker.text(checker.name(one)) == b"null";
+                // What no local holds is tested by its type alone, which no condition above narrows.
+                let tested = match (null(self, first), null(self, second)) {
+                    (false, true) => Some((first, left)),
+                    (true, false) => Some((second, right)),
+                    _ => None,
+                };
+                if let Some((value, of)) = tested
+                    && self.condition_at == Some(at)
+                    && self.read(value).is_none()
+                    && !matches!(of, NEVER | VOID)
+                    && !self.types.is_any(of)
+                    && !self.untyped(of)
+                    && !self.types.holds(of, NULL)
+                {
+                    self.found_once("redundant-comparison", at);
+                    let code =
+                        if operator.as_slice() == b"==" { "impossible-condition" } else { "redundant-condition" };
+                    self.found(code, at);
+                }
                 if operator.as_slice() == b"==" {
-                    let null = |checker: &Self, one: At| checker.text(checker.name(one)) == b"null";
                     if null(self, second) {
                         self.never_null(at, left, "impossible-null-type-comparison");
                     } else if null(self, first) {
@@ -4313,7 +4332,7 @@ impl Checker<'_> {
             };
             let of = self.type_at(collection);
             let of = self.types.without(of, NULL);
-            if self.types.shape(of) == Shape::List {
+            if matches!(self.types.shape(of), Shape::List | Shape::Tuple) {
                 self.found("invalid-array-access", left);
             }
 
