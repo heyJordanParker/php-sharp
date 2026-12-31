@@ -142,17 +142,15 @@ fn an_answer_is_read_at_its_node() {
     tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.as_bytes().to_vec().into()));
     arena.reset();
     let rows = Tables::rows_by_node(&arena, b"app/Sum.sharp", source.as_bytes());
-    let at = |kind, written: &str| {
-        let start = source.find(written).unwrap() as u32;
-
-        rows[&(kind, start, start + written.len() as u32)] as usize
-    };
+    let sum = source.find("count + 1").unwrap() as u32;
+    // `count + 1`, and the `count` it starts with.
+    let at = |kind, length: u32| rows[&(kind, sum, sum + length)] as usize;
     let plain = Planted(PathBuf::from("none"));
     let mut read = Vec::new();
 
     mago_tables::check::check(&mut tables, &plain, &mut |_, answers, _| {
-        read.push(answers.types[at(NodeKind::Binary, "count + 1")]);
-        read.push(answers.types[at(NodeKind::ConstantAccess, "count + 1".split(' ').next().unwrap())]);
+        read.push(answers.types[at(NodeKind::Binary, 9)]);
+        read.push(answers.types[at(NodeKind::ConstantAccess, 5)]);
     });
 
     assert_eq!(read, [INT, INT]);
