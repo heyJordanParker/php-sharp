@@ -438,12 +438,64 @@ fn scan_folder(owners: &Owners, previous: &Previous<'_>, folder: &Folder, starte
     Scanned { relative: folder.relative.clone(), digest: digest.unwrap_or([0; 16]), uses: uses_in(owners, folder) }
 }
 
+static COUNT_FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COUNT_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COUNT_FOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COUNT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COUNT_BY: [std::sync::atomic::AtomicUsize; 5] = [const { std::sync::atomic::AtomicUsize::new(0) }; 5];
+static COUNT_KIND: [std::sync::atomic::AtomicUsize; 10] = [const { std::sync::atomic::AtomicUsize::new(0) }; 10];
+
+fn report(label: &str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    eprintln!(
+        "scan-count {label}: folders {} files {} bytes {} hit-files {} by-extension gd {} igbinary {} imagick {} pgsql {} redis {}; read per kind php {} sharp {} inc {} phtml {} module {}; hit per kind php {} sharp {} inc {} phtml {} module {}",
+        COUNT_FOLDERS.swap(0, Relaxed),
+        COUNT_FILES.swap(0, Relaxed),
+        COUNT_BYTES.swap(0, Relaxed),
+        COUNT_HITS.swap(0, Relaxed),
+        COUNT_BY[0].swap(0, Relaxed),
+        COUNT_BY[1].swap(0, Relaxed),
+        COUNT_BY[2].swap(0, Relaxed),
+        COUNT_BY[3].swap(0, Relaxed),
+        COUNT_BY[4].swap(0, Relaxed),
+        COUNT_KIND[0].swap(0, Relaxed),
+        COUNT_KIND[1].swap(0, Relaxed),
+        COUNT_KIND[2].swap(0, Relaxed),
+        COUNT_KIND[3].swap(0, Relaxed),
+        COUNT_KIND[4].swap(0, Relaxed),
+        COUNT_KIND[5].swap(0, Relaxed),
+        COUNT_KIND[6].swap(0, Relaxed),
+        COUNT_KIND[7].swap(0, Relaxed),
+        COUNT_KIND[8].swap(0, Relaxed),
+        COUNT_KIND[9].swap(0, Relaxed),
+    );
+}
+
 fn uses_in(owners: &Owners, folder: &Folder) -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
     let mut used = BTreeSet::new();
+    COUNT_FOLDERS.fetch_add(1, Relaxed);
     for name in &folder.files {
         let path = folder.path.join(name);
         if let Ok(source) = std::fs::read(&path) {
-            used.extend(used_in(owners, &path.to_string_lossy(), &source));
+            let found = used_in(owners, &path.to_string_lossy(), &source);
+            COUNT_FILES.fetch_add(1, Relaxed);
+            COUNT_BYTES.fetch_add(source.len(), Relaxed);
+            let kind = SOURCE_EXTENSIONS
+                .iter()
+                .position(|extension| Path::new(name).extension().and_then(|e| e.to_str()) == Some(*extension))
+                .unwrap_or(0);
+            COUNT_KIND[kind].fetch_add(1, Relaxed);
+            if !found.is_empty() {
+                COUNT_HITS.fetch_add(1, Relaxed);
+                COUNT_KIND[5 + kind].fetch_add(1, Relaxed);
+                for (index, optional) in OPTIONAL.iter().enumerate() {
+                    if found.contains(optional) {
+                        COUNT_BY[index].fetch_add(1, Relaxed);
+                    }
+                }
+            }
+            used.extend(found);
         }
     }
 
@@ -475,13 +527,17 @@ pub(crate) fn extensions_json(
     let (found, kept) = walk.folders(root, installed.is_some().then_some(vendor.as_path()));
     let scanned: Vec<Scanned> =
         found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, started)).collect();
+    report("project");
     let packages = installed.map(|hash| {
         let uses = match previous.packages {
             Some((held, uses)) if held == hash => uses,
             _ => {
                 let (found, _) = walk.folders(&vendor, None);
 
-                found.par_iter().map(|folder| uses_in(&owners, folder)).reduce(|| 0, |left, right| left | right)
+                let mask =
+                    found.par_iter().map(|folder| uses_in(&owners, folder)).reduce(|| 0, |left, right| left | right);
+                report("vendor");
+                mask
             }
         };
 
