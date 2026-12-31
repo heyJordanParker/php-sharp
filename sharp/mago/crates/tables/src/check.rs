@@ -1307,6 +1307,43 @@ impl Checker<'_> {
         }
     }
 
+    /// The class `new (value)(…)` at `at` creates, from the class value `written` gives in parentheses. Refuses a
+    /// value that is no class, and a class whose subclasses need not keep a constructor the call fits.
+    fn class_of_value(&mut self, written: At, at: At) -> Option<u32> {
+        let held = self.value(written, ANY);
+        if self.types.is_any(held) || held == NEVER {
+            return None;
+        }
+        let class = self.prelude(b"Sharp\\Class");
+        let of = (self.types.shape(held) == Shape::Class && Some(self.types.all[held as usize].key) == class)
+            .then(|| self.types.all[held as usize].arguments.first().copied())
+            .flatten();
+        let Some(of) = of else {
+            let inner = self.parts(written).first().copied().unwrap_or(written);
+            self.found("invalid-class-string-expression", inner);
+
+            return None;
+        };
+        if self.types.shape(of) != Shape::Class {
+            return None;
+        }
+        let made = self.types.all[of as usize].key;
+        let declared = self.declarations.classes[made as usize].at;
+        if self.sharp(made) && !self.modified(declared, b"final") {
+            let own = self.declarations.classes[made as usize].name;
+            let short = self.short_name(own);
+            let required = self.declarations.classes[made as usize]
+                .members
+                .get(&short)
+                .is_some_and(|&one| self.modified(self.declarations.members[one as usize].at, b"required"));
+            if !required {
+                self.found("unsafe-instantiation", at);
+            }
+        }
+
+        Some(made)
+    }
+
     /// Whether `held` is an object with no text: its class declares no `toString()`.
     fn textless(&mut self, held: TypeId) -> bool {
         if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
@@ -3969,6 +4006,11 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
+            let of = match self.types.shape(of) {
+                // A type parameter bound to `Object` has no more members than one.
+                Shape::Parameter if self.bound_of(of) == Some(OBJECT) => OBJECT,
+                _ => of,
+            };
             if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-property-access" } else { "mixed-property-access" };
                 self.found(code, at);
@@ -4705,7 +4747,9 @@ impl Checker<'_> {
             .copied()
             .filter(|&one| matches!(self.kind(one), NodeKind::Identifier | NodeKind::ConstantAccess));
         let own = parts.first().is_some_and(|&one| self.kind(one) == NodeKind::Keyword && !self.is_super(one));
+        let valued = parts.first().copied().filter(|&one| self.kind(one) == NodeKind::Parenthesized);
         let class = match written {
+            _ if valued.is_some() => valued.and_then(|one| self.class_of_value(one, at)),
             _ if own => Some(self.class),
             Some(named) => {
                 let full = self.name(named);
@@ -4722,14 +4766,12 @@ impl Checker<'_> {
 
             self.initializer(at, ANY, &Given::new());
             if let Some(named) = written.filter(|&one| self.kind(one) == NodeKind::Identifier) {
-                self.found_over("non-existent-class-like", named);
-            }
-
-            if let Some(&named) = parts.first().filter(|&&one| self.kind(one) == NodeKind::Parenthesized) {
-                let held = self.value(named, ANY);
-                if matches!(held, INT | FLOAT | BOOL | NULL) {
-                    self.found("invalid-class-string-expression", named);
-                }
+                let full = self.name(named);
+                let short = self.short_name(full);
+                let generic =
+                    self.declarations.classes[self.class as usize].parameters.iter().any(|one| one.0 == short);
+                let code = if generic { "invalid-class-string-expression" } else { "non-existent-class-like" };
+                self.found_over(code, named);
             }
 
             return self.unknown("a construction of an undeclared class");

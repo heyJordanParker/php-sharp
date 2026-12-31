@@ -1,0 +1,5 @@
+namespace App.Loose;
+
+public class Shown // expect: too-wide-member
+{
+}

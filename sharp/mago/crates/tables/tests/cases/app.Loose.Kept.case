@@ -96,4 +96,10 @@ public class Kept // expect: too-wide-member, unused-class
     }
 
     public never forever() {} // expect: too-wide-member, missing-return-statement
+
+    public void created(Class<Shown> kind, string name) // expect: too-wide-member
+    {
+        this.use(new (kind)()); // expect: unsafe-instantiation
+        this.use(new (name)()); // expect: invalid-class-string-expression
+    }
 }
