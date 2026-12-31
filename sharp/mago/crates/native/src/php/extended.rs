@@ -176,7 +176,7 @@ impl Front<'_> {
 
     /// What the loop walks in place of the object.
     pub(super) fn iterator_of(&mut self, object: mir::Expression) -> mir::Expression {
-        let methods: [&[u8]; 7] = [b"getiterator", b"elements", b"rewind", b"valid", b"current", b"key", b"next"];
+        let methods: [&[u8]; 6] = [b"getiterator", b"rewind", b"valid", b"current", b"key", b"next"];
         self.named.extend(methods.iter().map(|method| method.to_vec()));
         self.raises = true;
 

@@ -22,9 +22,6 @@ fn call(value: &Mixed, method: &[u8]) -> Mixed {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
     let mut walked = Mixed::clone(&borrowed(value));
-    if let Some(elements) = elements(&walked) {
-        walked = elements;
-    }
     while let Mixed::Object(object) = &walked
         && object.properties().is_none()
         && array_object::array_of(object).is_none()
@@ -34,15 +31,6 @@ pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
     }
 
     Words::new(walked)
-}
-
-/// What an object of a class that is an `Iterable` gives for a `foreach`: its `elements`.
-pub(crate) fn elements(value: &Mixed) -> Option<Mixed> {
-    let Mixed::Object(object) = value else {
-        return None;
-    };
-    (object.properties().is_none() && !has(value, b"getIterator") && has(value, b"elements"))
-        .then(|| call(value, b"elements").received())
 }
 
 /// The entry an `Iterator` of the program gives after `from` turns, where the object is one.
