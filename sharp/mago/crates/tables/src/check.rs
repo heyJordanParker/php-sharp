@@ -4034,22 +4034,32 @@ impl Checker<'_> {
         self.above(of).into_iter().find_map(|above| self.find(above, called))
     }
 
-    /// Whether `of` is one class or another of the project, and one of them has no member `called`.
-    fn one_class_lacks(&mut self, of: TypeId, called: Name) -> bool {
+    /// Refuses at `at` each value of the union `of` that has no `called`, with `missing` for a class that lacks it
+    /// and `scalar` for what has no members. Returns whether it refused one.
+    fn arms_lack(&mut self, of: TypeId, called: Name, at: At, missing: &'static str, scalar: &'static str) -> bool {
         if self.types.shape(of) != Shape::Union {
             return false;
         }
-        let arms = self.types.all[of as usize].arguments.clone();
-        let declared = arms.iter().all(|&arm| {
-            self.types.shape(arm) == Shape::Class && {
+        let mut codes = Vec::new();
+        for arm in self.types.all[of as usize].arguments.clone() {
+            let shape = self.types.shape(arm);
+            if shape == Shape::Class {
                 let class = self.types.all[arm as usize].key;
-                self.sharp(class)
+                let declared = self.sharp(class)
                     && !self.open(class)
-                    && self.declarations.classes[class as usize].kind == NodeKind::Class
+                    && self.declarations.classes[class as usize].kind == NodeKind::Class;
+                if declared && self.find(arm, called).or_else(|| self.extension(arm, called)).is_none() {
+                    codes.push(missing);
+                }
+            } else if self.scalar(arm) || matches!(shape, Shape::List | Shape::Map | Shape::Set) {
+                codes.push(scalar);
             }
-        });
+        }
+        for &code in &codes {
+            self.found_once(code, at);
+        }
 
-        declared && arms.iter().any(|&arm| self.find(arm, called).or_else(|| self.extension(arm, called)).is_none())
+        !codes.is_empty()
     }
 
     fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
@@ -4432,9 +4442,7 @@ impl Checker<'_> {
                 return ANY;
             }
 
-            if self.one_class_lacks(of, called) {
-                self.found("non-existent-property", at);
-
+            if self.arms_lack(of, called, at, "non-existent-property", "invalid-property-access") {
                 return ANY;
             }
 
@@ -4849,9 +4857,7 @@ impl Checker<'_> {
                 return ANY;
             }
 
-            if self.one_class_lacks(of, called) {
-                self.found("non-existent-method", at);
-
+            if self.arms_lack(of, called, at, "non-existent-method", "non-existent-method") {
                 return ANY;
             }
 
