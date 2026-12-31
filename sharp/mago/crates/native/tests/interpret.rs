@@ -644,7 +644,7 @@ class Xml
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_runs_php_s_own_function_over_a_polyfill() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 if (!function_exists('mb_substr')) {
     function mb_substr($string, $start, $length = null)
