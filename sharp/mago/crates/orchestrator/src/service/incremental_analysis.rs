@@ -400,9 +400,6 @@ struct AnalysisReads {
 /// borrows the service's when it encodes, and is owned when it decodes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Persisted<'state> {
-    /// The codebase without the parts the tree's other blobs hold: what no file owns and no copy of a codebase shares,
-    /// as the derived maps and the prelude's constants.
-    codebase: Cow<'state, CodebaseMetadata>,
     pass_reads: Cow<'state, ExtensionReads>,
     codebase_issues: Cow<'state, IssueCollection>,
     lifecycle_issues: Cow<'state, IssueCollection>,
@@ -451,6 +448,12 @@ impl<'state> ReferenceGraphs<'state> {
 
 /// The name of the blob of an analysis's tree that holds its [`Persisted`] state, after the key it was stored under.
 const STATE: &[u8] = b"state";
+
+/// The name of the blob of an analysis's tree that holds the codebase without the parts the tree's other blobs hold,
+/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's constants, after
+/// the key it was stored under. It is a blob of its own, so a run that changes only a file's state finds it held, and
+/// writes none of it.
+const REST: &[u8] = b"rest";
 
 /// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
 const REFERENCES: &[u8] = b"references";
@@ -1916,7 +1919,6 @@ impl IncrementalAnalysisService {
         let codebase_scan_files = plain.map_or(&self.codebase_scan_files, |plain| &plain.codebase_scan_files);
         let refinements = plain.map_or(&self.refinements, |plain| &plain.refinements);
         let state = Persisted {
-            codebase: Cow::Owned(rest),
             pass_reads: Cow::Borrowed(pass_reads),
             codebase_issues: Cow::Borrowed(codebase_issues),
             lifecycle_issues: Cow::Borrowed(lifecycle_issues),
@@ -1936,30 +1938,10 @@ impl IncrementalAnalysisService {
             checked_laws: checked_laws.and_then(|(reach, _)| reach).map(|name| *name.as_bytes()),
             hosted_alone: self.hosted_alone.as_deref().map(Cow::Borrowed),
         };
-        {
-            let sizes = [
-                ("codebase", encode_part(&state.codebase)?.len()),
-                ("pass_reads", encode_part(&state.pass_reads)?.len()),
-                ("codebase_issues", encode_part(&state.codebase_issues)?.len()),
-                ("lifecycle_issues", encode_part(&state.lifecycle_issues)?.len()),
-                ("before_issues", encode_part(&state.before_issues)?.len()),
-                ("namespace_classes", encode_part(&state.namespace_classes)?.len()),
-                ("changing_members", encode_part(&state.changing_members)?.len()),
-                ("extern_namespaces", encode_part(&state.extern_namespaces)?.len()),
-                ("declared_returns", encode_part(&state.declared_returns)?.len()),
-                ("class_logs", encode_part(&state.class_logs)?.len()),
-                ("scan_files", encode_part(&state.codebase_scan_files)?.len()),
-                ("refinements", encode_part(&state.refinements)?.len()),
-                ("autoloaded", encode_part(&state.autoloaded)?.len()),
-            ];
-            tracing::debug!("STATESIZES {sizes:?}");
-            let mut sizes = state.codebase.field_sizes();
-            sizes.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
-            sizes.truncate(10);
-            tracing::debug!("RESTSIZES {sizes:?}");
-        }
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
+        let mut rest_bytes = key.to_vec();
+        rest_bytes.extend(encode_part(&rest)?);
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2014,6 +1996,7 @@ impl IncrementalAnalysisService {
             bytes.len()
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
+        tree.insert(REST, Kind::Blob, batch.write_blob(&rest_bytes).map_err(not_stored)?);
         tree.insert(REFERENCES, Kind::Blob, references_id);
         tree.insert(EFFECT_SUMMARIES, Kind::Tree, summaries_tree);
         if let Some((_, blob)) = effects {
@@ -2137,6 +2120,13 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
+            return Ok(false);
+        };
+        let Some(Ok(rest)) = tree
+            .get(REST)
+            .and_then(|(_, id)| objects.read_blob(id).ok())
+            .and_then(|bytes| bytes.strip_prefix(key).map(decode_part::<CodebaseMetadata>))
+        else {
             return Ok(false);
         };
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
@@ -2278,7 +2268,7 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         self.prelude_entries = prelude.shared_entries();
-        let mut codebase = state.codebase.into_owned();
+        let mut codebase = rest;
         codebase.join(std::iter::once(prelude).chain(joined));
         self.codebase = codebase;
         self.effects.take();
