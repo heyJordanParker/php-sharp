@@ -247,7 +247,7 @@ fn taken(value: &Expression, name: &dyn Fn(Local) -> Local, given: &HashMap<Loca
 }
 
 /// Puts each argument where the function reads its parameter.
-fn put(child: Child<'_>, given: &HashMap<Local, Expression>) {
+pub(crate) fn put(child: Child<'_>, given: &HashMap<Local, Expression>) {
     each_child(child, &mut |expression| match expression {
         Expression::Local(local) if let Some(argument) = given.get(local) => *expression = argument.clone(),
         expression => children(expression, &mut |child| put(child, given)),

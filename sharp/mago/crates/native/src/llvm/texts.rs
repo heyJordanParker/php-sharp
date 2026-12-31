@@ -243,12 +243,51 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let signature = pointer.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
         let append = self.runtime_function("sharp_text_append_one", signature);
         let mut longer = text;
-        for [start, length] in &parts.pieces {
+        for [start, word] in &parts.pieces {
             let start = self.builder.build_int_to_ptr(start.into_int_value(), pointer, "")?;
-            longer = self.called(append, &[longer.into(), start.into(), (*length).into()])?;
+            longer = self.append_piece(longer, start, word.into_int_value(), append)?;
         }
 
         Ok(longer)
+    }
+
+    /// The text with the bytes of a part after it, of which most are one character of one byte.
+    fn append_piece(
+        &self,
+        text: BasicValueEnum<'context>,
+        start: PointerValue<'context>,
+        word: IntValue<'context>,
+        append: FunctionValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (integer, byte) = (self.context.i64_type(), self.context.i8_type());
+        let length = self.builder.build_and(word, integer.const_int(layouts::TEXT_LENGTH, false), "")?;
+        let whole = |writer: &Self| writer.called(append, &[text.into(), start.into(), word.into()]);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let signature = pointer.fn_type(&[pointer.into(), byte.into()], false);
+        let append_byte = self.runtime_function("sharp_text_append_byte", signature);
+        let one = |writer: &Self| {
+            let byte = writer.builder.build_load(byte, start, "")?;
+            writer.called(append_byte, &[text.into(), byte.into()])
+        };
+        if let Some(length) = length.get_zero_extended_constant() {
+            return if length == 1 { one(self) } else { whole(self) };
+        }
+        let is_one = self.builder.build_int_compare(IntPredicate::EQ, length, integer.const_int(1, false), "")?;
+        let (letter, part, after) = (self.block("letter"), self.block("part"), self.block("after"));
+        self.builder.build_conditional_branch(is_one, letter, part)?;
+        self.builder.position_at_end(letter);
+        let with_letter = one(self)?;
+        let from_letter = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(part);
+        let with_part = whole(self)?;
+        let from_part = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let longer = self.builder.build_phi(pointer, "")?;
+        longer.add_incoming(&[(&with_letter, from_letter), (&with_part, from_part)]);
+
+        Ok(longer.as_basic_value())
     }
 
     /// Lets go of the parts, which no text is read from any more.

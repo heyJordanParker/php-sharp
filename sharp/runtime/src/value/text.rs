@@ -1408,6 +1408,54 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     unsafe { text.longer(length, known_of(parts), |room| write_parts(parts, room)) }
 }
 
+/// `text`, whose holder this takes, and then the byte, which is a character of its own.
+///
+/// This is short, so it stands in the program's loops. A text of no more than half the room it has goes on from there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_append_byte(text: Text, byte: u8) -> Text {
+    let known = text.bytes().known();
+    let before = (known & LENGTH) as usize;
+    // Every other bit is one that a longer text has too, but for those of its hash.
+    let longer = (known + 1) & ((1 << HASH) - 1);
+    let object = text.0.0.cast::<Object<Bytes>>();
+    if text.holders() == 1 && byte.is_ascii() {
+        if known & APART == 0 {
+            // One that did not grow has room up to the end of its last word.
+            let room = if known & GROWN == 0 { size_of::<u64>() } else { GROWS / 2 };
+            // A text of a multiple of its room has just filled it, or is empty.
+            if before & (room - 1) != 0 {
+                // SAFETY: nobody else holds the text, which has room for the byte behind its own.
+                unsafe {
+                    object.add(1).cast::<u8>().as_ptr().add(before).write(byte);
+                    (*object.as_ptr()).body = Bytes { word: AtomicU64::new(longer) };
+                }
+
+                return text;
+            }
+        } else if std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+            // SAFETY: only a text with a buffer has the table, and nobody else holds it.
+            let held = unsafe { &mut text.0.0.cast::<Object<Buffered>>().as_mut().body };
+            if held.capacity > before {
+                // SAFETY: the buffer has room for the byte behind the text's own.
+                unsafe { held.apart.start.as_ptr().add(before).write(byte) };
+                held.apart.bytes = Bytes { word: AtomicU64::new(longer) };
+
+                return text;
+            }
+        }
+    }
+
+    append_byte(text, byte)
+}
+
+#[inline(never)]
+extern "C" fn append_byte(text: Text, byte: u8) -> Text {
+    let known = if byte.is_ascii() { UTF8_ASCII } else { 0 };
+
+    // SAFETY: the byte is there until the call returns.
+    unsafe { sharp_text_append_one(text, &raw const byte, 1 | known) }
+}
+
 /// `text`, whose holder this takes, and then the bytes at `start`, whose length and what is known of them `word` holds as
 /// a [`Part`] does.
 ///

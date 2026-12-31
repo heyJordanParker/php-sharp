@@ -52,6 +52,7 @@ use self::entries::Key;
 use crate::asked;
 use crate::characters;
 use crate::choices;
+use crate::chosen;
 use crate::compact;
 use crate::extend;
 use crate::fixed;
@@ -291,6 +292,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     choices::branch(&mut program);
     splice::splice(&mut program);
     joined::join(&mut program);
+    chosen::branch(&mut program);
     views::read(&mut program);
     extend::extend(&mut program);
     spent::spend(&mut program);

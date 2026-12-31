@@ -11,6 +11,8 @@ mod characters;
 #[cfg(feature = "llvm")]
 mod choices;
 #[cfg(feature = "llvm")]
+mod chosen;
+#[cfg(feature = "llvm")]
 mod compact;
 #[cfg(feature = "llvm")]
 mod extend;
