@@ -359,13 +359,13 @@ struct Variant {
 #[derive(Default)]
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
-    classes: HashMap<Vec<u8>, Class>,
+    classes: hashbrown::HashMap<Vec<u8>, Class, foldhash::fast::RandomState>,
     /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
     members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
-    aliases: HashMap<Vec<u8>, Vec<u8>>,
+    aliases: hashbrown::HashMap<Vec<u8>, Vec<u8>, foldhash::fast::RandomState>,
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
