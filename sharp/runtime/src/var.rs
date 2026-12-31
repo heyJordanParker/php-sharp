@@ -1,6 +1,7 @@
 //! ext/standard/var.c.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::num::IntErrorKind;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ use crate::names::Form;
 use crate::names::Shape;
 use crate::names::Visibility;
 use crate::number::float_text;
+use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
@@ -831,9 +833,9 @@ enum Refused {
 ///
 /// # Errors
 ///
-/// Returns why for what it holds that is not answered yet: a reference, or an object of some classes.
+/// Returns why for what it holds that is not answered yet: a reference to a property, or an object of some classes.
 pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, String> {
-    let mut reader = Reader { text, at: 0, depth: 0, overflowed: 0, warnings: Vec::new() };
+    let mut reader = Reader::new(text, false, targets(text));
     let length = text.len();
     let value = reader.value();
     for _ in 0..reader.overflowed {
@@ -883,9 +885,51 @@ struct Reader<'text> {
     overflowed: usize,
     /// What PHP warns as it reads, before it says where it stopped.
     warnings: Vec<String>,
+    /// How many values were read. PHP numbers each from 1, and no key and no `R:`.
+    count: usize,
+    /// Whether it only looks for the numbers the `R:` entries name, and makes no object.
+    dry: bool,
+    /// The numbers the text's `R:` entries name, whose values are shared from the start.
+    targets: HashSet<usize>,
+    shared: HashMap<usize, Shared>,
+    objects: HashMap<usize, Mixed>,
+}
+
+/// The numbers the `R:` entries of the text name, found by reading it once before anything is made.
+fn targets(text: &[u8]) -> HashSet<usize> {
+    if !text.windows(2).any(|held| held == b"R:") {
+        return HashSet::new();
+    }
+    let mut reader = Reader::new(text, true, HashSet::new());
+    // What this reading refuses, the next one says.
+    drop(reader.value());
+
+    reader.targets
 }
 
 impl<'text> Reader<'text> {
+    fn new(text: &'text [u8], dry: bool, targets: HashSet<usize>) -> Self {
+        Self {
+            text,
+            at: 0,
+            depth: 0,
+            overflowed: 0,
+            warnings: Vec::new(),
+            count: 0,
+            dry,
+            targets,
+            shared: HashMap::new(),
+            objects: HashMap::new(),
+        }
+    }
+
+    /// The number of `R:number;` or `r:number;`, which starts here.
+    fn number(&mut self) -> Option<usize> {
+        self.at += 2;
+
+        self.until(b';').and_then(count)
+    }
+
     /// The bytes before the next `end`, which is read too.
     fn until(&mut self, end: u8) -> Option<&'text [u8]> {
         let rest = self.text.get(self.at..)?;
@@ -907,8 +951,23 @@ impl<'text> Reader<'text> {
         if kind == b'O' && self.text.get(start + 1) == Some(&b':') {
             return self.object(start);
         }
-        if matches!(kind, b'r' | b'R') && self.text.get(start + 1) == Some(&b':') {
-            return Err(Refused::Unanswered("a reference".to_owned()));
+        // An `R:` is read where it is an entry of an array, which can hold a reference.
+        if kind == b'R' {
+            return Err(refused());
+        }
+        self.count += 1;
+        if kind == b'r' && self.text.get(start + 1) == Some(&b':') {
+            let number = self.number().ok_or_else(refused)?;
+            if self.dry {
+                return Ok(Mixed::Null);
+            }
+            let object = self.objects.get(&number).cloned();
+            let object = object.or_else(|| self.shared.get(&number).map(Shared::get));
+
+            return match object {
+                Some(object @ Mixed::Object(_)) => Ok(object),
+                _ => Err(refused()),
+            };
         }
         if kind == b'C' && self.text.get(start + 1) == Some(&b':') {
             let class = self.text[start..].split(|&byte| byte == b'"').nth(1).unwrap_or_default();
@@ -937,7 +996,7 @@ impl<'text> Reader<'text> {
             }
             b'd' => self.until(b';').and_then(double).map(Mixed::Float).ok_or_else(refused),
             b's' => self.string(start).map(|bytes| Mixed::String(Text::new(bytes.to_vec()))).map_err(Refused::At),
-            b'a' => self.array(start),
+            b'a' => self.array(start, false),
             b'E' => self.case(start),
             _ => Err(refused()),
         }
@@ -945,7 +1004,11 @@ impl<'text> Reader<'text> {
 
     /// The enum case `E:length:"Class:Case";` that starts at `start` names.
     fn case(&mut self, start: usize) -> Result<Mixed, Refused> {
+        let number = self.count;
         let held = self.string(start).map_err(Refused::At)?;
+        if self.dry {
+            return Ok(Mixed::Null);
+        }
         let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         let Some(colon) = held.iter().position(|&byte| byte == b':') else {
             self.warnings.push(format!("unserialize(): Invalid enum name '{}' (missing colon)", shown(held)));
@@ -962,7 +1025,11 @@ impl<'text> Reader<'text> {
         }
         let found = names::class_constant(class, case);
         match found {
-            Some(found) if found.case => Ok(found.value),
+            Some(found) if found.case => {
+                self.objects.insert(number, found.value.clone());
+
+                Ok(found.value)
+            }
             found => {
                 let (class, case) = (shown(class), shown(case));
                 self.warnings.push(match found {
@@ -977,6 +1044,8 @@ impl<'text> Reader<'text> {
 
     /// The object that starts at `start`, of a date class or of one the program compiled.
     fn object(&mut self, start: usize) -> Result<Mixed, Refused> {
+        self.count += 1;
+        let number = self.count;
         self.at = start + 2;
         let length = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
         self.expect(b"\"").ok_or(Refused::At(start))?;
@@ -984,14 +1053,27 @@ impl<'text> Reader<'text> {
         let class = &self.text[self.at..end];
         self.at = end;
         self.expect(b"\":").ok_or(Refused::At(start))?;
-        let Mixed::Array(data) = self.array(start)? else {
+        if self.dry {
+            return self.array(start, true);
+        }
+        // A compiled class's object is there before its data, which may name it.
+        let date = date_time::properties_of(class);
+        let bare = if date { None } else { Some(names::bare_of(class).ok_or_else(|| unmade(class))?) };
+        if let Some(object) = &bare {
+            self.objects.insert(number, object.clone());
+        }
+        let Mixed::Array(data) = self.array(start, true)? else {
             return Err(Refused::At(start));
         };
-        if !date_time::properties_of(class) {
-            return names::restored(class, &data).ok_or_else(|| unmade(class));
-        }
+        if let Some(object) = bare {
+            names::restore(&object, &data);
 
-        date_time::restored(class, &data).ok_or_else(|| unmade(class))?.map_err(Refused::Invalid)
+            return Ok(object);
+        }
+        let object = date_time::restored(class, &data).ok_or_else(|| unmade(class))?.map_err(Refused::Invalid)?;
+        self.objects.insert(number, object.clone());
+
+        Ok(object)
     }
 
     /// The bytes of `length:"bytes";` of the string that starts at `start`, or where PHP refuses them.
@@ -1008,7 +1090,8 @@ impl<'text> Reader<'text> {
         Ok(bytes)
     }
 
-    fn array(&mut self, start: usize) -> Result<Mixed, Refused> {
+    /// The array, or the `properties` of an object, which hold no reference.
+    fn array(&mut self, start: usize, properties: bool) -> Result<Mixed, Refused> {
         let held = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
         self.expect(b"{").ok_or(Refused::At(start))?;
         // Each entry takes bytes of its own, so PHP refuses a count of more than half of those left.
@@ -1025,13 +1108,35 @@ impl<'text> Reader<'text> {
             if self.text.get(place) == Some(&b'}') {
                 return Err(Refused::Short(place));
             }
-            let key = match self.value()? {
+            let values = self.count;
+            let key = self.value()?;
+            self.count = values;
+            let key = match key {
                 Mixed::Int(int) => Key::Word(int),
                 Mixed::String(text) => key_of(&text),
                 // PHP has read the key, and refuses where it ends.
                 _ => return Err(Refused::At(self.at)),
             };
-            array.insert(key, self.value()?);
+            let reference = self.text.get(self.at..).is_some_and(|rest| rest.starts_with(b"R:"));
+            if properties && !self.dry && (reference || self.targets.contains(&(self.count + 1))) {
+                return Err(Refused::Unanswered("a reference to a property".to_owned()));
+            }
+            if reference {
+                let place = self.at;
+                let number = self.number().ok_or(Refused::At(place))?;
+                if self.dry {
+                    self.targets.insert(number);
+                    continue;
+                }
+                let shared = self.shared.get(&number).ok_or(Refused::At(place))?;
+                array.bind(key, shared.clone());
+            } else if self.targets.contains(&(self.count + 1)) && !self.dry {
+                let shared = array.share(&key);
+                self.shared.insert(self.count + 1, shared.clone());
+                shared.set(self.value()?);
+            } else {
+                array.insert(key, self.value()?);
+            }
         }
         self.depth -= 1;
         self.expect(b"}").ok_or(Refused::At(self.at))?;
