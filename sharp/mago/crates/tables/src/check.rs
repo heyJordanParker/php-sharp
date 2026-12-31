@@ -153,6 +153,8 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    /// The row of each name a pattern compares with, which it reads as a type.
+    compared_names: Vec<(u32, u32)>,
     /// Whether the body being checked is `async`, so it may `await`.
     waits: bool,
     /// Whether each local is read by its declared type alone, see [`decided`].
@@ -304,6 +306,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         testing: false,
         reached: wide::Reached::default(),
         renamed: Vec::new(),
+        compared_names: Vec::new(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -349,6 +352,12 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.machines();
     checker.written_declarations();
     checker.refuse_effects();
+    // A name a pattern compares with is no type it fails to find.
+    let compared = std::mem::take(&mut checker.compared_names);
+    checker
+        .report
+        .found
+        .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -2215,6 +2224,56 @@ impl Checker<'_> {
         }
     }
 
+    /// Refuses each local, parameter or `this` a pattern compares with: a pattern takes types and constants only, and
+    /// `when` compares a value.
+    fn compared_reads(&mut self, pattern: At) {
+        let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
+        for row in pattern.row + 1..end {
+            let one = At { file: pattern.file, row };
+            let named = match self.kind(one) {
+                NodeKind::ConstantAccess => Some(one),
+                NodeKind::TypePattern => match self.parts(one).as_slice() {
+                    &[hint] => self.parts(hint).first().copied(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(named) = named else {
+                continue;
+            };
+            let full = match self.kind(named) {
+                NodeKind::ConstantAccess => self.parts(named).first().map_or(0, |&name| self.name(name)),
+                _ => self.name(named),
+            };
+            let short = self.short_name(full);
+            let this = self.kind(one) == NodeKind::ConstantAccess && self.text(short) == b"this";
+            if this || self.local(short).is_some() {
+                self.found("replaced-by-syntax", named);
+                if self.kind(one) == NodeKind::TypePattern {
+                    self.compared_names.push((named.file, named.row));
+                }
+            }
+        }
+    }
+
+    /// Refuses `new Class.name` with no parentheses that a member is read through.
+    fn bare_new(&mut self, at: At) {
+        if self.kind(at) != NodeKind::Instantiation
+            || self.child(at, NodeKind::ArgumentList).is_some()
+            || self.child(at, NodeKind::ObjectInitializer).is_some()
+            || self.child(at, NodeKind::ConstructorName).is_none()
+        {
+            return;
+        }
+        let Some(&named) = self.parts(at).first() else {
+            return;
+        };
+        let full = self.name(named);
+        if self.class_named(full, named).is_some() {
+            self.found("replaced-by-syntax", at);
+        }
+    }
+
     /// Declares each name a pattern binds, as the type the pattern tests it to be.
     fn bind(&mut self, pattern: At) {
         let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
@@ -3171,6 +3230,7 @@ impl Checker<'_> {
                 let tested = self.value(parts[0], ANY);
                 self.quiet = None;
                 let pattern = parts[1];
+                self.compared_reads(pattern);
                 let bound = self.locals.len();
                 self.bind(pattern);
                 for local in &mut self.locals[bound..] {
@@ -3257,6 +3317,7 @@ impl Checker<'_> {
                         let count = self.locals.len();
                         for part in self.parts(inner) {
                             if self.kind(part) == NodeKind::Pattern {
+                                self.compared_reads(part);
                                 self.tested(part);
                                 self.bind(part);
                             }
@@ -4128,6 +4189,7 @@ impl Checker<'_> {
 
             return self.outside_constant(called).unwrap_or_else(|| self.unknown("a constant nothing declares"));
         }
+        self.bare_new(before);
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
@@ -4518,6 +4580,7 @@ impl Checker<'_> {
 
             return value;
         }
+        self.bare_new(before);
         let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
         let alone = self.alone == Some(at);

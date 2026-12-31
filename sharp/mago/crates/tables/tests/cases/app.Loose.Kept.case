@@ -142,4 +142,20 @@ public class Kept // expect: too-wide-member, unused-class
     }
 
     private async int later() => 1;
+
+    public bool matched(int n, int max) // expect: too-wide-member
+    {
+        return n is max; // expect: replaced-by-syntax
+    }
+
+    public bool above(int n, int max) // expect: too-wide-member
+    {
+        return n is > max; // expect: replaced-by-syntax
+    }
+
+    public void unbracketed() // expect: too-wide-member
+    {
+        const made = new Basket.of.again; // expect: replaced-by-syntax
+        this.use(made);
+    }
 }
