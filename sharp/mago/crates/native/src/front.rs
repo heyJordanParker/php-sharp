@@ -6491,7 +6491,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     for member in &extension.members {
                         match self.declared_extension(extension, member, &type_parameters) {
                             Ok(declared) => methods.push(declared),
-                            Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                            Err(why) if self.key(class).starts_with(b"sharp\\") => {
+                                if self.key(class).ends_with(b"iterablemembers") {
+                                    eprintln!("DEBUGLIB {} {}", why.construct, why.offset);
+                                }
+                            }
                             Err(unsupported) => return Err(unsupported),
                         }
                     }
@@ -13776,6 +13780,9 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             None => None,
         };
+        if name.value == b"toList" {
+            eprintln!("DEBUGINST instance={:?} types={:?} info={:?} tmpl={:?}", instance.as_ref().map(|i| String::from_utf8_lossy(&i.class).to_string()), types.as_ref().map(|t| t.len()), instance.as_ref().map(|i| self.info(tables, i).is_some()), instance.as_ref().and_then(|i| tables.templates.get(&i.class)).map(|t| t.methods.iter().map(|m| String::from_utf8_lossy(&m.name).to_string()).collect::<Vec<_>>()));
+        }
         let signature = instance.zip(types).and_then(|(instance, types)| {
             let generic = tables
                 .templates
@@ -13787,6 +13794,7 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
+            eprintln!("DEBUGCALL target={:?} name={} object_class={:?} types_known={:?}", target.as_ref().map(|class| String::from_utf8_lossy(class).to_string()), String::from_utf8_lossy(name.value), object.and_then(|object| self.class_of(body, object)).map(|i| String::from_utf8_lossy(&i.class).to_string()), self.checked.types().inferred_type_arguments(expression).map(|found| found.iter().map(|one| format!("{one:?}|{}", self.concrete(one, body.arguments).is_some())).collect::<Vec<_>>()).unwrap_or_default().join(";"));
             if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
                 return Ok(called);
             }
