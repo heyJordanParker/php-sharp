@@ -30,7 +30,7 @@ impl Checker<'_> {
     /// Refuses the arms of the `match` at `at` over `matched`, a value of `of`, that miss a value or handle it twice.
     pub(super) fn exhaustive(&mut self, at: At, matched: At, of: TypeId, arms: &[At]) {
         let held = self.types.without(of, NULL);
-        let Some((set, mut left)) = self.listed(held) else {
+        let Some((set, mut left)) = self.closed_set(held) else {
             return;
         };
         if self.types.holds(of, NULL) {
@@ -85,7 +85,7 @@ impl Checker<'_> {
     }
 
     /// The values of `of` when it is a closed set of them.
-    fn listed(&mut self, of: TypeId) -> Option<(Set, Vec<Value>)> {
+    fn closed_set(&mut self, of: TypeId) -> Option<(Set, Vec<Value>)> {
         match self.types.shape(of) {
             Shape::Union => {
                 let members = self.types.all[of as usize].arguments.clone();
@@ -95,7 +95,8 @@ impl Checker<'_> {
             }
             Shape::Class => {
                 let class = self.types.all[of as usize].key;
-                match self.declarations.classes[class as usize].kind {
+                let kind = self.declarations.classes[class as usize].kind;
+                match kind {
                     NodeKind::Enum => {
                         let cases = self.declarations.classes[class as usize]
                             .members
