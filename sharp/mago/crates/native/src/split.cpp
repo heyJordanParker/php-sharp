@@ -1,16 +1,18 @@
 // Splits a module into units that compile on their own, and archives the objects they give.
+#include "llvm-c/Core.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <cstdint>
 #include <string>
@@ -63,12 +65,14 @@ bool isDefinition(const GlobalValue &value) {
 
 } // namespace
 
-// Writes the bitcode of each unit to `ready`, one after the other, and gives how many units there are: as many as
-// there are `least` instructions in the module, and `most` at the most. A unit holds the definitions of its
-// functions, and of the globals that its functions use first. The one global named `outside`, which another module
-// defines, is a declaration in each. Gives 0 when it can't: when the module holds an alias.
+// Writes the bitcode of the module once to `ready`, with the unit each function and each global belongs to, and gives
+// how many units there are: as many as there are `least` instructions in the module, and `most` at the most. A unit
+// holds the definitions of its functions, and of the globals that its functions use first, and `sharp_load` reads it.
+// The one global named `outside`, which another module defines, is a declaration in each. Gives 0 when it can't: when
+// the module holds an alias.
 extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, const char *outside,
-                              void (*ready)(void *, size_t, const char *, size_t), void *user) {
+                              void (*ready)(void *, size_t, const char *, size_t, const uint32_t *, size_t),
+                              void *user) {
   Module &module = *unwrap(source);
   if (most == 0 || most > 64 || least == 0 || !module.alias_empty() || !module.ifunc_empty()) {
     return 0;
@@ -125,39 +129,79 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     promote(variable);
   }
 
-  for (size_t unit = 0; unit < units; unit++) {
-    ValueToValueMapTy map;
-    std::unique_ptr<Module> part = CloneModule(module, map, [&](const GlobalValue *value) {
-      auto at = home.find(value);
-      return at != home.end() && at->second == unit;
-    });
-    // What the unit declares and never uses is left out, with the information of the code it would name.
-    for (Function &function : make_early_inc_range(*part)) {
-      if (!function.isDeclaration()) {
-        continue;
-      }
-      if (function.use_empty() && !function.isIntrinsic()) {
-        function.eraseFromParent();
-      } else {
-        function.clearMetadata();
-      }
-    }
-    for (GlobalVariable &variable : make_early_inc_range(part->globals())) {
-      if (!variable.isDeclaration()) {
-        continue;
-      }
-      if (variable.use_empty()) {
-        variable.eraseFromParent();
-      } else {
-        variable.clearMetadata();
-      }
-    }
-    SmallVector<char, 0> bytes;
-    raw_svector_ostream stream(bytes);
-    WriteBitcodeToFile(*part, stream);
-    ready(user, unit, bytes.data(), bytes.size());
+  // The unit of each function in the module's order, then of each global. A declaration has none.
+  std::vector<uint32_t> homes;
+  for (const Function &function : module) {
+    auto at = home.find(&function);
+    homes.push_back(at == home.end() ? UINT32_MAX : at->second);
   }
+  for (const GlobalVariable &variable : module.globals()) {
+    auto at = home.find(&variable);
+    homes.push_back(at == home.end() ? UINT32_MAX : at->second);
+  }
+  SmallVector<char, 0> bytes;
+  raw_svector_ostream stream(bytes);
+  WriteBitcodeToFile(module, stream);
+  ready(user, units, bytes.data(), bytes.size(), homes.data(), homes.size());
   return units;
+}
+
+// Reads the unit `unit` of the module `sharp_split` wrote: only the functions of the unit are read, and what the unit
+// declares and never uses is left out, with the information of the code it would name. Gives null and a message in
+// `failed` when the bitcode can't be read.
+extern "C" LLVMModuleRef sharp_load(LLVMContextRef context, const char *bytes, size_t length, const uint32_t *homes,
+                                    size_t count, size_t unit, char **failed) {
+  Expected<std::unique_ptr<Module>> loaded =
+      getLazyBitcodeModule(MemoryBufferRef(StringRef(bytes, length), "unit"), *unwrap(context), true);
+  if (!loaded) {
+    *failed = LLVMCreateMessage(toString(loaded.takeError()).c_str());
+    return nullptr;
+  }
+  std::unique_ptr<Module> part = std::move(*loaded);
+  size_t at = 0;
+  for (Function &function : *part) {
+    uint32_t owner = at < count ? homes[at] : UINT32_MAX;
+    at++;
+    if (function.isDeclaration()) {
+      continue;
+    }
+    if (owner != unit) {
+      function.deleteBody();
+    } else if (Error error = function.materialize()) {
+      *failed = LLVMCreateMessage(toString(std::move(error)).c_str());
+      return nullptr;
+    }
+  }
+  for (GlobalVariable &variable : part->globals()) {
+    uint32_t owner = at < count ? homes[at] : UINT32_MAX;
+    at++;
+    if (variable.hasInitializer() && owner != unit) {
+      variable.setInitializer(nullptr);
+    }
+  }
+  for (Function &function : make_early_inc_range(*part)) {
+    if (!function.isDeclaration()) {
+      continue;
+    }
+    function.removeDeadConstantUsers();
+    if (function.use_empty() && !function.isIntrinsic()) {
+      function.eraseFromParent();
+    } else {
+      function.clearMetadata();
+    }
+  }
+  for (GlobalVariable &variable : make_early_inc_range(part->globals())) {
+    if (!variable.isDeclaration()) {
+      continue;
+    }
+    variable.removeDeadConstantUsers();
+    if (variable.use_empty()) {
+      variable.eraseFromParent();
+    } else {
+      variable.clearMetadata();
+    }
+  }
+  return wrap(part.release());
 }
 
 // Writes the archive at `path` of the objects, each as its name, its bytes and its length. Returns 0, or 1 when it

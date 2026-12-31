@@ -1,18 +1,21 @@
 //! Writes a module as one archive of objects. The module splits into units, and each unit is optimized and written by a
-//! thread of its own, in a context of its own.
+//! thread of its own, in a context of its own, which reads only its functions from the bitcode of the module.
 
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::Scope;
 use std::thread::ScopedJoinHandle;
 
 use inkwell::GlobalVisibility;
+use inkwell::context::AsContextRef;
 use inkwell::context::Context;
+use inkwell::llvm_sys::core::LLVMDisposeMessage;
+use inkwell::llvm_sys::prelude::LLVMContextRef;
 use inkwell::llvm_sys::prelude::LLVMModuleRef;
-use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
@@ -28,9 +31,18 @@ unsafe extern "C" {
         most: usize,
         least: usize,
         outside: *const c_char,
-        ready: unsafe extern "C" fn(*mut c_void, usize, *const c_char, usize),
+        ready: unsafe extern "C" fn(*mut c_void, usize, *const c_char, usize, *const u32, usize),
         user: *mut c_void,
     ) -> usize;
+    fn sharp_load(
+        context: LLVMContextRef,
+        bytes: *const c_char,
+        length: usize,
+        homes: *const u32,
+        count: usize,
+        unit: usize,
+        failed: *mut *mut c_char,
+    ) -> LLVMModuleRef;
     fn sharp_archive(
         path: *const c_char,
         names: *const *const c_char,
@@ -60,24 +72,63 @@ struct Starting<'scope, 'env> {
     failed: Option<String>,
 }
 
-unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char, length: usize) {
+unsafe extern "C" fn start(
+    user: *mut c_void,
+    units: usize,
+    bytes: *const c_char,
+    length: usize,
+    homes: *const u32,
+    count: usize,
+) {
     // SAFETY: `user` is the `Starting` that `write` hands the split, which nothing else holds while the split runs.
     let starting = unsafe { &mut *user.cast::<Starting<'_, '_>>() };
-    // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
-    let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
-    let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode)) {
-        Ok(handle) => starting.running.push(handle),
-        Err(error) => starting.failed = Some(error.to_string()),
+    // SAFETY: the split gives the bitcode's own bytes, as many as `length`, and the unit of as many as `count`.
+    let (bitcode, homes) = unsafe {
+        (
+            Arc::<[u8]>::from(std::slice::from_raw_parts(bytes.cast::<u8>(), length)),
+            Arc::<[u32]>::from(std::slice::from_raw_parts(homes, count)),
+        )
+    };
+    for index in 0..units {
+        let (bitcode, homes) = (Arc::clone(&bitcode), Arc::clone(&homes));
+        let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
+        match thread.spawn_scoped(starting.scope, move || compile(&bitcode, &homes, index)) {
+            Ok(handle) => starting.running.push(handle),
+            Err(error) => {
+                starting.failed = Some(error.to_string());
+                return;
+            }
+        }
     }
 }
 
-/// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8]) -> Result<Written, String> {
+/// Optimizes unit `unit` of the module `bitcode` holds, and writes its object.
+fn compile(bitcode: &[u8], homes: &[u32], unit: usize) -> Result<Written, String> {
     let (_, machine) = machine()?;
     let context = Context::create();
-    let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
-    let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
+    let mut failed = std::ptr::null_mut();
+    // SAFETY: the context is alive, and the bitcode and the units outlive the module, which this function drops.
+    let raw = unsafe {
+        sharp_load(
+            context.as_ctx_ref(),
+            bitcode.as_ptr().cast(),
+            bitcode.len(),
+            homes.as_ptr(),
+            homes.len(),
+            unit,
+            &raw mut failed,
+        )
+    };
+    if raw.is_null() {
+        // SAFETY: a failed load gives a message that LLVM allocated, and nothing else holds.
+        let message = unsafe { std::ffi::CStr::from_ptr(failed) }.to_string_lossy().into_owned();
+        // SAFETY: the message came from `LLVMCreateMessage`.
+        unsafe { LLVMDisposeMessage(failed) };
+
+        return Err(message);
+    }
+    // SAFETY: the load gives a module of this context, which nothing else owns.
+    let module = unsafe { Module::new(raw) };
     module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
