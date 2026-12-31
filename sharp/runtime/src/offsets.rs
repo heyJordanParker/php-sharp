@@ -3,6 +3,7 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::DEPRECATION;
 use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
@@ -143,19 +144,32 @@ fn changed(slot: &mut Slot, change: impl FnOnce(&mut Mixed)) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64, value_word: u64, value_tag: u64) {
     let (at, value) = (borrowed(&[key_word, key_tag]), borrowed(&[value_word, value_tag]));
-    changed(slot, |held| match held {
-        Mixed::Array(array) => array.insert(key(&at), Mixed::clone(&value)),
-        Mixed::Null => {
+    changed(slot, |held| set(held, &at, &value));
+}
+
+/// PHP's `$held[$at] = $value` of a value of any type.
+///
+/// # Panics
+///
+/// As [`sharp_offset_set`].
+pub fn set(held: &mut Mixed, at: &Mixed, value: &Mixed) {
+    match held {
+        Mixed::Array(array) => array.insert(key(at), value.clone()),
+        Mixed::Null | Mixed::Bool(false) => {
+            warn_of_false(held);
             let mut array = Array::new();
-            array.insert(key(&at), Mixed::clone(&value));
+            array.insert(key(at), value.clone());
             *held = Mixed::Array(array);
         }
-        Mixed::Object(_) => drop(call(held, b"offsetSet", &[&at, &value])),
+        Mixed::Object(_) => drop(call(held, b"offsetSet", &[at, value])),
         Mixed::String(text) => {
             let Mixed::Int(index) = *at else {
-                return refuse(held);
+                let message = format!("Cannot access offset of type {} on string", names::type_name(at));
+                assert!(names::raise(b"error", &message), "{message}");
+
+                return;
             };
-            let Some(byte) = (match &*value {
+            let Some(byte) = (match value {
                 Mixed::String(written) => written.first().copied(),
                 _ => None,
             }) else {
@@ -180,8 +194,43 @@ pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64,
             bytes[place] = byte;
             *held = Mixed::String(Text::new(bytes));
         }
-        other => refuse(other),
-    });
+        _ => refuse_scalar(),
+    }
+}
+
+/// PHP's `$held[] = $value` of a value of any type.
+///
+/// # Panics
+///
+/// As [`sharp_offset_set`].
+pub fn push(held: &mut Mixed, value: &Mixed) {
+    match held {
+        Mixed::Array(array) => array.push(value.clone()),
+        Mixed::Null | Mixed::Bool(false) => {
+            warn_of_false(held);
+            let mut array = Array::new();
+            array.push(value.clone());
+            *held = Mixed::Array(array);
+        }
+        Mixed::Object(_) => drop(call(held, b"offsetSet", &[&Mixed::Null, value])),
+        Mixed::String(_) => {
+            let message = "[] operator not supported for strings";
+            assert!(names::raise(b"error", message), "{message}");
+        }
+        _ => refuse_scalar(),
+    }
+}
+
+/// PHP's notice that `false` becomes an array when it is written into.
+fn warn_of_false(held: &Mixed) {
+    if matches!(held, Mixed::Bool(false)) {
+        names::warn(&format!("{DEPRECATION}Automatic conversion of false to array is deprecated"));
+    }
+}
+
+fn refuse_scalar() {
+    let message = "Cannot use a scalar value as an array";
+    assert!(names::raise(b"error", message), "{message}");
 }
 
 /// Where the offset `index` of a text of `length` bytes falls, a negative one counting from the end, or none outside it.
@@ -202,16 +251,7 @@ pub extern "C" fn sharp_object_offset_set(object: &Slot, key_slot: &Slot, value:
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_push(slot: &mut Slot, value_word: u64, value_tag: u64) {
     let value = borrowed(&[value_word, value_tag]);
-    changed(slot, |held| match held {
-        Mixed::Array(array) => array.push(Mixed::clone(&value)),
-        Mixed::Null => {
-            let mut array = Array::new();
-            array.push(Mixed::clone(&value));
-            *held = Mixed::Array(array);
-        }
-        Mixed::Object(_) => drop(call(held, b"offsetSet", &[&Mixed::Null, &value])),
-        other => refuse(other),
-    });
+    changed(slot, |held| push(held, &value));
 }
 
 #[unsafe(no_mangle)]

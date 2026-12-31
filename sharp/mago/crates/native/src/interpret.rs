@@ -30,6 +30,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Words;
+use sharp_runtime::offsets;
 use sharp_runtime::shared;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::statics;
@@ -753,9 +754,18 @@ enum Instruction {
         array: Register,
         value: Register,
     },
+    /// Puts an array's entries at the end of `array`, then goes on at `done`. A `Traversable` object goes on with the
+    /// loop that walks it.
     Spread {
         array: Register,
         values: Register,
+        done: u32,
+    },
+    /// The entry a spread `Traversable` gives, numbered anew unless its key is a string.
+    SpreadEntry {
+        array: Register,
+        key: Register,
+        value: Register,
     },
     Insert {
         array: Register,
@@ -2291,15 +2301,49 @@ fn turns(
                             let passed = vec![held, Mixed::Null, value];
                             called!(names::invoke_method(b"offsetSet", passed, b""));
                         }
-                        None => array_mut(&mut value!(array))?.push(value),
+                        None if writes_as_array(&value!(array)) => array_mut(&mut value!(array))?.push(value),
+                        None => {
+                            called!({
+                                offsets::push(&mut value!(array), &value);
+                                Mixed::Null
+                            });
+                        }
                     }
                 }
-                Instruction::Spread { array, values } => {
+                Instruction::Spread { array, values, done } => {
                     let values = value!(values).clone();
-                    if !matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
-                        return Err(Fault::Form);
+                    if matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
+                        compiled::spread(array_mut(&mut value!(array))?, &values);
+                        at = done as usize;
+                    } else if !matches!(values, Mixed::Object(_)) || is_plain(&values) {
+                        called!({
+                            let message = "Only arrays and Traversables can be unpacked";
+                            if !names::raise(b"Error", message) {
+                                return Err(Fault::Form);
+                            }
+                            Mixed::Null
+                        });
+                        at = done as usize;
                     }
-                    compiled::spread(array_mut(&mut value!(array))?, &values);
+                }
+                Instruction::SpreadEntry { array, key, value } => {
+                    let value = value!(value).clone();
+                    match &value!(key) {
+                        Mixed::Int(_) => array_mut(&mut value!(array))?.push(value),
+                        Mixed::String(_) => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                        _ => {
+                            called!({
+                                let message = "Keys must be of type int|string during array unpacking";
+                                if !names::raise(b"Error", message) {
+                                    return Err(Fault::Form);
+                                }
+                                Mixed::Null
+                            });
+                        }
+                    }
                 }
                 Instruction::Insert { array, key, value } => {
                     let value = value!(value).clone();
@@ -2308,9 +2352,16 @@ fn turns(
                             let passed = vec![held, value!(key).clone(), value];
                             called!(names::invoke_method(b"offsetSet", passed, b""));
                         }
-                        None => {
+                        None if writes_as_array(&value!(array)) => {
                             let key = compiled::key(&value!(key));
                             array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                        None => {
+                            let key = value!(key).clone();
+                            called!({
+                                offsets::set(&mut value!(array), &key, &value);
+                                Mixed::Null
+                            });
                         }
                     }
                 }
@@ -2508,6 +2559,12 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
         Mixed::Object(object) => Ok(object),
         _ => Err(Fault::Form),
     }
+}
+
+/// Whether an entry written into the value goes into an array, which a null or unset one becomes.
+#[inline]
+fn writes_as_array(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_) | Mixed::Null) || is_unset(value)
 }
 
 /// The value, where it is an object, whose own methods answer `[...]`.
