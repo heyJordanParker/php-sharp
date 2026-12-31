@@ -116,7 +116,8 @@ fn main() -> std::io::Result<()> {
         for found in &report.found {
             let path = &paths[found.file as usize];
             let contents = std::fs::read(path)?;
-            let at = offset(&mut arena, path, &contents, found.row);
+            let at = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            arena.reset();
             let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
             println!("@{}:{line} {}", path.display(), found.code);
         }
@@ -127,7 +128,8 @@ fn main() -> std::io::Result<()> {
         for found in report.found.iter().filter(|found| *found.code == *wanted).take(8) {
             let path = &paths[found.file as usize];
             let contents = std::fs::read(path)?;
-            let at = offset(&mut arena, path, &contents, found.row);
+            let at = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            arena.reset();
             let before = &contents[..at.min(contents.len())];
             let start = before.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
             let end =
@@ -146,17 +148,6 @@ fn main() -> std::io::Result<()> {
     }
 
     Ok(())
-}
-
-/// The offset of the row `row` in a file holding `contents`, read again.
-fn offset(arena: &mut LocalArena, path: &Path, contents: &[u8], row: u32) -> usize {
-    let mut one = Tables::default();
-    // The name's extension says which language the file is in.
-    let name = path.as_os_str().as_encoded_bytes().to_vec();
-    one.read(arena, &File::ephemeral(name.into(), contents.to_vec().into()));
-    arena.reset();
-
-    one.offsets[row as usize] as usize
 }
 
 /// The plain PHP Composer's autoload maps lead to.

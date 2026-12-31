@@ -132,6 +132,15 @@ pub struct Tables {
 }
 
 impl Tables {
+    /// The offset of the row `row` in the file `name` holding `contents`, read again. The name's extension says which
+    /// language the file is in.
+    pub fn offset(arena: &LocalArena, name: &[u8], contents: &[u8], row: u32) -> usize {
+        let mut one = Self::default();
+        one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
+
+        one.offsets[row as usize] as usize
+    }
+
     /// Reads `file` into rows. The parsed tree lives in `arena` until the caller resets it.
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
