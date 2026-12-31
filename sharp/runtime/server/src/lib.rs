@@ -1559,40 +1559,8 @@ async fn read_by(
     transport: &Transport,
     buffer: &mut Vec<u8>,
     deadline: tokio::time::Instant,
-    timer: &mut Timer,
 ) -> std::io::Result<Option<usize>> {
-    let mut reading = std::pin::pin!(read_more(transport, buffer));
-
-    std::future::poll_fn(|context| match reading.as_mut().poll(context) {
-        Poll::Ready(read) => Poll::Ready(read.map(Some)),
-        Poll::Pending => timer.poll(deadline, context).map(|()| Ok(None)),
-    })
-    .await
-}
-
-/// A connection's one timer. Most deadlines only move later, so it stays set for an earlier one, and is set again as
-/// that one passes: a request then takes none of the timers' lock.
-struct Timer(Pin<Box<tokio::time::Sleep>>);
-
-impl Timer {
-    fn new(deadline: tokio::time::Instant) -> Self {
-        Self(Box::pin(tokio::time::sleep_until(deadline)))
-    }
-
-    /// Whether `deadline` passed. The task wakes once it does.
-    fn poll(&mut self, deadline: tokio::time::Instant, context: &mut Context<'_>) -> Poll<()> {
-        if self.0.deadline() > deadline {
-            self.0.as_mut().reset(deadline);
-        }
-        while self.0.as_mut().poll(context).is_ready() {
-            if self.0.deadline() >= deadline {
-                return Poll::Ready(());
-            }
-            self.0.as_mut().reset(deadline);
-        }
-
-        Poll::Pending
-    }
+    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
@@ -2006,7 +1974,6 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
-    let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
     // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
     // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
     let mut closing = std::pin::pin!(generation.closing.notified());
@@ -2018,7 +1985,7 @@ async fn connection(
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
             let read = std::future::poll_fn(|context| {
                 while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
@@ -2057,7 +2024,7 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
+            match read_by(&transport, &mut buffer, head_deadline).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2081,7 +2048,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -2100,7 +2067,7 @@ async fn connection(
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
+                    match read_by(&transport, &mut buffer, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2126,7 +2093,7 @@ async fn connection(
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
+                    match read_by(&transport, &mut buffer, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
