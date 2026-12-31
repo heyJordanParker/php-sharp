@@ -1311,6 +1311,7 @@ impl Checker<'_> {
         if self.tables.places.get(at.file as usize) == Some(&Place::Tests) {
             self.test_constructor(class);
         }
+        self.signatures(class);
         for part in self.parts(at) {
             match self.kind(part) {
                 NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
@@ -1323,6 +1324,27 @@ impl Checker<'_> {
                 NodeKind::Indexer => self.judged(false, |checker| checker.indexer(class, part)),
                 NodeKind::Law => self.judged(true, |checker| checker.law(class, part)),
                 _ => {}
+            }
+        }
+    }
+
+    /// Resolves each type the signatures of `class` write, so its file holds them when it is handed over: else the
+    /// first caller in another file would type them.
+    fn signatures(&mut self, class: u32) {
+        for number in 0..self.declarations.classes[class as usize].parameters.len() {
+            let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | number as u32, &[]);
+            self.bound_of(parameter);
+        }
+        let mut members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
+        members.sort_unstable();
+        for member in members {
+            self.value_of(member);
+            for number in 0..self.declarations.members[member as usize].parameters.len() {
+                self.parameter_of(member, number);
+            }
+            for number in 0..self.declarations.members[member as usize].type_parameters().len() {
+                let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
+                self.bound_of(parameter);
             }
         }
     }
