@@ -160,6 +160,9 @@ fn with<T>(object: &Reference, used: impl FnOnce(&mut Generator) -> Result<T, Fa
 pub(super) fn step(object: &Reference, first: bool) -> Result<Option<(Mixed, Mixed)>, Fault> {
     with(object, |generator| {
         if first {
+            if matches!(generator.stage, Stage::Done(_)) {
+                return Err(refused(b"Exception", "Cannot traverse an already closed generator"));
+            }
             generator.rewind()?;
         } else {
             generator.advance(Mixed::Null, None)?;
