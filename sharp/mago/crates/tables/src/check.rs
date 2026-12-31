@@ -3045,6 +3045,16 @@ impl Checker<'_> {
                 if self.null_pattern(pattern) {
                     self.never_null(at, tested, "impossible-type-comparison");
                 }
+                // A condition that is all of an `is` is refused where the condition is.
+                if self.condition_at != Some(at)
+                    && self.kind(pattern) == NodeKind::TypePattern
+                    && let Some(hint) = self.child(pattern, NodeKind::Hint)
+                {
+                    let wanted = self.hint(hint, self.class, self.member);
+                    if self.always_is(tested, wanted) {
+                        self.found_once("redundant-type-comparison", at);
+                    }
+                }
 
                 BOOL
             }
