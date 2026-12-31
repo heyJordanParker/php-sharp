@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ffi::CStr;
 use std::path::Path;
 
 use inkwell::AddressSpace;
@@ -20,6 +21,7 @@ use inkwell::context::Context;
 use inkwell::debug_info::AsDIScope;
 use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
+use inkwell::llvm_sys::support::LLVMParseCommandLineOptions;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::targets::CodeModel;
@@ -125,8 +127,16 @@ pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Re
 }
 
 /// The machine the executable runs on, and its target triple.
+/// Sets LLVM's own options once, before any code is written.
+static OPTIONS: std::sync::Once = std::sync::Once::new();
+
 fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
+    OPTIONS.call_once(|| {
+        let options = [c"sharp", c"-enable-tail-merge=false"].map(CStr::as_ptr);
+        // SAFETY: the options are NUL-terminated and outlive the call, and LLVM reads them once, here.
+        unsafe { LLVMParseCommandLineOptions(2, options.as_ptr(), std::ptr::null()) };
+    });
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
         let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
