@@ -739,7 +739,7 @@ final class Reads
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_walks_a_generator() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = br"<?php
 
 final class Reads
 {
@@ -782,13 +782,13 @@ final class Reads
         return $turns;
     }
 }
-"#;
+";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
     functions.insert(0, printing(call));
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
-    assert_eq!(compiled(&program)?, "a1b212 Cannot traverse a generator that has already been closed 1 broke\n0\n");
+    assert_eq!(compiled(&program)?, "a1b212 Cannot traverse an already closed generator 1 broke\n0\n");
 
     Ok(())
 }
