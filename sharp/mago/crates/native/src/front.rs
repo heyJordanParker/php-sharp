@@ -1070,6 +1070,8 @@ pub struct Tables {
     tests: bool,
     /// The classes of plain PHP that classes of the program extend, by their lowercase names.
     plain: HashMap<Vec<u8>, Plain>,
+    /// The function that reads each constant of an interface for plain PHP, by the interface's key.
+    interface_reads: HashMap<Vec<u8>, Vec<(Vec<u8>, mir::FunctionId)>>,
 }
 
 /// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
@@ -2617,6 +2619,107 @@ impl Tables {
             layout.cyclic = cyclic;
         }
         layouts.append(&mut statics_layouts);
+        // Plain PHP reads an interface's constants through the interface, and takes its default bodies from the
+        // trait `<Interface>\Defaults`.
+        let mut interface_reads: HashMap<Vec<u8>, Vec<(Vec<u8>, mir::FunctionId)>> = HashMap::default();
+        let mut keys: Vec<&Vec<u8>> = interfaces.keys().collect();
+        keys.sort();
+        for key in keys {
+            let interface = &interfaces[key];
+            if !interface.type_parameters.is_empty() {
+                continue;
+            }
+            let spelled = type_of::spelled(&templates, &interfaces, key);
+            let mut above: Vec<Vec<u8>> = closure(&interfaces, &interface.implements, &[])
+                .iter()
+                .filter(|held| interfaces.contains_key(&held.class))
+                .map(|held| type_of::spelled(&templates, &interfaces, &held.class))
+                .collect();
+            above.sort_unstable();
+            above.dedup();
+            let blank = |name: Vec<u8>| mir::Class {
+                late: Vec::new(),
+                json: None,
+                writes: None,
+                keyed: None,
+                value: None,
+                name,
+                fields: Vec::new(),
+                methods: vec![None; slots.len()],
+                cases: vec![Vec::new()],
+                exception: None,
+                cyclic: false,
+                shared: false,
+                destructs: false,
+                numbered: false,
+                properties: Vec::new(),
+                inherited: Vec::new(),
+                parent: Vec::new(),
+                above: Vec::new(),
+                interface: false,
+                restricted: Vec::new(),
+                signatures: Vec::new(),
+                uses: Vec::new(),
+            };
+            let mut reads = Vec::new();
+            let mut held = mir::Class { above, interface: true, ..blank(spelled.clone()) };
+            for name in &interface.named_constants {
+                let function = mir::FunctionId(next);
+                next += 1;
+                held.inherited.push(([b"const$".as_slice(), name].concat(), function));
+                reads.push((name.clone(), function));
+            }
+            interface_reads.insert(key.clone(), reads);
+            layouts.push(held);
+            // A default body with no parameter is the method a plain class takes from the trait: a computed property
+            // as `name@Interface`.
+            let given = Instance { class: key.clone(), arguments: Vec::new() };
+            let mut defaults = mir::Class { name: [spelled.as_slice(), b"\\Defaults"].concat(), ..blank(Vec::new()) };
+            for name in &interface.defaults {
+                let method = interface.methods.iter().find(|method| method.name == *name);
+                let body = signatures.get(&(given.clone(), name.clone(), Vec::new()));
+                let (Some(method), Some(body)) = (method, body) else {
+                    continue;
+                };
+                if !method.parameters.is_empty()
+                    || !name.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                {
+                    continue;
+                }
+                let call = mir::Expression::Call(body.id, vec![mir::Expression::Local(mir::Local(0))]);
+                let written = match body.returns {
+                    Some(kind) => boxed_as_any(kind, call).map(|value| vec![mir::Statement::Return(Some(value))]),
+                    None => Some(vec![
+                        mir::Statement::Evaluate(call),
+                        mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))),
+                    ]),
+                };
+                let Some(written) = written else {
+                    continue;
+                };
+                let named =
+                    if method.computed { [name.as_slice(), b"@", spelled.as_slice()].concat() } else { name.clone() };
+                let function = mir::FunctionId(next);
+                next += 1;
+                equality_functions.push((
+                    function,
+                    mir::Function {
+                        name: [defaults.name.as_slice(), b"::", named.as_slice()].concat(),
+                        parameters: 1,
+                        locals: vec![Type::Object],
+                        returns: Some(Type::Mixed),
+                        asynchronous: false,
+                        yields: None,
+                        body: written,
+                    },
+                ));
+                defaults.inherited.push((named, function));
+                defaults.signatures.push((function, Vec::new()));
+            }
+            if !defaults.inherited.is_empty() {
+                layouts.push(defaults);
+            }
+        }
         let worker = worker.map(|(class, building, ending)| {
             layouts.push(class);
 
@@ -2732,6 +2835,7 @@ impl Tables {
             facts,
             tests,
             plain,
+            interface_reads,
         };
         tables.add_struct_equalities(&structs);
         tables.key_classes();
@@ -4507,7 +4611,7 @@ pub fn lower(
                 }
             }
             for (name, read) in &info.constants {
-                functions.push(front.constant_read(tables, class, info, name, *read)?);
+                functions.push(front.constant_read(tables, (class.name, class.members), Some(info), name, *read)?);
             }
             if let Some(function) = info.iterator {
                 functions.push(front.iterator_read(tables, class, instance, info, function));
@@ -4607,6 +4711,10 @@ pub fn lower(
         let Some(declared) = tables.interfaces.get(&key) else {
             continue;
         };
+        for (name, read) in tables.interface_reads.get(&key).into_iter().flatten() {
+            let owner = (&interface.name, &interface.members);
+            functions.push(front.constant_read(tables, owner, None, name, *read)?);
+        }
         let mut copies: Vec<(&Instance, &Vec<u8>, &Arc<Signature>)> = tables
             .signatures
             .iter()
@@ -5072,6 +5180,7 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn declared_interface(&self, interface: &Interface<'program>) -> Result<Declared, Unsupported> {
+        let mut named_constants = Vec::new();
         let mut methods = Vec::new();
         let mut defaults = Vec::new();
         let type_parameters = names_of(interface.type_parameters.as_ref());
@@ -5135,7 +5244,10 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     methods.extend(self.declared_indexer(indexer, &type_parameters)?);
                 }
-                ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
+                ClassLikeMember::Constant(constant) => {
+                    named_constants.extend(constant.items.iter().map(|item| item.name.value.to_vec()));
+                }
+                ClassLikeMember::Law(_) => {}
                 // An `==` of an interface is one function, as each body an interface gives.
                 ClassLikeMember::Operator(operator) => {
                     let declared = self.declared_operator(operator, &type_parameters)?;
@@ -5194,7 +5306,7 @@ impl<'program, 'check> Front<'program, 'check> {
             cases: Vec::new(),
             constants: Vec::new(),
             case_constants: Vec::new(),
-            named_constants: Vec::new(),
+            named_constants,
             initialized: Vec::new(),
             backed: false,
             wraps: None,
@@ -7961,27 +8073,30 @@ impl<'program, 'check> Front<'program, 'check> {
     fn constant_read(
         &self,
         tables: &Tables,
-        class: Item<'program>,
-        info: &ClassInfo,
+        (owner, members): (
+            &'program LocalIdentifier<'program>,
+            &'program Sequence<'program, ClassLikeMember<'program>>,
+        ),
+        info: Option<&ClassInfo>,
         name: &[u8],
         id: mir::FunctionId,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
-        let value = class.members.iter().find_map(|member| {
+        let value = members.iter().find_map(|member| {
             let ClassLikeMember::Constant(constant) = member else {
                 return None;
             };
 
             constant.items.iter().find(|item| item.name.value == name).map(|item| item.value)
         });
-        let case = info.cases.get(name).map(|index| mir::Expression::Case(info.id, *index));
+        let case = info.and_then(|info| info.cases.get(name).map(|index| mir::Expression::Case(info.id, *index)));
         if value.is_none() && case.is_none() {
-            return self.refuse(class.name, "A constant with no value");
+            return self.refuse(owner, "A constant with no value");
         }
         let mut body = Body {
             awaits: false,
             tables,
             this: None,
-            arguments: &info.arguments,
+            arguments: info.map_or(&[][..], |info| info.arguments.as_slice()),
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
             loops: Vec::new(),
@@ -8005,7 +8120,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let given = match read {
             Ok(given) => mir::Statement::Return(Some(given)),
             Err(_) => {
-                let class = String::from_utf8_lossy(class.name.value);
+                let class = String::from_utf8_lossy(owner.value);
                 let name = String::from_utf8_lossy(name);
                 let message = format!("{class}::{name} is a value plain PHP cannot read.");
 
@@ -8019,7 +8134,7 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok((
             id,
             mir::Function {
-                name: [class.name.value, b"::const$", name].concat(),
+                name: [owner.value, b"::const$", name].concat(),
                 parameters: 0,
                 locals: body.locals,
                 returns: Some(Type::Mixed),
