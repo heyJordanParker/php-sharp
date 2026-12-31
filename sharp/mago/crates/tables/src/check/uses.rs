@@ -1,5 +1,6 @@
 //! Which names are effects and where one may be written or kept, spec section 29.
 
+use crate::check::Level;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
@@ -46,8 +47,10 @@ impl Checker<'_> {
             let any = what == NodeKind::Extern && self.text(called) == b"any";
             if none || any {
                 // `none` on a method says nothing new, and neither goes beside another.
-                if beside || (none && !matches!(what, NodeKind::FunctionHint | NodeKind::Extern)) {
+                if beside {
                     self.found("invalid-effect", one);
+                } else if none && !matches!(what, NodeKind::FunctionHint | NodeKind::Extern) {
+                    self.found_at("invalid-effect", one, Level::Warning);
                 }
             } else if !bodied && !self.is_effect(called, one) {
                 self.found("invalid-effect", one);

@@ -41,6 +41,8 @@ public class Values // expect: too-wide-member, unused-class
         list.nothing = 1; // expect: invalid-property-access
         const j = map.size.other; // expect: invalid-property-access
         list["a"] = 1; // expect: parameter-change
+        const unsure = list.count > 0 ? 1 : null;
+        int held = unsure; // expect: invalid-local-assignment-value
         const k = list["a"]; // expect: mismatched-array-index
         const l = map[1]; // expect: mismatched-array-index, possibly-undefined-array-index
     }

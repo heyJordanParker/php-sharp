@@ -55,11 +55,12 @@ impl Plain for Planted {
     }
 }
 
-#[test]
-fn every_planted_mistake_is_reported_and_nothing_else() {
-    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
-    let plain = Planted(cases.join("plain"));
-    let mut paths: Vec<_> = fs::read_dir(cases)
+/// Checks the cases of one folder, and returns each report as `name:line level code` beside what its line expects
+/// after `marker`.
+fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let plain = Planted(cases.join("cases/plain"));
+    let mut paths: Vec<_> = fs::read_dir(cases.join(folder))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "case"))
@@ -75,7 +76,7 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
         let name = format!("{}.sharp", path.file_stem().unwrap().to_str().unwrap().replace('.', "/"));
         let source = fs::read_to_string(&path).unwrap();
         for (number, line) in source.lines().enumerate() {
-            if let Some((_, codes)) = line.split_once("// expect: ") {
+            if let Some((_, codes)) = line.split_once(marker) {
                 expected.extend(codes.split(", ").map(|code| format!("{name}:{} {code}", number + 1)));
             }
         }
@@ -85,6 +86,7 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
     }
 
     let report = mago_tables::check::check(&mut tables, &plain);
+    let leveled = marker != "// expect: ";
     let mut reported: Vec<_> = report
         .found
         .iter()
@@ -92,11 +94,30 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
             let (name, source) = &sources[found.file as usize];
             let at = Tables::offset(&arena, name.as_bytes(), source.as_bytes(), found.row);
             let line = source.as_bytes()[..at].split(|&byte| byte == b'\n').count();
-            format!("{name}:{line} {}", found.code)
+            let level =
+                if leveled { format!("{} ", format!("{:?}", found.level).to_lowercase()) } else { String::new() };
+            format!("{name}:{line} {level}{}", found.code)
         })
         .collect();
 
     reported.sort();
     expected.sort();
+
+    (reported, expected, report.refuses())
+}
+
+#[test]
+fn every_planted_mistake_is_reported_and_nothing_else() {
+    let (reported, expected, refused) = check("cases", "// expect: ");
+
     assert_eq!(reported, expected);
+    assert!(refused);
+}
+
+#[test]
+fn an_app_with_only_warnings_and_help_messages_builds() {
+    let (reported, expected, refused) = check("warnings", "// warning: ");
+
+    assert_eq!(reported, expected);
+    assert!(!refused);
 }

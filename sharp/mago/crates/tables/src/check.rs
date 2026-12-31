@@ -10,6 +10,7 @@ mod externs;
 mod generics;
 mod inherit;
 mod initialization;
+mod level;
 pub mod load;
 mod locals;
 mod matches;
@@ -62,10 +63,13 @@ use crate::types::TypeId;
 use crate::types::Types;
 use crate::types::VOID;
 
+pub use level::Level;
+
 pub struct Found {
     pub file: u32,
     pub row: u32,
     pub code: &'static str,
+    pub level: Level,
     /// The two types that did not fit, or the member that was called.
     pub note: Box<str>,
 }
@@ -77,6 +81,14 @@ pub struct Report {
     pub types: usize,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
+}
+
+impl Report {
+    /// Whether the build is refused: a warning or a help message never refuses it.
+    #[must_use]
+    pub fn refuses(&self) -> bool {
+        self.found.iter().any(|found| found.level == Level::Error)
+    }
 }
 
 /// What one condition says about one local, or that it says it of no other.
@@ -336,7 +348,12 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
+        let level = self.level(code, at);
+        self.found_at(code, at, level);
+    }
+
+    fn found_at(&mut self, code: &'static str, at: At, level: Level) {
+        self.report.found.push(Found { file: at.file, row: at.row, code, level, note: Box::default() });
     }
 
     fn parts(&self, at: At) -> Vec<At> {
@@ -1780,9 +1797,7 @@ impl Checker<'_> {
         }
         let got = value.map(|value| (value, self.value(value, wanted.unwrap_or(ANY))));
         if let (Some(wanted), Some((value, got))) = (wanted, got) {
-            let dropped = self.types.all[got as usize].readonly && !self.types.all[wanted as usize].readonly;
-            let code = if dropped { "invalid-local-assignment-value" } else { "assignment-type" };
-            self.take(got, wanted, value, code, "assignment-type");
+            self.take(got, wanted, value, "invalid-local-assignment-value", "invalid-local-assignment-value");
         }
         let origin = value.map_or(owned::Origin::Other, |value| self.origin(value));
         let from = value;

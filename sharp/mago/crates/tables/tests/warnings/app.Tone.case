@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Tone
+{
+    case Dark;
+    case Light;
+}

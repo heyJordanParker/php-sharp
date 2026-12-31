@@ -99,12 +99,13 @@ fn main() -> std::io::Result<()> {
 
     let report = mago_tables::check::check(&mut tables, &Packages(autoload, project));
     println!(
-        "{} bodies, {} expressions, {} of unknown type, {} types, {} errors",
+        "{} bodies, {} expressions, {} of unknown type, {} types, {} reports, {}",
         report.bodies,
         report.expressions,
         report.unknown,
         report.types,
-        report.found.len()
+        report.found.len(),
+        if report.refuses() { "refused" } else { "builds" }
     );
     let mut codes = std::collections::BTreeMap::new();
     for found in &report.found {

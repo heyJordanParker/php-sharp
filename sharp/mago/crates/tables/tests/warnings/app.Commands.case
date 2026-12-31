@@ -1,0 +1,16 @@
+namespace App;
+
+public class Commands
+{
+    public void main()
+    {
+        const loose = new Loose();
+        loose.compares("a", 4);
+        loose.matches(Tone.Dark);
+        loose.nulls(null, null);
+        loose.values("a");
+        loose.count<int>();
+        loose.lists([1]);
+        loose.pure();
+    }
+}
