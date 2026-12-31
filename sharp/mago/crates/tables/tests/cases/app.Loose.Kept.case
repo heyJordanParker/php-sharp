@@ -13,4 +13,26 @@ public class Kept // expect: too-wide-member, unused-class
     public void pure() when (this.ready()) {} // expect: too-wide-member
 
     private void use(Any? ...all) {}
+
+    public const int LOOP = Kept.BACK; // expect: unresolvable-class-constant, too-wide-member
+
+    public const int BACK = Kept.LOOP; // expect: unresolvable-class-constant, too-wide-member
+
+    public void side() // expect: too-wide-member
+    {
+        this.use(Kept); // expect: non-existent-constant
+    }
+
+    public void over(Object any, int n) // expect: too-wide-member, imprecise-type
+    {
+        for (const y of any) { // expect: invalid-iterator
+            this.use(y);
+        }
+        for (const z of this) { // expect: invalid-iterator
+            this.use(z);
+        }
+        for (const k of n) { // expect: invalid-iterator
+            this.use(k);
+        }
+    }
 }

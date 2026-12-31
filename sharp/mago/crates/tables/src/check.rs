@@ -1223,6 +1223,12 @@ impl Checker<'_> {
                             "invalid-constant-value"
                         };
                         self.take(got, held, value, code, code);
+                        if let Some(member) = property
+                            && self.kind(one) == NodeKind::ClassLikeConstantItem
+                            && self.refers_back(member, value, &mut Vec::new())
+                        {
+                            self.found("unresolvable-class-constant", value);
+                        }
                     }
                 }
                 NodeKind::PropertyHook => {
@@ -1253,6 +1259,48 @@ impl Checker<'_> {
             }
             row = self.tables.files[at.file as usize][row as usize].end;
         }
+    }
+
+    /// Whether what is written at `at` reads the constant `member`, directly or through another constant.
+    fn refers_back(&mut self, member: u32, at: At, seen: &mut Vec<u32>) -> bool {
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        for row in at.row..end {
+            let one = At { file: at.file, row };
+            if self.kind(one) != NodeKind::PropertyAccess {
+                continue;
+            }
+            let parts = self.parts(one);
+            let &[object, named] = parts.as_slice() else {
+                continue;
+            };
+            let Some(&written) = self.parts(object).first() else {
+                continue;
+            };
+            let (full, called) = (self.name(written), self.name(named));
+            let Some(class) = self.class_named(full, object) else {
+                continue;
+            };
+            let of = self.instance(class);
+            let Some((read, _)) = self.find(of, called) else {
+                continue;
+            };
+            let declared = &self.declarations.members[read as usize];
+            let (sort, written) = (declared.sort, declared.at);
+            if sort != Sort::Constant || (written.file as usize) >= self.tables.files.len() {
+                continue;
+            }
+            if read == member {
+                return true;
+            }
+            if !seen.contains(&read) {
+                seen.push(read);
+                if self.refers_back(member, written, seen) {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     /// An indexer's accessors, which take its parameters, and `value` where one sets.
