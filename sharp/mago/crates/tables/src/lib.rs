@@ -207,6 +207,8 @@ impl<'arena> Reader<'_, 'arena> {
             Node::Modifier(modifier) => self.source(modifier),
             // Whether a method keeps `this` readonly, which its keyword alone says.
             Node::Method(method) if method.readonly.is_some() => self.tables.names.intern(b"readonly"),
+            // Whether an interface closes the set of its implementers, which its keyword alone says.
+            Node::Interface(interface) if interface.sealed.is_some() => self.tables.names.intern(b"sealed"),
             // Whether a local is disposed at its block's end, which its keyword alone says.
             Node::LocalDeclaration(declaration) if declaration.keyword.is_some() => {
                 declaration.keyword.as_ref().map_or(0, |keyword| self.source(keyword))

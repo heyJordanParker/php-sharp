@@ -30,17 +30,6 @@ impl Checker<'_> {
     /// Refuses the arms of the `match` at `at` over `matched`, a value of `of`, that miss a value or handle it twice.
     pub(super) fn exhaustive(&mut self, at: At, matched: At, of: TypeId, arms: &[At]) {
         let held = self.types.without(of, NULL);
-        if self.types.shape(held) == Shape::Class {
-            let class = self.types.all[held as usize].key;
-            let at = self.declarations.classes[class as usize].at;
-            let kind = self.declarations.classes[class as usize].kind;
-            eprintln!(
-                "SEALED {:?} {} {:?}",
-                kind,
-                self.modified(at, b"sealed"),
-                self.text(self.declarations.classes[class as usize].name).escape_ascii().to_string()
-            );
-        }
         let Some((set, mut left)) = self.closed_set(held) else {
             return;
         };
@@ -49,7 +38,6 @@ impl Checker<'_> {
         }
         self.tested_already(matched, &mut left);
 
-        eprintln!("MATCH {} {}", left.len(), self.types.shape(held) as u32);
         let mut fallback = None;
         let mut covering = None;
         let mut handled = Vec::new();
@@ -120,7 +108,9 @@ impl Checker<'_> {
 
                         Some((Set::Closed, cases))
                     }
-                    NodeKind::Interface if self.modified(self.declarations.classes[class as usize].at, b"sealed") => {
+                    NodeKind::Interface
+                        if self.text(self.name(self.declarations.classes[class as usize].at)) == b"sealed" =>
+                    {
                         Some((Set::Closed, self.implementers(of)))
                     }
                     _ => None,
