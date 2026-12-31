@@ -213,3 +213,82 @@ fn each_type_is_written_as_the_engine_reads_it() {
     assert_eq!(read, written);
     assert_eq!(parameter, "App.Sum & App.Tagged");
 }
+
+/// Each type the runtime tests of `members`, in the class `Sum`, read, as written and as compiling writes it.
+fn tested(members: &str) -> Vec<(String, String)> {
+    let source = format!("namespace App;\n\npublic class Sum<TItem>\n{{\n{members}\n}}\n");
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.clone().into_bytes().into()));
+    arena.reset();
+    let rows = Tables::rows_by_node(&arena, b"app/Sum.sharp", source.as_bytes());
+    let plain = Planted(PathBuf::from("none"));
+    let mut read = Vec::new();
+
+    mago_tables::check::check(&mut tables, &plain, &mut |_, answers, classes| {
+        for &(row, of) in &answers.tested {
+            let (&(_, start, end), _) = rows.iter().find(|&(_, &at)| at == row).unwrap();
+            read.push((source[start as usize..end as usize].to_owned(), classes.spelled(of)));
+        }
+    });
+
+    read
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected.iter().map(|&(written, read)| (written.to_owned(), read.to_owned())).collect()
+}
+
+#[test]
+fn an_is_reads_the_type_the_engine_tests() {
+    let read = tested(
+        "public bool m(Any? v)\n{\n    return v is int || v is Sum<int> || v is List<int> || v is TItem\n        \
+         || v is int? || v is Object || v is [];\n}",
+    );
+
+    assert_eq!(
+        read,
+        pairs(&[
+            ("Sum<int>", "App.Sum<int>"),
+            ("List<int>", "List<int>"),
+            ("TItem", "$0"),
+            ("int?", "int?"),
+            ("Object", "Object"),
+            ("[]", "List<Any>"),
+        ])
+    );
+}
+
+#[test]
+fn an_as_reads_the_type_the_engine_tests() {
+    let read = tested("public void m(Any? v)\n{\n    const a = v as List<string>;\n    const b = v as string;\n}");
+
+    assert_eq!(read, pairs(&[("List<string>", "List<string>")]));
+}
+
+#[test]
+fn a_match_arm_reads_the_type_the_engine_tests() {
+    let read = tested(
+        "public int m(Any? v)\n{\n    return match (v) {\n        Set<int> s => 1,\n        string s => 2,\n        \
+         _ => 3,\n    };\n}",
+    );
+
+    assert_eq!(read, pairs(&[("Set<int>", "Set<int>")]));
+}
+
+#[test]
+fn a_catch_reads_the_type_parameter_it_catches() {
+    let read = tested("public void m()\n{\n    try {\n        this.m();\n    } catch (TItem e) {\n    }\n}");
+
+    assert_eq!(read, pairs(&[("TItem", "$0")]));
+}
+
+#[test]
+fn a_typeof_reads_the_type_the_engine_tests() {
+    let read = tested(
+        "public void m()\n{\n    const a = typeof(List<int>);\n    const b = typeof(TItem);\n    \
+         const c = typeof(Sum);\n}",
+    );
+
+    assert_eq!(read, pairs(&[("List<int>", "List<int>"), ("TItem", "$0")]));
+}

@@ -36,6 +36,7 @@ mod shape;
 mod spelled;
 mod stored;
 mod test_rules;
+mod tested;
 mod uses;
 mod values;
 mod variance;
@@ -106,6 +107,8 @@ pub struct Answers {
     /// The type arguments each generic call takes, one per parameter in declaration order, by the row of the call.
     /// A `new` takes those of the type it answers.
     pub type_arguments: Vec<(u32, Box<[TypeId]>)>,
+    /// The type each runtime test reads, by the row of the type it writes, or of a list pattern.
+    pub tested: Vec<(u32, TypeId)>,
 }
 
 /// The class table of the whole run, which every file's answers name members and types of.
@@ -2890,6 +2893,7 @@ impl Checker<'_> {
                                 self.declare(called, wanted, wanted);
                             }
                             if let Some(hint) = hint {
+                                self.caught_tests(hint);
                                 self.catchable(hint);
                                 self.caught_errors(hint);
                             }
@@ -3316,6 +3320,8 @@ impl Checker<'_> {
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
+        answers.tested.sort_unstable();
+        answers.tested.dedup_by_key(|test| test.0);
         compile(file, answers, &Classes { tables: self.tables, declarations: &self.declarations, types: &self.types });
     }
 
@@ -3660,6 +3666,7 @@ impl Checker<'_> {
                 self.quiet = None;
                 let pattern = parts[1];
                 self.compared_reads(pattern);
+                self.tests(pattern, tested);
                 let bound = self.locals.len();
                 self.bind(pattern);
                 for local in &mut self.locals[bound..] {
@@ -3691,6 +3698,7 @@ impl Checker<'_> {
             NodeKind::As if parts.len() == 2 => {
                 let of = self.value(parts[0], ANY);
                 let wanted = self.hint(parts[1], self.class, self.member);
+                self.test(parts[1], of);
                 self.cast(at, of, wanted)
             }
             NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
@@ -3750,6 +3758,7 @@ impl Checker<'_> {
                             if self.kind(part) == NodeKind::Pattern {
                                 self.compared_reads(part);
                                 self.tested(part);
+                                self.tests(part, of);
                                 self.bind(part);
                             }
                             if self.kind(part) == NodeKind::PatternMatchArmBody {
@@ -3792,6 +3801,9 @@ impl Checker<'_> {
             // `typeof(X)` is the class value of `X`, and its name wherever text is asked for.
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
+                if let Some(hint) = self.child(at, NodeKind::Hint) {
+                    self.test(hint, ANY);
+                }
                 let asked = self.types.without(wanted, NULL);
                 let class = matches!(self.types.shape(asked), Shape::Class | Shape::Parameter)
                     .then(|| self.prelude(b"Sharp\\Class"))

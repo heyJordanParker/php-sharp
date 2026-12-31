@@ -1,0 +1,114 @@
+//! The type each runtime test reads while the code runs, which compiling writes into the compiled program: a test by
+//! `is`, `as`, a `match` arm, a `catch` clause or `typeof` of a type the engine tests by its whole text.
+
+use mago_syntax::cst::NodeKind;
+
+use super::Checker;
+use crate::declarations::At;
+use crate::types::MIXED;
+use crate::types::OBJECT;
+use crate::types::Shape;
+use crate::types::TypeId;
+
+impl Checker<'_> {
+    /// Keeps the type each type pattern under `pattern`, which tests a value of `tested`, reads, and the `List<Any?>`
+    /// a list pattern's first test reads.
+    pub(super) fn tests(&mut self, pattern: At, tested: TypeId) {
+        let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
+        for row in pattern.row..end {
+            let one = At { file: pattern.file, row };
+            match self.kind(one) {
+                NodeKind::ListPattern => {
+                    let read = self.types.make(Shape::List, 0, &[MIXED]);
+                    self.reads(one, read);
+                }
+                NodeKind::TypePattern => {
+                    if let Some(hint) = self.child(one, NodeKind::Hint) {
+                        self.test(hint, tested);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Keeps the type the test of the hint at `hint`, of a value of `tested`, reads, when the engine tests it by its
+    /// whole text.
+    pub(super) fn test(&mut self, hint: At, tested: TypeId) {
+        let of = self.hint(hint, self.class, self.member);
+        if let Some(case) = self.generic_case(of, tested) {
+            self.reads(hint, case);
+        } else if self.read_whole(hint, of) {
+            self.reads(hint, of);
+        }
+    }
+
+    /// Keeps what a `catch` of the type at `hint` reads, each member of a union by itself, since each catches its own.
+    pub(super) fn caught_tests(&mut self, hint: At) {
+        let mut written = hint;
+        while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
+            && let Some(&inner) = self.parts(written).first()
+        {
+            written = inner;
+        }
+        if self.kind(written) == NodeKind::UnionHint {
+            for member in self.parts(written) {
+                self.caught_tests(member);
+            }
+        } else {
+            self.test(hint, ANY);
+        }
+    }
+
+    /// A case of a generic enum takes the type arguments of the value it tests, as `Result.Err` takes those of a
+    /// `Result<Order, PaymentError>`, spec section 31.
+    fn generic_case(&mut self, of: TypeId, tested: TypeId) -> Option<TypeId> {
+        if self.types.shape(of) != Shape::Class {
+            return None;
+        }
+        let class = self.types.all[of as usize].key;
+        let declared = &self.declarations.classes[class as usize];
+        if declared.kind != NodeKind::EnumCase || declared.parameters.is_empty() {
+            return None;
+        }
+        let held = &self.types.all[tested as usize];
+        let arguments = if held.shape == Shape::Class { held.arguments.clone() } else { Box::default() };
+
+        Some(self.types.make(Shape::Class, class, &arguments))
+    }
+
+    /// Whether the engine tests the type `of`, written at `hint`, by its whole text: a type parameter, a generic class
+    /// with its type arguments, a collection, a class value, `Any`, `Object`, a tuple, a function type, a union, an
+    /// intersection, a nullable type or a plain PHP trait, and never a class or a scalar alone.
+    fn read_whole(&mut self, hint: At, of: TypeId) -> bool {
+        let mut written = hint;
+        while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
+            && let Some(&inner) = self.parts(written).first()
+        {
+            written = inner;
+        }
+        let composite = matches!(
+            self.kind(written),
+            NodeKind::GenericHint
+                | NodeKind::UnionHint
+                | NodeKind::IntersectionHint
+                | NodeKind::NullableHint
+                | NodeKind::TupleHint
+                | NodeKind::FunctionHint
+        );
+
+        composite || of == MIXED || of == OBJECT || self.types.shape(of) == Shape::Parameter || self.is_trait(of)
+    }
+
+    fn is_trait(&self, of: TypeId) -> bool {
+        self.types.shape(of) == Shape::Class
+            && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Trait
+    }
+
+    /// Keeps that the test at `at` reads `of`.
+    pub(super) fn reads(&mut self, at: At, of: TypeId) {
+        if !self.handed.contains(&at.file) {
+            self.answers.entry(at.file).or_default().tested.push((at.row, of));
+        }
+    }
+}
