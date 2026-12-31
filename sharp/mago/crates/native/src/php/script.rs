@@ -363,6 +363,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         clones_any: false,
         reflects: false,
         computed_names: false,
+        asked_constants: std::collections::BTreeSet::new(),
         evals: false,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
