@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6307,6 +6307,274 @@ plain 2, quiet 2
 21
 OUTPUT
 echo "a function value calls the lambda it holds"
+}
+
+base_fields() {
+# Fields that a method of the class above writes while the class reads them, in a native build.
+cd "$project"
+"$sharp" new console base-fields-app
+cd base-fields-app
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Base
+{
+    protected List<string> items = [];
+
+    protected string word = "";
+
+    protected int balance = 0;
+
+    internal void fill(int count)
+    {
+        this.items = [];
+        for (let at = 0; at < count; at++) {
+            this.items.add(`item number ${at} of the list`);
+        }
+        this.word = `a word that is ${count} long and more than one of them`;
+        this.balance -= count;
+    }
+
+    internal abstract int total();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const sub = new Sub();
+        sub.fill(40);
+        this.console.writeLine(`${sub.total()} ${sub.shown()}`);
+        this.console.writeLine(`${sub.total()} ${sub.shown()}`);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Sub.sharp <<'SHARP'
+namespace App;
+
+internal class Sub : Base
+{
+    private int limit = 5;
+
+    internal override int total()
+    {
+        let sum = 0;
+        for (const item of this.items) {
+            this.fill(sum % 7 + 3);
+            sum += item.length();
+        }
+        const word = this.word;
+        this.fill(12);
+
+        return sum + word.length();
+    }
+
+    internal string shown() => `${this.balance} ${this.balance + this.limit} ${this.balance < 0 ? "below" : "above"}`;
+}
+SHARP
+"$sharp" debug native "$project/base-fields" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/base-fields" > base-fields.out
+diff - base-fields.out <<'OUTPUT'
+1077 -290 -285 below
+349 -372 -367 below
+OUTPUT
+echo "a class reads what the class above it writes"
+}
+
+number_ranges() {
+# Numbers at the ends of what an int holds, in a native build.
+cd "$project"
+"$sharp" new console number-ranges-app
+cd number-ranges-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private int largest = 3;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int fib(int number) => number < 2 ? number : this.fib(number - 1) + this.fib(number - 2);
+
+    private int steps(int number, int least)
+    {
+        let steps = 0;
+        let left = number;
+        do {
+            steps++;
+            if (left % 3 == 0) {
+                left -= 2;
+                continue;
+            }
+            if (left < least) {
+                break;
+            }
+            left = left / 2 - 1;
+        } while (left > -5 && (left = left + 1) != 7);
+
+        return steps * 100 + left;
+    }
+
+    private string thrown(Function<int()> work)
+    {
+        try {
+            return `${work()}`;
+        } catch (Throwable error) {
+            return error.getMessage();
+        }
+    }
+
+    private List<int> filled(int from, int by, int count)
+    {
+        List<int> filled = [];
+        let value = from;
+        for (let at = 0; at < count; at++) {
+            filled.add(value);
+            value = value * by % 1000003 - at;
+        }
+
+        return filled;
+    }
+
+    public void main()
+    {
+        this.console.writeLine(`${this.fib(20)} ${this.steps(1000, 4)} ${this.steps(9, 0)} ${this.steps(-3, 5)}`);
+        for (const value of [0, 1, 9, 10, 99, 4611686018427387904, Int.MAX, -1, -10, Int.MIN]) {
+            const divided = `${value / 7} ${value % 7} ${value / 10} ${value % 10} ${value / 1000003} ${value.mod(400)} ${value.floorDiv(400)}`;
+            this.console.writeLine(`${divided} ${(value & 65535) * 999983 / 641} ${(value & 65535) * 999983 % 641} ${(value & 7) % 5}`);
+        }
+        const sums = this.filled(5, 16807, 12);
+        this.console.writeLine(sums.map((int value) => `${value / 13}:${value % 13}`).join(" "));
+        this.console.writeLine(this.thrown(() => {
+            let grown = 1;
+            for (let at = 0; at < 100; at++) {
+                grown *= this.largest;
+            }
+
+            return grown;
+        }));
+        this.console.writeLine(this.thrown(() => {
+            let at = Int.MAX - 3;
+            while (at >= this.largest) {
+                at++;
+            }
+
+            return at;
+        }));
+        this.console.writeLine(this.thrown(() => 10 / (this.largest - 3)));
+        this.console.writeLine(this.thrown(() => 10 % (sums.count() - 12)));
+        List<Counter> counters = [new Down(5), new Up(Int.MAX - 2), new Up(1)];
+        for (const counter of counters) {
+            this.console.writeLine(this.thrown(() => counter.next(1) + counter.next(2) - counter.next(-1)));
+        }
+        Map<int, int> places = [7: 1, -4: 2];
+        places[sums[3]] = sums[4];
+        this.console.writeLine(places.toList().map(([int, int] entry) => `${entry[0] * 2 - entry[1]}`).join(" "));
+    }
+}
+SHARP
+cat > app/Counter.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Counter
+{
+    protected int at = 0;
+
+    protected void to(int value)
+    {
+        this.at = value;
+    }
+
+    internal abstract int next(int by);
+}
+SHARP
+cat > app/Down.sharp <<'SHARP'
+namespace App;
+
+internal class Down : Counter
+{
+    public Down(int from)
+    {
+        this.to(from);
+    }
+
+    internal override int next(int by)
+    {
+        this.to(this.at - by);
+
+        return this.at % 4;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Up.sharp <<'SHARP'
+namespace App;
+
+internal class Up : Counter
+{
+    public Up(int from)
+    {
+        this.to(from);
+    }
+
+    internal override int next(int by)
+    {
+        this.at += by;
+
+        return this.at;
+    }
+}
+SHARP
+"$sharp" debug native "$project/number-ranges" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/number-ranges" > number-ranges.out
+diff - number-ranges.out <<'OUTPUT'
+6765 807 699 95
+0 0 0 0 0 0 0 0 0 0
+0 1 0 1 0 1 0 1560 23 1
+1 2 0 9 0 9 0 14040 207 1
+1 3 1 0 0 10 0 15600 230 2
+14 1 9 9 0 99 0 154443 354 3
+658812288346769700 4 461168601842738790 4 4611672183410 304 11529215046068469 0 0 0
+1317624576693539401 0 922337203685477580 7 9223344366821 207 23058430092136939 102236951 314 2
+0 -1 0 -1 0 399 -1 102236951 314 2
+-1 -3 -1 0 0 390 -1 102222911 107 1
+-1317624576693539401 -1 -922337203685477580 -8 -9223344366821 192 -23058430092136940 0 0 0
+0:5 6464:3 28616:0 24592:2 11397:3 14221:1 12922:6 33313:0 43757:1 38369:9 31329:7 15511:0
+Integer overflow
+Integer overflow
+Division by zero
+Modulo by zero
+-1
+Integer overflow
+3
+13 -10 491232
+OUTPUT
+echo "an int throws where a result fits none"
 }
 
 cut_texts() {

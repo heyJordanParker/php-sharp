@@ -1851,6 +1851,7 @@ impl Tables {
             let found = Concrete::Object(instance.clone());
             let late = unset_fields(&templates, template, &fields)?;
             let properties = named_fields(template, &fields);
+            let lineage = inheritance::lineage(&templates, &template.key).into_iter().skip(1);
             let mut layout = mir::Class {
                 late,
                 json: None,
@@ -1868,7 +1869,7 @@ impl Tables {
                 properties,
                 inherited: Vec::new(),
                 parent: Vec::new(),
-                above: Vec::new(),
+                above: lineage.map(|above| above.name.clone()).collect(),
                 interface: false,
                 case_of: None,
                 restricted: Vec::new(),

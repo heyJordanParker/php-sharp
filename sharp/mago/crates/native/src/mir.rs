@@ -186,6 +186,7 @@ pub struct Class {
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
     /// The class it extends, by its full name, or nothing.
     pub parent: Vec<u8>,
+    /// The full name of each class above it, whose fields come first in its own.
     pub above: Vec<Vec<u8>>,
     pub interface: bool,
     /// The number of the enum with data whose case the class is, which every other case of it has too.
