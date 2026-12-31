@@ -120,7 +120,10 @@ impl Checker<'_> {
 
     /// Whether the body being read writes the local `called` after it declares it, as a loop's step does.
     fn written_again(&mut self, called: Name) -> bool {
-        let at = self.declarations.members[self.member as usize].at;
+        // Outside a member nothing runs twice.
+        let Some(at) = self.declarations.members.get(self.member as usize).map(|member| member.at) else {
+            return false;
+        };
         if at.file as usize >= self.tables.files.len() {
             return true;
         }
