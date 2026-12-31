@@ -555,6 +555,19 @@ impl Checker<'_> {
             TAtomic::Variable(named) => self.variable(*named, scope),
             // Which of the two a test against one number gives, no type says.
             TAtomic::Conditional(conditional) if conditional.target.get_single_literal_int_value().is_some() => ANY,
+            // No type here says which values are numeric, so such a test decides neither of its two results.
+            TAtomic::Conditional(conditional)
+                if conditional
+                    .target
+                    .types
+                    .iter()
+                    .any(|one| matches!(one, TAtomic::Scalar(TScalar::Generic | TScalar::Numeric))) =>
+            {
+                let then = self.union(&conditional.then, scope);
+                let otherwise = self.union(&conditional.otherwise, scope);
+
+                self.types.unite(then, otherwise)
+            }
             TAtomic::Conditional(conditional) => {
                 let subject = self.union(&conditional.subject, scope);
                 let target = self.union(&conditional.target, scope);
