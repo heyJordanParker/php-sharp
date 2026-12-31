@@ -3584,9 +3584,11 @@ impl IncrementalAnalysisService {
     where
         T: Send,
     {
-        let tests = self
-            .runtime_tests
-            .get_or_init(|| runtime_tests(self.database.files().map(AsRef::as_ref), &self.packages()));
+        let tests = self.runtime_tests.get_or_init(|| {
+            let all: Vec<Arc<File>> = self.database.files().collect();
+
+            runtime_tests(all.iter().map(AsRef::as_ref), &self.packages())
+        });
         let none = RuntimeTests::default();
         files
             .par_iter()
