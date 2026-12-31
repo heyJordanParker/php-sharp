@@ -82,6 +82,7 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
+        sharp_runtime::names::with_built_in();
         Ok(Self {
             written: Rc::new(write::program(program)?),
             main: program.main.0,

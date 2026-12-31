@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 mod order;
+mod trimmed;
 
 unsafe extern "C" {
     fn sharp_lld(arguments: *const *const c_char, count: usize) -> c_int;
@@ -73,6 +74,8 @@ impl Library {
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
+/// Only a `named` executable holds the names of its functions, for a profiler.
+///
 /// # Errors
 ///
 /// Returns a message when a path holds a zero byte or lld refuses the link, whose own messages go to standard error.
@@ -82,6 +85,7 @@ pub fn link(
     libraries: &[Library],
     system: &System,
     executable: &Path,
+    named: bool,
 ) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut tables = Vec::new();
@@ -97,10 +101,16 @@ pub fn link(
         tables.insert(0, "--whole-archive".to_owned());
         tables.push("--no-whole-archive".to_owned());
     }
-    let ordered = executable.with_extension("order");
+    let [ordered, trimmed] = ["order", "runtime.a"].map(|extension| executable.with_extension(extension));
     if let System::Musl { libraries: musl } = system {
-        let names = order::of(&[runtime, &musl.join("libc.a")])?;
-        std::fs::write(&ordered, names).map_err(|why| format!("{} can't be written: {why}.", ordered.display()))?;
+        let read = |path: &Path| std::fs::read(path).map_err(|why| format!("{} can't be read: {why}.", path.display()));
+        let write = |path: &Path, bytes: &[u8]| {
+            std::fs::write(path, bytes).map_err(|why| format!("{} can't be written: {why}.", path.display()))
+        };
+        let libc = musl.join("libc.a");
+        let (held, system) = (trimmed::of(read(runtime)?), read(&libc)?);
+        write(&ordered, order::of(&[(runtime, &held), (&libc, &system)])?.as_bytes())?;
+        write(&trimmed, &held)?;
     }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
@@ -122,10 +132,11 @@ pub fn link(
             .chain(["--no-warn-symbol-ordering".to_owned(), format!("--symbol-ordering-file={}", text(&ordered))])
             .chain([text(object)])
             .chain(tables)
-            .chain([text(runtime), "--start-group".to_owned()])
+            .chain([text(&trimmed), "--start-group".to_owned()])
             .chain(called)
             .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
             .chain([text(&musl.join("crtn.o"))])
+            .chain((!named).then(|| "--strip-all".to_owned()))
             .collect(),
     };
     let arguments = arguments
@@ -137,7 +148,9 @@ pub fn link(
     // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
     let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
     if matches!(system, System::Musl { .. }) {
-        let _ = std::fs::remove_file(&ordered);
+        for written in [&ordered, &trimmed] {
+            let _ = std::fs::remove_file(written);
+        }
     }
     if code == 0 { Ok(()) } else { Err(format!("lld could not link {}.", executable.display())) }
 }

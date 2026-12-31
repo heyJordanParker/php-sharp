@@ -163,8 +163,7 @@ def main():
                                         ("peak_bytes", 1e6, "{:.1f}", 16), ("file_bytes", 1e3, "{:.0f}", 14)):
             pair = " / ".join(form.format(row[side][key] / scale) for side in ("sharp", "rust"))
             text += f"{pair:>{width}}"
-            if key != "file_bytes":
-                text += f"{row['sharp'][key] / max(row['rust'][key], 1e-9):>6.2f}x"
+            text += f"{row['sharp'][key] / max(row['rust'][key], 1e-9):>6.2f}x"
         print(text, flush=True)
     if rows:
         def mean(key):
@@ -173,7 +172,7 @@ def main():
 
         print("mean of ratios: "
               + ", ".join(f"{label} {mean(key):.2f}x" for key, label in (
-                  ("cpu_ms", "CPU"), ("instructions", "instructions"), ("peak_bytes", "peak memory"))))
+                  ("cpu_ms", "CPU"), ("instructions", "instructions"), ("peak_bytes", "peak memory"), ("file_bytes", "file size"))))
     if given.json:
         pathlib.Path(given.json).write_text(json.dumps(rows, indent=1))
     if failed:

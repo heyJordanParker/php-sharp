@@ -11,6 +11,7 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_uint;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 
 use memchr::memchr_iter;
 use memchr::memmem;
@@ -404,7 +405,27 @@ fn encoding_of(
         return Ok(utf8());
     }
 
-    named(name, function, argument, "encoding", warn)
+    named(search(), name, function, argument, "encoding", warn)
+}
+
+/// What finds an encoding by its name, where the program may name another one than UTF-8. No other program links the
+/// tables of all the encodings libmbfl reads.
+static SEARCH: OnceLock<Search> = OnceLock::new();
+
+type Search = fn(&[u8]) -> Option<&'static Encoding>;
+
+fn search() -> Search {
+    let Some(search) = SEARCH.get() else {
+        panic!("a program that names another encoding than UTF-8 asks for them all as it starts");
+    };
+
+    *search
+}
+
+/// Has every function that takes an encoding's name find each of them.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_encodings() {
+    let _ = SEARCH.set(lookup);
 }
 
 /// The deprecated encoding named last, which PHP does not warn of twice in a row.
@@ -419,13 +440,14 @@ thread_local! {
 }
 
 fn named(
+    search: Search,
     name: &[u8],
     function: &str,
     argument: u32,
     parameter: &str,
     warn: &mut Warn<'_>,
 ) -> Result<&'static Encoding, ValueError> {
-    let Some(encoding) = lookup(name) else {
+    let Some(encoding) = search(name) else {
         return Err(unknown(function, argument, parameter, name));
     };
     if encoding.number <= 5 {
@@ -2166,7 +2188,7 @@ pub fn mb_convert_encoding(
     from_encoding: Option<&Mixed>,
     warn: &mut Warn<'_>,
 ) -> Result<Option<Mixed>, ValueError> {
-    let to = named(to_encoding, "mb_convert_encoding", 2, "to_encoding", warn)?;
+    let to = named(lookup, to_encoding, "mb_convert_encoding", 2, "to_encoding", warn)?;
     // One encoding's name, which nearly every call passes, needs no list made of it.
     let one = match from_encoding {
         None | Some(Mixed::Null) => Some(settings().internal.unwrap_or_else(utf8)),

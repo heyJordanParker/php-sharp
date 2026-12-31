@@ -409,7 +409,7 @@ pub(crate) fn object_order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         return Some(Ordering::Equal);
     }
     if let (Mixed::Object(one), Mixed::Object(two)) = (one, two)
-        && let Some(order) = date_time::compared(one, two)
+        && let Some(order) = date_time::dates().and_then(|dates| (dates.compared)(one, two))
     {
         return Some(order);
     }

@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
     // A test's file runs as text, so the program can't know which functions it names, and links each library there is.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
-    mago_native::link::link(&object, &archive, &libraries, &system, &written)?;
+    mago_native::link::link(&object, &archive, &libraries, &system, &written, false)?;
 
     Ok(())
 }

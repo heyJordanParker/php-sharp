@@ -8,6 +8,7 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_longlong;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -176,11 +177,38 @@ pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
     statics: &[(b"createFromDateString", interval_said), (b"__set_state", interval_state)],
 };
 
+/// What the rest of the runtime asks of an object that may be a date, a zone or an interval.
+pub(crate) struct Dates {
+    pub(crate) interval_property: fn(&Reference, &[u8]) -> Option<Mixed>,
+    pub(crate) properties: fn(&Reference) -> Option<Written>,
+    pub(crate) array: fn(&Reference) -> Option<Array>,
+    pub(crate) set_interval_property: fn(&Reference, &[u8], Mixed) -> Option<Mixed>,
+    pub(crate) cloned: fn(&Reference) -> Option<Mixed>,
+    pub(crate) compared: fn(&Reference, &Reference) -> Option<Ordering>,
+}
+
+static DATES: OnceLock<Dates> = OnceLock::new();
+
+/// What answers for dates, once the program made one. A program that makes none then links none of timelib.
+pub(crate) fn dates() -> Option<&'static Dates> {
+    DATES.get()
+}
+
+/// An object of one of the date classes.
+fn of_date<T>(table: &'static Table, value: T) -> Reference
+where
+    T: 'static,
+{
+    DATES.get_or_init(|| Dates { interval_property, properties, array, set_interval_property, cloned, compared });
+
+    Reference::built_in(table, value)
+}
+
 /// An interval's properties, in PHP's order, each with its place in timelib's parts.
 const PARTS: [&[u8]; 9] = [b"y", b"m", b"d", b"h", b"i", b"s", b"f", b"invert", b"days"];
 
 /// The interval's property of the name, or none where it has no such property.
-pub(crate) fn interval_property(object: &Reference, name: &[u8]) -> Option<Mixed> {
+fn interval_property(object: &Reference, name: &[u8]) -> Option<Mixed> {
     let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
     let part = PARTS.iter().position(|&part| part == name)?;
 
@@ -191,7 +219,7 @@ pub(crate) fn interval_property(object: &Reference, name: &[u8]) -> Option<Mixed
 pub(crate) type Written = (&'static [u8], Vec<(&'static [u8], Mixed)>);
 
 /// What `var_dump`, `serialize` and their like write of a date, a zone or an interval, or none for any other object.
-pub(crate) fn properties(object: &Reference) -> Option<Written> {
+fn properties(object: &Reference) -> Option<Written> {
     if let Some(span) = object.held_by::<Span>(&INTERVAL_TABLE) {
         return Some((INTERVAL_CLASS.name, interval_properties(span)));
     }
@@ -269,7 +297,7 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Result<Mixed, &'sta
         }
         let time = parsed(&written, None, named.then_some(&zone)).ok()?;
 
-        Some(Mixed::Object(Reference::built_in(table, time)))
+        Some(Mixed::Object(of_date(table, time)))
     };
     let interval = || {
         let from_string = matches!(found(b"from_string"), Some(Mixed::Bool(true)));
@@ -283,7 +311,7 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Result<Mixed, &'sta
             return None;
         }
         let civil = matches!(found(b"days"), Some(Mixed::Int(_)));
-        let object = Reference::built_in(&INTERVAL_TABLE, Span { interval, civil, said });
+        let object = of_date(&INTERVAL_TABLE, Span { interval, civil, said });
         if !from_string {
             for &part in &PARTS[..8] {
                 if let Some(value) = found(part) {
@@ -400,7 +428,7 @@ unsafe extern "C" fn interval_state(_: *const c_void, arguments: *const Words, c
 }
 
 /// What `(array)` and `json_encode` give of a date, a zone or an interval, or none for any other object.
-pub(crate) fn array(object: &Reference) -> Option<Array> {
+fn array(object: &Reference) -> Option<Array> {
     let mut held = Array::new();
     for (name, value) in properties(object)?.1 {
         held.insert(Key::Text(Text::new(name.to_vec())), value);
@@ -411,7 +439,7 @@ pub(crate) fn array(object: &Reference) -> Option<Array> {
 
 /// Writes the interval's property of the name, or gives the value back where it has no such property to write.
 #[expect(clippy::float_arithmetic, reason = "`f` is the fraction of a second")]
-pub(crate) fn set_interval_property(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+fn set_interval_property(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
     let Some(span) = object.held_by::<Span>(&INTERVAL_TABLE) else {
         return Some(value);
     };
@@ -442,7 +470,7 @@ fn property(span: &Span, part: usize) -> Mixed {
 }
 
 fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
-    Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil, said: None }))
+    Mixed::Object(of_date(&INTERVAL_TABLE, Span { interval, civil, said: None }))
 }
 
 /// The object that holds a date's time: the date itself, or the one an object of a class that extends a date keeps.
@@ -468,13 +496,13 @@ fn held(object: &Reference) -> Option<&Moment> {
 }
 
 /// PHP's `clone` of a date, a zone or an interval, or none for any other object.
-pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+fn cloned(object: &Reference) -> Option<Mixed> {
     for table in [&TABLE, &IMMUTABLE_TABLE, &ZONE_TABLE] {
         if let Some(held) = object.held_by::<Moment>(table) {
             // SAFETY: the time is timelib's.
             let copy = Moment::new(unsafe { sharp_date_clone(held.time()) });
 
-            return Some(Mixed::Object(Reference::built_in(table, copy)));
+            return Some(Mixed::Object(of_date(table, copy)));
         }
     }
     let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
@@ -483,11 +511,11 @@ pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
 
     let copy = Span { interval: copy, civil: span.civil, said: span.said.clone() };
 
-    Some(Mixed::Object(Reference::built_in(&INTERVAL_TABLE, copy)))
+    Some(Mixed::Object(of_date(&INTERVAL_TABLE, copy)))
 }
 
 /// How two dates compare, by their instants, or none where either is no date.
-pub(crate) fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
+fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
     let instant = |object: &Reference| {
         let object = dated(object)?;
         let time = read(held(&object)?.time());
@@ -556,7 +584,7 @@ fn read(time: *mut c_void) -> Read {
 }
 
 fn zone_object(zone: *mut c_void) -> Mixed {
-    Mixed::Object(Reference::built_in(&ZONE_TABLE, Moment::new(zone)))
+    Mixed::Object(of_date(&ZONE_TABLE, Moment::new(zone)))
 }
 
 /// `clone` of a date or an interval that a built-in class written in PHP holds, as compiled code calls it.
@@ -664,7 +692,7 @@ fn parsed(written: &[u8], format: Option<&CStr>, zone: Option<&Mixed>) -> Result
 fn made(words: &[Words], table: &'static Table) -> Words {
     let values = taken(words);
     match parsed(&string(&values, 0), None, values.get(1)) {
-        Ok(time) => Words::new(Mixed::Object(Reference::built_in(table, time))),
+        Ok(time) => Words::new(Mixed::Object(of_date(table, time))),
         Err(message) => thrown(b"datemalformedstringexception", &message),
     }
 }
@@ -680,7 +708,7 @@ fn formatted(words: &[Words], table: &'static Table) -> Words {
     };
     let time = parsed(&string(&values, 1), Some(&format), values.get(2));
 
-    Words::new(time.map_or(Mixed::Bool(false), |time| Mixed::Object(Reference::built_in(table, time))))
+    Words::new(time.map_or(Mixed::Bool(false), |time| Mixed::Object(of_date(table, time))))
 }
 
 unsafe extern "C" fn from_format(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -706,7 +734,7 @@ fn copied(words: &[Words], table: &'static Table) -> Words {
     // SAFETY: the time is timelib's.
     let copy = Moment::new(unsafe { sharp_date_clone(held.time()) });
 
-    Words::new(Mixed::Object(Reference::built_in(table, copy)))
+    Words::new(Mixed::Object(of_date(table, copy)))
 }
 
 unsafe extern "C" fn copy_of(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -815,7 +843,7 @@ fn changed(words: &[Words], change: impl FnOnce(&Moment, &[Mixed], &str) -> bool
         return Words::new(Mixed::Bool(false));
     }
 
-    Words::new(Mixed::Object(Reference::built_in(&IMMUTABLE_TABLE, copy)))
+    Words::new(Mixed::Object(of_date(&IMMUTABLE_TABLE, copy)))
 }
 
 unsafe extern "C" fn format(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -1010,7 +1038,7 @@ unsafe extern "C" fn interval_said(_: *const c_void, arguments: *const Words, co
     }
     let span = Span { interval, civil: false, said: Some(written) };
 
-    Words::new(Mixed::Object(Reference::built_in(&INTERVAL_TABLE, span)))
+    Words::new(Mixed::Object(of_date(&INTERVAL_TABLE, span)))
 }
 
 /// php_date.c's `date_interval_format`.

@@ -196,30 +196,29 @@ pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeI
     MaybeInt { value: found.unwrap_or_default(), there: found.is_some() }
 }
 
+/// Whether the text matches the pattern the compiler worked the table out from, as src/llvm/patterned.rs of it says.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_matches(table: ManuallyDrop<Text>, text: ManuallyDrop<Text>) -> i64 {
+    let [count, table @ ..] = &**table else {
+        return 0;
+    };
+    let ((kinds, states), width) = (table.split_at(256), usize::from(*count) + 1);
+    let mut state = 0;
+    for &byte in &**text {
+        state = usize::from(states[state * width + 1 + usize::from(kinds[usize::from(byte)])]);
+    }
+
+    states[state * width].into()
+}
+
 /// Whether the text has characters and each is of the class, as a pattern writes it: 1 or 0, or null for a text that
 /// is not UTF-8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_is_each(text: ManuallyDrop<Text>, class: ManuallyDrop<Text>) -> MaybeInt {
-    let of_ascii: Option<fn(&u8) -> bool> = match &class[..] {
-        br"\p{L}" => Some(u8::is_ascii_alphabetic),
-        br"\p{Nd}" => Some(u8::is_ascii_digit),
-        br"\p{L}\p{Nd}" => Some(u8::is_ascii_alphanumeric),
-        br"\p{Lu}" => Some(u8::is_ascii_uppercase),
-        br"\p{Ll}" => Some(u8::is_ascii_lowercase),
-        br"\p{Z}\t\n\x{0B}\f\r\x{1C}-\x{1F}" => Some(|byte| matches!(byte, 9..=13 | 28..=32)),
-        _ => None,
-    };
-    if let Some(of_ascii) = of_ascii
-        && text.is_ascii()
-    {
-        let each = !text.is_empty() && text.iter().all(of_ascii);
-
-        return MaybeInt { value: i64::from(each), there: true };
+    match crate::value::Chars::utf8(&*text) {
+        Some(text) => MaybeInt { value: crate::letter::is_each(text, &class).into(), there: true },
+        None => MaybeInt { value: 0, there: false },
     }
-    let pattern = [br"/\A[", &class[..], br"]+\z/u"].concat();
-    let found = crate::pcre::preg_test(&pattern, &text, &mut |_| {});
-
-    MaybeInt { value: found.as_ref().map_or(0, |found| i64::from(*found)), there: found.is_ok() }
 }
 
 /// A `float` or null, as compiled code returns one.

@@ -18,7 +18,7 @@ int sharp_mb_kind(const mbfl_encoding *encoding)
 	if (encoding == &mbfl_encoding_utf8) {
 		kind |= 2;
 	}
-	if (encoding == &mbfl_encoding_sjis_mac) {
+	if (number == mbfl_no_encoding_sjis_mac) {
 		kind |= 4;
 	}
 	if ((number >= mbfl_no_encoding_invalid && number <= mbfl_no_encoding_qprint)

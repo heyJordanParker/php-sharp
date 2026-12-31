@@ -103,6 +103,7 @@ mod measured;
 mod moves;
 mod parse;
 mod parted;
+mod patterned;
 mod ready;
 mod rooms;
 mod scattered;
@@ -493,6 +494,7 @@ fn emit<'context>(
         grouped::with_grouped,
         made::with_allocated,
         spelled::with_spelled,
+        patterned::with_patterned,
         last::with_last,
         joined::with_joined,
         parted::with_parted,
@@ -1111,7 +1113,13 @@ fn emit<'context>(
 
         let thread = program.worker.map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
 
-        web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
+        let main = web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
+        let entry = main.get_first_basic_block().ok_or(Failure::new("main has no code"))?;
+        let builder = context.create_builder();
+        if let Some(first) = entry.get_first_instruction() {
+            builder.position_before(&first);
+        }
+        starts(context, module, program, &builder)?;
 
         return Ok(traces);
     }
@@ -1122,6 +1130,7 @@ fn emit<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
     traces.unlisted(context, &builder, main);
+    starts(context, module, program, &builder)?;
     keep_arguments(context, module, &builder, main)?;
     layouts::place_tables(context, module, &builder)?;
     if let Some(declare) = names_declared {
@@ -1183,6 +1192,51 @@ fn names_by<'context>(
     builder.build_call(by, &[declare.as_global_value().as_pointer_value().into()], "")?;
 
     Ok(())
+}
+
+/// Asks the runtime for what only some programs need of it, so no other one links that.
+fn starts<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    program: &Program,
+    builder: &Builder<'context>,
+) -> Result<(), Failure> {
+    let ask = |symbol: &str| {
+        let asked = module.add_function(symbol, context.void_type().fn_type(&[], false), None);
+
+        builder.build_call(asked, &[], "").map(|_| ())
+    };
+    // Another process of the program spawns this one as the keeper of a terminal, and it ends here then.
+    if module.get_function("sharp_terminal_start").is_some() {
+        ask("sharp_keeper")?;
+    }
+    if names_encodings(program) {
+        ask("sharp_encodings")?;
+    }
+
+    Ok(())
+}
+
+/// Whether some code may name another encoding than UTF-8 to a function that takes an encoding's name last.
+fn names_encodings(program: &Program) -> bool {
+    let mut found = false;
+    for function in &program.functions {
+        borrow::each_in(&function.body, &mut |node| {
+            if let borrow::Node::Expression(
+                Expression::Runtime(symbol, _, given)
+                | Expression::Given(symbol, _, given)
+                | Expression::Mutate(symbol, _, given, _),
+            ) = node
+                && symbol.starts_with("sharp_mb_")
+                && !symbol.ends_with("trim")
+            {
+                let encoding = given.last().map(borrow::without_site);
+                found |= !matches!(encoding, Some(Expression::Text(name)) if name.as_slice() == b"UTF-8");
+            }
+        });
+    }
+
+    found
 }
 
 /// Hands `main`'s arguments to the runtime.

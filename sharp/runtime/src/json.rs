@@ -588,10 +588,12 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held).or_else(|| date_time::array(held)) {
-                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
-                None => self.object_of(held)?,
-            },
+            Mixed::Object(held) => {
+                match std_class::properties(held).or_else(|| date_time::dates().and_then(|dates| (dates.array)(held))) {
+                    Some(properties) => self.entries(false, properties.len(), properties.iter())?,
+                    None => self.object_of(held)?,
+                }
+            }
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 

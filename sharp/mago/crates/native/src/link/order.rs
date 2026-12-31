@@ -19,15 +19,14 @@ const ORDER: &str = include_str!("../../../../../runtime/order.txt");
 /// # Errors
 ///
 /// Returns a message when an archive can't be read.
-pub(super) fn of(archives: &[&Path]) -> Result<String, String> {
+pub(super) fn of(archives: &[(&Path, &[u8])]) -> Result<String, String> {
     let places: HashMap<&str, usize> = ORDER.lines().enumerate().map(|(place, name)| (name, place)).collect();
     let mut found = Vec::new();
-    for archive in archives {
+    for (archive, data) in archives {
         let unread = |why: &dyn std::fmt::Display| format!("{} can't be read: {why}.", archive.display());
-        let data = std::fs::read(archive).map_err(|why| unread(&why))?;
-        let members = ArchiveFile::parse(&*data).map_err(|why| unread(&why))?;
+        let members = ArchiveFile::parse(*data).map_err(|why| unread(&why))?;
         for member in members.members() {
-            let member = member.and_then(|member| member.data(&*data)).map_err(|why| unread(&why))?;
+            let member = member.and_then(|member| member.data(*data)).map_err(|why| unread(&why))?;
             // An archive holds more than objects, such as what rustc writes about a crate.
             let Ok(object) = object::File::parse(member) else {
                 continue;

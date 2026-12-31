@@ -280,7 +280,7 @@ pub fn mb_encode_mimeheader(
     let (mail, mut base64) =
         LANGUAGES.iter().zip(MAIL).find(|(held, _)| held.0 == language).map_or(("UTF-8", true), |(_, mail)| mail);
     let name = charset.unwrap_or(mail.as_bytes());
-    let outcode = named(name, "mb_encode_mimeheader", 2, "charset", warn)?;
+    let outcode = named(lookup, name, "mb_encode_mimeheader", 2, "charset", warn)?;
     let mime: &[u8] = if outcode.mime_name.is_null() { b"" } else { constant(outcode.mime_name) };
     if mime.is_empty() || constant(outcode.name) == b"Quoted-Printable" {
         return Err(ValueError(format!(

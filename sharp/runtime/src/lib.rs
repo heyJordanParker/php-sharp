@@ -51,6 +51,7 @@ pub mod ini;
 pub mod ini_file;
 pub mod json;
 pub mod layout;
+mod letter;
 pub mod library;
 mod listed;
 pub mod math;
@@ -119,12 +120,10 @@ unsafe extern "C" {
 }
 
 /// Keeps mimalloc from committing its first arena whole, which Linux then backs with a 2 MiB page at the first write,
-/// more than a small program holds. It runs before `main`, ahead of the first allocation. A program spawned as a
-/// keeper of a terminal runs that here, and never reaches `main`.
+/// more than a small program holds. It runs before `main`, ahead of the first allocation.
 extern "C" fn start() {
     // SAFETY: mimalloc takes an option at any time before it reads it, and this one as its first arena is reserved.
     unsafe { mi_option_set_enabled(ARENA_EAGER_COMMIT, false) }
-    terminal::keeper::run_if_asked();
 }
 
 #[used]

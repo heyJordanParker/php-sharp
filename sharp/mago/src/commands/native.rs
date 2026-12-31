@@ -73,6 +73,10 @@ pub struct NativeCommand {
     /// Writes the program's LLVM IR to the file too, as it is before LLVM optimizes it.
     #[arg(long, value_name = "FILE")]
     pub ir: Option<PathBuf>,
+
+    /// Keeps the names of the program's functions in it, for a profiler and `sharp/bin/code-order`.
+    #[arg(long)]
+    pub symbols: bool,
 }
 
 impl NativeCommand {
@@ -223,8 +227,9 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
-        let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+        let linked = written.and_then(|()| {
+            mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable, self.symbols)
+        });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }

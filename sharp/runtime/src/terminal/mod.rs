@@ -172,6 +172,11 @@ impl Here {
 
 /// Spawns this executable as a keeper, asks it with one frame, and gives the socket it answers on.
 fn spawn_keeper(kind: u8, payload: &[u8], terminal: Option<&OwnedFd>) -> io::Result<UnixStream> {
+    if !keeper::keeps() {
+        return Err(io::Error::other(
+            "this program does not call sharp_keeper as it starts, so it can keep no terminal",
+        ));
+    }
     let (ours, theirs) = UnixStream::pair()?;
     let executable = std::env::current_exe()?.into_os_string().into_encoded_bytes();
     let mut descriptors = vec![

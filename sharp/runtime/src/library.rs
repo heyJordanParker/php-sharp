@@ -1611,6 +1611,7 @@ const WRITING: &str = "&";
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
     static DECLARED: Once = Once::new();
+    names::with_built_in();
     // The program's own names ask for these, so they come first.
     names::ready();
     DECLARED.call_once(|| {

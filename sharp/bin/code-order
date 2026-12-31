@@ -7,8 +7,8 @@ use first.
 The linker puts the code of a program in this order, so what a program runs lies on few pages. Linux gives a program 16
 pages of its file for each one it touches, so functions that lie apart take 64 KB of memory each.
 
-Only what an archive holds, whose name ends in `.a`, is written, so nothing of a program's own is. Each binary is run
-once with a breakpoint on every function, on Linux on x86-64. One that waits for requests is given with what asks it for
+Only what an archive holds, whose name ends in `.a`, is written, so nothing of a program's own is. Each binary is built with
+`sharp debug native --symbols`, and is run once with a breakpoint on every function, on Linux on x86-64. One that waits for requests is given with what asks it for
 some, as `<binary> <argument>...=<command>`, and is stopped once the command ends. Any other is run once more, one
 instruction after another for its first ones, to see which data they read and write.
 """

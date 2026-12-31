@@ -429,6 +429,59 @@ const BUILT_IN_INTERFACES: [(&str, &[&str]); 18] = [
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
+    match BY_NAME.get() {
+        Some(by_name) => (by_name.declare)(&mut names),
+        None => ASKED.store(true, Ordering::Release),
+    }
+
+    RwLock::new(names)
+});
+
+/// What finds PHP's own classes and functions by their names, and calls what a name says.
+struct ByName {
+    declare: fn(&mut Names),
+    function: fn(&[u8], &[Words]) -> Words,
+    static_method: StaticMethod,
+    method: fn(&[u8], &[Words], &[u8]) -> Words,
+    new: fn(&[u8], &[Words]) -> Words,
+    fatal: fn(&str, &Mixed) -> Option<String>,
+}
+
+/// Takes the class, the method, the arguments and the class of the code that calls.
+type StaticMethod = fn(&[u8], &[u8], &[Words], &[u8]) -> Words;
+
+/// Set by a program that finds something by its name, so no other one links PHP's classes and functions.
+static BY_NAME: OnceLock<ByName> = OnceLock::new();
+
+/// Whether something asked for a name before the program said that it finds PHP's own.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Has the program find PHP's own classes and functions by their names.
+pub fn with_built_in() {
+    crate::mbstring::sharp_encodings();
+    let set = BY_NAME.set(ByName {
+        declare: declare_built_ins,
+        function: function_called,
+        static_method: static_called,
+        method: method_called,
+        new: class_made,
+        fatal: fatal_of,
+    });
+    if set.is_ok() && ASKED.swap(false, Ordering::AcqRel) {
+        declare_built_ins(&mut NAMES.write().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+/// What calls by name, in a program that has something to call so.
+fn finds() -> &'static ByName {
+    let Some(by_name) = BY_NAME.get() else {
+        panic!("a program that calls by name declares its names");
+    };
+
+    by_name
+}
+
+fn declare_built_ins(names: &mut Names) {
     for (name, extends) in BUILT_IN_INTERFACES {
         let above = names.listed(&extends.iter().map(|above| above.as_bytes().to_vec()).collect::<Vec<_>>());
         let held = names.classes.entry(folded(name.as_bytes())).or_default();
@@ -572,9 +625,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&weak_reference::CLASS);
 
     names.declare_built_in_constants();
-
-    RwLock::new(names)
-});
+}
 
 /// What declares the program's own names, until it ran. Most programs never ask for a name, and to declare every class
 /// and method of one takes longer than many of them run.
@@ -584,6 +635,7 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// Keeps what declares the names of the program, for the first that asks for one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_names_by(declares: extern "C" fn()) {
+    with_built_in();
     let _ = DECLARES.set(declares);
     PENDING.store(true, Ordering::Release);
 }
@@ -636,6 +688,7 @@ fn folded(name: &[u8]) -> Vec<u8> {
 
 /// Declares a function, which replaces one of the same name.
 pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
+    with_built_in();
     let mut names = changing();
     names.functions.insert(folded(name), Callable { call, context });
 }
@@ -658,6 +711,7 @@ pub fn declare_class(
     parent: &[u8],
     above: &[Vec<u8>],
 ) {
+    with_built_in();
     let mut names = changing();
     // A class of a file that does more than declare gives its text's hash and the file, each after a mark.
     let mut name = name;
@@ -1060,7 +1114,7 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
-    if let Some((class, properties)) = date_time::properties(object) {
+    if let Some((class, properties)) = date_time::dates().and_then(|dates| (dates.properties)(object)) {
         let properties = properties.into_iter().map(|(name, value)| Property {
             name: name.to_vec(),
             visibility: Visibility::Public,
@@ -1161,7 +1215,7 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    if let Some(value) = date_time::interval_property(object, name) {
+    if let Some(value) = date_time::dates().and_then(|dates| (dates.interval_property)(object, name)) {
         return Some(value);
     }
     let names = known();
@@ -1357,7 +1411,10 @@ pub(crate) fn refused_unset(object: &Reference, name: &[u8], from: &[u8]) -> boo
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
-    let value = date_time::set_interval_property(object, name, value)?;
+    let value = match date_time::dates() {
+        Some(dates) => (dates.set_interval_property)(object, name, value)?,
+        None => value,
+    };
     let Some((class, places)) = places(object) else {
         return Some(value);
     };
@@ -1500,7 +1557,10 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
 /// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
 pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
-    let value = date_time::set_interval_property(object, name, value)?;
+    let value = match date_time::dates() {
+        Some(dates) => (dates.set_interval_property)(object, name, value)?,
+        None => value,
+    };
     let names = known();
     let found = names.interpreted_class(object).and_then(|(_, class)| {
         let at = class.slots.iter().rposition(|slot| slot.name == name)?;
@@ -1897,8 +1957,10 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) =
-        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+    if let Some(copy) = date_time::dates()
+        .and_then(|dates| (dates.cloned)(object))
+        .or_else(|| hash_context::cloned(value))
+        .or_else(|| curl::cloned(value))
     {
         return Some(copy);
     }
@@ -2567,6 +2629,10 @@ pub fn thrown() -> Option<Mixed> {
 
 /// What PHP prints for the exception of a PHP class that no code catches, or nothing for any other object.
 pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
+    BY_NAME.get().and_then(|by_name| (by_name.fatal)(class, exception))
+}
+
+fn fatal_of(class: &str, exception: &Mixed) -> Option<String> {
     let Mixed::Object(object) = exception else {
         return None;
     };
@@ -2778,6 +2844,10 @@ pub extern "C" fn sharp_is_written(value: &Words) -> bool {
 /// Panics where no function has the name.
 #[must_use]
 pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
+    (finds().function)(name, arguments)
+}
+
+fn function_called(name: &[u8], arguments: &[Words]) -> Words {
     // A string may write the name from the root, as `\\App\\name`.
     let name_from_root = name.strip_prefix(b"\\").unwrap_or(name);
     let mut buffer = [0; 64];
@@ -2805,6 +2875,10 @@ pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
 /// Panics where no class has the name, or it has no such method the caller reaches, nor `__callStatic`.
 #[must_use]
 pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
+    (finds().static_method)(class, method, arguments, from)
+}
+
+fn static_called(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     handlers::load_class(class);
     let names = known();
     let found = names.method(&names.named(class), method, from, b"__callstatic");
@@ -2837,6 +2911,10 @@ pub fn declare_alias(class: &[u8], alias: &[u8]) -> bool {
 /// Panics where no class has the name.
 #[must_use]
 pub fn new(class: &[u8], arguments: &[Words]) -> Words {
+    (finds().new)(class, arguments)
+}
+
+fn class_made(class: &[u8], arguments: &[Words]) -> Words {
     handlers::load_class(class);
     let names = known();
     let found = names.classes.get(&names.named(class)).and_then(|class| class.make);
@@ -3007,6 +3085,10 @@ pub unsafe extern "C" fn sharp_method_target(method: Text, object: *const Words)
 /// nor `__call`.
 #[must_use]
 pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
+    (finds().method)(method, arguments, from)
+}
+
+fn method_called(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     let Some((object, rest)) = arguments.split_first() else {
         return failed(&missing("method", method), arguments);
     };

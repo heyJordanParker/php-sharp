@@ -93,7 +93,7 @@ pub(super) fn main<'context>(
     thread: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
     settings: &[u8],
     ends: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
-) -> Result<(), Failure> {
+) -> Result<FunctionValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (status, length) = (context.i32_type(), context.i64_type());
     let builder = context.create_builder();
@@ -164,5 +164,5 @@ pub(super) fn main<'context>(
         .ok_or(Failure::new("sharp_serve gives no exit code"))?;
     builder.build_return(Some(&code))?;
 
-    Ok(())
+    Ok(main)
 }

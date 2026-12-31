@@ -179,7 +179,7 @@ pub fn to_array(value: &Mixed) -> Array {
         Mixed::Null => Array::new(),
         Mixed::Array(array) => array.clone(),
         Mixed::Object(held) => {
-            if let Some(array) = date_time::array(held) {
+            if let Some(array) = date_time::dates().and_then(|dates| (dates.array)(held)) {
                 return array;
             }
             let Some(held) = held.properties() else {

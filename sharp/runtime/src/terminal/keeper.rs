@@ -20,6 +20,8 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use super::modes::Modes;
 use super::pty;
@@ -124,9 +126,19 @@ fn build_of(path: &std::path::Path) -> io::Result<(u64, u64)> {
     Ok((file.dev(), file.ino()))
 }
 
-/// Turns this process into a keeper where an app spawned it as one, and never returns then. It runs before any code of
-/// the app.
-pub(crate) fn run_if_asked() {
+/// Whether this program becomes a keeper where it is spawned as one. One that doesn't would run its own `main` in place
+/// of the keeper, and each copy of it would spawn more, so it spawns none.
+static KEEPS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn keeps() -> bool {
+    KEEPS.load(Ordering::Relaxed)
+}
+
+/// Turns this process into a keeper where an app spawned it as one, and never returns then. The `main` of an app that
+/// starts terminals calls it before any other code.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_keeper() {
+    KEEPS.store(true, Ordering::Relaxed);
     let Some(asked) = std::env::var_os(ASKED) else {
         return;
     };

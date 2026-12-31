@@ -2,6 +2,18 @@
 
 use std::fmt::Write;
 
+/// Runs before the tests, as what the `main` of a program that needs all of the runtime calls first. A test's keeper of
+/// a terminal is this program again, and becomes the keeper here.
+extern "C" fn start() {
+    sharp_runtime::terminal::keeper::sharp_keeper();
+    sharp_runtime::names::with_built_in();
+}
+
+#[used]
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
+static START: extern "C" fn() = start;
+
 mod any;
 mod array;
 mod base64;

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys growing_texts short_texts small_rooms taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10542,6 +10542,125 @@ diff - smallrooms.out <<'OUTPUT'
 0,3,6,12,15,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 t0,t3,t6,t12,t15,t18,end 619
 OUTPUT
 echo "a short list keeps its room in its own object"
+}
+
+# Texts that the library reads by patterns the compiler works out, and the classes of letters.
+read_patterns() {
+cd "$project"
+"$sharp" new console readpatterns-app
+cd readpatterns-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void number(string text, int radix)
+    {
+        const read = Int.parse(text, radix);
+        this.console.writeLine(read is Result.Ok ok ? `${ok.value}` : "no");
+        if (read is Result.Err refused) {
+            this.console.writeLine(refused.error.message);
+        }
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["12", "-0", "+7", "007", "99999999999999999999", " 5 ", "", "-", "4x", "+-3"]) {
+            this.number(text, 10);
+        }
+        for (const text of ["ff", "-FF", "0zz", "8000000000000000", "g"]) {
+            this.number(text, 16);
+        }
+        for (const text of ["1.5", "-.5", "+2.", "1e5", "1E-2", ".", "1.5.2", " 1", "1\n"]) {
+            this.console.writeLine(`${Decimal.parse(text).ok() is Decimal} ${Float.parse(text).ok() is float}`);
+        }
+        this.console.writeLine("a\r\nb\rc\nd\n\r".lines().join("|"));
+        this.console.writeLine("one\ntwo".lines().join("|"));
+        for (const text of ["a,b", "\"a,\"\"b\"\"\",c", "\"a", "", "a\"b", "a,,", "\"a\"b"]) {
+            this.console.writeLine(text.parseCsv() is Result.Ok row ? row.value.join("|") : "no");
+        }
+        for (const letter of ["a", "Z", "é", "Ж", "ß", "ǅ", "中", "5", "٣", "½", " ", "\u{00A0}", "\t", "-", "aB", "ab1", ""]) {
+            this.console.writeLine(
+                `${letter.isLetter()} ${letter.isDigit()} ${letter.isLetterOrDigit()} ${letter.isWhitespace()} `
+                + `${letter.isUppercase()} ${letter.isLowercase()}`,
+            );
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/readpatterns" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/readpatterns" > readpatterns.out
+diff - readpatterns.out <<'OUTPUT'
+12
+0
+7
+7
+no
+Int.parse: "99999999999999999999" is out of range for an int
+no
+Int.parse: " 5 " is not an int: remove its spaces with trim() first
+no
+Int.parse: "" is not an int
+no
+Int.parse: "-" is not an int
+no
+Int.parse: "4x" is not an int
+no
+Int.parse: "+-3" is not an int
+255
+-255
+no
+Int.parse: "0zz" is not an int in base 16
+no
+Int.parse: "8000000000000000" is out of range for an int
+no
+Int.parse: "g" is not an int in base 16
+true true
+false true
+false false
+false true
+false true
+false false
+false false
+false false
+false false
+a|b|c|d||
+one|two
+a|b
+a,"b"|c
+no
+
+no
+a||
+no
+true false true false false true
+true false true false true false
+true false true false false true
+true false true false true false
+true false true false false true
+true false true false false false
+true false true false false false
+false true true false false false
+false true true false false false
+false false false false false false
+false false false true false false
+false false false true false false
+false false false true false false
+false false false false false false
+true false true false false false
+false false true false false false
+false false false false false false
+OUTPUT
+echo "a pattern and a class of letters read texts as before"
 }
 
 # Lists put in another order that no code reads again, and ones that the program still holds.
