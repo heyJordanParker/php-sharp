@@ -101,22 +101,54 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into()], false)
 }
 
-/// The bits of a [`string`]'s word that hold its length.
-pub(super) const TEXT_LENGTH: u64 = (1 << 35) - 1;
+/// The first of the bits of a [`string`]'s word that hold its length, which none is above.
+pub(super) const TEXT_LENGTH: u32 = 29;
 
 /// The bit of it that says its bytes are elsewhere.
-pub(super) const TEXT_APART: u64 = 1 << 36;
+pub(super) const TEXT_APART: u64 = 1 << 25;
 
 /// The bits of it that say its bytes are UTF-8, and that each character is one byte.
-pub(super) const TEXT_UTF8: u64 = 1 << 38;
-pub(super) const TEXT_ASCII: u64 = 1 << 37;
+pub(super) const TEXT_UTF8: u64 = 1 << 27;
+pub(super) const TEXT_ASCII: u64 = 1 << 26;
 
-/// What is known of the bytes, as the bits of the word of their `string` say it.
-pub(super) fn known(bytes: &[u8]) -> u64 {
-    match std::str::from_utf8(bytes) {
+/// The bits of the word of a `string` of the bytes that say how many there are and what is known of them.
+pub(super) fn text_word(bytes: &[u8]) -> u64 {
+    let known = match std::str::from_utf8(bytes) {
         Ok(_) if bytes.is_ascii() => TEXT_UTF8 | TEXT_ASCII,
         Ok(_) => TEXT_UTF8,
         Err(_) => 0,
+    };
+
+    ((bytes.len() as u64) << TEXT_LENGTH) | known
+}
+
+/// How many bytes a value of the type takes in memory, and the number its place is a multiple of.
+fn laid(kind: BasicTypeEnum<'_>) -> (u64, u64) {
+    match kind {
+        BasicTypeEnum::IntType(kind) => {
+            let bytes = u64::from(kind.get_bit_width().div_ceil(8));
+
+            (bytes, bytes)
+        }
+        BasicTypeEnum::StructType(kind) => {
+            let (end, most) = kind.get_field_types_iter().fold((0u64, 1), |(end, most), field| {
+                let (bytes, align) = laid(field);
+
+                (end.next_multiple_of(align) + bytes, align.max(most))
+            });
+
+            (end.next_multiple_of(most), most)
+        }
+        _ => (8, 8),
+    }
+}
+
+/// What a list has for each element of the type. The fields of an object take whole words there, as the runtime counts
+/// them, so those of a few bytes have some that are unused after them.
+pub(super) fn place<'context>(context: &'context Context, kind: BasicTypeEnum<'context>) -> BasicTypeEnum<'context> {
+    match laid(kind) {
+        (bytes, 1..8) if kind.is_struct_type() => context.i64_type().array_type(bytes.div_ceil(8) as u32).into(),
+        _ => kind,
     }
 }
 

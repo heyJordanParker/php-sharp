@@ -50,21 +50,36 @@ static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock
     (hasher, seeds)
 });
 
-/// The bits of a text's word that say how many bytes it has, 32 GB at most.
-const LENGTH: u64 = (1 << 35) - 1;
+/// The bits of a text's word that hold the hash its bytes have as a key, or 0 until one is asked for, as PHP's
+/// `zend_string` keeps it.
+const HASH: u64 = (1 << 24) - 1;
 /// Set where the text ends in its bytes and grew, so it has the room [`room_of`] says, and zeros in what is left of it.
-const GROWN: u64 = 1 << 35;
+const GROWN: u64 = 1 << 24;
 /// Set where the bytes are elsewhere, at the place the object names after its word.
-const APART: u64 = 1 << 36;
+const APART: u64 = 1 << 25;
 /// Set with [`UTF8_VALID`] where each character is one byte.
-const ASCII: u64 = 1 << 37;
-const UTF8_VALID: u64 = 1 << 38;
-const UTF8_INVALID: u64 = 1 << 39;
+const ASCII: u64 = 1 << 26;
+const UTF8_VALID: u64 = 1 << 27;
+const UTF8_INVALID: u64 = 1 << 28;
 const UTF8_ASCII: u64 = UTF8_VALID | ASCII;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID | ASCII;
-/// The hash the bytes have as a key is above the other bits, or 0 until one is asked for, as PHP's `zend_string` keeps
-/// it.
-const HASH: u32 = 40;
+/// The first of the bits that say how many bytes the text has. No bit is above them, so one shift gives the length, and
+/// every other bit is in the low half, where an instruction can name it.
+const LENGTH: u32 = 29;
+/// The most bytes a text has, 32 GB.
+const MOST: u64 = (1 << (u64::BITS - LENGTH)) - 1;
+
+/// The bits of a word that say how many bytes there are.
+#[inline(always)]
+const fn word_of(length: usize) -> u64 {
+    (length as u64) << LENGTH
+}
+
+/// How many bytes the word says there are.
+#[inline(always)]
+const fn length_in(word: u64) -> usize {
+    (word >> LENGTH) as usize
+}
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
@@ -126,7 +141,7 @@ impl Body for Bytes {}
 
 impl Bytes {
     const fn new(length: usize) -> Self {
-        Self { word: AtomicU64::new(length as u64) }
+        Self { word: AtomicU64::new(word_of(length)) }
     }
 
     /// The word, read as compiled code reads it, so LLVM reads it once where nothing in between writes one. Another thread
@@ -146,14 +161,14 @@ impl Bytes {
 
     #[inline(always)]
     fn length(&self) -> usize {
-        (self.known() & LENGTH) as usize
+        length_in(self.known())
     }
 
     /// Says how many bytes there are now, of which nothing is known yet.
     #[inline(always)]
     fn set_length(&mut self, length: usize) {
         let word = self.word.get_mut();
-        *word = *word & (APART | GROWN) | length as u64;
+        *word = *word & (APART | GROWN) | word_of(length);
     }
 }
 
@@ -167,31 +182,31 @@ struct Apart {
 impl Apart {
     #[inline]
     fn new(start: NonNull<u8>, length: usize) -> Self {
-        Self { bytes: Bytes { word: AtomicU64::new(fitting(length) | APART) }, start }
+        Self { bytes: Bytes { word: AtomicU64::new(word_of(fitting(length)) | APART) }, start }
     }
 
     /// Says where the bytes are now, and how many.
     #[inline]
     fn place(&mut self, start: NonNull<u8>, length: usize) {
         self.start = start;
-        self.bytes.set_length(fitting(length) as usize);
+        self.bytes.set_length(fitting(length));
     }
 }
 
 /// The length, which a text can have.
 #[inline]
-fn fitting(length: usize) -> u64 {
-    if length as u64 > LENGTH {
+fn fitting(length: usize) -> usize {
+    if length as u64 > MOST {
         too_long(length);
     }
 
-    length as u64
+    length
 }
 
 #[cold]
 #[inline(never)]
 fn too_long(length: usize) -> ! {
-    crate::console::end(&format!("error: a string holds {LENGTH} bytes at most, and this one has {length}"))
+    crate::console::end(&format!("error: a string holds {MOST} bytes at most, and this one has {length}"))
 }
 
 pub const STRING: Layout = Layout {
@@ -428,7 +443,7 @@ static ONES: Ones = Ones({
         ones[byte].write(One {
             object: Object {
                 header: Header { holders: Cell::new(1 << 62), table: Cell::new(&WHOLE) },
-                body: Bytes { word: AtomicU64::new(1 | known) },
+                body: Bytes { word: AtomicU64::new(word_of(1) | known) },
             },
             word: [byte as u8, 0, 0, 0, 0, 0, 0, 0],
         });
@@ -737,7 +752,7 @@ impl Text {
 
     #[inline]
     fn of_few(value: i64, scale: u32) -> Self {
-        let bytes = Bytes { word: AtomicU64::new(u64::from(scale) << HASH) };
+        let bytes = Bytes { word: AtomicU64::new(u64::from(scale)) };
 
         Self(Reference::tabled(&FEW, Few { bytes, value }))
     }
@@ -751,7 +766,7 @@ impl Text {
         // SAFETY: only a text that holds such a number has this table.
         let held: &Few = unsafe { self.0.body() };
 
-        Some(Decimal::of_a_word(held.value, (held.bytes.known() >> HASH) as u32))
+        Some(Decimal::of_a_word(held.value, (held.bytes.known() & HASH) as u32))
     }
 
     fn numeric(&self) -> Option<&Numeric> {
@@ -975,7 +990,7 @@ impl Text {
     /// The hash of the bytes as a key, worked out once for each text.
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
-        let known = self.bytes().known() >> HASH;
+        let known = self.bytes().known() & HASH;
         if known != 0 {
             return known;
         }
@@ -985,8 +1000,8 @@ impl Text {
 
     #[inline(never)]
     fn hash_now(&self) -> u64 {
-        let hash = self.hashed() >> HASH;
-        self.bytes().keep(hash << HASH);
+        let hash = self.hashed() >> HASH.leading_zeros();
+        self.bytes().keep(hash);
 
         hash
     }
@@ -1031,17 +1046,17 @@ impl Text {
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
         let words = [self.bytes().known(), other.bytes().known()];
-        if (words[0] ^ words[1]) << LENGTH.leading_zeros() != 0 {
+        if (words[0] ^ words[1]) >> LENGTH != 0 {
             return false;
         }
-        let length = words[0] & LENGTH;
+        let length = length_in(words[0]);
         if (words[0] | words[1]) & APART != 0 {
             return sharp_text_same_apart(self.0.0, other.0.0);
         }
         if length == 0 {
             return true;
         }
-        let (one, other) = (self.held(length), other.held(length));
+        let (one, other) = (self.held(word_of(length)), other.held(word_of(length)));
         // SAFETY: each ends in its bytes, the last word of which is filled up with zeros.
         let starts = unsafe { *one.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
 
@@ -1056,17 +1071,18 @@ impl Text {
             return Some(true);
         }
         let words = [self.bytes().known(), other.bytes().known()];
-        if (words[0] ^ words[1]) << LENGTH.leading_zeros() != 0 {
+        if (words[0] ^ words[1]) >> LENGTH != 0 {
             return Some(false);
         }
         if (words[0] | words[1]) & APART != 0 {
             return None;
         }
-        let length = words[0] & LENGTH;
+        let length = length_in(words[0]);
         if length == 0 {
             return Some(true);
         }
-        let starts = [self.held(length), other.held(length)].map(|bytes| bytes.as_ptr().cast::<[u8; 8]>());
+        let starts =
+            [self.held(word_of(length)), other.held(word_of(length))].map(|bytes| bytes.as_ptr().cast::<[u8; 8]>());
         // SAFETY: each ends in its bytes, the last word of which is filled up with zeros.
         let is_same = |word: usize| unsafe { *starts[0].add(word) == *starts[1].add(word) };
         if !is_same(0) {
@@ -1097,7 +1113,7 @@ impl Text {
         };
 
         // SAFETY: as many bytes are there, which the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(start.as_ptr(), (word & LENGTH) as usize) }
+        unsafe { std::slice::from_raw_parts(start.as_ptr(), length_in(word)) }
     }
 
     fn bytes(&self) -> &Bytes {
@@ -1131,7 +1147,7 @@ impl Text {
             std::ptr::copy_nonoverlapping(self.as_ptr(), start, length);
             write(start.add(length));
             let header = Header::of(&GROWN_WHOLE);
-            object.write(Object { header, body: Bytes { word: AtomicU64::new(total as u64 | GROWN) } });
+            object.write(Object { header, body: Bytes { word: AtomicU64::new(word_of(total) | GROWN) } });
 
             Self(Reference(NonNull::new_unchecked(object).cast()))
         }
@@ -1293,7 +1309,7 @@ const PADDED: u64 = 18;
 
 #[inline(always)]
 fn length_of([word, length]: Part) -> usize {
-    if length < INT - PADDED { (length & LENGTH) as usize } else { number_length(word.cast_signed(), INT - length) }
+    if length < INT - PADDED { length_in(length) } else { number_length(word.cast_signed(), INT - length) }
 }
 
 /// How many bytes the `int` takes in decimal with zeros before it, up to `width` digits.
@@ -1567,9 +1583,9 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_append_byte(text: Text, byte: u8) -> Text {
     let known = text.bytes().known();
-    let before = (known & LENGTH) as usize;
+    let before = length_in(known);
     // Every other bit is one that a longer text has too, but for those of its hash.
-    let longer = (known + 1) & ((1 << HASH) - 1);
+    let longer = (known + word_of(1)) & !HASH;
     let object = text.0.0.cast::<Object<Bytes>>();
     if text.holders() == 1 && byte.is_ascii() {
         if known & APART == 0 {
@@ -1606,7 +1622,7 @@ extern "C" fn append_byte(text: Text, byte: u8) -> Text {
     let known = if byte.is_ascii() { UTF8_ASCII } else { 0 };
 
     // SAFETY: the byte is there until the call returns.
-    unsafe { sharp_text_append_one(text, &raw const byte, 1 | known) }
+    unsafe { sharp_text_append_one(text, &raw const byte, word_of(1) | known) }
 }
 
 /// `text`, whose holder this takes, and then the bytes at `start`, whose length and what is known of them `word` holds as
@@ -1618,8 +1634,8 @@ extern "C" fn append_byte(text: Text, byte: u8) -> Text {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, word: u64) -> Text {
     let known = text.bytes().known();
-    let before = (known & LENGTH) as usize;
-    let length = (word & LENGTH) as usize;
+    let before = length_in(known);
+    let length = length_in(word);
     let total = before + length;
     let kept = known & word & UTF8_ASCII;
     if text.holders() != 1 || length > MANY {
@@ -1635,7 +1651,7 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
                 let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
                 if held.capacity >= total {
                     copy(start, held.apart.start.as_ptr().add(before), length);
-                    held.apart.bytes = Bytes { word: AtomicU64::new(total as u64 | APART | kept) };
+                    held.apart.bytes = Bytes { word: AtomicU64::new(word_of(total) | APART | kept) };
 
                     return text;
                 }
@@ -1645,7 +1661,7 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
             if total <= room {
                 let object = text.0.0.cast::<Object<Bytes>>();
                 copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
-                (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept | known & GROWN) };
+                (*object.as_ptr()).body = Bytes { word: AtomicU64::new(word_of(total) | kept | known & GROWN) };
 
                 return text;
             }
@@ -1661,7 +1677,7 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
 /// As there.
 #[inline(never)]
 unsafe extern "C" fn append_with_room(text: Text, start: *const u8, word: u64) -> Text {
-    let length = (word & LENGTH) as usize;
+    let length = length_in(word);
     // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
     if let Some((held, total)) = unsafe { text.buffer_with_room(length) } {
         let known = held.apart.bytes.known() & word;
@@ -1700,7 +1716,7 @@ pub extern "C" fn sharp_text_splice(text: &mut Text, from: i64, to: i64, put: Ma
             std::ptr::copy(start.add(to), start.add(from + put.len()), length - to);
             copy(put.as_ptr(), start.add(from), put.len());
         }
-        held.apart.bytes = Bytes { word: AtomicU64::new(fitting(total) | APART | known) };
+        held.apart.bytes = Bytes { word: AtomicU64::new(word_of(fitting(total)) | APART | known) };
 
         return;
     }

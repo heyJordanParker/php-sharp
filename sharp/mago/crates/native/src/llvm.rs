@@ -1241,7 +1241,7 @@ fn literal_object<'context>(
         &[
             integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
             table.into(),
-            integer.const_int(text.len() as u64 | layouts::known(text), false).into(),
+            integer.const_int(layouts::text_word(text), false).into(),
             context.const_string(&bytes, false).into(),
         ],
         false,
@@ -2918,6 +2918,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok([start.into(), length.into()])
     }
 
+    /// How many bytes the word of a `string` says there are.
+    fn text_length(&self, word: IntValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let first = word.get_type().const_int(layouts::TEXT_LENGTH.into(), false);
+
+        Ok(self.builder.build_right_shift(word, first, /*sign_extend=*/ false, "")?)
+    }
+
     /// Where the bytes of the `string` start, and how many there are.
     fn text_parts(
         &self,
@@ -2927,7 +2934,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let layout = layouts::string(self.context);
         let word = self.builder.build_struct_gep(layout, object, 2, "")?;
         let word = Memory::Word.read(self.context, self.builder.build_load(integer, word, "")?.into_int_value())?;
-        let length = self.builder.build_and(word, integer.const_int(layouts::TEXT_LENGTH, false), "")?;
+        let length = self.text_length(word)?;
         let after = self.builder.build_struct_gep(layout, object, 3, "")?;
         // Every object is as long as this, so the read that gives nothing does no harm.
         let elsewhere = self.builder.build_load(pointer, after, "")?.into_pointer_value();
@@ -3019,7 +3026,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Byte => self.context.bool_type().into(),
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
             Element::Mixed => value_type(self.context, Type::Mixed),
-            Element::Flat(flat) => value_type(self.context, Type::Struct(flat)),
+            Element::Flat(flat) => layouts::place(self.context, value_type(self.context, Type::Struct(flat))),
             Element::Small(width) => small(self.context, width).into(),
         };
         let array = self.array(slot, &values)?;
@@ -3327,7 +3334,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(has, found, after)?;
         self.builder.position_at_end(found);
         // SAFETY: the index is one the list has.
-        let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
+        let slot = unsafe { self.place_at(held, start, index)? };
         let mut value = self.builder.build_load(held, slot, "")?;
         self.retain(value)?;
         // A value of any type and the fields of an object that are all zeros are null already.
@@ -4314,8 +4321,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.statements(after)?;
                 self.kept.truncate(mark);
-                // After the text's variables are read back, what it threw goes on from here.
-                self.crossed()?;
+                // After the text's variables are read back, what it threw goes on from here. The statements of a function
+                // that stands in place of its call throw by themselves.
+                if !before.iter().chain(after).any(|statement| matches!(statement, Statement::Inline(_))) {
+                    self.crossed()?;
+                }
                 return Ok(value);
             }
             Expression::Leave(statement, kind) => {

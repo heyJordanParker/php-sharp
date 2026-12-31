@@ -297,12 +297,10 @@ impl<'program> Finder<'program> {
             self.fields.iter().map(|cells| cells.iter().map(width_of).collect()).collect();
         // A field in fewer bytes is only of use where the objects of some class take less for it.
         let mut useful: HashSet<Cell> = HashSet::default();
-        for ((class, widths), cells) in self.program.classes.iter().zip(&fields).zip(&self.fields) {
-            let narrow: Vec<Type> =
-                class.fields.iter().zip(widths).map(|(kind, width)| width.map_or(*kind, Type::Small)).collect();
-            if words(&narrow) < words(&class.fields) {
-                let narrowed = cells.iter().zip(widths).filter(|(_, width)| width.is_some());
-                useful.extend(narrowed.filter_map(|(cell, _)| cell.map(|cell| self.cell_root(cell))));
+        for (class, held) in self.program.classes.iter().enumerate() {
+            let mut cells = Vec::new();
+            if words(&self.shortest(class, &held.fields, &fields, &mut cells)) < words(&held.fields) {
+                useful.extend(cells);
             }
         }
         for (widths, cells) in fields.iter_mut().zip(&self.fields) {
@@ -314,6 +312,28 @@ impl<'program> Finder<'program> {
         }
 
         Widths { fields, elements }
+    }
+
+    /// The types of the fields of the class in the fewest bytes, those of a struct in it, too, with the cell of each that
+    /// takes fewer now.
+    fn shortest(
+        &self,
+        class: usize,
+        kinds: &[Type],
+        widths: &[Vec<Option<Width>>],
+        cells: &mut Vec<Cell>,
+    ) -> Vec<Type> {
+        let mut narrow = kinds.to_vec();
+        for (index, kind) in narrow.iter_mut().enumerate() {
+            if let Type::Struct(flat) = kind {
+                flat.fields = Vec::leak(self.shortest(flat.class, flat.fields, widths, cells));
+            } else if let Some(width) = widths[class].get(index).copied().flatten() {
+                *kind = Type::Small(width);
+                cells.extend(self.fields[class][index].map(|cell| self.cell_root(cell)));
+            }
+        }
+
+        narrow
     }
 
     /// The width of the elements of the collection, which this walk writes into the code.

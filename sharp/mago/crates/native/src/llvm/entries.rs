@@ -222,7 +222,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let kind = nothing.get_type();
         let (start, _) = self.elements(list)?;
         // SAFETY: the index is one the list has.
-        let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
+        let element = unsafe { self.place_at(kind, start, index)? };
         let value = self.load_element(kind, element)?;
         let holders = self.builder.build_load(self.context.i64_type(), list, "")?.into_int_value();
         let (alone, counts, after) = (self.block("takes"), self.block("counts"), self.block("after"));

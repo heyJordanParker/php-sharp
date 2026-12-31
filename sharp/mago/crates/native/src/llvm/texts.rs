@@ -352,7 +352,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         append: FunctionValue<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (integer, byte) = (self.context.i64_type(), self.context.i8_type());
-        let length = self.builder.build_and(word, integer.const_int(layouts::TEXT_LENGTH, false), "")?;
+        let length = self.text_length(word)?;
         let whole = |writer: &Self| writer.called(append, &[text.into(), start.into(), word.into()]);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let signature = pointer.fn_type(&[pointer.into(), byte.into()], false);
@@ -446,7 +446,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some([start, length]) = self.in_place(part)? else {
             return Err(Failure::new("a part is not read in place"));
         };
-        let length = self.builder.build_or(length.into_int_value(), integer.const_int(KNOWN, false), "")?;
+        let length = self.part_word(length.into_int_value(), KNOWN)?;
         let read = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(no);
@@ -558,9 +558,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let [start, _] = self.text_words(object)?;
         let word = self.builder.build_struct_gep(layouts::string(self.context), object, 2, "")?;
         let word = self.builder.build_load(integer, word, "")?.into_int_value();
-        let part = integer.const_int(layouts::TEXT_LENGTH | KNOWN, false);
+        let part = integer.const_int((!0 << layouts::TEXT_LENGTH) | KNOWN, false);
 
         Ok([start, self.builder.build_and(word, part, "")?.into()])
+    }
+
+    /// The word of a part of so many bytes, of which the bits of `known` say what is known.
+    fn part_word(&self, length: IntValue<'context>, known: u64) -> Result<IntValue<'context>, Failure> {
+        let integer = length.get_type();
+        let word = self.builder.build_left_shift(length, integer.const_int(layouts::TEXT_LENGTH.into(), false), "")?;
+
+        Ok(self.builder.build_or(word, integer.const_int(known, false), "")?)
     }
 
     pub(super) fn runtime_function(&self, name: &str, signature: FunctionType<'context>) -> FunctionValue<'context> {
@@ -574,11 +582,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let slot = self.array(integer.into(), &[number.into()])?;
         let word = |number: u64| integer.const_int(number, false);
         let is_below = |limit: u64| self.builder.build_int_compare(IntPredicate::ULT, number, word(limit), "");
-        let mut length = word(4 | layouts::TEXT_UTF8);
-        for (limit, bytes) in
-            [(1 << 24, 3 | layouts::TEXT_UTF8), (1 << 16, 2 | layouts::TEXT_UTF8), (1 << 8, 1 | KNOWN)]
+        let of = |bytes: u64, known: u64| word((bytes << layouts::TEXT_LENGTH) | known);
+        let mut length = of(4, layouts::TEXT_UTF8);
+        for (limit, shorter) in
+            [(1 << 24, of(3, layouts::TEXT_UTF8)), (1 << 16, of(2, layouts::TEXT_UTF8)), (1 << 8, of(1, KNOWN))]
         {
-            length = self.builder.build_select(is_below(limit)?, word(bytes), length, "")?.into_int_value();
+            length = self.builder.build_select(is_below(limit)?, shorter, length, "")?.into_int_value();
         }
 
         Ok([slot.into(), length.into()])
@@ -643,12 +652,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             }
             if let Some([start, length]) = self.in_place(leaf)? {
-                let known = match bare(leaf) {
-                    Expression::Text(bytes) => integer.const_int(layouts::known(bytes), false),
-                    _ => integer.const_zero(),
+                let word = match bare(leaf) {
+                    Expression::Text(bytes) => integer.const_int(layouts::text_word(bytes), false),
+                    _ => self.part_word(length.into_int_value(), 0)?,
                 };
-                let length = self.builder.build_or(length.into_int_value(), known, "")?;
-                values.push(Value::Bytes([start, length.into()]));
+                values.push(Value::Bytes([start, word.into()]));
                 continue;
             }
             let (value, lent) = if glances { self.glance(leaf)? } else { self.lend(leaf)? };

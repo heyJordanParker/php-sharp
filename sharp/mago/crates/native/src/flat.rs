@@ -240,7 +240,7 @@ fn may_be_flat(class: &Class) -> bool {
         && class.late.is_empty()
         && !class.interface
         && !class.fields.contains(&Type::Mixed)
-        && class.fields.iter().any(|kind| !matches!(kind, Type::Bool | Type::MaybeBool))
+        && !class.fields.is_empty()
 }
 
 /// The values of the fields of each case that is one object of an enum with data.

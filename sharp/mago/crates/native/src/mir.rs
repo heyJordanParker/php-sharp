@@ -344,31 +344,31 @@ impl Flat {
     /// each word that is a counted reference.
     #[must_use]
     pub fn words(self) -> (usize, u32) {
-        let (mut end, mut counted) = (0usize, 0u32);
+        let (bytes, _, counted) = self.laid();
+
+        (bytes.div_ceil(8), counted)
+    }
+
+    /// How many bytes the fields take, the number their place is a multiple of, and the words that are counted
+    /// references.
+    fn laid(self) -> (usize, usize, u32) {
+        let (mut end, mut most, mut counted) = (0usize, 1, 0u32);
         for field in self.fields {
-            let start = end.next_multiple_of(8);
-            end = match field {
-                Type::Bool => end + 1,
-                Type::MaybeBool => end + 2,
-                Type::Small(width) => end.next_multiple_of(width.bytes()) + width.bytes(),
-                Type::MaybeInt | Type::MaybeFloat => start + 16,
-                Type::Struct(held) => {
-                    let (words, within) = held.words();
-                    counted |= within.checked_shl((start / 8) as u32).unwrap_or(0);
-
-                    start + words * 8
-                }
-                field => {
-                    if field.is_counted() {
-                        counted |= 1u32.checked_shl((start / 8) as u32).unwrap_or(0);
-                    }
-
-                    start + 8
-                }
+            let (bytes, align, within) = match field {
+                Type::Bool => (1, 1, 0),
+                Type::MaybeBool => (2, 1, 0),
+                Type::Small(width) => (width.bytes(), width.bytes(), 0),
+                Type::MaybeInt | Type::MaybeFloat => (16, 8, 0),
+                Type::Struct(held) => held.laid(),
+                field => (8, 8, field.is_counted().into()),
             };
+            let start = end.next_multiple_of(align);
+            counted |= within.checked_shl((start / 8) as u32).unwrap_or(0);
+            most = most.max(align);
+            end = start + bytes;
         }
 
-        (end.div_ceil(8), counted)
+        (end.next_multiple_of(most), most, counted)
     }
 
     /// Whether a field can lead to an object that is in a cycle.

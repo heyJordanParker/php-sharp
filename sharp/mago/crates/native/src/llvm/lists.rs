@@ -122,13 +122,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.kept.truncate(mark);
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
-        let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        let slot = unsafe { self.place_at(held, start, index)? };
         let element = self.load_element(held, slot)?;
         if self.presence.element(kind) {
             memory::present(self.context, element)?;
         }
 
         Ok(element)
+    }
+
+    /// Where the element at the index is, of a list whose elements start there.
+    ///
+    /// # Safety
+    ///
+    /// The list has the element, or room for it.
+    pub(super) unsafe fn place_at(
+        &self,
+        kind: BasicTypeEnum<'context>,
+        start: PointerValue<'context>,
+        index: IntValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let place = layouts::place(self.context, kind);
+
+        // SAFETY: the caller's contract above.
+        Ok(unsafe { self.builder.build_in_bounds_gep(place, start, &[index], "")? })
     }
 
     /// The element at the index of the list whose elements start there and are as many.
@@ -145,7 +162,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
-        let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+        let slot = unsafe { self.place_at(held, start, index)? };
         let element = self.load_element(held, slot)?;
         if self.presence.element(kind) {
             memory::present(self.context, element)?;
@@ -280,7 +297,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.changing(slot, place, held, false)?;
         let (start, length) = self.elements(list)?;
         // SAFETY: the index is one the list has.
-        let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
+        let element = unsafe { self.place_at(kind, start, index)? };
         let value = self.load_element(kind, element)?;
         if let Some(other) = other {
             self.store_element(element, other)?;
@@ -379,7 +396,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.changing(slot, place, held_as(value), false)?;
         let (start, _) = self.elements(list)?;
         // SAFETY: the index is one the list has.
-        let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
+        let element = unsafe { self.place_at(value.get_type(), start, index)? };
         // The list holds the value, and so does what reads the assignment.
         if reads {
             self.retain(value)?;
@@ -410,7 +427,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let list = self.growing(place, slot, held_as(value))?;
         let (start, length) = self.elements(list)?;
         // SAFETY: the list has room for one more element.
-        let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[length], "")? };
+        let element = unsafe { self.place_at(value.get_type(), start, length)? };
         self.store_element(element, value)?;
         let longer = self.builder.build_int_nuw_add(length, length.get_type().const_int(1, false), "")?;
         let slot = self.builder.build_struct_gep(layouts::list(self.context), list, LENGTH, "")?;

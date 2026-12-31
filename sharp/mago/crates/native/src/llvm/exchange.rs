@@ -114,7 +114,7 @@ impl<'body> Writer<'_, '_, 'body> {
         let elements = indexes
             .into_iter()
             // SAFETY: each index is one the list has.
-            .map(|index| unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "") })
+            .map(|index| unsafe { self.place_at(kind, start, index) })
             .collect::<Result<Vec<PointerValue<'_>>, _>>()?;
         let element = self.load_element(kind, elements[0])?;
         match exchange.other {
