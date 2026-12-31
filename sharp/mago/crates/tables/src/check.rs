@@ -2176,7 +2176,8 @@ impl Checker<'_> {
                         self.types.argument(of, 0)
                     }
                     Shape::Map => {
-                        self.fixed_key(parts[1]);
+                        // A fixed key is refused as that, and no read of it is asked whether it is there.
+                        let fixed = self.fixed_key(parts[1]);
                         let key = self.types.argument(of, 0);
                         let index = self.value(parts[1], key);
                         self.take(index, key, parts[1], "mismatched-array-index", "mismatched-array-index");
@@ -2184,7 +2185,7 @@ impl Checker<'_> {
                         if quiet {
                             return self.types.unite(held, NULL);
                         }
-                        if self.writing != Some(at) {
+                        if !fixed && self.writing != Some(at) {
                             self.found("possibly-undefined-array-index", at);
                         }
 
@@ -2521,7 +2522,9 @@ impl Checker<'_> {
                 // An operand whose result is known, by itself or by the one before it, leaves the operator nothing
                 // to do.
                 let after = self.report.found.split_off(reported);
-                let mut useless = [left, right].iter().any(|&one| one == TRUE || one == FALSE);
+                let mut useless = [(first, left), (second, right)]
+                    .into_iter()
+                    .any(|(one, of)| of == TRUE || of == FALSE || self.constant(one).is_some());
                 for one in after {
                     if one.row == second.row && matches!(one.code, "redundant-condition" | "impossible-condition") {
                         useless = true;

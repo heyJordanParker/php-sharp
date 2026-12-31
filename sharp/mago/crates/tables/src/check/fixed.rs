@@ -100,14 +100,23 @@ impl Checker<'_> {
     }
 
     /// Refuses the key at `at` of a `Map` when the code fixes it, since such a key names a field of a fixed shape.
-    pub(super) fn fixed_key(&mut self, at: At) {
+    /// Whether the key is fixed by itself.
+    pub(super) fn fixed_key(&mut self, at: At) -> bool {
         if self.library(at.file) {
-            return;
+            return false;
         }
         match self.fixed(at) {
-            Some(callees) if callees.is_empty() => self.found_once("invalid-array-index", at),
-            Some(callees) => self.effects.fixed.push((callees, at, "invalid-array-index")),
-            None => {}
+            Some(callees) if callees.is_empty() => {
+                self.found_once("invalid-array-index", at);
+
+                true
+            }
+            Some(callees) => {
+                self.effects.fixed.push((callees, at, "invalid-array-index"));
+
+                false
+            }
+            None => false,
         }
     }
 
