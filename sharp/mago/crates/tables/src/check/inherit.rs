@@ -68,6 +68,7 @@ impl Checker<'_> {
             }
             if kind == NodeKind::Class {
                 self.calls_super(class);
+                self.keeps_required(class);
             }
             let mut members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
             members.sort_unstable();
@@ -487,6 +488,93 @@ impl Checker<'_> {
         let [mine, theirs] = self.both(member, replaced, given);
         if !self.fits(mine, theirs) {
             self.found("incompatible-return-type", at);
+        }
+    }
+
+    /// Refuses a class below a `required` constructor that leaves it out, or declares one `new Self` can't call.
+    fn keeps_required(&mut self, class: u32) {
+        let declared = &self.declarations.classes[class as usize];
+        let (at, called) = (declared.at, declared.name);
+        let own = self.instance(class);
+        let Some(parent) = self.above(own).into_iter().find(|&one| {
+            self.types.shape(one) == Shape::Class
+                && self.declarations.classes[self.types.all[one as usize].key as usize].kind == NodeKind::Class
+        }) else {
+            return;
+        };
+        // Each constructor a class above requires, by the name it is declared under there.
+        let mut required = Vec::new();
+        let mut up = self.types.all[parent as usize].key;
+        for _ in 0..64 {
+            let above = &self.declarations.classes[up as usize];
+            let short = self.short_name(above.name);
+            for &member in above.members.values() {
+                let one = &self.declarations.members[member as usize];
+                let named = self.kind(one.at) == NodeKind::NamedConstructor;
+                if (named || one.name == short)
+                    && self.modified(one.at, b"required")
+                    && !required.iter().any(|&(name, _)| name == one.name)
+                {
+                    required.push((one.name, named));
+                }
+            }
+            let above = self.instance(up);
+            let Some(next) = self.above(above).into_iter().find(|&one| {
+                self.types.shape(one) == Shape::Class
+                    && self.declarations.classes[self.types.all[one as usize].key as usize].kind == NodeKind::Class
+            }) else {
+                break;
+            };
+            up = self.types.all[next as usize].key;
+        }
+        let short = self.short_name(called);
+        let open = self.modified(at, b"abstract");
+        required.sort_unstable();
+        for (name, named) in required {
+            let Some((theirs, given)) = self.find(parent, name) else {
+                continue;
+            };
+            let name = if named { name } else { short };
+            let Some(&mine) = self.declarations.classes[class as usize].members.get(&name) else {
+                // A named constructor is not inherited, so a class with objects declares its own.
+                if named && !open {
+                    self.found("missing-constructor", at);
+                }
+                continue;
+            };
+            let written = self.declarations.members[mine as usize].at;
+            if mine != theirs && written != at {
+                self.fits_required(mine, theirs, &given);
+            }
+        }
+    }
+
+    /// Refuses a constructor `mine` that the arguments of the `required` constructor `theirs` can't call.
+    fn fits_required(&mut self, mine: u32, theirs: u32, given: &Given) {
+        let at = self.declarations.members[mine as usize].at;
+        let [mine_taken, theirs_taken] = [mine, theirs].map(|one| {
+            let parameters = &self.declarations.members[one as usize].parameters;
+
+            parameters.iter().map(|one| (one.name, one.default || one.variadic)).collect::<Vec<_>>()
+        });
+        let extra = mine_taken
+            .iter()
+            .enumerate()
+            .any(|(number, &(_, default))| !default && theirs_taken.get(number).is_none_or(|&(_, had)| had));
+        if mine_taken.len() < theirs_taken.len() || extra {
+            return self.found("incompatible-parameter-count", at);
+        }
+        if theirs_taken.iter().zip(&mine_taken).any(|(theirs, mine)| theirs.0 != mine.0) {
+            return self.found("incompatible-parameter-name", at);
+        }
+        for number in 0..theirs_taken.len() {
+            let taken = self.parameter_of(mine, number);
+            let passed = self.parameter_of(theirs, number);
+            let passed = self.apply(passed, given);
+            let (taken, passed) = (self.thaw(taken), self.thaw(passed));
+            if !self.fits(passed, taken) {
+                return self.found("incompatible-parameter-type", at);
+            }
         }
     }
 
