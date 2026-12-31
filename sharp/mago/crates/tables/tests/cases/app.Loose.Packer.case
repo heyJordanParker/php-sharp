@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Packer // expect: too-wide-member, unused-class
+public class Packer // expect: too-wide-member
 {
     public Crate<int> pass(Crate<Any> wide) // expect: too-wide-member, imprecise-type
     {

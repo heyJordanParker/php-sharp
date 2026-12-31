@@ -1367,12 +1367,18 @@ impl Checker<'_> {
         }
         let class = self.prelude(b"Sharp\\Class");
         if self.types.shape(held) == Shape::Union {
-            let members = &self.types.all[held as usize].arguments;
+            let members = self.types.all[held as usize].arguments.clone();
             if members
                 .iter()
                 .all(|&one| self.types.shape(one) == Shape::Class && Some(self.types.all[one as usize].key) == class)
             {
                 self.found("ambiguous-instantiation-target", at);
+                for member in members {
+                    let of = self.types.all[member as usize].arguments.first().copied();
+                    if let Some(of) = of.filter(|&of| self.types.shape(of) == Shape::Class) {
+                        self.created_by_value(self.types.all[of as usize].key, at);
+                    }
+                }
 
                 return None;
             }
@@ -1390,6 +1396,13 @@ impl Checker<'_> {
             return None;
         }
         let made = self.types.all[of as usize].key;
+        self.created_by_value(made, at);
+
+        Some(made)
+    }
+
+    /// Refuses a class value's `new` of a class whose subclasses need not keep the constructor.
+    fn created_by_value(&mut self, made: u32, at: At) {
         let declared = self.declarations.classes[made as usize].at;
         if self.sharp(made) && !self.modified(declared, b"final") {
             let own = self.declarations.classes[made as usize].name;
@@ -1402,8 +1415,6 @@ impl Checker<'_> {
                 self.found("unsafe-instantiation", at);
             }
         }
-
-        Some(made)
     }
 
     /// Whether `of` is an object of a class the project writes, and all the class has no `operator`.

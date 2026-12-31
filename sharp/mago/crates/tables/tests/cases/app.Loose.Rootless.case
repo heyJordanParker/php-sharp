@@ -4,7 +4,7 @@ public class Rootless // expect: too-wide-member, unused-class
 {
     public void go(Class<Rootless> | Class<Packer> kind) // expect: too-wide-member
     {
-        const made = new (kind)(); // expect: ambiguous-instantiation-target
+        const made = new (kind)(); // expect: ambiguous-instantiation-target, unsafe-instantiation, unsafe-instantiation
         super.go(kind); // expect: invalid-parent-type
         this.keep(made);
     }
