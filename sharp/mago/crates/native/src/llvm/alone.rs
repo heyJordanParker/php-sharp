@@ -298,7 +298,7 @@ fn done(node: Node<'_>) -> Option<&Expression> {
 }
 
 /// Whether working the expression out runs none of the program's code and writes nothing.
-fn is_quiet(expression: &Expression) -> bool {
+pub(super) fn is_quiet(expression: &Expression) -> bool {
     match expression {
         Expression::Int(_) | Expression::Local(_) => true,
         Expression::At(_, value)

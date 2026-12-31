@@ -128,6 +128,7 @@ mod matters;
 mod measured;
 mod memory;
 mod packed;
+mod pairs;
 mod parse;
 mod sorted;
 mod stacked;
@@ -651,6 +652,8 @@ fn emit<'context>(
         owned: Vec::new(),
         roomy: Vec::new(),
         kept_lists: Vec::new(),
+        apart: Vec::new(),
+        pairs: 0,
         kills: &kills,
         tags: &tags,
         ranges,
@@ -1976,6 +1979,10 @@ struct Writer<'context, 'program, 'body> {
     roomy: Vec<(Local, IntValue<'context>)>,
     /// The lists that the loops around this leave as they are.
     kept_lists: Vec<kept::Kept<'context, 'body>>,
+    /// The two objects of each loop around the code that is written which are never one.
+    apart: Vec<pairs::Apart<'context>>,
+    /// How many such loops the function had so far.
+    pairs: usize,
     /// Which code can take a list from the field that holds it.
     kills: &'program steady::Kills,
     /// How many cases each enum with data has.
@@ -2209,6 +2216,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             {
                 self.take_field(local, object, class, index)?;
                 true
+            } else if self.part_pair(&statements[..=index])? {
+                let goes_on = self.statement(statement)?;
+                self.apart.pop();
+                goes_on
             } else {
                 self.statement(statement)?
             };
@@ -3132,6 +3143,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.retain(value)?;
         }
         self.store_as(Memory::Field(index, value.get_type()), slot, value)?;
+        if matches!(value, BasicValueEnum::IntValue(_) | BasicValueEnum::FloatValue(_)) {
+            self.of_pair(written, self.builder.get_insert_block().and_then(BasicBlock::get_last_instruction))?;
+        }
         self.flag_write(object.into_pointer_value(), class, index)?;
         self.let_go(object, lent)?;
 
@@ -4064,12 +4078,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 object
             }
-            Expression::Field(object, class, index) => {
-                let (object, lent) = self.glance(object)?;
+            Expression::Field(of, class, index) => {
+                let (object, lent) = self.glance(of)?;
                 let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let kind = value_type(self.context, self.classes[class.0].fields[*index]);
                 let value = self.builder.build_load(kind, slot, "")?;
                 let value = Memory::Field(*index, kind).read(self.context, value)?;
+                self.of_pair(of, value.as_instruction_value())?;
                 self.written(object, lent, value, *class, *index)?;
                 self.retain(value)?;
                 self.let_go(object, lent)?;
@@ -4469,10 +4484,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 value
             }
             Expression::Case(class, index) => self.case(*class, *index)?.into(),
-            Expression::Field(object, class, index) => {
-                let (object, lent, slot, kind) = self.field(object, *class, *index)?;
+            Expression::Field(of, class, index) => {
+                let (object, lent, slot, kind) = self.field(of, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
                 let value = Memory::Field(*index, kind).read(self.context, value)?;
+                self.of_pair(of, value.as_instruction_value())?;
                 self.written(object, lent, value, *class, *index)?;
                 value
             }

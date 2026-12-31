@@ -67,6 +67,8 @@ pub(crate) struct Ranges {
     /// Of each parameter of each function, and of each field of each class.
     parameters: Vec<Vec<Range>>,
     fields: Vec<Vec<Range>>,
+    /// Each read of a list that never holds one object twice, by where the expression stands.
+    others: HashSet<*const Expression>,
 }
 
 impl Ranges {
@@ -94,6 +96,7 @@ impl Ranges {
             parameters: finder.locals.iter().map(held).collect(),
             fields: finder.fields.iter().map(held).collect(),
             sure: std::mem::take(&mut finder.sure),
+            others: std::mem::take(&mut finder.others),
         };
         program.functions = functions;
 
@@ -103,6 +106,11 @@ impl Ranges {
     /// What is known of the operator's result, which is nothing for one that this never saw run.
     pub(crate) fn sure(&self, operator: &Expression) -> Sure {
         self.sure.get(&std::ptr::from_ref(operator)).copied().unwrap_or(Sure::NOTHING)
+    }
+
+    /// Whether the list that the expression reads an object from never holds one object twice.
+    pub(crate) fn is_of_others(&self, read: &Expression) -> bool {
+        self.others.contains(&std::ptr::from_ref(read))
     }
 
     pub(crate) fn parameter(&self, function: usize, index: usize) -> Range {
@@ -148,6 +156,8 @@ struct Collection {
     foreign: bool,
     /// Code that is not known reads it, so it holds each `int` whole.
     read: bool,
+    /// It can hold one object twice.
+    repeats: bool,
 }
 
 /// In how many bytes the places of the program hold their `int`s.
@@ -214,6 +224,10 @@ struct Finder<'program> {
     /// Whether some expression reads a field of an object whose class this can't tell.
     is_blind: bool,
     sure: HashMap<*const Expression, Sure>,
+    /// The locals of each function that hold a new object, which one list alone takes, and once.
+    news: Vec<HashSet<usize>>,
+    /// Each read of a list that never holds one object twice, by where the expression stands.
+    others: HashSet<*const Expression>,
 }
 
 impl<'program> Finder<'program> {
@@ -346,6 +360,8 @@ impl<'program> Finder<'program> {
             widths: None,
             is_blind: false,
             sure: HashMap::default(),
+            news: functions.iter().map(news).collect(),
+            others: HashSet::default(),
         };
         for function in functions {
             let cells = function.locals.iter().map(|kind| made.cell_of(*kind)).collect();
@@ -470,7 +486,15 @@ impl<'program> Finder<'program> {
     fn collection(&mut self) -> Held {
         let (elements, keys) = (self.cell(), self.cell());
         let parent = self.collections.len();
-        self.collections.push(Collection { parent, elements, keys, inner: None, foreign: false, read: false });
+        self.collections.push(Collection {
+            parent,
+            elements,
+            keys,
+            inner: None,
+            foreign: false,
+            read: false,
+            repeats: false,
+        });
 
         parent
     }
@@ -554,6 +578,7 @@ impl<'program> Finder<'program> {
                 (None, inner) => self.collections[one].inner = inner,
                 _ => {}
             }
+            self.collections[one].repeats |= taken.repeats;
             if kept.foreign != taken.foreign {
                 self.collections[one].foreign = false;
                 self.fill_with_any(one);
@@ -573,6 +598,7 @@ impl<'program> Finder<'program> {
             if std::mem::replace(&mut self.collections[held].foreign, true) {
                 return;
             }
+            self.collections[held].repeats = true;
             let Collection { elements, keys, inner, .. } = self.collections[held];
             self.put(elements, Range::ALL);
             self.put(keys, Range::ALL);
@@ -640,6 +666,29 @@ impl<'program> Finder<'program> {
 
     /// The value becomes an element of the collection.
     fn adds(&mut self, value: Value, to: Option<Held>) {
+        if let Some(to) = to {
+            let to = self.root(to);
+            self.collections[to].repeats = true;
+        }
+        self.adds_once(value, to);
+    }
+
+    /// The value of the expression becomes an element of the collection.
+    fn adds_from(&mut self, value: Value, from: &Expression, to: Option<Held>) {
+        let is_new = match bare(from) {
+            Expression::New(..) => true,
+            Expression::Local(local) => self.news[self.at].contains(&local.0),
+            _ => false,
+        };
+        if is_new {
+            self.adds_once(value, to);
+        } else {
+            self.adds(value, to);
+        }
+    }
+
+    /// The value becomes an element of the collection, which never held it.
+    fn adds_once(&mut self, value: Value, to: Option<Held>) {
         let Some(to) = to else {
             return;
         };
@@ -779,7 +828,7 @@ impl<'program> Finder<'program> {
             Statement::Append(place, value) => {
                 let list = self.place(place);
                 let given = self.value(value);
-                self.adds(given, list);
+                self.adds_from(given, value, list);
                 self.shorten(value, self.width(list));
             }
             Statement::Evaluate(value) => {
@@ -1113,7 +1162,7 @@ impl<'program> Finder<'program> {
                 let width = self.width(list).filter(|_| *element == Element::Word);
                 for value in values {
                     let given = self.value(value);
-                    self.adds(given, list);
+                    self.adds_from(given, value, list);
                     self.shorten(value, width);
                 }
                 if let Some(width) = width {
@@ -1126,6 +1175,9 @@ impl<'program> Finder<'program> {
                 let list = self.value(list).held;
                 self.value(index);
                 let element = self.element(list, *kind);
+                if self.writes && list.is_some_and(|list| !self.collections[self.root(list)].repeats) {
+                    self.others.insert(place);
+                }
                 self.takes(expression, list, element.held);
 
                 element
@@ -1156,6 +1208,10 @@ impl<'program> Finder<'program> {
             Expression::ListJoin(element, one, other) => {
                 let (one, other) = (self.value(one), self.value(other));
                 self.moves(other, one.held);
+                if let Some(held) = one.held {
+                    let held = self.root(held);
+                    self.collections[held].repeats = true;
+                }
                 if let Some(width) = self.width(one.held).filter(|_| *element == Element::Word) {
                     *element = Element::Small(width);
                 }
@@ -1724,6 +1780,54 @@ impl Around {
             })
         });
     }
+}
+
+/// The locals that are given a new object, which a list takes further on among the same statements, and nothing else
+/// does.
+fn news(function: &Function) -> HashSet<usize> {
+    let mut made: HashMap<usize, usize> = HashMap::default();
+    let mut taken: HashMap<usize, usize> = HashMap::default();
+    let mut found = Vec::new();
+    let mut within = |statements: &[Statement]| {
+        for (index, statement) in statements.iter().enumerate() {
+            if let Statement::Set(local, value) = statement
+                && matches!(bare(value), Expression::New(..))
+                && statements[index..].iter().any(
+                    |next| matches!(next, Statement::Append(_, value) if *bare(value) == Expression::Local(*local)),
+                )
+            {
+                found.push(local.0);
+            }
+        }
+    };
+    within(&function.body);
+    each_in(&function.body, &mut |node| {
+        changed_by(node, &mut |local| *made.entry(local.0).or_default() += 1);
+        match node {
+            Node::Statement(Statement::Loop { body, .. }) => within(body),
+            Node::Statement(Statement::If { then, otherwise, .. }) => {
+                within(then);
+                within(otherwise);
+            }
+            _ => {}
+        }
+        let mut take = |value: &Expression| {
+            if let Expression::Local(local) = bare(value) {
+                *taken.entry(local.0).or_default() += 1;
+            }
+        };
+        match node {
+            Node::Statement(Statement::Append(_, value)) => take(value),
+            Node::Expression(Expression::SetElement(_, _, value)) => take(value),
+            Node::Expression(Expression::List(_, values) | Expression::Mutate(_, _, values, _)) => {
+                values.iter().for_each(take);
+            }
+            _ => {}
+        }
+    });
+    found.retain(|local| made.get(local) == Some(&1) && taken.get(local) == Some(&1));
+
+    found.into_iter().collect()
 }
 
 /// Whether the class is that of all cases of an enum, which [`crate::sums`] made.

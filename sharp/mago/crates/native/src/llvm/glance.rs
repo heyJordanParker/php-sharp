@@ -4,6 +4,7 @@
 //! such as the count of `this.steps` or an element of it, takes no holder of what it passes, whatever the function
 //! writes elsewhere. What outlives the read is counted, or lent as [`super::borrow`] says.
 
+use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 
 use super::Failure;
@@ -25,12 +26,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let value = match expression {
             Expression::Local(local) => self.load(local.0)?,
-            Expression::Field(object, class, index) => {
-                let (object, lent) = self.glance(object)?;
+            Expression::Field(of, class, index) => {
+                let (object, lent) = self.glance(of)?;
                 let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let kind = value_type(self.context, self.classes[class.0].fields[*index]);
                 let value = self.builder.build_load(kind, slot, "")?;
                 let value = Memory::Field(*index, kind).read(self.context, value)?;
+                self.of_pair(of, value.as_instruction_value())?;
                 self.written(object, lent, value, *class, *index)?;
                 value
             }

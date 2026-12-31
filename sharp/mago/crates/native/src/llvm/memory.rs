@@ -205,7 +205,7 @@ impl<'context> Memory<'context> {
 }
 
 /// What LLVM calls the memory that the program's own code writes, and no function of the runtime that leaves it alone.
-fn own_scope(context: &Context) -> MetadataValue<'_> {
+pub(super) fn own_scope(context: &Context) -> MetadataValue<'_> {
     let domain = context.metadata_node(&[context.metadata_string("sharp").into()]);
 
     context.metadata_node(&[context.metadata_string("own").into(), domain.into()])

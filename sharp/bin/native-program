@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6786,6 +6786,161 @@ true false false 2
 [1,2,255]
 OUTPUT
 echo "small ints keep their numbers in lists and fields"
+}
+
+object_pairs() {
+# Loops over two objects of a list that are one or not, and fields a loop writes until it throws, in a native build.
+cd "$project"
+"$sharp" new console object-pairs-app
+cd object-pairs-app
+cat > app/Ball.sharp <<'SHARP'
+namespace App;
+
+internal class Ball
+{
+    internal float at { get; set; } = 0.0;
+
+    internal float speed { get; set; } = 0.0;
+
+    internal int hits { get; set; } = 0;
+
+    internal Ball? next { get; set; } = null;
+
+    internal Ball(float at)
+    {
+        this.at = at;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private int seen = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void pull(List<Ball> balls)
+    {
+        const count = balls.count();
+        for (let i = 0; i < count; i++) {
+            const one = balls[i];
+            for (let j = i + 1; j < count; j++) {
+                const other = balls[j];
+                const gap = one.at - other.at;
+                one.speed -= gap;
+                other.speed += gap * 2.0;
+                one.hits += 1;
+                other.hits += one.hits;
+            }
+        }
+        for (const ball of balls) {
+            ball.at += ball.speed;
+        }
+    }
+
+    private string shown(List<Ball> balls) =>
+        balls.map((Ball ball) => `${ball.at} ${ball.speed} ${ball.hits}`).join(" | ");
+
+    private int counted(List<int> values, int most)
+    {
+        for (const value of values) {
+            if (value > most) {
+                throw new ArgumentException(`${value} after ${this.seen}`);
+            }
+            this.seen += 10 / value;
+        }
+
+        return this.seen;
+    }
+
+    private string thrown(Function<int()> work)
+    {
+        try {
+            return `${work()} ${this.seen}`;
+        } catch (Throwable error) {
+            return `${error.getMessage()} ${this.seen}`;
+        }
+    }
+
+    private int walked(Ball? first, List<int> values)
+    {
+        let left = 0;
+        for (const value of values) {
+            if (first != null) {
+                first.hits += value;
+                left += first.hits;
+            }
+        }
+
+        return left;
+    }
+
+    public void main()
+    {
+        const apart = [new Ball(1.0), new Ball(2.5), new Ball(-4.0), new Ball(7.0)];
+        this.pull(apart);
+        this.pull(apart);
+        this.console.writeLine(this.shown(apart));
+        const twice = new Ball(3.0);
+        const repeated = [twice, new Ball(1.0), twice, new Ball(9.0), twice];
+        this.pull(repeated);
+        this.pull(repeated);
+        this.console.writeLine(this.shown(repeated));
+        List<Ball> grown = [];
+        for (let index = 0; index < 5; index++) {
+            const ball = new Ball(index * 1.5);
+            grown.add(ball);
+            if (index == 3) {
+                grown[0] = ball;
+            }
+        }
+        this.pull(grown);
+        this.console.writeLine(this.shown(grown));
+        List<Ball> made = [];
+        for (let index = 0; index < 4; index++) {
+            const ball = new Ball(index * 0.5);
+            made.add(ball);
+        }
+        this.pull(made);
+        this.pull([...made, ...made]);
+        this.pull(made.reversed());
+        this.console.writeLine(this.shown(made));
+        this.console.writeLine(this.thrown(() => this.counted([1, 2, 5], 9)));
+        this.console.writeLine(this.thrown(() => this.counted([5, 0, 2], 9)));
+        this.console.writeLine(this.thrown(() => this.counted([1, 1, 20, 2], 9)));
+        this.console.writeLine(this.thrown(() => this.counted([], 9)));
+        this.console.writeLine(`${this.walked(null, [1, 2])} ${this.walked(made[0], [4, 5, 6])} ${made[0].hits}`);
+        this.console.writeLine(`${this.walked(made[1].next, [1, 2])}`);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/object-pairs" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/object-pairs" > object-pairs.out
+diff - object-pairs.out <<'OUTPUT'
+-13 -16.5 6 | 3.5 6 9 | -120 -150 19 | 199 235 45
+-1317 -454 1552 | 91 74 76 | -1317 -454 1552 | 435 472 680 | -1317 -454 1552
+-16.5 -10.5 16 | 16.5 15 4 | 7.5 4.5 6 | -16.5 -10.5 16 | -15 -21 33
+1026 1157 26520 | 581.5 631.5 13554 | 81 19.5 7388 | -428.5 -636 5000
+17 17
+Division by zero 19
+20 after 39 39
+39 39
+0 79588 26535
+0
+OUTPUT
+echo "two objects of a list keep what a loop writes to each"
 }
 
 cut_texts() {

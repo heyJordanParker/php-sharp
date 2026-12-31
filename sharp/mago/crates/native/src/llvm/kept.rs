@@ -24,7 +24,7 @@ use crate::walk::each_in;
 /// A list by the place that holds it, with where its elements start and how many there are.
 pub(super) type Kept<'context, 'body> = (&'body Expression, PointerValue<'context>, IntValue<'context>);
 
-fn bare(mut expression: &Expression) -> &Expression {
+pub(super) fn bare(mut expression: &Expression) -> &Expression {
     while let Expression::At(_, inner) = expression {
         expression = inner;
     }
@@ -33,7 +33,7 @@ fn bare(mut expression: &Expression) -> &Expression {
 }
 
 /// Whether both read the same place, which is a local, or a field or a part that is reached from one.
-fn is_same(one: &Expression, other: &Expression) -> bool {
+pub(super) fn is_same(one: &Expression, other: &Expression) -> bool {
     match (bare(one), bare(other)) {
         (Expression::Local(one), Expression::Local(other)) => one == other,
         (Expression::Field(one, class, field), Expression::Field(other, of, at)) => {
@@ -45,7 +45,7 @@ fn is_same(one: &Expression, other: &Expression) -> bool {
 }
 
 /// The local that the place is reached from, once each field on the way is `found`.
-fn root(place: &Expression, found: &mut Vec<(usize, usize)>) -> Option<Local> {
+pub(super) fn root(place: &Expression, found: &mut Vec<(usize, usize)>) -> Option<Local> {
     match bare(place) {
         Expression::Local(local) => Some(*local),
         Expression::Field(object, class, index) => {
@@ -79,9 +79,34 @@ fn unchanged<'body>(
 ) -> Vec<&'body Expression> {
     let mut lists = Vec::new();
     counted(condition, &mut lists);
-    if lists.is_empty() {
-        return lists;
+    if !lists.is_empty() {
+        retain_unchanged(&mut lists, condition, body, step, kills);
     }
+
+    lists
+}
+
+/// Whether no turn of the loop changes the list, which is a local or is reached from one.
+pub(super) fn stays(
+    list: &Expression,
+    condition: &Expression,
+    body: &[Statement],
+    step: &[Statement],
+    kills: &Kills,
+) -> bool {
+    let mut lists = vec![list];
+    retain_unchanged(&mut lists, condition, body, step, kills);
+
+    !lists.is_empty()
+}
+
+fn retain_unchanged(
+    lists: &mut Vec<&Expression>,
+    condition: &Expression,
+    body: &[Statement],
+    step: &[Statement],
+    kills: &Kills,
+) {
     let (mut locals, mut changes) = (Vec::new(), Some(Written::new()));
     let mut look = |node: Node<'_>| {
         changed_by(node, &mut |local| locals.push(local));
@@ -97,8 +122,6 @@ fn unchanged<'body>(
         root.is_some_and(|local| !locals.contains(&local))
             && !fields.iter().any(|&(class, index)| kills.is_among(&changes, class, index))
     });
-
-    lists
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {

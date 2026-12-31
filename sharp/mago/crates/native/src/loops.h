@@ -11,6 +11,11 @@ struct CheckedLoops : llvm::PassInfoMixin<CheckedLoops> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Keeps each field that a loop writes in a register while the loop runs.
+struct KeptFields : llvm::PassInfoMixin<KeptFields> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has a short function that calls itself do the work of several of its calls in one.
 struct Recursions : llvm::PassInfoMixin<Recursions> {
   llvm::PreservedAnalyses run(llvm::Module &module, llvm::ModuleAnalysisManager &analyses);

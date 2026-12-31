@@ -492,6 +492,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
     });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
+      passes.addPass(KeptFields());
       passes.addPass(CheckedLoops());
       passes.addPass(SimplifyCFGPass());
       passes.addPass(EarlyCSEPass());
