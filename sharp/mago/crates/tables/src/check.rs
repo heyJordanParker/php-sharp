@@ -1123,7 +1123,11 @@ impl Checker<'_> {
         }
         // A class above the one asked for, or a map of such classes. A list of them is only refused.
         let [held, asked] = [value, wanted].map(|of| self.types.without(of, NULL));
-        if !matches!(self.types.shape(held), Shape::Class | Shape::Map) || !self.fits(asked, held) {
+        // One generic class with other types is another type, and no class above the one asked for.
+        let reshaped = self.types.shape(held) == Shape::Class
+            && self.types.shape(asked) == Shape::Class
+            && self.types.all[held as usize].key == self.types.all[asked as usize].key;
+        if reshaped || !matches!(self.types.shape(held), Shape::Class | Shape::Map) || !self.fits(asked, held) {
             return code;
         }
         if !argument {
@@ -5152,10 +5156,13 @@ impl Checker<'_> {
         self.makes(class, at);
         self.effect_object(class, at, written_class.unwrap_or(at));
         let mut given = Given::new();
+        // A type argument the code writes is fixed, so no argument of the constructor widens it.
+        let open = self.written_arguments.len();
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
                 let argument = self.hint(hint, self.class, self.member);
                 let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | number as u32, &[]);
+                self.written_arguments.push(parameter);
                 given.push((parameter, argument));
                 self.bounded(parameter, argument, &given, hint);
             }
@@ -5205,6 +5212,7 @@ impl Checker<'_> {
         if written_class.is_some() {
             self.unfixed_of_class(class, &given, wanted, at);
         }
+        self.written_arguments.truncate(open);
 
         self.apply(instance, &given)
     }

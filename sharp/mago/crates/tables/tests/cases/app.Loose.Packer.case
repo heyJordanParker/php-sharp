@@ -1,0 +1,14 @@
+namespace App.Loose;
+
+public class Packer // expect: too-wide-member, unused-class
+{
+    public Crate<int> pass(Crate<Any> wide) // expect: too-wide-member, imprecise-type
+    {
+        return wide; // expect: invalid-return-statement
+    }
+
+    public Crate<string> pack() // expect: too-wide-member
+    {
+        return new Crate<string>(1); // expect: invalid-argument
+    }
+}
