@@ -179,7 +179,7 @@ struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
     answers: HashMap<u32, Answers>,
-    handed: HashMap<u32, Vec<TypeId>>,
+    handed: HashSet<u32>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -350,7 +350,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
-        handed: HashMap::default(),
+        handed: HashSet::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -371,7 +371,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.stated_signatures();
     // The walk takes the classes the project declares: a pass may load more of the prelude's.
     let declared = checker.declarations.classes.len() as u32;
-    checker.family_keys();
     // These type expressions of their own, so they run before the walk hands any file over.
     // A file's answers are held until its last class is checked.
     let mut last = HashMap::default();
@@ -382,6 +381,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         let file = checker.declarations.classes[class as usize].at.file;
         checker.class(class);
         if last.get(&file) == Some(&class) {
+            checker.declared_values(file);
             checker.hand(file, compile);
         }
     }
@@ -414,11 +414,13 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.extern_lines();
     checker.readonly_declarations();
     checker.field_attributes();
-    checker.declared_values();
-    // The files with no class, which only the passes after the walk check.
-    let late: Vec<u32> = checker.answers.keys().copied().collect();
-    for file in late {
-        checker.hand(file, compile);
+    checker.family_keys();
+    // The files with no class are typed and handed over here.
+    for file in 0..checker.tables.files.len() as u32 {
+        if !checker.handed.contains_key(&file) {
+            checker.declared_values(file);
+            checker.hand(file, compile);
+        }
     }
     checker.report.types = checker.types.all.len();
 
@@ -3294,7 +3296,7 @@ impl Checker<'_> {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
-        self.handed.insert(file, answers.types.clone());
+        self.handed.insert(file);
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
@@ -3304,13 +3306,7 @@ impl Checker<'_> {
     /// Keeps the type of the expression at `at`.
     fn answer(&mut self, at: At, value: TypeId) {
         // A file handed over holds its answers already, which another file's walk may type again.
-        if let Some(kept) = self.handed.get(&at.file) {
-            if kept.get(at.row as usize).copied().unwrap_or(NEVER) == NEVER && value != NEVER {
-                let parent =
-                    (0..at.row).rev().find(|&row| self.tables.files[at.file as usize][row as usize].end > at.row);
-                let parent = parent.map(|row| self.kind(At { file: at.file, row }));
-                eprintln!("lost {:?} in {parent:?}", self.kind(at));
-            }
+        if self.handed.contains(&at.file) {
             return;
         }
         let rows = self.tables.files[at.file as usize].len();
@@ -3323,7 +3319,7 @@ impl Checker<'_> {
 
     /// Keeps the member the call or access at `at` runs, read from a value of `of`.
     fn runs(&mut self, at: At, member: u32, of: TypeId) {
-        if !self.handed.contains_key(&at.file) {
+        if !self.handed.contains(&at.file) {
             self.answers.entry(at.file).or_default().targets.push(Target { row: at.row, member, of });
         }
     }
@@ -4627,7 +4623,7 @@ impl Checker<'_> {
                 self.bounded(parameter, argument, given, at);
             }
         }
-        if count > 0 && !self.handed.contains_key(&at.file) {
+        if count > 0 && !self.handed.contains(&at.file) {
             let taken = (0..count)
                 .map(|number| {
                     let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);

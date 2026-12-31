@@ -45,22 +45,20 @@ impl Place {
 
 impl Checker<'_> {
     /// Checks the attributes, the bindings and the module laws of every file.
-    pub(super) fn declared_values(&mut self) {
-        for file in 0..self.tables.files.len() as u32 {
-            for row in 0..self.tables.files[file as usize].len() as u32 {
-                let at = At { file, row };
-                if self.child(at, NodeKind::AttributeList).is_some() {
-                    self.attributes_on(at);
-                }
-                match self.kind(at) {
-                    NodeKind::Binding => self.binding(at),
-                    NodeKind::ModuleMember => {
-                        if let Some(law) = self.child(at, NodeKind::Law) {
-                            self.law(0, law);
-                        }
+    pub(super) fn declared_values(&mut self, file: u32) {
+        for row in 0..self.tables.files[file as usize].len() as u32 {
+            let at = At { file, row };
+            if self.child(at, NodeKind::AttributeList).is_some() {
+                self.attributes_on(at);
+            }
+            match self.kind(at) {
+                NodeKind::Binding => self.binding(at),
+                NodeKind::ModuleMember => {
+                    if let Some(law) = self.child(at, NodeKind::Law) {
+                        self.law(0, law);
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
     }
