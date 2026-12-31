@@ -34,7 +34,7 @@ public class Rewrites
         more.add(3); // expect: write-only-local
         this.items.add(1);
         this.items[0] = 2;
-        for (const one in list) {
+        for (const one of list) {
             one = 2; // expect: assignment-to-constant
         }
         const run = (int step) => {

@@ -1,0 +1,79 @@
+namespace App;
+
+public class Stops // expect: too-wide-member, unused-class
+{
+    public void leaves(int number) // expect: too-wide-member
+    {
+        break; // expect: invalid-break
+        continue; // expect: unevaluated-code
+    }
+
+    public void stops(int number) // expect: too-wide-member
+    {
+        return;
+        this.takes(1); // expect: unevaluated-code
+    }
+
+    public void looping(int number) // expect: too-wide-member
+    {
+        for (const one of [1]) {
+            continue;
+            this.takes(one); // expect: unevaluated-code
+        }
+        while (true) {
+            break;
+            this.takes(3); // expect: unevaluated-code
+        }
+    }
+
+    public int both(bool flag) // expect: too-wide-member
+    {
+        if (flag) {
+            return 1;
+        } else {
+            return 2;
+        }
+        const late = 3; // expect: unevaluated-code
+        return late;
+    }
+
+    public void forever() // expect: too-wide-member
+    {
+        while (true) {}
+        this.takes(4); // expect: unevaluated-code
+        this.takes(5);
+    }
+
+    public never fails() => this.fails(); // expect: too-wide-member
+
+    public void after() // expect: too-wide-member
+    {
+        this.fails();
+        this.takes(6); // expect: unevaluated-code
+    }
+
+    public void asked() // expect: too-wide-member
+    {
+        if (this.fails()) { // expect: unevaluated-code
+            this.takes(7);
+        }
+        this.takes(8); // expect: unevaluated-code
+    }
+
+    public void inside(List<int> list) // expect: too-wide-member
+    {
+        for (const one of list) {
+            const run = () => {
+                break; // expect: invalid-break
+            };
+            const go = () => {
+                continue; // expect: invalid-continue
+            };
+        }
+        if (list.count() > 0) {
+            break; // expect: invalid-break
+        }
+    }
+
+    public void takes(int value) {} // expect: too-wide-member
+}
