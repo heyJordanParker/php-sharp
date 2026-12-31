@@ -4,6 +4,7 @@ use mago_syntax::cst::NodeKind;
 
 use super::Checker;
 use super::Level;
+use crate::Name;
 use crate::declarations::At;
 use crate::declarations::Sort;
 
@@ -78,14 +79,12 @@ impl Checker<'_> {
             },
             NodeKind::ConstantAccess => {
                 let local = self.read(at)?;
-                let (low, high) = self.now.ranges[local];
-                if low == high {
-                    return Some(Known::Int(low));
-                }
-                if !matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const)) {
+                let value = self.locals[local].from?;
+                if !matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const))
+                    && self.written_again(self.locals[local].name)
+                {
                     return None;
                 }
-                let value = self.locals[local].from?;
 
                 self.known_value(value)
             }
@@ -117,5 +116,22 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether the body being read writes the local `called` after it declares it, as a loop's step does.
+    fn written_again(&mut self, called: Name) -> bool {
+        let at = self.declarations.members[self.member as usize].at;
+        if at.file as usize >= self.tables.files.len() {
+            return true;
+        }
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+
+        (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
+            matches!(self.kind(one), NodeKind::Assignment | NodeKind::UnaryPostfix | NodeKind::UnaryPrefix)
+                && self
+                    .parts(one)
+                    .into_iter()
+                    .any(|part| self.read(part).is_some_and(|local| self.locals[local].name == called))
+        })
     }
 }
