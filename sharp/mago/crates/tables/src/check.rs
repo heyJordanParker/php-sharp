@@ -965,15 +965,41 @@ impl Checker<'_> {
             return self.found(code, at);
         }
         let rest = self.types.without(value, NULL);
+        let truthy = self.types.without(value, FALSE);
         if value != NULL && self.types.holds(value, NULL) && self.fits(rest, wanted) {
             self.found(nullable, at);
+        } else if code == "invalid-argument" && value == FALSE {
+            self.found("false-argument", at);
+        } else if code == "invalid-argument" && self.falsable(value) && self.fits(truthy, wanted) {
+            self.found("possibly-false-argument", at);
         } else {
+            if code == "invalid-return-statement" && self.falsable(value) && self.fits(truthy, wanted) {
+                self.found("falsable-return-statement", at);
+            }
             self.found(code, at);
         }
         let note = format!("{} into {}", self.describe(value), self.describe(wanted));
         if let Some(found) = self.report.found.last_mut() {
             found.note = note.into();
         }
+    }
+
+    /// Whether a value of `of` may be `false` where it holds something else, as plain PHP's failures give it.
+    fn falsable(&self, of: TypeId) -> bool {
+        of != FALSE && self.types.holds(of, FALSE) && !self.types.holds(of, TRUE)
+    }
+
+    /// Reports what reads `of` though it may be `false`, or is nothing else, and gives what it holds otherwise.
+    fn unfalse(&mut self, of: TypeId, at: At, possibly: &'static str, always: &'static str) -> TypeId {
+        if of == FALSE {
+            self.found(always, at);
+        } else if self.falsable(of) {
+            self.found(possibly, at);
+
+            return self.types.without(of, FALSE);
+        }
+
+        of
     }
 
     fn describe(&self, of: TypeId) -> String {
@@ -2065,6 +2091,7 @@ impl Checker<'_> {
                     }
                     self.nullable(over, part, "possibly-null-iterator", "null-iterator");
                     let over = self.types.without(over, NULL);
+                    let over = self.unfalse(over, part, "possibly-false-iterator", "false-iterator");
                     let element = self.element(over, part);
                     if let Some(target) = self.child(at, NodeKind::ForOfTarget) {
                         self.targets(target, element);
@@ -2248,8 +2275,14 @@ impl Checker<'_> {
                 } else {
                     self.nullable(of, at, "possibly-null-array-access", "null-array-access");
                 }
-                let nullable = self.types.holds(of, NULL);
+                let mut nullable = self.types.holds(of, NULL);
                 of = self.types.without(of, NULL);
+                // Plain PHP reads `null` out of `false`.
+                let falsable = !quiet && self.falsable(of);
+                if falsable {
+                    of = self.unfalse(of, at, "possibly-false-array-access", "false-array-access");
+                    nullable = true;
+                }
                 if self.scalar(of) && of != TEXT {
                     self.value(parts[1], ANY);
                     let code = if nullable { "possibly-invalid-array-access" } else { "invalid-array-access" };
@@ -2257,7 +2290,7 @@ impl Checker<'_> {
 
                     return ANY;
                 }
-                match self.types.shape(of) {
+                let held = match self.types.shape(of) {
                     Shape::List => {
                         let index = self.value(parts[1], INT);
                         // Today's check holds a write to a list to no key.
@@ -2329,7 +2362,9 @@ impl Checker<'_> {
 
                         self.unknown("an index of another type")
                     }
-                }
+                };
+
+                if falsable { self.types.unite(held, NULL) } else { held }
             }
             NodeKind::Array => self.array(&parts, wanted),
             NodeKind::Binary => self.binary(at, &parts, wanted),
@@ -2712,6 +2747,21 @@ impl Checker<'_> {
                 }
                 if matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=") {
                     return BOOL;
+                }
+                // A number that may be `false` is refused as one, and what else isn't a number as an operand.
+                let numeric = [left, right].map(|of| matches!(self.types.without(of, FALSE), INT | FLOAT | NEVER));
+                if numeric == [true, true] && operator != b"<=>" {
+                    let both = self.types.unite(left, right);
+                    if self.falsable(left) || self.falsable(right) {
+                        self.found("possibly-false-operand", at);
+
+                        return ANY;
+                    }
+                    if both == FALSE {
+                        self.found("false-operand", at);
+
+                        return ANY;
+                    }
                 }
                 if operator == b"<=>" {
                     return INT;
