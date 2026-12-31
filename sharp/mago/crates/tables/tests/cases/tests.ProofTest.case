@@ -1,0 +1,19 @@
+namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class ProofTest
+{
+    [Test]
+    public void empty() {} // expect: test-without-expect
+
+    [Test]
+    public void early(bool failed)
+    {
+        if (failed) {
+            return; // expect: test-early-return
+        }
+        Expect.that(true); // expect: constant-expectation
+    }
+}

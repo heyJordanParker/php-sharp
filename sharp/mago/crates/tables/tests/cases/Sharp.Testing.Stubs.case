@@ -2,3 +2,8 @@ namespace Sharp.Testing;
 
 [Attribute]
 public class Test {}
+
+public class Expect
+{
+    public static void that(bool holds) {}
+}

@@ -1,0 +1,8 @@
+namespace App.Loose;
+
+import Tests.ProofTest; // expect: production-uses-test-code
+
+public class Proven // expect: too-wide-member, unused-class
+{
+    public void all(ProofTest proof) {} // expect: production-uses-test-code, too-wide-member
+}
