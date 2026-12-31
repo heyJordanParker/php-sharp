@@ -653,7 +653,8 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     if named.calls_members {
         // `ListMembers.parallel` makes a `ParallelList`, and the last two are the enums those members' parameters default
         // to.
-        let extensions: [&[u8]; 8] = [
+        let extensions: [&[u8]; 9] = [
+            b"sharp\\iterablemembers",
             b"sharp\\listmembers",
             b"sharp\\parallellist",
             b"sharp\\text\\stringmembers",
