@@ -208,7 +208,7 @@ impl Checker<'_> {
     }
 
     /// The class `at` names, when it is a class written as a value.
-    fn class_row(&mut self, at: At) -> Option<u32> {
+    pub(super) fn class_row(&mut self, at: At) -> Option<u32> {
         if self.kind(at) != NodeKind::ConstantAccess || self.read(at).is_some() {
             return None;
         }

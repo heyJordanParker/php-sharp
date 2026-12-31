@@ -99,7 +99,7 @@ impl Checker<'_> {
         if held == ALL || held.0 > held.1 || !(none(yes) || none(no)) {
             return false;
         }
-        self.found("redundant-comparison", condition);
+        self.found_once("redundant-comparison", condition);
         self.found(if none(yes) { "impossible-condition" } else { "redundant-condition" }, condition);
 
         true

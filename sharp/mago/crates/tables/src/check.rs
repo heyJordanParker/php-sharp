@@ -3,6 +3,7 @@
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
 mod access;
+mod comparisons;
 mod declared;
 mod effects;
 mod entity;
@@ -1595,13 +1596,13 @@ impl Checker<'_> {
                 }
             };
             match self.kind(condition) {
-                NodeKind::Binary => self.found("redundant-comparison", condition),
+                NodeKind::Binary => self.found_once("redundant-comparison", condition),
                 NodeKind::Is => {
                     if !always {
                         self.found("impossible-type-comparison", condition);
                     }
                     if null {
-                        self.found("redundant-comparison", condition);
+                        self.found_once("redundant-comparison", condition);
                     }
                 }
                 _ => {}
@@ -2524,13 +2525,7 @@ impl Checker<'_> {
                 let left = self.value(first, ANY);
                 let right = self.value(second, ANY);
                 self.compared(at, left, b"==");
-                if [first, second].iter().all(|&one| {
-                    self.kind(one) == NodeKind::LiteralInteger
-                        || matches!(self.kind(one), NodeKind::LiteralString | NodeKind::CompositeString)
-                            && self.fixed_by_itself(one)
-                }) {
-                    self.found_once("redundant-comparison", at);
-                }
+                self.compares_written(at, first, &operator, second);
                 self.selects(at, (first, left), (second, right));
 
                 BOOL
@@ -2557,11 +2552,14 @@ impl Checker<'_> {
                 let right = self.value(second, ANY);
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
                 let held = [left, right].map(|of| self.types.without(of, NULL));
-                let [first, second] = held.map(|of| self.types.shape(of) == Shape::Class);
-                if compares && first {
+                let [first_class, second_class] = held.map(|of| self.types.shape(of) == Shape::Class);
+                if compares && operator != b"<=>" {
+                    self.compares_written(at, first, &operator, second);
+                }
+                if compares && first_class {
                     self.compared(at, left, b"<=>");
                 }
-                if compares && first != second {
+                if compares && first_class != second_class {
                     self.found("invalid-operand", at);
 
                     return ANY;
