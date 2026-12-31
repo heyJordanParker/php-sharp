@@ -131,25 +131,44 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime("sharp_constant_of", mir::Type::Mixed, vec![class, name, from]), Type::Mixed))
     }
 
+    /// Has each class that has a constant a value may name, so a text that names the class finds it.
+    pub(super) fn use_constant_holders(&mut self) -> Result<(), Unsupported> {
+        if self.asked_constants.is_empty() {
+            return Ok(());
+        }
+        for declared in 0..self.classes.len() {
+            let holds = self.asked_constants.iter().any(|name| self.holder_of(declared, name).is_some());
+            if holds && self.classes[declared].is_class() && !self.orphaned(declared) {
+                self.use_class(declared)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Which of the class and those above it declares the constant or case, and its shape.
+    fn holder_of(&self, declared: usize, name: &[u8]) -> Option<(usize, u8)> {
+        self.closure(declared).into_iter().find_map(|held| {
+            if self.cases_of(held).iter().any(|case| case.item.name().value == name) {
+                return Some((held, mir::CASE));
+            }
+            self.members_of(held).into_iter().find_map(|(_, member)| {
+                let ClassLikeMember::Constant(constant) = member else {
+                    return None;
+                };
+                constant.items.iter().find(|item| item.name.value == name)?;
+
+                Some((held, super::visibility_of(constant.modifiers.as_slice()).unwrap_or(0)))
+            })
+        })
+    }
+
     /// Has each constant a value may name written, of the class at `place` of the used ones.
     pub(super) fn reach_constants(&mut self, place: usize) {
         let declared = self.used[place].declared;
         let asked: Vec<_> = self.asked_constants.iter().cloned().collect();
         for name in asked {
-            let found = self.closure(declared).into_iter().find_map(|held| {
-                if self.cases_of(held).iter().any(|case| case.item.name().value == name.as_slice()) {
-                    return Some((held, mir::CASE));
-                }
-                self.members_of(held).into_iter().find_map(|(_, member)| {
-                    let ClassLikeMember::Constant(constant) = member else {
-                        return None;
-                    };
-                    constant.items.iter().find(|item| item.name.value == name.as_slice())?;
-
-                    Some((held, super::visibility_of(constant.modifiers.as_slice()).unwrap_or(0)))
-                })
-            });
-            let Some((held, shape)) = found else {
+            let Some((held, shape)) = self.holder_of(declared, &name) else {
                 continue;
             };
             let entry = [[mir::CONSTANT, shape].as_slice(), &name].concat();

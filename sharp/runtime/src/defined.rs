@@ -56,8 +56,8 @@ pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
 /// `class`, `name` and `from`, the class whose code reads, each point at one value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_constant_of(class: *const Slot, name: *const Slot, from: *const Slot) -> Words {
-    // SAFETY: the caller's contract above.
-    let (class, name, from) = unsafe { (borrowed(&*class), borrowed(&*name), borrowed(&*from)) };
+    // SAFETY: the caller's contract above, for each of the three.
+    let [class, name, from] = [class, name, from].map(|held| borrowed(unsafe { &*held }));
     let class = match &*class {
         Mixed::String(class) => class.to_vec(),
         value => names::class_of(value, b""),
