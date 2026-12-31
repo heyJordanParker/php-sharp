@@ -382,6 +382,7 @@ mod text {
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::mem::ManuallyDrop;
+    use std::ops::Range;
 
     use crate::Scalar;
     use crate::Warn;
@@ -1391,6 +1392,110 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_sets() -> List<Keyed> {
         SETS.take().unwrap_or_else(|| List::new(Vec::new()))
+    }
+
+    thread_local! {
+        /// Where the thread's last `sharp_preg_match_places` found each match, until it is taken.
+        static PLACES: Cell<Option<Text>> = const { Cell::new(None) };
+    }
+
+    /// How many bytes a number of the places takes: a place in a text of a terabyte at most.
+    const WIDE: usize = 5;
+
+    /// A place that is none, which no text reaches.
+    const NOWHERE: u64 = (1 << (WIDE * 8)) - 1;
+
+    fn put_number(places: &mut Vec<u8>, number: usize) {
+        let number = (number as u64).min(NOWHERE);
+        places.extend((0..WIDE).map(|byte| (number >> (byte * 8)) as u8));
+    }
+
+    /// The number at the byte of the places.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_number(places: Taken, at: i64) -> i64 {
+        number_at(&places, at as usize) as i64
+    }
+
+    fn number_at(places: &Text, at: usize) -> usize {
+        places
+            .get(at..at + WIDE)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .fold(0, |number, &byte| (number << 8) | usize::from(byte))
+    }
+
+    /// [`sharp_preg_match_sets`], which gives where each match is through `sharp_preg_places`: how many groups it has,
+    /// where each starts and ends, how many bytes the name of its mark has, and the name.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match_places(pattern: Taken, subject: Taken) -> i64 {
+        let (mut places, mut count) = (Vec::new(), 0);
+        let found = quietly(|warn| {
+            pcre::preg_match_places(&pattern, &subject, warn, |offsets, mark| {
+                put_number(&mut places, offsets.len() / 2);
+                for &at in offsets {
+                    put_number(&mut places, at);
+                }
+                put_number(&mut places, mark.as_ref().map_or(usize::MAX, Vec::len));
+                places.extend(mark.unwrap_or_default());
+                count += 1;
+            })
+        });
+        PLACES.set(Some(Text::new(places)));
+
+        found.map_or(-1, |()| count)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_places() -> Text {
+        PLACES.take().unwrap_or_else(|| Text::new(Vec::new()))
+    }
+
+    /// Where the name of the mark stands of the match whose numbers start at `at`, if it has one, and where the next
+    /// match starts.
+    fn mark_at(places: &Text, at: usize) -> (Option<Range<usize>>, usize) {
+        let named = at + WIDE * (1 + number_at(places, at) * 2);
+        let (length, start) = (number_at(places, named), named + WIDE);
+        if length as u64 == NOWHERE { (None, start) } else { (Some(start..start + length), start + length) }
+    }
+
+    /// Where the numbers of the next match start after those at `at`, or of the first one after -1, and -1 after the last.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_place_after(places: Taken, at: i64) -> i64 {
+        let next = usize::try_from(at).map_or(0, |at| mark_at(&places, at).1);
+
+        if next < places.len() { next as i64 } else { -1 }
+    }
+
+    /// The match whose numbers start at `at`, as [`matched`] gives it.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_set_of(places: Taken, pattern: Taken, subject: Taken, at: i64) -> Keyed {
+        let at = at as usize;
+        let names = pcre::preg_groups(&pattern);
+        let groups = (0..number_at(&places, at)).map(|number| {
+            let [start, end] = [1, 2].map(|end| number_at(&places, at + WIDE * (number * 2 + end)));
+
+            pcre::Group { name: names.get(number).cloned().flatten(), value: subject.get(start..end) }
+        });
+        let mark = mark_at(&places, at).0.and_then(|name| places.get(name)).map(<[u8]>::to_vec);
+
+        matched(&pcre::Matches { groups: groups.collect(), mark })
+    }
+
+    /// [`sharp_preg_split`], which gives where each part starts and ends.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_split_places(pattern: Taken, subject: Taken) -> Option<Text> {
+        let mut places = Vec::new();
+        let start = subject.as_ptr().addr();
+        let found = quietly(|warn| {
+            pcre::preg_split_each(&pattern, &subject, warn, |part| {
+                let at = part.as_ptr().addr() - start;
+                put_number(&mut places, at);
+                put_number(&mut places, at + part.len());
+            })
+        });
+
+        found.ok().map(|()| Text::new(places))
     }
 
     /// The parts, or null where PHP gives `false`.

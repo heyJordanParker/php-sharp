@@ -217,6 +217,30 @@ pub fn preg_match_all<'subject, Made>(
     noted(MATCHER.with(|matcher| regex.all(matcher, subject, 0, made)))
 }
 
+/// [`preg_match_all`] that gives `visit` where each match and its groups stand, with the name of its last `(*MARK)`. A
+/// group that didn't match stands nowhere in the subject.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_match_places(
+    pattern: &[u8],
+    subject: &[u8],
+    warn: &mut Warn<'_>,
+    mut visit: impl FnMut(&[usize], Option<Vec<u8>>),
+) -> Result<(), PregError> {
+    let regex = noted(cached("preg_match_all", pattern, warn))?;
+
+    noted(MATCHER.with(|matcher| {
+        regex.each_match(regex.search(matcher, subject), (0, -1), |offsets, data| {
+            // SAFETY: the data holds the match `offsets` came from.
+            visit(offsets, unsafe { mark_of(data) });
+
+            true
+        })
+    }))
+}
+
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
 pub type Grep<'subject> = (Vec<&'subject [u8]>, Option<PregError>);
 
@@ -249,11 +273,28 @@ pub fn preg_split<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Vec<&'subject [u8]>, PregError> {
-    let regex = noted(cached("preg_split", pattern, warn))?;
     let mut pieces = Vec::new();
-    noted(MATCHER.with(|matcher| regex.split(matcher, subject, (-1, 0), |piece| pieces.extend(piece))))?;
+    preg_split_each(pattern, subject, warn, |piece| pieces.push(piece))?;
 
     Ok(pieces)
+}
+
+/// [`preg_split`] that gives `visit` each piece.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_split_each<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    warn: &mut Warn<'_>,
+    mut visit: impl FnMut(&'subject [u8]),
+) -> Result<(), PregError> {
+    let regex = noted(cached("preg_split", pattern, warn))?;
+
+    noted(
+        MATCHER.with(|matcher| regex.split(matcher, subject, (-1, 0), |piece| piece.into_iter().for_each(&mut visit))),
+    )
 }
 
 /// [`preg_split`] with PHP's `$limit` and `$flags`. A piece is `None` where it is a group that matched nothing.

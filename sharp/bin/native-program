@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7262,6 +7262,200 @@ a1 two ccc <1 dddd1 nothing after 6 6
 201 ébcabcabcaéabcabcabcébcabcabcaéabcabcabcébcabcabcaéabcabc
 OUTPUT
 echo "a text grows by the part that is chosen"
+}
+
+regex_walks() {
+# `Regex.matchAll` and `Regex.split` make each match and part in the turn that reads it
+cd "$project"
+"$sharp" new console regex-walks-app
+cd regex-walks-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    private int seen = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Regex regex(string pattern) => Regex.parse(pattern).unwrap();
+
+    private void each(string pattern, string text)
+    {
+        for (const found of this.regex(pattern).matchAll(text)) {
+            this.seen++;
+            for (const [key, value] of found) {
+                this.console.writeLine(`${pattern} ${key} "${value}" ${this.seen}`);
+            }
+        }
+    }
+
+    private int size(Map<int|string, string> found)
+    {
+        if ((found[0] ?? "").length() > 4) {
+            throw new ArgumentException(`long ${found[0] ?? ""}`);
+        }
+
+        return found.count();
+    }
+
+    private void failing(string pattern, string text)
+    {
+        try {
+            const sizes = this.regex(pattern).matchAll(text).map(
+                (Map<int|string, string> found) => this.size(found),
+            );
+            this.console.writeLine(`${sizes.count()} ${sizes.sumOf((int size) => size)}`);
+        } catch (Throwable error) {
+            this.console.writeLine(`caught ${error.getMessage()}`);
+        }
+        try {
+            for (const part of this.regex(pattern).split(text)) {
+                this.console.writeLine(`part "${part}"`);
+                if (part.length() == 4) {
+                    break;
+                }
+            }
+            this.console.writeLine(`${this.regex(pattern).split(text).count()}`);
+        } catch (Throwable error) {
+            this.console.writeLine(`caught ${error.getMessage()}`);
+        }
+    }
+
+    public void main()
+    {
+        this.each("/(?<year>\\d+)-(?<month>\\d+)?/", "2026-12 2027- x 5-6");
+        this.each("/a(b)?(c)?/", "a ab abc ac");
+        this.each("/x*/", "axxb");
+        this.each("/\\w?/u", "é€z");
+        this.each("/(*MARK:one)a|(*MARK:two)b/", "abcab");
+        this.each("/(?J)(?<n>a)|(?<n>b)/", "ab");
+        this.each("/none/", "text");
+        this.each("/a/", "");
+        this.failing("/\\w+/", "one two three four");
+        this.failing("/\\w+/", "one two");
+        this.failing("/,/", "a,b,stop,c,,");
+        this.failing("/,/", "");
+        this.failing("//", "abc");
+        this.failing("/(,)|;/", "a,b;c");
+        this.failing("/a/u", [0x61, 0xFF].toBytes().value);
+        let text = "a1 b2 c3";
+        for (const found of this.regex("/[a-z](\\d)/").matchAll(text)) {
+            text += found[1] ?? "";
+        }
+        this.console.writeLine(text);
+        let regex = this.regex("/\\d/");
+        let list = "";
+        for (const part of regex.split(text)) {
+            regex = this.regex("/ /");
+            text = "";
+            list += `[${part}]`;
+        }
+        this.console.writeLine(`${list} ${regex.split("q w").count()}`);
+        const total = this.regex("/\\d+/").matchAll("4 5 6").filter(
+            (Map<int|string, string> found) => Int.parse(found[0] ?? "").unwrap() != 5,
+        ).map(
+            (Map<int|string, string> found) => Int.parse(found[0] ?? "").unwrap(),
+        ).sumOf((int one) => one);
+        this.console.writeLine(`${total} ${this.regex("/ /").split("b a c").sortedBy((string part) => part).join("+")}`);
+        this.console.writeLine(this.regex("/ /").split("b a c").map((string part) => part + "!").join("+"));
+    }
+}
+SHARP
+"$sharp" debug native "$project/regex-walks" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/regex-walks" > regex-walks.out
+diff - regex-walks.out <<'OUTPUT'
+/(?<year>\d+)-(?<month>\d+)?/ 0 "2026-12" 1
+/(?<year>\d+)-(?<month>\d+)?/ year "2026" 1
+/(?<year>\d+)-(?<month>\d+)?/ 1 "2026" 1
+/(?<year>\d+)-(?<month>\d+)?/ month "12" 1
+/(?<year>\d+)-(?<month>\d+)?/ 2 "12" 1
+/(?<year>\d+)-(?<month>\d+)?/ 0 "2027-" 2
+/(?<year>\d+)-(?<month>\d+)?/ year "2027" 2
+/(?<year>\d+)-(?<month>\d+)?/ 1 "2027" 2
+/(?<year>\d+)-(?<month>\d+)?/ 0 "5-6" 3
+/(?<year>\d+)-(?<month>\d+)?/ year "5" 3
+/(?<year>\d+)-(?<month>\d+)?/ 1 "5" 3
+/(?<year>\d+)-(?<month>\d+)?/ month "6" 3
+/(?<year>\d+)-(?<month>\d+)?/ 2 "6" 3
+/a(b)?(c)?/ 0 "a" 4
+/a(b)?(c)?/ 0 "ab" 5
+/a(b)?(c)?/ 1 "b" 5
+/a(b)?(c)?/ 0 "abc" 6
+/a(b)?(c)?/ 1 "b" 6
+/a(b)?(c)?/ 2 "c" 6
+/a(b)?(c)?/ 0 "ac" 7
+/a(b)?(c)?/ 1 "" 7
+/a(b)?(c)?/ 2 "c" 7
+/x*/ 0 "" 8
+/x*/ 0 "xx" 9
+/x*/ 0 "" 10
+/x*/ 0 "" 11
+/\w?/u 0 "é" 12
+/\w?/u 0 "" 13
+/\w?/u 0 "z" 14
+/\w?/u 0 "" 15
+/(*MARK:one)a|(*MARK:two)b/ 0 "a" 16
+/(*MARK:one)a|(*MARK:two)b/ MARK "one" 16
+/(*MARK:one)a|(*MARK:two)b/ 0 "b" 17
+/(*MARK:one)a|(*MARK:two)b/ MARK "two" 17
+/(*MARK:one)a|(*MARK:two)b/ 0 "a" 18
+/(*MARK:one)a|(*MARK:two)b/ MARK "one" 18
+/(*MARK:one)a|(*MARK:two)b/ 0 "b" 19
+/(*MARK:one)a|(*MARK:two)b/ MARK "two" 19
+/(?J)(?<n>a)|(?<n>b)/ 0 "a" 20
+/(?J)(?<n>a)|(?<n>b)/ n "a" 20
+/(?J)(?<n>a)|(?<n>b)/ 1 "a" 20
+/(?J)(?<n>a)|(?<n>b)/ 0 "b" 21
+/(?J)(?<n>a)|(?<n>b)/ n "b" 21
+/(?J)(?<n>a)|(?<n>b)/ 1 "" 21
+/(?J)(?<n>a)|(?<n>b)/ 2 "b" 21
+caught long three
+part ""
+part " "
+part " "
+part " "
+part ""
+5
+2 2
+part ""
+part " "
+part ""
+3
+5 5
+part "a"
+part "b"
+part "stop"
+6
+0 0
+part ""
+1
+4 4
+part ""
+part "a"
+part "b"
+part "c"
+part ""
+5
+2 3
+part "a"
+part "b"
+part "c"
+3
+0 0
+part "Yf8="
+1
+a1 b2 c3123
+[a][ b][ c][][][][] 2
+10 a+b+c
+b!+a!+c!
+OUTPUT
+echo "the walks over a pattern's matches give what the lists of them hold"
 }
 
 cut_texts() {

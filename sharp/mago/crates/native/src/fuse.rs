@@ -9,6 +9,7 @@
 //! first there.
 
 mod groups;
+mod matches;
 mod pieces;
 
 use mago_hash::HashMap;
@@ -64,6 +65,7 @@ pub(crate) fn fuse(program: &mut Program) {
         within: 0,
         texts: [None; 2],
         pieces: HashMap::default(),
+        matches: HashMap::default(),
     };
     let changing = fields_written(&chains.functions);
     for index in 0..chains.functions.len() {
@@ -121,6 +123,7 @@ pub(crate) fn plain_keys(program: &mut Program) -> Vec<bool> {
         within: 0,
         texts: [None; 2],
         pieces: HashMap::default(),
+        matches: HashMap::default(),
     };
     let mut plain = Vec::with_capacity(chains.classes.len());
     for class in 0..chains.classes.len() {
@@ -146,6 +149,8 @@ struct Chains {
     texts: [Option<FunctionId>; 2],
     /// The loops that cut a text into pieces, as the function they stand for does.
     pieces: HashMap<(usize, pieces::End), usize>,
+    /// The loops over the matches of a pattern, by the function they stand for.
+    matches: HashMap<usize, usize>,
 }
 
 impl Chains {
@@ -197,8 +202,31 @@ impl Chains {
         }
     }
 
+    /// The loop that makes each match of a pattern in a text, as the called function does.
+    fn matches(&mut self, called: FunctionId) -> Option<usize> {
+        if let Some(found) = self.matches.get(&called.0) {
+            return Some(*found);
+        }
+        let taken = matches::matched(&self.functions[called.0])?;
+        let places = taken.places(&self.functions[called.0])?;
+        let places = self.add(places);
+        self.effects.insert(places.0, Effect::Throws);
+        let added = self.add(taken.walk(&self.functions[called.0], places)).0;
+        self.matches.insert(called.0, added);
+
+        Some(added)
+    }
+
+    /// Whether the function is a loop over matches, which throws before its first turn or never.
+    fn is_of_matches(&self, function: usize) -> bool {
+        self.matches.values().any(|walk| *walk == function)
+    }
+
     /// The loop that cuts a text as the called function does.
     fn cuts(&mut self, called: FunctionId, arguments: &[Expression]) -> Option<usize> {
+        if let Some(found) = self.matches(called) {
+            return Some(found);
+        }
         let end = pieces::cut(&self.functions[called.0], arguments)?;
         if let Some(found) = self.pieces.get(&(called.0, end.clone())) {
             return Some(*found);
@@ -283,7 +311,7 @@ impl Chains {
         if taken.is_empty() || !taken[1..].iter().all(is_still) {
             return;
         }
-        let one = self.effect_with(from, &taken);
+        let one = if self.is_of_matches(from) { Effect::None } else { self.effect_with(from, &taken) };
         let Expression::Call(reads, arguments) = expression else {
             if one < Effect::Other
                 && let Some(counts) = counts(&self.functions[from])
@@ -371,7 +399,8 @@ impl Chains {
             && step.as_slice() == [Statement::Evaluate(Expression::Assign(*index, Box::new(next(*index))))]
             && uses.get(list.0) == Some(&2)
             && uses.get(index.0) == Some(&3);
-        let gives = &self.functions[gives.0];
+        let from = self.cuts(*gives, arguments).unwrap_or(gives.0);
+        let gives = &self.functions[from];
         if !is_walk || gives.asynchronous || gives.yields.is_some() || arguments.len() != gives.parameters {
             return None;
         }
@@ -384,7 +413,8 @@ impl Chains {
         let is_whole = gives.body.iter().all(is_plain)
             && matches!(&gives.body[around], Statement::Loop { body, .. } if adds_last(body, made));
         let gives = gives.clone();
-        if !is_whole || self.effect_with_reads(&gives, arguments, changing) != Effect::None {
+        if !is_whole || !self.is_of_matches(from) && self.effect_with_reads(&gives, arguments, changing) != Effect::None
+        {
             return None;
         }
         let first = locals.len();
@@ -643,7 +673,7 @@ impl Chains {
 
 /// Whether the runtime's function works its result out from what it is given alone, and throws nothing.
 fn only_reads(symbol: &str) -> bool {
-    const READS: [&str; 14] = [
+    const READS: [&str; 17] = [
         "sharp_abs_float",
         "sharp_ceil",
         "sharp_floor",
@@ -651,6 +681,9 @@ fn only_reads(symbol: &str) -> bool {
         "sharp_intval",
         "sharp_is_numeric",
         "sharp_lesser_int",
+        "sharp_preg_number",
+        "sharp_preg_place_after",
+        "sharp_preg_set_of",
         "sharp_round",
         "sharp_sqrt",
         "sharp_strlen",
