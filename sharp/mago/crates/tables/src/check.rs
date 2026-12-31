@@ -1281,6 +1281,9 @@ impl Checker<'_> {
                         let code = "invalid-property-default-value";
                         self.take(got, held, value, code, code);
                     }
+                    // Its hooks are read next.
+                    row += 1;
+                    continue;
                 }
                 NodeKind::PropertyHook => {
                     let named = self.child(one, NodeKind::LocalIdentifier);
