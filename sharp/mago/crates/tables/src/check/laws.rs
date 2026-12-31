@@ -233,7 +233,7 @@ impl Checker<'_> {
         self.law_parameter(walk, at).filter(|&place| self.now.types[place] == INT)
     }
 
-    fn law_literal(&mut self, at: At) -> Option<i64> {
+    fn law_literal(&self, at: At) -> Option<i64> {
         let at = self.unwrapped(at);
         if let &[operator, value] = self.parts(at).as_slice()
             && self.kind(at) == NodeKind::UnaryPrefix

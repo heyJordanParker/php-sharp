@@ -1,0 +1,48 @@
+namespace App.Loose;
+
+public class Arms // expect: unused-class
+{
+    public int all(int n) // expect: too-wide-member
+    {
+        match (n) {
+            1 => { return 1; },
+            default => { return 2; },
+        }
+    }
+
+    public int some(int n) // expect: too-wide-member, missing-return-statement
+    {
+        match (n) {
+            1 => { return 1; },
+            default => { this.log(n); },
+        }
+    }
+
+    public int local(int n) // expect: too-wide-member
+    {
+        let total = 0;
+        match (n) {
+            1 => {
+                total = n * 2;
+                total == 2; // expect: unused-statement
+            },
+            default => {
+                total = "a"; // expect: invalid-local-assignment-value
+            },
+        }
+        return total;
+    }
+
+    public void listed(List<int> items) // expect: too-wide-member
+    {
+        match (items) {
+            [int first, ...List<int> rest] => {
+                this.listed(rest);
+                this.log(first);
+            },
+            [] => {},
+        }
+    }
+
+    public void log(int n) {} // expect: too-wide-member
+}

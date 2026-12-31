@@ -2283,7 +2283,8 @@ impl Checker<'_> {
         let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
         for row in pattern.row + 1..end {
             let one = At { file: pattern.file, row };
-            if self.kind(one) != NodeKind::TypePattern {
+            // A list's rest is bound as the type written before its name.
+            if !matches!(self.kind(one), NodeKind::TypePattern | NodeKind::RestPattern) {
                 continue;
             }
             let Some(hint) = self.child(one, NodeKind::Hint) else {
@@ -3315,6 +3316,8 @@ impl Checker<'_> {
                 }
                 let before = self.now.clone();
                 let mut all = NEVER;
+                // What each arm that finishes leaves, so the code after knows what any of them does.
+                let mut finished = Vec::new();
                 for &arm in arms {
                     for inner in self.parts(arm) {
                         self.restore(&before);
@@ -3333,11 +3336,28 @@ impl Checker<'_> {
                             }
                         }
                         self.leave(count);
+                        if !self.now.dead {
+                            finished.push(self.now.clone());
+                        }
                     }
                 }
                 self.restore(&before);
+                if let Some((first, rest)) = finished.split_first() {
+                    self.restore(first);
+                    for one in rest {
+                        self.merge(one);
+                    }
+                } else if !arms.is_empty() {
+                    self.now.dead = true;
+                }
 
                 all
+            }
+            // The block of a `match` arm, whose statements are checked as any are.
+            NodeKind::Block => {
+                self.statement(at);
+
+                VOID
             }
             // A `yield` is a statement in PHP#, so it has no value.
             NodeKind::Yield => {
