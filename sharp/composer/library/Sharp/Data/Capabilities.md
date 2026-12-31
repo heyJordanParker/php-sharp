@@ -5,6 +5,7 @@
 - A PHP# developer can load an object's related objects with it.
 - A PHP# developer can read a list one page at a time.
 - A PHP# developer can change several things together or not at all.
+- A PHP# developer can recover from a caught statement error inside an open transaction via nested `Database.transaction` savepoints.
 - A PHP# developer can run SQL of their own.
 - A PHP# developer can change a database's tables with migrations.
 - A PHP# developer can keep a value in a cache that several servers share.
