@@ -202,7 +202,7 @@ mod tests {
             assert_eq!(characters(&text), whole.len());
             let mut seed = 7usize;
             for _ in 0..4_000 {
-                seed = seed * 16_807 % 2_147_483_647;
+                seed = seed * 16_807 % 0x7FFF_FFFF;
                 let (start, length) = (seed % (whole.len() + 1), seed / 1024 % (whole.len() + 9));
                 let end = (start + length).min(whole.len());
                 let cut = part(&text, start, length);

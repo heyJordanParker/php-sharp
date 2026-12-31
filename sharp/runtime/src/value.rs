@@ -3216,7 +3216,7 @@ mod tests {
             let (mut list, mut deque) = (Elements::new(Vec::new()), VecDeque::new());
             let mut seed = 7usize;
             for _ in 0..20_000 {
-                seed = seed * 16_807 % 2_147_483_647;
+                seed = seed * 16_807 % 0x7FFF_FFFF;
                 let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
                 match seed / 8 % 8 {
                     turn if turn < grows && seed.is_multiple_of(2) => {
@@ -3258,7 +3258,7 @@ mod tests {
             let (mut list, mut deque) = (List::with_copies(&held[..turn % 5], turn % 5), VecDeque::new());
             deque.extend(&held[..turn % 5]);
             for _ in 0..turn % 40 {
-                seed = seed * 16_807 % 2_147_483_647;
+                seed = seed * 16_807 % 0x7FFF_FFFF;
                 let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
                 match seed / 8 % 9 {
                     0..=2 => {

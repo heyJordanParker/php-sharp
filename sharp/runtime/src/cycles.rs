@@ -856,7 +856,7 @@ mod tests {
         });
         assert!(freed.join().is_ok(), "the other thread frees it");
 
-        assert_eq!(super::ROOTS.with_borrow(hashbrown::HashSet::len), 0, "a freed object is listed");
+        assert_eq!(super::ROOTS.with_borrow(|roots| roots.count), 0, "a freed object is listed");
     }
 
     #[test]

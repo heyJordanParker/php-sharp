@@ -50,7 +50,7 @@ fn an_int_is_read_as_rust_reads_it() {
     for text in texts {
         let expected = text.parse::<i64>().ok();
         // A part of a longer text ends in no zeros of its own.
-        let part = Text::new([&long[..], text.as_bytes(), b"99999999"].concat()).view(64..64 + text.len());
+        let part = Text::new([&*long, text.as_bytes(), b"99999999"].concat()).view(64..64 + text.len());
         for held in [Text::new(text.as_bytes().to_vec()), part] {
             let read = sharp_int_read(ManuallyDrop::new(held), 10);
             assert_eq!(read.there.then_some(read.int), expected, "{text}");
@@ -90,7 +90,7 @@ fn a_float_is_read_as_rust_reads_it() {
     ];
     for text in texts {
         let read = sharp_float_read(ManuallyDrop::new(Text::new(text.as_bytes().to_vec())));
-        assert_eq!(read.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}");
+        assert_eq!(Ok(read.to_bits()), text.parse::<f64>().map(f64::to_bits), "{text}");
     }
     for text in ["", "-", ".", "1.", "-.", "1..2", "1.2.3", "a", "1a", " 1", "1e", "e5", "1e999", "inf", "NaN"] {
         assert!(sharp_float_read(ManuallyDrop::new(Text::new(text.as_bytes().to_vec()))).is_nan(), "{text}");

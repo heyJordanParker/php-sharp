@@ -487,7 +487,7 @@ mod tests {
 
     /// Numbers that repeat, as xorshift gives them.
     fn numbers(count: usize, most: u64) -> Vec<u64> {
-        let mut state = 88_172_645_463_325_252_u64;
+        let mut state = 88_172_645_463_325_252u64;
 
         (0..count)
             .map(|_| {

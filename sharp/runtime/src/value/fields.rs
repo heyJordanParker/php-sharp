@@ -679,7 +679,7 @@ mod tests {
         let (mut list, mut deque) = (Fields::new(Vec::new(), Shape { words: 3, counted: 0 }), VecDeque::new());
         let mut seed = 7usize;
         for _ in 0..20_000 {
-            seed = seed * 16_807 % 2_147_483_647;
+            seed = seed * 16_807 % 0x7FFF_FFFF;
             let (one, at) = ([seed as u64, 1, seed as u64 / 3], seed / 64 % (deque.len() + 1));
             match seed / 8 % 8 {
                 0 => {

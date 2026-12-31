@@ -505,7 +505,7 @@ mod tests {
 
     /// Integers of up to so many words, many of whose words are all zeros or all ones.
     fn integers(most: usize, count: usize) -> Vec<Whole> {
-        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;

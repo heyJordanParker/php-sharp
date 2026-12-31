@@ -55,18 +55,19 @@ fn places_are_those_of_the_parts() {
             for scheme in ["http", "https", "HTTP", "httpx"] {
                 let url = format!("{scheme}://{host}{port}{path}{end}");
                 let Some(places) = places(url.as_bytes()) else { continue };
-                let place = |at: u32, bits: u32| usize::try_from(places >> at & ((1 << bits) - 1)).expect("a place");
+                let place =
+                    |at: u32, bits: u32| usize::try_from((places >> at) & ((1 << bits) - 1)).unwrap_or(usize::MAX);
                 let (scheme, host, port) = (place(0, 5), place(5, 12), place(17, 17));
                 let (path, query) = (place(37, 12), place(49, 12));
-                let part = |from: usize, to: usize| text(&url[from..to]);
+                let piece = |from: usize, to: usize| text(&url[from..to]);
                 let path_start = host + place(34, 3);
                 let expected = Url {
-                    scheme: part(0, scheme),
-                    host: part(scheme + 3, host),
-                    port: port.checked_sub(1).map(|port| u16::try_from(port).expect("a port")),
-                    path: (path_start < path).then(|| part(path_start, path)).flatten(),
-                    query: (path < query).then(|| part(path + 1, query)).flatten(),
-                    fragment: (query < url.len()).then(|| part(query + 1, url.len())).flatten(),
+                    scheme: piece(0, scheme),
+                    host: piece(scheme + 3, host),
+                    port: port.checked_sub(1).and_then(|port| u16::try_from(port).ok()),
+                    path: (path_start < path).then(|| piece(path_start, path)).flatten(),
+                    query: (path < query).then(|| piece(path + 1, query)).flatten(),
+                    fragment: (query < url.len()).then(|| piece(query + 1, url.len())).flatten(),
                     ..Url::default()
                 };
                 assert_eq!(parse_url(url.as_bytes()), Some(expected), "{url}");

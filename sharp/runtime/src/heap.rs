@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn large_memory_keeps_what_is_written_and_never_overlaps() {
-        let mut state = 88_172_645_463_325_252_u64;
+        let mut state = 88_172_645_463_325_252u64;
         let mut next = |most: usize| {
             state ^= state << 13;
             state ^= state >> 7;

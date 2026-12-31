@@ -31,7 +31,7 @@ fn texts_join_into_one_of_their_own() {
     let text = Text::new(b"ab".to_vec());
     let part = [text.as_ptr() as u64, text.len() as u64];
     let int = |value: i64| [value.cast_unsigned(), u64::MAX];
-    let parts = [part, int(i64::MIN), int(0), part, int(1234567)];
+    let parts = [part, int(i64::MIN), int(0), part, int(1_234_567)];
     // SAFETY: the array holds its parts.
     let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
     assert_eq!(&*joined, b"ab-92233720368547758080ab1234567");
@@ -82,8 +82,8 @@ fn parts_after_a_text_leave_its_other_holders_what_they_hold() {
     for length in [3, 5000] {
         let start = vec![b'a'; length];
         let mut text = Text::of(b"");
-        // SAFETY: the parts are the bytes of the slices, which outlive the call.
         let grown = [[start.as_ptr() as u64, start.len() as u64], part(b"b")];
+        // SAFETY: the parts are the bytes of the slices, which outlive the call.
         text = unsafe { sharp_text_append(text, grown.as_ptr(), 2) };
         let kept = text.clone();
         let more = [part(b"c"), part(b"d")];
