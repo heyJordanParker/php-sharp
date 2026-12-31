@@ -4204,6 +4204,20 @@ impl<'program> Front<'program> {
         (name, holder): (&[u8], mir::Local),
         source: &Access<'_>,
     ) -> Result<mir::Statement, Unsupported> {
+        // A property of an object of no known class is shared by the object and its name, which each read and write finds.
+        if let Access::Property(access) = source
+            && let ClassLikeMemberSelector::Identifier(property) = &access.property
+            && !is_this(access.object)
+        {
+            let object = self.value_of(body, access.object, Type::Object)?;
+            if self.class_of(body, &object).is_none() {
+                body.set.insert(name.to_vec());
+                let given = vec![boxed(Type::Object, object), mir::Expression::Text(property.value.to_vec())];
+                let cell = mir::Expression::Runtime("sharp_property_share", Type::Object, given);
+
+                return Ok(mir::Statement::Set(holder, cell));
+            }
+        }
         let (object, class, index, field) = self.property(body, source)?;
         if !self.celled(&field) {
             return self.refuse(expression, "A reference of this form");

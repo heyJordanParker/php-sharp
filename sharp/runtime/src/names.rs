@@ -1264,15 +1264,16 @@ fn places(object: &Reference) -> Option<(Vec<u8>, Vec<Place>)> {
 }
 
 /// Writes the value to the property, and gives false where it throws PHP's `TypeError`.
-fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
+fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed, reference: bool) -> bool {
     let mut value = value;
     let mask = place.strict.then(|| crate::compiled::mask_of(&place.written)).flatten();
     if let Some(mask) = mask {
         match crate::compiled::read_as(value, mask | crate::compiled::STRICT) {
             Ok(read) => value = read,
             Err(refused) => {
+                let held = if reference { "reference held by property" } else { "property" };
                 let message = format!(
-                    "Cannot assign {} to property {}::${} of type {}",
+                    "Cannot assign {} to {held} {}::${} of type {}",
                     type_name(&refused),
                     String::from_utf8_lossy(class).replace('.', "\\"),
                     String::from_utf8_lossy(&place.name),
@@ -1349,6 +1350,17 @@ pub(crate) fn refused_unset(object: &Reference, name: &[u8], from: &[u8]) -> boo
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
+    write_field_by(object, name, value, from, false)
+}
+
+/// [`write_field`], for a write through a reference the property holds, whose `TypeError` says so.
+pub(crate) fn write_field_by(
+    object: &Reference,
+    name: &[u8],
+    value: Mixed,
+    from: &[u8],
+    reference: bool,
+) -> Option<Mixed> {
     let value = date_time::set_interval_property(object, name, value)?;
     let Some((class, places)) = places(object) else {
         return Some(value);
@@ -1400,7 +1412,7 @@ pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &
 
         return None;
     }
-    put(object, &class, place, value);
+    put(object, &class, place, value, reference);
 
     None
 }
@@ -1464,7 +1476,7 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
 
             return Some(Mixed::Null);
         };
-        if !put(object, &name, &places[at], held) {
+        if !put(object, &name, &places[at], held, false) {
             return Some(Mixed::Null);
         }
         filled[at] = true;
