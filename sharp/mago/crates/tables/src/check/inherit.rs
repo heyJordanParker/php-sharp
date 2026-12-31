@@ -507,8 +507,9 @@ impl Checker<'_> {
         let mut up = self.types.all[parent as usize].key;
         for _ in 0..64 {
             let above = &self.declarations.classes[up as usize];
-            let short = self.short_name(above.name);
-            for &member in above.members.values() {
+            let (name, members) = (above.name, above.members.values().copied().collect::<Vec<_>>());
+            let short = self.short_name(name);
+            for member in members {
                 let one = &self.declarations.members[member as usize];
                 let named = self.kind(one.at) == NodeKind::NamedConstructor;
                 if (named || one.name == short)
