@@ -61,4 +61,16 @@ public class Kept // expect: too-wide-member, unused-class
             this.use(key, value);
         }
     }
+
+    public void either(Kept | Side one) // expect: too-wide-member
+    {
+        this.use(one);
+    }
+
+    public void neither(Kept | Lawful one) // expect: too-wide-member
+    {
+        one.side(); // expect: non-existent-method
+        this.use(one.total); // expect: non-existent-property
+        this.use(typeof(Kept).LOOP); // expect: invalid-class-string-expression
+    }
 }

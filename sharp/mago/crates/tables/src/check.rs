@@ -3578,6 +3578,24 @@ impl Checker<'_> {
         self.above(of).into_iter().find_map(|above| self.find(above, called))
     }
 
+    /// Whether `of` is one class or another of the project, and one of them has no member `called`.
+    fn one_class_lacks(&mut self, of: TypeId, called: Name) -> bool {
+        if self.types.shape(of) != Shape::Union {
+            return false;
+        }
+        let arms = self.types.all[of as usize].arguments.clone();
+        let declared = arms.iter().all(|&arm| {
+            self.types.shape(arm) == Shape::Class && {
+                let class = self.types.all[arm as usize].key;
+                self.sharp(class)
+                    && !self.open(class)
+                    && self.declarations.classes[class as usize].kind == NodeKind::Class
+            }
+        });
+
+        declared && arms.iter().any(|&arm| self.find(arm, called).or_else(|| self.extension(arm, called)).is_none())
+    }
+
     fn extension(&mut self, of: TypeId, called: Name) -> Option<(u32, Given)> {
         // A readonly value has the same members, and refuses some of them.
         let of = self.thaw(of);
@@ -3947,6 +3965,12 @@ impl Checker<'_> {
                 return ANY;
             }
 
+            if self.one_class_lacks(of, called) {
+                self.found("non-existent-property", at);
+
+                return ANY;
+            }
+
             return self.unknown("a property of another type");
         };
         self.conditioned_value(member, at);
@@ -3954,6 +3978,10 @@ impl Checker<'_> {
             self.constructor_value(member, at);
         }
         let sort = self.declarations.members[member as usize].sort;
+        // A class value reflects, and reads no static.
+        if self.kind(before) == NodeKind::TypeOf && sort == Sort::Constant {
+            self.found("invalid-class-string-expression", at);
+        }
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
         } else if named && sort == Sort::Property && !self.declarations.members[member as usize].is_static {
@@ -4297,6 +4325,12 @@ impl Checker<'_> {
             }
 
             if !named && (self.scalar(of) || self.types.shape(of) == Shape::Function) {
+                self.found("non-existent-method", at);
+
+                return ANY;
+            }
+
+            if self.one_class_lacks(of, called) {
                 self.found("non-existent-method", at);
 
                 return ANY;
