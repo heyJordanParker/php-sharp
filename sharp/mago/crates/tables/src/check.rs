@@ -40,6 +40,7 @@ mod values;
 mod variance;
 mod wide;
 mod written;
+mod written;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;

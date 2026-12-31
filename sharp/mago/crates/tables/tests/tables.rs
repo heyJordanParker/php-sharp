@@ -155,3 +155,48 @@ fn an_answer_is_read_at_its_node() {
 
     assert_eq!(read, [INT, INT]);
 }
+
+/// Compiling writes each type into the compiled program, in the spelling the engine parses.
+#[test]
+fn each_type_is_written_as_the_engine_reads_it() {
+    let written = [
+        "int",
+        "string?",
+        "List<int>",
+        "Set<float>",
+        "Map<string, App.Sum>",
+        "Iterable<bool>",
+        "App.Sum",
+        "App.Sum?",
+        "int|string",
+        "(int|string)?",
+        "[string, int]",
+        "Function<int(string)>",
+        "Object",
+        "Any",
+        "Any?",
+    ];
+    let mut source = "namespace App;\n\npublic class Sum\n{\n    public void all()\n    {\n".to_owned();
+    for (number, text) in written.iter().enumerate() {
+        source.push_str(&format!("        {} v{number} = make();\n", text.replace("App.", "")));
+    }
+    source.push_str("    }\n}\n");
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.clone().into_bytes().into()));
+    arena.reset();
+    let rows = Tables::rows_by_node(&arena, b"app/Sum.sharp", source.as_bytes());
+    let plain = Planted(PathBuf::from("none"));
+    let mut read = Vec::new();
+
+    mago_tables::check::check(&mut tables, &plain, &mut |_, answers, classes| {
+        for (number, text) in written.iter().enumerate() {
+            let text = text.replace("App.", "");
+            let start = source.find(&format!("{text} v{number} ")).unwrap() as u32;
+            let row = rows[&(NodeKind::Hint, start, start + text.len() as u32)] as usize;
+            read.push(classes.written(answers.types[row]));
+        }
+    });
+
+    assert_eq!(read, written);
+}

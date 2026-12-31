@@ -1,104 +1,63 @@
-//! What the declarations of the project write: a type that says nothing, a type parameter nothing names and a PHP
-//! exception's name.
+//! A type as compiling writes it into the compiled program, the one PHP# spelling the engine parses: a class by its
+//! full dotted name, a class's type parameter as `$` and its place, and a method's as `#` and its place.
 
-use mago_names::HOST_EXCEPTIONS;
-use mago_syntax::cst::NodeKind;
+use super::Classes;
+use crate::types::MIXED;
+use crate::types::NULL;
+use crate::types::Shape;
+use crate::types::TypeId;
 
-use crate::declarations::At;
+impl Classes<'_> {
+    /// The text of the type `of`.
+    #[must_use]
+    pub fn written(&self, of: TypeId) -> String {
+        let made = &self.types.all[of as usize];
+        let parts =
+            |from: usize| made.arguments.iter().skip(from).map(|&one| self.written(one)).collect::<Vec<_>>().join(", ");
 
-use super::Checker;
+        match made.shape {
+            Shape::Never => "never".to_owned(),
+            Shape::Null => "null".to_owned(),
+            Shape::Void => "void".to_owned(),
+            Shape::Bool | Shape::Literal => "bool".to_owned(),
+            Shape::Int => "int".to_owned(),
+            Shape::Float => "float".to_owned(),
+            Shape::Text => "string".to_owned(),
+            Shape::Any if of == MIXED => "Any".to_owned(),
+            Shape::Object => "Object".to_owned(),
+            Shape::Class => {
+                let name = self.declarations.classes[made.key as usize].name;
+                let name = String::from_utf8_lossy(self.tables.names.text(name)).replace('\\', ".");
 
-impl Checker<'_> {
-    pub(super) fn written_declarations(&mut self) {
-        for file in 0..self.tables.files.len() as u32 {
-            if !self.library(file) {
-                self.host_exception_names(file);
+                if made.arguments.is_empty() { name } else { format!("{name}<{}>", parts(0)) }
             }
-        }
-        for class in 1..self.declarations.classes.len() as u32 {
-            let row = &self.declarations.classes[class as usize];
-            let (kind, at, internal) = (row.kind, row.at, row.internal);
-            if at.file as usize >= self.tables.files.len() || self.library(at.file) {
-                continue;
+            Shape::List => format!("List<{}>", parts(0)),
+            Shape::Set => format!("Set<{}>", parts(0)),
+            Shape::Map => format!("Map<{}>", parts(0)),
+            Shape::Iterable => format!("Iterable<{}>", parts(0)),
+            Shape::Tuple => format!("[{}]", parts(0)),
+            Shape::Function => {
+                let result = made.arguments.first().map_or_else(|| "void".to_owned(), |&one| self.written(one));
+
+                format!("Function<{result}({})>", parts(1))
             }
-            if kind == NodeKind::Extension {
-                continue;
-            }
-            if !internal {
-                for part in self.parts(at) {
-                    self.imprecise_types(part);
+            Shape::Parameter if made.key & 0x8000_0000 == 0 => format!("#{}", made.key & 0xff),
+            Shape::Parameter => format!("${}", made.key & 0xff),
+            Shape::Union => {
+                let mut members: Vec<String> =
+                    made.arguments.iter().filter(|&&one| one != NULL).map(|&one| self.written(one)).collect();
+                members.sort_unstable();
+                members.dedup();
+                let nullable = made.arguments.contains(&NULL);
+                match members.as_slice() {
+                    [] => "null".to_owned(),
+                    [one] if nullable => format!("{one}?"),
+                    _ if nullable => format!("({})?", members.join("|")),
+                    _ => members.join("|"),
                 }
             }
+            // Nothing types it, or it follows an argument, which no compiled type does.
+            Shape::Any | Shape::Variable | Shape::Conditional => "Any?".to_owned(),
         }
-    }
-
-    /// Refuses a name of one of PHP's exceptions, where a type is written, one is made or one is imported.
-    fn host_exception_names(&mut self, file: u32) {
-        let rows = self.tables.files[file as usize].len() as u32;
-        for row in 0..rows {
-            let at = At { file, row };
-            if !matches!(self.kind(at), NodeKind::Hint | NodeKind::Instantiation | NodeKind::UseItem | NodeKind::Extern)
-            {
-                continue;
-            }
-            let Some(named) = self.parts(at).into_iter().find(|&one| !matches!(self.kind(one), NodeKind::Modifier))
-            else {
-                continue;
-            };
-            if !matches!(self.kind(named), NodeKind::Identifier | NodeKind::LocalIdentifier) {
-                continue;
-            }
-            let full = self.name(named);
-            let short = self.short_name(full);
-            // A class of the project keeps its own name.
-            if short != full && self.declarations.by_name.contains_key(&full) {
-                continue;
-            }
-            if HOST_EXCEPTIONS.iter().any(|(host, _)| host.as_bytes() == self.text(short)) {
-                self.found("php-exception-name", named);
-            }
-        }
-    }
-
-    /// Refuses a public member of the class part `part` whose type names `Any` or `Object`.
-    fn imprecise_types(&mut self, part: At) {
-        let written = match self.kind(part) {
-            NodeKind::Method | NodeKind::NamedConstructor => part,
-            NodeKind::Property => match self.parts(part).first() {
-                Some(&written) => written,
-                None => return,
-            },
-            _ => return,
-        };
-        if !self.modified(written, b"public") || self.modified(written, b"override") {
-            return;
-        }
-        let mut hints = Vec::new();
-        for one in self.parts(written) {
-            match self.kind(one) {
-                NodeKind::Hint => hints.push(one),
-                NodeKind::FunctionLikeReturnTypeHint => hints.extend(self.child(one, NodeKind::Hint)),
-                // A parameter that declares a property is that property's.
-                NodeKind::FunctionLikeParameterList => {
-                    hints.extend(self.parts(one).into_iter().filter_map(|one| self.child(one, NodeKind::Hint)));
-                }
-                _ => {}
-            }
-        }
-        for hint in hints {
-            if self.names_one_of(hint, [b"Any", b"Object"]) {
-                self.found("imprecise-type", hint);
-            }
-        }
-    }
-
-    /// Whether some row below `at` names one of `wanted`.
-    fn names_one_of(&self, at: At, wanted: [&[u8]; 2]) -> bool {
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
-
-        (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
-            matches!(self.kind(one), NodeKind::Identifier | NodeKind::LocalIdentifier)
-                && wanted.contains(&self.text(self.name(one)))
-        })
     }
 }
