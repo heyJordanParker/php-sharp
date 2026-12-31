@@ -688,7 +688,59 @@ impl Drop for Bytes {
     }
 }
 
+impl Bytes {
+    /// The table of a `string` whose bytes stand after its object, in one allocation.
+    const COPIED: &'static Table = &Table {
+        free: Self::free_copied,
+        visit: None,
+        numbered: 0,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::free_copied,
+    };
+
+    /// The allocation of an object and `length` bytes after it.
+    fn with_bytes(length: usize) -> std::alloc::Layout {
+        let size = size_of::<Object<Self>>().saturating_add(length);
+
+        std::alloc::Layout::from_size_align(size, align_of::<Object<Self>>())
+            .unwrap_or_else(|_| panic!("a string of {length} bytes is more than memory holds"))
+    }
+
+    unsafe extern "C" fn free_copied(object: NonNull<Header>) {
+        // SAFETY: only `Text::copied` gives an object this table, and its last holder is gone.
+        let length = unsafe { object.cast::<Object<Self>>().as_ref() }.body.length;
+        // SAFETY: `Text::copied` allocated it so, and nothing in it drops.
+        unsafe { std::alloc::dealloc(object.as_ptr().cast(), Self::with_bytes(length)) };
+    }
+}
+
 impl Text {
+    /// A copy of the bytes, held in one allocation with its object, as PHP's `zend_string` is.
+    #[must_use]
+    pub fn copied(bytes: &[u8]) -> Self {
+        let layout = Bytes::with_bytes(bytes.len());
+        // SAFETY: the layout holds the object at least.
+        let memory = unsafe { std::alloc::alloc(layout) };
+        // The layout is of the object's alignment.
+        #[allow(clippy::cast_ptr_alignment)]
+        let object = memory.cast::<Object<Bytes>>();
+        let Some(object) = NonNull::new(object) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        // SAFETY: the allocation holds the object and then `bytes.len()` bytes.
+        let start = unsafe { object.add(1) }.cast::<u8>();
+        // SAFETY: as above, and nothing else has the new allocation.
+        unsafe { start.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len()) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(Bytes::COPIED) };
+        let body = Bytes { start, length: bytes.len(), of: None, hash: AtomicU64::new(0) };
+        // SAFETY: as above.
+        unsafe { object.write(Object { header, body }) };
+
+        Self(Reference(object.cast()))
+    }
+
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
         let buffer = Box::leak(bytes.into_boxed_slice());
