@@ -1223,7 +1223,8 @@ impl Checker<'_> {
                             "invalid-constant-value"
                         };
                         self.take(got, held, value, code, code);
-                        if let Some(member) = property
+                        // A constant's member is declared by the row that writes it, and a property's inside it.
+                        if let Some(&member) = self.declarations.by_row.get(&(at.file, at.row))
                             && self.kind(one) == NodeKind::ClassLikeConstantItem
                             && self.refers_back(member, value, &mut Vec::new())
                         {
