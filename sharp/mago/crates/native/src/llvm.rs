@@ -400,6 +400,12 @@ fn emit<'context>(
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
+            let expected = layout.object.get_field_types();
+            for (at, held) in fields.iter().enumerate() {
+                if expected.get(at) != Some(&held.get_type()) {
+                    eprintln!("MISMATCH case of {} field {at}: {:?} against {:?}", String::from_utf8_lossy(&class.name), expected.get(at), held.get_type());
+                }
+            }
             let case = module.add_global(layout.object, None, "case");
             case.set_initializer(&layout.object.const_named_struct(&fields));
             case.set_linkage(Linkage::Private);
