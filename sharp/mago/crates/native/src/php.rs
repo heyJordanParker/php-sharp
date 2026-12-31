@@ -1262,7 +1262,13 @@ impl<'program> Front<'program> {
             }
         };
         let mut held = self.used.iter().flat_map(|used| &used.properties);
-        if (self.runs_text || self.reflects) && held.any(|property| self.declared_hooks(property).is_some()) {
+        // A `get` hook runs where a write by name finds none to skip, and a `set` hook is what such a write would skip.
+        let sets = |property: &Field<'_>| {
+            self.declared_hooks(property).is_some_and(|hooked| {
+                hooked.hook_list.hooks.iter().any(|hook| hook.name.value.eq_ignore_ascii_case(b"set"))
+            })
+        };
+        if (self.runs_text || self.reflects) && held.any(sets) {
             return Err(self.unsupported("A property with hooks in a program that writes properties by name"));
         }
         let mut classes: Vec<mir::Class> = self
