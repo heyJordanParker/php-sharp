@@ -1,0 +1,12 @@
+namespace App.Kin;
+
+public class Kindling // expect: too-wide-member, unused-class
+{
+    private Dozer kit; // expect: write-only-property
+
+    public Kindling(Dozer kit)
+    {
+        this.kit = kit;
+        await kit.save(); // expect: await-outside-async
+    }
+}

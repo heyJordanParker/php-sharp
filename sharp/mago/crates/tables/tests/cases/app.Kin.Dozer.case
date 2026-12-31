@@ -1,10 +1,10 @@
 namespace App.Kin;
 
-public class Sleeper : Runner // expect: too-wide-member
+public class Dozer : Jogger // expect: too-wide-member
 {
     private int stored = 0; // expect: unused-property
 
-    public Sleeper() : base() {}
+    public Dozer() : base() {}
 
     public int run() => 1; // interface is async // expect: incompatible-async-modifier
 
@@ -14,7 +14,7 @@ public class Sleeper : Runner // expect: too-wide-member
 
     public async void save() {} // expect: too-wide-member
 
-    public async Sleeper? find() => null; // expect: too-wide-member
+    public async Dozer? find() => null; // expect: too-wide-member
 
     public int take(int value) => value; // expect: too-wide-member
 
