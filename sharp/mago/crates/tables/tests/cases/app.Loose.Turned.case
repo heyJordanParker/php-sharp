@@ -7,7 +7,7 @@ public enum Turned // expect: too-wide-member, unused-class
 
     public int twice(int n, Turned other) // expect: too-wide-member
     {
-        if (n == 1 && n == 2) { // expect: impossible-condition, impossible-condition, redundant-comparison, redundant-logical-operation
+        if (n == 1 && n == 2) { // expect: impossible-condition, redundant-comparison, redundant-logical-operation
             return 0;
         }
         if (other == Turned.Left) {

@@ -3619,11 +3619,11 @@ impl Checker<'_> {
                 self.restore(&before);
                 self.known.truncate(known);
 
-                match settled {
-                    true if operator == b"&&" => FALSE,
-                    true => TRUE,
-                    false => BOOL,
+                if settled && self.condition_at == Some(at) {
+                    self.found(gives, at);
                 }
+
+                BOOL
             }
             b"==" | b"!=" => {
                 let left = self.value(first, ANY);
