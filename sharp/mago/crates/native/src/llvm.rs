@@ -111,6 +111,7 @@ mod ready;
 mod rooms;
 mod rows;
 mod scattered;
+mod settled;
 mod sources;
 mod spans;
 mod spelled;
@@ -424,6 +425,15 @@ fn families(classes: &[Class]) -> Vec<usize> {
     classes.iter().map(|class| find(&above, named[class.name.as_slice()])).collect()
 }
 
+/// Says that nearly no run calls the function. LLVM keeps each call of it apart, as code that a few of them share would
+/// have what they differ in worked out ahead of each check.
+fn mark_rare(context: &Context, function: FunctionValue<'_>) {
+    for name in ["cold", "noinline", "nomerge", "nounwind"] {
+        let held = context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
+        function.add_attribute(AttributeLoc::Function, held);
+    }
+}
+
 /// The name LLVM pairs what allocates with what frees by.
 const FAMILY: &str = "sharp";
 
@@ -543,6 +553,7 @@ fn emit<'context>(
     let keys_throw = keys::may_throw(program);
     let queues = program.functions.iter().any(takes_first);
     let spans = spans::Spans::of(program);
+    let settled = settled::settled(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -626,7 +637,13 @@ fn emit<'context>(
             nothing.fn_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false),
             None,
         ),
-        undefined_key: module.add_function("sharp_text_undefined_key", pointer.fn_type(&[integer.into()], false), None),
+        undefined_key: {
+            let kind = pointer.fn_type(&[integer.into()], false);
+            let function = module.add_function("sharp_text_undefined_key", kind, None);
+            mark_rare(context, function);
+
+            function
+        },
         write_line: module.add_function(
             "sharp_console_write_line",
             nothing.fn_type(&[pointer.into(), integer.into()], false),
@@ -813,6 +830,8 @@ fn emit<'context>(
         targets: Vec::new(),
         proven: loops::Proven::default(),
         spans: &spans,
+        settled: &settled,
+        makes: false,
         in_case: None,
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
@@ -857,13 +876,26 @@ fn emit<'context>(
         for (place, turn) in turns.iter().enumerate() {
             let next = turns.get(place + 1).unwrap_or(value);
             let lender = lender.clone();
-            let written = Writer { lender, again: Some((id, *next)), ends: last == Some(id), ..writer(*turn) };
+            let written = Writer {
+                lender,
+                again: Some((id, *next)),
+                ends: last == Some(id),
+                makes: settled.makes[id],
+                ..writer(*turn)
+            };
             // Every call of a function with a subprogram says where it is, also those before its first line.
             written.located(0);
             written.write(function)?;
         }
         if let Some(second) = wide[id] {
-            let written = Writer { lender, is_wide: true, again: None, ends: last == Some(id), ..writer(second) };
+            let written = Writer {
+                lender,
+                is_wide: true,
+                again: None,
+                ends: last == Some(id),
+                makes: settled.makes[id],
+                ..writer(second)
+            };
             written.located(0);
             written.write(function)?;
         }
@@ -1416,10 +1448,7 @@ impl<'context> ExceptionLayout<'context> {
         let drops = [drop_entry, shared_drop];
         let shape = pointer.fn_type(&[pointer.into(), pointer.into()], false);
         let make = module.add_function("exception.make", shape, Some(Linkage::Internal));
-        for name in ["cold", "noinline", "nounwind"] {
-            let held = context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
-            make.add_attribute(AttributeLoc::Function, held);
-        }
+        mark_rare(context, make);
 
         Ok(Self { object, table: table.as_pointer_value(), drops, make })
     }
@@ -2276,6 +2305,9 @@ struct Writer<'context, 'program, 'body> {
     proven: loops::Proven,
     /// What is known of the numbers of the whole program.
     spans: &'body spans::Spans,
+    settled: &'body settled::Settled,
+    /// Whether the function runs only as an object is made.
+    makes: bool,
     /// What must hold for a sum being written to throw, where it is worked out in either case.
     in_case: Option<choose::Case<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
@@ -3991,10 +4023,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (element, held) = self.element(value)?;
         self.lead(list, value)?;
         // A list no other holder reads is written where it is. The runtime copies any other first.
-        if matches!(place, Place::Local(local) if self.alone.contains(&loops::Held::Local(*local))) {
+        if matches!(place, Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)))
+            || self.is_own(place)
+        {
             // SAFETY: the index is one the list has.
             let place = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
             self.store_as(place, value, Memory::of_element(element))?;
+            if let Some(object) = object {
+                self.release(object)?;
+            }
             return Ok(value);
         }
         let alone = self.held_alone(list)?;
@@ -4044,6 +4081,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room, "")?;
         let fits = match place {
             Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
+            place if self.is_own(place) => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
         };
         let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
@@ -4329,6 +4367,49 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         branch
             .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
             .map_err(|_| Failure::new("a branch takes no weights"))
+    }
+
+    /// What is known of the field in this function. Threads that share an object may each change a list in it.
+    fn field_of(&self, class: ClassId, index: usize) -> settled::Known {
+        if self.shared { settled::Known::default() } else { self.settled.field(self.families[class.0], index) }
+    }
+
+    /// Whether nothing but the place, which is a field, ever holds the list in it.
+    fn is_own(&self, place: &Place) -> bool {
+        matches!(place, Place::Field(_, class, index) if self.field_of(*class, *index).is_own)
+    }
+
+    /// Makes the field the only holder of the list it was given, where the code that writes the list rests on that.
+    fn own_given(
+        &self,
+        slot: PointerValue<'context>,
+        class: ClassId,
+        index: usize,
+        given: Option<&Expression>,
+    ) -> Result<(), Failure> {
+        match self.classes[class.0].fields[index] {
+            Type::List(element)
+                if self.settled.field(self.families[class.0], index).is_own && !given.is_some_and(settled::is_new) =>
+            {
+                self.hold_alone(slot, element)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Says that a load of the field reads the same value each time, where no code but the constructor writes it.
+    fn settle(&self, read: BasicValueEnum<'context>, class: ClassId, index: usize) -> Result<(), Failure> {
+        // A case and the statics of a class lie in the program itself, and LLVM looks for other loads of what does in
+        // every function, though it may only use those of the one it reads.
+        if self.makes || !self.classes[class.0].cases.is_empty() || !self.field_of(class, index).stays {
+            return Ok(());
+        }
+        match read.as_instruction_value() {
+            Some(read) if read.get_opcode() == InstructionOpcode::Load => read
+                .set_metadata(self.context.metadata_node(&[]), self.context.get_kind_id("invariant.group"))
+                .map_err(|_| Failure::new("a load takes no group")),
+            _ => Ok(()),
+        }
     }
 
     /// Says what kind of memory a load reads, so LLVM knows which writes can't change it.
@@ -4872,12 +4953,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if !lent {
             self.keep(object);
         }
-        let value = self.value(value)?;
+        let source = value;
+        let value = self.value(source)?;
         self.kept.truncate(mark);
         if gives {
             self.retain(value)?;
         }
         self.store_as(slot, value, Memory::Field(self.families[class.0], index))?;
+        self.own_given(slot, class, index, Some(source))?;
         self.flag_write(object.into_pointer_value(), class, index)?;
         self.let_go(object, lent)?;
 
@@ -5169,10 +5252,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let object = self.value(object)?;
                 let mark = self.kept.len();
                 self.keep(object);
-                for (index, value) in values {
-                    let value = self.value(value)?;
+                for (index, given) in values {
+                    let value = self.value(given)?;
                     let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                     self.store(slot, value)?;
+                    self.own_given(slot, *class, *index, Some(given))?;
                     self.flag_write(object.into_pointer_value(), *class, *index)?;
                 }
                 self.kept.truncate(mark);
@@ -5183,6 +5267,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = self.builder.build_load(kind, slot, "")?;
                 self.tag(value, Memory::Field(self.families[class.0], *index))?;
                 self.bound(value, *class, *index)?;
+                self.settle(value, *class, *index)?;
                 self.written(object, lent, value, *class, *index)?;
                 self.retain(value)?;
                 self.let_go(object, lent)?;
@@ -5724,6 +5809,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = self.builder.build_load(kind, slot, "")?;
                 self.tag(value, Memory::Field(self.families[class.0], *index))?;
                 self.bound(value, *class, *index)?;
+                self.settle(value, *class, *index)?;
                 self.written(object, true, value, *class, *index)?;
                 value
             }

@@ -230,7 +230,7 @@ const fn is_known(kind: Type) -> bool {
 }
 
 /// sharp/runtime's functions that make a list of no element.
-const EMPTY: [&str; 4] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_", "sharp_list_some_"];
+pub(super) const EMPTY: [&str; 4] = ["sharp_list_room_", "sharp_list_most_", "sharp_list_counted_", "sharp_list_some_"];
 /// Those that give what the list, their first operand, holds, in another order or in part.
 const SAME: [&str; 6] = [
     "sharp_list_slice_",
@@ -252,7 +252,7 @@ const CHANGES: [&str; 6] = [
 /// Those that give the next part of the list that is their first operand, and change the place they read it from.
 const PARTS: [&str; 2] = ["sharp_list_next_chunk_", "sharp_list_next_window_"];
 
-fn is_of(symbol: &str, starts: &[&str]) -> bool {
+pub(super) fn is_of(symbol: &str, starts: &[&str]) -> bool {
     starts.iter().any(|start| symbol.starts_with(start))
 }
 
@@ -287,7 +287,7 @@ impl<'program> Finds<'program> {
             changed: false,
             marks: None,
         };
-        let open = found.called_from_elsewhere();
+        let open = called_from_elsewhere(program);
         for (id, function) in program.functions.iter().enumerate() {
             let set_first = set_first(function);
             for (local, kind) in function.locals.iter().enumerate().filter(|(_, kind)| is_known(**kind)) {
@@ -308,40 +308,6 @@ impl<'program> Finds<'program> {
         }
 
         found
-    }
-
-    /// The functions that other code than a call the source writes may run, with any values.
-    fn called_from_elsewhere(&self) -> Vec<bool> {
-        let program = self.program;
-        let mut mentions = Mentions(vec![0; program.functions.len()]);
-        let mut calls = vec![0usize; program.functions.len()];
-        for function in &program.functions {
-            walk::statements(&mut function.body.clone(), &mut mentions);
-            each_in(&function.body, &mut |node| {
-                if let Node::Expression(
-                    Expression::Call(called, _) | Expression::New(_, called, _) | Expression::Parallel(called, ..),
-                ) = node
-                {
-                    calls[called.0] += 1;
-                }
-            });
-        }
-        let mut open: Vec<bool> = mentions.0.iter().zip(&calls).map(|(named, called)| named != called).collect();
-        let mut opens = |function: FunctionId| open[function.0] = true;
-        opens(program.main);
-        if let Some(worker) = program.worker {
-            opens(worker.start);
-            opens(worker.stop);
-        }
-        for class in &program.classes {
-            class.methods.iter().flatten().copied().for_each(&mut opens);
-            class.keyed.iter().for_each(|(equals, hash)| {
-                opens(*equals);
-                opens(*hash);
-            });
-        }
-
-        open
     }
 
     fn function(&mut self, id: usize) {
@@ -754,6 +720,39 @@ impl<'program> Finds<'program> {
     }
 }
 
+/// The functions that other code than a call the source writes may run, with any values.
+pub(super) fn called_from_elsewhere(program: &Program) -> Vec<bool> {
+    let mut mentions = Mentions(vec![0; program.functions.len()]);
+    let mut calls = vec![0usize; program.functions.len()];
+    for function in &program.functions {
+        walk::statements(&mut function.body.clone(), &mut mentions);
+        each_in(&function.body, &mut |node| {
+            if let Node::Expression(
+                Expression::Call(called, _) | Expression::New(_, called, _) | Expression::Parallel(called, ..),
+            ) = node
+            {
+                calls[called.0] += 1;
+            }
+        });
+    }
+    let mut open: Vec<bool> = mentions.0.iter().zip(&calls).map(|(named, called)| named != called).collect();
+    let mut opens = |function: FunctionId| open[function.0] = true;
+    opens(program.main);
+    if let Some(worker) = program.worker {
+        opens(worker.start);
+        opens(worker.stop);
+    }
+    for class in &program.classes {
+        class.methods.iter().flatten().copied().for_each(&mut opens);
+        class.keyed.iter().for_each(|(equals, hash)| {
+            opens(*equals);
+            opens(*hash);
+        });
+    }
+
+    open
+}
+
 /// The locals that what `walk` reads writes.
 fn written_in(walk: impl FnOnce(&mut dyn FnMut(Node<'_>))) -> Vec<Local> {
     let mut written = Vec::new();
@@ -836,7 +835,7 @@ fn joined(first: Option<Span>, second: Option<Span>) -> Option<Span> {
 }
 
 /// The local or the field that holds the list that holds the place.
-fn root(place: &Place) -> &Place {
+pub(super) fn root(place: &Place) -> &Place {
     match place {
         Place::Element(outer, _) => root(outer),
         place => place,

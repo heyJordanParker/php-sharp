@@ -121,9 +121,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         self.kept.truncate(mark);
         let object = self.allocate(class)?;
-        for ((field, _), value) in values.iter().zip(held) {
+        for ((field, given), value) in values.iter().zip(held) {
             let slot = self.slot(object, class, *field)?;
             self.tag_store(self.builder.build_store(slot, value)?, Memory::Field(self.families[class.0], *field))?;
+            self.own_given(slot, class, *field, Some(given))?;
             self.flag_write(object, class, *field)?;
         }
 
@@ -163,6 +164,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             };
             let slot = self.slot(object, class, field)?;
             self.tag_store(self.builder.build_store(slot, value)?, Memory::Field(self.families[class.0], field))?;
+            self.own_given(slot, class, field, None)?;
             self.flag_write(object, class, field)?;
         }
         for (value, held) in values.into_iter().zip(held) {

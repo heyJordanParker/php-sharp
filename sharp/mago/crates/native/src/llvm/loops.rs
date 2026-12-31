@@ -31,6 +31,8 @@ use crate::mir::Type;
 
 /// How much code a loop may hold to be written twice.
 const TWICE: usize = 200;
+/// The turns of a loop that is short.
+const SHORT: i64 = 16;
 
 /// The parts of a loop, as [`Statement::Loop`] holds them.
 #[derive(Clone, Copy)]
@@ -165,6 +167,8 @@ struct Changes<'body> {
     /// The fields it writes, where it runs no code but its own, so each other field stays as it is. None where it may
     /// run any.
     fields: Option<Vec<(ClassId, usize)>>,
+    /// Whether it may leave in the first of a few turns.
+    is_short: bool,
 }
 
 /// A local that a loop only steps towards the other side of its condition, so it stays between what the two are before
@@ -220,6 +224,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.own_field(list, element)?;
             self.alone.push(list);
         }
+        self.alone.extend(self.own_lists(turns));
         let growing = self.growing.len();
         for local in self.texts_to_grow(turns) {
             let grows = self.grows_from_here(self.locals[local.0])?;
@@ -237,7 +242,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let rows = self.steady_rows(turns, &changes);
         self.rows = rows.iter().map(|row| row.held).collect();
-        let counted = self.counting_loop(turns, &changes);
+        let counted = self.counting_loop(turns, &changes).filter(|_| !changes.is_short);
         self.rows.clear();
         if let Some(counted) = counted {
             let (own, known) = (self.alone.len(), self.headers.len());
@@ -401,6 +406,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The lists in fields that the loop writes and that nothing else ever holds, whatever else the loop runs.
+    fn own_lists(&self, turns: Turns<'body>) -> Vec<Held> {
+        let (mut locals, mut found) = (Vec::new(), Vec::new());
+        turns.each(&mut |node| {
+            borrow::each_written(node, &mut |local| locals.push(local));
+            if let Node::Expression(Expression::SetElement(place, ..)) = node
+                && let Some(held @ Held::Field(_, class, index)) = self.held_at(place)
+                && !self.makes
+                && self.field_of(class, index).is_long
+                && !self.alone.contains(&held)
+                && !found.contains(&held)
+            {
+                found.push(held);
+            }
+        });
+        found.retain(|held| matches!(held, Held::Field(local, ..) if !locals.contains(local)));
+
+        found
     }
 
     /// The texts the loop only adds to, one text at a time, which mostly is a character.
@@ -665,7 +690,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn changes(&self, turns: Turns<'body>, fields: Option<Vec<(ClassId, usize)>>) -> Changes<'body> {
-        let mut changes = Changes { written: Vec::new(), named: Vec::new(), fields };
+        let mut changes = Changes { written: Vec::new(), named: Vec::new(), fields, is_short: is_short(turns) };
         let mut names = |local: Local, value: &'body Expression| {
             if self.lender.as_ref().is_some_and(|lender| lender.is_fixed(local)) {
                 changes.named.push((local, value));
@@ -695,7 +720,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Held::Field(local, class, index) => {
                 !changes.written.contains(&local)
                     && !self.classes[class.0].late.iter().any(|unset| unset.field == index)
-                    && (self.lender.as_ref().is_some_and(|lender| lender.lends(expression))
+                    && (!self.makes && !changes.is_short && self.field_of(class, index).is_long
+                        || self.lender.as_ref().is_some_and(|lender| lender.lends(expression))
                         || changes
                             .fields
                             .as_ref()
@@ -1125,4 +1151,18 @@ fn step_of(node: Node<'_>, local: Local) -> Vec<Option<(&Expression, i64)>> {
     }
 
     written
+}
+
+/// Whether the loop runs a few turns at most and may leave before the last of them, so what is done ahead of the first
+/// for all of them would take longer than the turns that run.
+fn is_short(turns: Turns<'_>) -> bool {
+    let is_end = |value: &Expression| matches!(borrow::without_site(value), Expression::Int(end) if end.abs() <= SHORT);
+    let ends = matches!(borrow::without_site(turns.condition),
+        Expression::Binary(_, Type::Int, one, two) if is_end(one) || is_end(two));
+    let mut leaves = false;
+    turns.each(&mut |node| {
+        leaves |= matches!(node, Node::Statement(Statement::Return(_) | Statement::Break(_)));
+    });
+
+    ends && leaves
 }
