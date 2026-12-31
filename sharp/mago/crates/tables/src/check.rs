@@ -2705,6 +2705,10 @@ impl Checker<'_> {
         match self.types.shape(wanted) {
             Shape::Union => self.types.all[wanted as usize].arguments.clone().iter().all(|&one| self.told(one)),
             Shape::Class => self.types.all[wanted as usize].arguments.is_empty(),
+            // A collection's element types are told where they are ones that are.
+            Shape::List | Shape::Set | Shape::Map => {
+                self.types.all[wanted as usize].arguments.clone().iter().all(|&one| self.told(one))
+            }
             _ => matches!(wanted, BOOL | INT | FLOAT | TEXT),
         }
     }
@@ -3310,7 +3314,7 @@ impl Checker<'_> {
         let first = argument(self, 0);
         let listed = |checker: &Self, of: Option<TypeId>| of.filter(|&of| checker.types.shape(of) == Shape::List);
         match self.text(called) {
-            b"str_replace" | b"str_ireplace" | b"preg_replace" => {
+            b"str_replace" | b"str_ireplace" => {
                 let subject = argument(self, 2)?;
 
                 (subject == TEXT).then_some(TEXT)
