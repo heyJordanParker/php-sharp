@@ -566,7 +566,11 @@ impl Checker<'_> {
                 let key = self.union(&iterable.key_type, scope);
                 let both = [value, key];
 
-                self.types.make(Shape::Iterable, 0, &both[..if self.types.is_any(key) { 1 } else { 2 }])
+                self.types.make(
+                    Shape::Iterable,
+                    0,
+                    &both[..if self.types.is_any(key) || self.types.holds(key, MIXED) { 1 } else { 2 }],
+                )
             }
             TAtomic::Callable(TCallable::Signature(signature)) => {
                 let mut all = vec![signature.get_return_type().map_or(ANY, |one| self.union(one, scope))];

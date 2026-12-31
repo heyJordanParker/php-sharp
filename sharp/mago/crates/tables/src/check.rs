@@ -2834,7 +2834,7 @@ impl Checker<'_> {
                 }
                 if self.types.holds(left, NULL) || self.types.holds(right, NULL) {
                     let both = self.types.unite(left, right);
-                    let lone = if left == NULL || right == NULL { NULL } else { both };
+                    let lone = if left == NULL { NULL } else { both };
                     self.nullable(lone, at, "possibly-null-operand", "null-operand");
 
                     return ANY;
