@@ -46,6 +46,7 @@ use mago_syntax::cst::NodeKind;
 use mago_word::Word;
 
 use crate::Name;
+use crate::Place;
 use crate::Tables;
 use crate::declarations::At;
 use crate::declarations::Declarations;
@@ -1141,7 +1142,7 @@ impl Checker<'_> {
 
     fn class(&mut self, class: u32) {
         let at = self.declarations.classes[class as usize].at;
-        if self.in_tests(at.file) {
+        if self.tables.places.get(at.file as usize) == Some(&Place::Tests) {
             self.test_constructor(class);
         }
         for part in self.parts(at) {
@@ -1293,12 +1294,8 @@ impl Checker<'_> {
     /// Refuses at `at` that production code names `class`, which a test file declares.
     fn uses_test_code(&mut self, class: u32, at: At) {
         let declared = self.declarations.classes[class as usize].at.file;
-        let tables = self.tables.files.len();
-        if (at.file as usize) < tables
-            && (declared as usize) < tables
-            && !self.in_tests(at.file)
-            && self.in_tests(declared)
-        {
+        let tested = |file: u32| self.tables.places.get(file as usize) == Some(&Place::Tests);
+        if !tested(at.file) && tested(declared) {
             self.found_once("production-uses-test-code", at);
         }
     }
