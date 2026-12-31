@@ -699,6 +699,20 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_case(text: Taken, mode: i64, encoding: Taken) -> Text {
+        if mode == mbstring::MB_CASE_TITLE && is_plain(&text, &encoding) {
+            let mut is_inside = false;
+
+            return Text::changed(&text, |&byte| {
+                let is_letter = byte.is_ascii_alphabetic();
+                let changed = if is_letter { (byte | 0x20) ^ (u8::from(!is_inside) << 5) } else { byte };
+                // The ASCII characters that a word goes on past.
+                if !matches!(byte, b'\'' | b'.' | b':' | b'^' | b'`') {
+                    is_inside = is_letter;
+                }
+
+                changed
+            });
+        }
         Text::new(quietly(|warn| mbstring::mb_convert_case(&text[..], mode, Some(&encoding), warn)).unwrap_or_default())
     }
 
@@ -706,8 +720,12 @@ mod text {
         ($($symbol:ident $function:ident $starts:literal $ends:literal,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
-                if characters.is_none() && text.is_ascii() {
-                    let kept = |byte: &u8| !is_space(byte);
+                let is_known = characters.as_ref().is_none_or(Text::is_ascii);
+                if is_known && text.is_ascii() {
+                    let kept = |byte: &u8| match &*characters {
+                        Some(characters) => !characters.contains(byte),
+                        None => !is_space(byte),
+                    };
                     let from = if $starts { text.iter().position(kept).unwrap_or(text.len()) } else { 0 };
                     let rest = &text[from..];
                     let count = if $ends { rest.iter().rposition(kept).map_or(0, |last| last + 1) } else { rest.len() };

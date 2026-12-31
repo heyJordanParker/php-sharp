@@ -16,55 +16,58 @@ void *sharp_bionic_memmove(void *to, const void *from, size_t length);
 
 // Moves 256 bytes or more over themselves, as a list does when an element goes in or out, in blocks of the bytes that
 // one register of the kind holds. The four blocks at the end the move reaches last are read before they are written over.
-#define SHIFT(name, kind, block, loaded, stored, placed)                                                                   \
-    __attribute__((target(kind))) static void *name(void *to, const void *from, size_t length) {                           \
-        const size_t size = sizeof(block);                                                                                 \
-        char *into = to, *end = into + length;                                                                             \
-        const char *of = from;                                                                                             \
-        if (into < of) {                                                                                                   \
-            const char *last = of + length - 4 * size;                                                                     \
-            const block one = loaded((const void *)of), a = loaded((const void *)last),                                    \
-                        b = loaded((const void *)(last + size)), c = loaded((const void *)(last + 2 * size)),              \
-                        d = loaded((const void *)(last + 3 * size));                                                       \
-            size_t past = size - ((size_t)into & (size - 1));                                                              \
-            char *at = into + past;                                                                                        \
-            of += past;                                                                                                    \
-            for (; (size_t)(end - at) > 4 * size; at += 4 * size, of += 4 * size) {                                        \
-                const block e = loaded((const void *)of), f = loaded((const void *)(of + size)),                           \
-                            g = loaded((const void *)(of + 2 * size)), h = loaded((const void *)(of + 3 * size));          \
-                placed((void *)at, e);                                                                                     \
-                placed((void *)(at + size), f);                                                                            \
-                placed((void *)(at + 2 * size), g);                                                                        \
-                placed((void *)(at + 3 * size), h);                                                                        \
-            }                                                                                                              \
-            stored((void *)(end - 4 * size), a);                                                                           \
-            stored((void *)(end - 3 * size), b);                                                                           \
-            stored((void *)(end - 2 * size), c);                                                                           \
-            stored((void *)(end - size), d);                                                                               \
-            stored((void *)into, one);                                                                                     \
-        } else {                                                                                                           \
-            const block one = loaded((const void *)(of + length - size)), a = loaded((const void *)of),                    \
-                        b = loaded((const void *)(of + size)), c = loaded((const void *)(of + 2 * size)),                  \
-                        d = loaded((const void *)(of + 3 * size));                                                         \
-            size_t past = (size_t)end & (size - 1);                                                                        \
-            char *at = end - past;                                                                                         \
-            of += length - past;                                                                                           \
-            for (; (size_t)(at - into) > 4 * size; at -= 4 * size, of -= 4 * size) {                                       \
-                const block e = loaded((const void *)(of - size)), f = loaded((const void *)(of - 2 * size)),              \
-                            g = loaded((const void *)(of - 3 * size)), h = loaded((const void *)(of - 4 * size));          \
-                placed((void *)(at - size), e);                                                                            \
-                placed((void *)(at - 2 * size), f);                                                                        \
-                placed((void *)(at - 3 * size), g);                                                                        \
-                placed((void *)(at - 4 * size), h);                                                                        \
-            }                                                                                                              \
-            stored((void *)into, a);                                                                                       \
-            stored((void *)(into + size), b);                                                                              \
-            stored((void *)(into + 2 * size), c);                                                                          \
-            stored((void *)(into + 3 * size), d);                                                                          \
-            stored((void *)(end - size), one);                                                                             \
-        }                                                                                                                  \
-        _mm256_zeroupper();                                                                                                \
-        return to;                                                                                                         \
+#define SHIFT(name, kind, block, loaded, stored, placed)                                                                  \
+    __attribute__((target(kind))) static void *name(void *to, const void *from, size_t length) {                          \
+        const size_t size = sizeof(block);                                                                                \
+        char *into = to, *end = into + length;                                                                            \
+        const char *of = from;                                                                                            \
+        if (into < of) {                                                                                                  \
+            const char *last = of + length - 4 * size;                                                                    \
+            const block one = loaded((const void *)of), a = loaded((const void *)last),                                   \
+                        b = loaded((const void *)(last + size)), c = loaded((const void *)(last + 2 * size)),             \
+                        d = loaded((const void *)(last + 3 * size));                                                      \
+            size_t past = size - ((size_t)into & (size - 1));                                                             \
+            char *at = into + past;                                                                                       \
+            const ptrdiff_t back = of - into;                                                                             \
+            for (const char *stop = end - 4 * size; at < stop; at += 4 * size) {                                          \
+                const block e = loaded((const void *)(at + back)), f = loaded((const void *)(at + back + size)),          \
+                            g = loaded((const void *)(at + back + 2 * size)),                                             \
+                            h = loaded((const void *)(at + back + 3 * size));                                             \
+                placed((void *)at, e);                                                                                    \
+                placed((void *)(at + size), f);                                                                           \
+                placed((void *)(at + 2 * size), g);                                                                       \
+                placed((void *)(at + 3 * size), h);                                                                       \
+            }                                                                                                             \
+            stored((void *)(end - 4 * size), a);                                                                          \
+            stored((void *)(end - 3 * size), b);                                                                          \
+            stored((void *)(end - 2 * size), c);                                                                          \
+            stored((void *)(end - size), d);                                                                              \
+            stored((void *)into, one);                                                                                    \
+        } else {                                                                                                          \
+            const block one = loaded((const void *)(of + length - size)), a = loaded((const void *)of),                   \
+                        b = loaded((const void *)(of + size)), c = loaded((const void *)(of + 2 * size)),                 \
+                        d = loaded((const void *)(of + 3 * size));                                                        \
+            size_t past = (size_t)end & (size - 1);                                                                       \
+            char *at = end - past;                                                                                        \
+            const ptrdiff_t back = of - into;                                                                             \
+            for (const char *stop = into + 4 * size; at > stop; at -= 4 * size) {                                         \
+                const block e = loaded((const void *)(at + back - size)),                                                 \
+                            f = loaded((const void *)(at + back - 2 * size)),                                             \
+                            g = loaded((const void *)(at + back - 3 * size)),                                             \
+                            h = loaded((const void *)(at + back - 4 * size));                                             \
+                placed((void *)(at - size), e);                                                                           \
+                placed((void *)(at - 2 * size), f);                                                                       \
+                placed((void *)(at - 3 * size), g);                                                                       \
+                placed((void *)(at - 4 * size), h);                                                                       \
+            }                                                                                                             \
+            stored((void *)into, a);                                                                                      \
+            stored((void *)(into + size), b);                                                                             \
+            stored((void *)(into + 2 * size), c);                                                                         \
+            stored((void *)(into + 3 * size), d);                                                                         \
+            stored((void *)(end - size), one);                                                                            \
+        }                                                                                                                 \
+        _mm256_zeroupper();                                                                                               \
+        return to;                                                                                                        \
     }
 
 SHIFT(shift, "avx2", __m256i, _mm256_loadu_si256, _mm256_storeu_si256, _mm256_store_si256)
