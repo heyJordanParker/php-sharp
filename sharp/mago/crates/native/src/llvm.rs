@@ -250,6 +250,66 @@ struct Runtime<'context> {
     arrays: Arrays<'context>,
 }
 
+/// The most calls one function that declares the program's names holds. Code generation takes more than twice as long for
+/// twice the calls in one function, and a program of packages declares 100,000 names.
+const DECLARATIONS: usize = 1000;
+
+/// Declares the names of a program in functions of `DECLARATIONS` calls each, which `declare.names` calls in turn.
+struct Declarations<'context> {
+    builder: Builder<'context>,
+    chunks: Vec<FunctionValue<'context>>,
+    calls: usize,
+}
+
+impl<'context> Declarations<'context> {
+    fn new(context: &'context Context) -> Self {
+        Declarations { builder: context.create_builder(), chunks: Vec::new(), calls: DECLARATIONS }
+    }
+
+    /// Calls `function`, in a new function of its own once the last one holds `DECLARATIONS` calls.
+    fn call(
+        &mut self,
+        context: &'context Context,
+        module: &Module<'context>,
+        function: FunctionValue<'context>,
+        arguments: &[BasicMetadataValueEnum<'context>],
+    ) -> Result<(), BuilderError> {
+        if self.calls == DECLARATIONS {
+            if !self.chunks.is_empty() {
+                self.builder.build_return(None)?;
+            }
+            let name = format!("declare.names.{}", self.chunks.len());
+            let chunk = module.add_function(&name, context.void_type().fn_type(&[], false), Some(Linkage::Internal));
+            // The body of the function that calls it would take the calls back, as one function again.
+            chunk.add_attribute(
+                AttributeLoc::Function,
+                context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0),
+            );
+            self.builder.position_at_end(context.append_basic_block(chunk, "entry"));
+            self.chunks.push(chunk);
+            self.calls = 0;
+        }
+        self.builder.build_call(function, arguments, "")?;
+        self.calls += 1;
+
+        Ok(())
+    }
+
+    /// Ends the last function, and makes `constructor` call each in the order they were written.
+    fn finish(self, context: &'context Context, constructor: FunctionValue<'context>) -> Result<(), BuilderError> {
+        if !self.chunks.is_empty() {
+            self.builder.build_return(None)?;
+        }
+        self.builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        for chunk in &self.chunks {
+            self.builder.build_call(*chunk, &[], "")?;
+        }
+        self.builder.build_return(None)?;
+
+        Ok(())
+    }
+}
+
 fn emit<'context>(
     context: &'context Context,
     module: &Module<'context>,
@@ -517,8 +577,7 @@ fn emit<'context>(
     });
     if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
-        let builder = context.create_builder();
-        builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        let mut declaring = Declarations::new(context);
         let names = writer(constructor);
         let shape = [pointer.into(); 6];
         let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
@@ -589,7 +648,7 @@ fn emit<'context>(
             let name = names.literal(&class.name);
             if class.interface {
                 let above = names.literal(&class.above.join(&b'|'));
-                builder.build_call(declare_interfaces, &[name.into(), above.into()], "")?;
+                declaring.call(context, module, declare_interfaces, &[name.into(), above.into()])?;
                 continue;
             }
             let builder_of = by_class.get(class.name.as_slice()).map(|at| &methods[*at]);
@@ -598,10 +657,10 @@ fn emit<'context>(
             let above = names.literal(&class.above.join(&b'|'));
             let none = pointer.const_null().into();
             let arguments = [name.into(), layout.table.into(), make.into(), none, parent.into(), above.into()];
-            builder.build_call(declare_class, &arguments, "")?;
+            declaring.call(context, module, declare_class, &arguments)?;
             for (used, traits) in &class.uses {
                 let arguments = [names.literal(used).into(), names.literal(&traits.join(&b'|')).into()];
-                builder.build_call(declare_uses, &arguments, "")?;
+                declaring.call(context, module, declare_uses, &arguments)?;
             }
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
@@ -651,7 +710,7 @@ fn emit<'context>(
                 global.set_linkage(Linkage::Private);
                 let count = integer.const_int(fields.len() as u64, false);
                 let arguments = [name.into(), global.as_pointer_value().into(), count.into()];
-                builder.build_call(declare_fields, &arguments, "")?;
+                declaring.call(context, module, declare_fields, &arguments)?;
             }
         }
         for class in &program.classes {
@@ -669,13 +728,13 @@ fn emit<'context>(
                     shape(function.0).into(),
                     names.literal(&wrapper.class).into(),
                 ];
-                builder.build_call(declare_method, &arguments, "")?;
+                declaring.call(context, module, declare_method, &arguments)?;
             }
         }
         // A text the program runs lets go of what it holds as its statements end only where a class has a destructor.
         if program.classes.iter().any(|class| class.destructs) {
             let declare = module.add_function("sharp_declare_destructors", nothing.fn_type(&[], false), None);
-            builder.build_call(declare, &[], "")?;
+            declaring.call(context, module, declare, &[])?;
         }
         let three_pointers = [pointer.into(); 3];
         let declare_function = nothing.fn_type(&three_pointers, false);
@@ -685,12 +744,12 @@ fn emit<'context>(
         for (wrapper, called) in methods {
             if let Some(signature) = &wrapper.signature {
                 let parts = [wrapper.class.as_slice(), &wrapper.method, signature];
-                builder.build_call(declare_signature, &parts.map(|part| names.literal(part).into()), "")?;
+                declaring.call(context, module, declare_signature, &parts.map(|part| names.literal(part).into()))?;
             }
             if wrapper.class.is_empty() {
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];
-                builder.build_call(declare_function, &arguments, "")?;
+                declaring.call(context, module, declare_function, &arguments)?;
                 continue;
             }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
@@ -702,7 +761,7 @@ fn emit<'context>(
                 shape(wrapper.place).into(),
                 class.into(),
             ];
-            builder.build_call(declare_method, &arguments, "")?;
+            declaring.call(context, module, declare_method, &arguments)?;
         }
         // A class of a file that does more than declare is declared when its first use runs the file.
         // Such a class's name ends in the file, after its second mark.
@@ -712,9 +771,9 @@ fn emit<'context>(
             let require = module
                 .get_function("sharp_require")
                 .unwrap_or_else(|| module.add_function("sharp_require", nothing.fn_type(&[], false), None));
-            builder.build_call(load, &[require.as_global_value().as_pointer_value().into()], "")?;
+            declaring.call(context, module, load, &[require.as_global_value().as_pointer_value().into()])?;
         }
-        builder.build_return(None)?;
+        declaring.finish(context, constructor)?;
         names_declared = Some(constructor);
     }
 
