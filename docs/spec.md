@@ -926,7 +926,7 @@ namespace App;
 
 public class Slip
 {
-    public late int|string|null code { get; set; }
+    public late (int|string)? code { get; set; }
 
     public string kind() => this.code == null ? "null" : "value";
 }
