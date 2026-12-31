@@ -43,6 +43,7 @@ use percent_encoding::NON_ALPHANUMERIC;
 use percent_encoding::percent_decode;
 use percent_encoding::percent_encode;
 use serde::de::IgnoredAny;
+use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
 // Linking sharp-runtime gives the twins its allocator, so they allocate as fast as ours.
@@ -321,11 +322,22 @@ fn converters() {
         });
         let query = "name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&".repeat(count.min(50));
         case("parse_str", size, None, || {
-            black_box(&query)
-                .split('&')
-                .filter_map(|pair| pair.split_once('='))
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect::<IndexMap<_, _>>()
+            let decoded =
+                |text: &str| percent_decode(text.replace('+', " ").as_bytes()).decode_utf8_lossy().into_owned();
+            let mut read = IndexMap::<String, Value>::new();
+            for (name, value) in black_box(&query).split('&').filter_map(|pair| pair.split_once('=')) {
+                let (mut name, value) = (decoded(name), Value::String(decoded(value)));
+                if !name.ends_with("[]") {
+                    read.insert(name, value);
+                    continue;
+                }
+                name.truncate(name.len() - 2);
+                if let Value::Array(values) = read.entry(name).or_insert_with(|| Value::Array(Vec::new())) {
+                    values.push(value);
+                }
+            }
+
+            read
         });
     }
     for (size, count) in [("short", 8), ("long", 1000)] {

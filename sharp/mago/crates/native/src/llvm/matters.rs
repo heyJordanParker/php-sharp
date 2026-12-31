@@ -314,7 +314,7 @@ impl Flows<'_> {
     fn around(&mut self) {
         let program = self.program;
         let by_name: HashMap<Vec<u8>, usize> =
-            program.classes.iter().enumerate().map(|(id, class)| (class.spelled(), id)).collect();
+            program.classes.iter().enumerate().map(|(id, class)| (class.backslashed(), id)).collect();
         for (id, function) in program.functions.iter().enumerate() {
             if !function.asynchronous && function.yields.is_none() {
                 continue;

@@ -14,6 +14,10 @@ public class PlainCallOfLambda
 
     public void main()
     {
-        this.console.writeLine(`kept ${new Timebox().returnEarly().call((Timebox box) => "value", 0)}`);
+        this.console.writeLine(
+            `kept ${new Timebox()
+                .returnEarly()
+                .call((Timebox box) => "value", 0)}`,
+        );
     }
 }

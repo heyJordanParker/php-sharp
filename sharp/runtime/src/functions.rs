@@ -6,6 +6,7 @@ use crate::array;
 use crate::compiled::order;
 use crate::compiled::owned;
 use crate::console;
+use crate::ctype;
 use crate::file;
 use crate::format;
 use crate::hash;
@@ -16,6 +17,7 @@ use crate::memory;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
+use crate::network;
 use crate::number;
 use crate::pcre;
 use crate::string;
@@ -38,7 +40,7 @@ fn words(value: Mixed) -> Words {
 }
 
 fn text(bytes: &[u8]) -> Text {
-    Text::new(bytes.to_vec())
+    Text::copied(bytes)
 }
 
 /// The bytes of each value, as `(string)` reads it.
@@ -100,6 +102,50 @@ pub extern "C" fn sharp_php_strtoupper(subject: Text) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_php_ucfirst(subject: Text) -> Text {
     Text::new(string::ucfirst(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_lcfirst(subject: Text) -> Text {
+    Text::new(string::lcfirst(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_stripcslashes(subject: Text) -> Text {
+    Text::new(string::stripcslashes(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_ip2long(address: Text) -> Words {
+    words(network::ip2long(&address).map_or(Mixed::Bool(false), Mixed::Int))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_inet_ntop(address: Text) -> Words {
+    words(network::inet_ntop(&address).map_or(Mixed::Bool(false), |written| Mixed::text(&written)))
+}
+
+/// PHP's `ctype_` functions of a `string`.
+macro_rules! class_of_a_string {
+    ($($symbol:ident $function:path,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(subject: Text) -> bool {
+            $function(&Mixed::String(subject))
+        }
+    )* };
+}
+
+class_of_a_string! {
+    sharp_php_ctype_alnum ctype::ctype_alnum,
+    sharp_php_ctype_alpha ctype::ctype_alpha,
+    sharp_php_ctype_cntrl ctype::ctype_cntrl,
+    sharp_php_ctype_digit ctype::ctype_digit,
+    sharp_php_ctype_lower ctype::ctype_lower,
+    sharp_php_ctype_graph ctype::ctype_graph,
+    sharp_php_ctype_print ctype::ctype_print,
+    sharp_php_ctype_punct ctype::ctype_punct,
+    sharp_php_ctype_space ctype::ctype_space,
+    sharp_php_ctype_upper ctype::ctype_upper,
+    sharp_php_ctype_xdigit ctype::ctype_xdigit,
 }
 
 #[unsafe(no_mangle)]

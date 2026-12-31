@@ -52,6 +52,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
         main.listed.clear();
     }
 
+    let narrow = functions.iter().all(|function| function.words <= super::NARROW);
     let methods = program.classes.iter();
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
@@ -61,6 +62,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
 
     Ok(Written {
         functions,
+        narrow,
         declared: Vec::new(),
         later: OnceCell::new(),
         methods,
@@ -168,6 +170,55 @@ struct Writer<'program> {
     gotos: Vec<Goto>,
 }
 
+/// Where the instruction jumps to, for one that may. Every instruction that jumps is listed, since the dispatch loop
+/// fetches without a check.
+fn target(instruction: &mut Instruction) -> Option<&mut u32> {
+    match instruction {
+        Instruction::Jump { to, .. }
+        | Instruction::JumpIfZero { to, .. }
+        | Instruction::JumpInts { to, .. }
+        | Instruction::JumpIntsImmediate { to, .. }
+        | Instruction::JumpIfNotZero { to, .. }
+        | Instruction::JumpUnlessEqual { to, .. }
+        | Instruction::JumpUnlessNotEqual { to, .. }
+        | Instruction::JumpUnlessLess { to, .. }
+        | Instruction::JumpUnlessLessOrEqual { to, .. }
+        | Instruction::JumpUnlessEqualImmediate { to, .. }
+        | Instruction::JumpUnlessNotEqualImmediate { to, .. }
+        | Instruction::JumpUnlessLessImmediate { to, .. }
+        | Instruction::JumpUnlessLessOrEqualImmediate { to, .. }
+        | Instruction::JumpUnlessGreaterImmediate { to, .. }
+        | Instruction::JumpUnlessGreaterOrEqualImmediate { to, .. }
+        | Instruction::JumpUnlessFloatLess { to, .. }
+        | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
+        | Instruction::JumpIfIsset { to, .. }
+        | Instruction::Try { to, .. }
+        | Instruction::CatchIf { to, .. }
+        | Instruction::JumpUnlessIsset { to, .. }
+        | Instruction::IncrementSet { to, .. }
+        | Instruction::Next { to, .. }
+        | Instruction::Spread { done: to, .. }
+        | Instruction::LoopIfLess { to, .. }
+        | Instruction::LoopIfLessOrEqual { to, .. }
+        | Instruction::LoopIfLessImmediate { to, .. }
+        | Instruction::LoopIfLessOrEqualImmediate { to, .. }
+        | Instruction::Ints { done: to, .. }
+        | Instruction::IntsImmediate { done: to, .. } => Some(to),
+        _ => None,
+    }
+}
+
+/// Proves what the dispatch loop takes for granted: no jump leaves the function, and its last instruction returns.
+fn check_targets(instructions: &mut [Instruction]) -> Result<(), String> {
+    let count = instructions.len();
+    let leaves = instructions.iter_mut().any(|one| target(one).is_some_and(|to| *to as usize >= count));
+    if leaves || !matches!(instructions.last(), Some(Instruction::Return { .. })) {
+        return Err("A function whose jumps leave it".to_owned());
+    }
+
+    Ok(())
+}
+
 fn code(
     program: &Program,
     function: &Function,
@@ -212,7 +263,8 @@ fn code(
     let class = at.map_or_else(Vec::new, |at| function.name[..at].to_vec());
 
     let words = usize::from(writer.most[File::Word as usize]);
-    let instructions = writer.instructions;
+    let mut instructions = writer.instructions;
+    check_targets(&mut instructions)?;
     let generator =
         instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
 
@@ -371,6 +423,50 @@ impl Writer<'_> {
         self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
     }
 
+    /// Writes the instruction on the array the place holds. A property's array is taken out of it for the write, which
+    /// then changes it where it lies, and put back.
+    fn in_place(&mut self, place: &Place, write: impl FnOnce(Register) -> Instruction) -> Result<(), String> {
+        match place {
+            Place::Local(array) => {
+                let array = self.local(*array)?.at;
+                self.instructions.push(write(array));
+            }
+            Place::Field(object, class, at) => {
+                if file(self.field(*class, *at)?)? != File::Value {
+                    return Err("A write into a property that holds no array".to_owned());
+                }
+                let object = self.operand(object)?;
+                let field = advance(0, *at)?;
+                let array = self.take(File::Value)?;
+                self.instructions.push(Instruction::TakeField { to: array, object, at: field });
+                self.instructions.push(write(array));
+                self.instructions.push(Instruction::PutField { object, at: field, from: array });
+            }
+            Place::Element(..) => return Err("A write into a list of lists is not interpreted yet".to_owned()),
+        }
+
+        Ok(())
+    }
+
+    /// Puts the entries of the spread value at the end of the array.
+    fn spread(&mut self, array: Register, values: &Expression) -> Result<(), String> {
+        // The walk replaces what it walks with its iterator, so it takes a register of its own.
+        let walked = self.take(File::Value)?;
+        self.write_to(values, Slot { file: File::Value, at: walked })?;
+        let spread = self.jump(Instruction::Spread { array, values: walked, done: 0 });
+        let position = self.take(File::Word)?;
+        self.instructions.push(Instruction::Constant { to: position, word: 0 });
+        let (key, value) = (self.take(File::Value)?, self.take(File::Value)?);
+        let top = self.here();
+        let next = Instruction::Next { array: walked, position, key, value, site: u32::MAX, to: 0 };
+        let done = self.jump(next);
+        self.instructions.push(Instruction::SpreadEntry { array, key, value });
+        self.instructions.push(Instruction::Jump { to: top });
+        self.land(&[spread, done], self.here());
+
+        Ok(())
+    }
+
     /// The register of the values file that holds a part of a call on a shared value.
     fn shared_part(&mut self, part: Option<&Expression>) -> Result<Register, String> {
         let at = self.take(File::Value)?;
@@ -428,6 +524,8 @@ impl Writer<'_> {
                 | "sharp_silence"
                 | "sharp_unsilence"
                 | "sharp_call_value"
+                | "sharp_call_spread"
+                | "sharp_property_share"
                 | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
@@ -441,7 +539,7 @@ impl Writer<'_> {
                 "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
-            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share", ..)
+            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share" | "sharp_offset_unset", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -614,32 +712,7 @@ impl Writer<'_> {
     /// Gives each jump at `jumps` its place.
     fn land(&mut self, jumps: &[usize], place: u32) {
         for &jump in jumps {
-            if let Some(
-                Instruction::Jump { to }
-                | Instruction::JumpIfZero { to, .. }
-                | Instruction::JumpInts { to, .. }
-                | Instruction::JumpIntsImmediate { to, .. }
-                | Instruction::JumpIfNotZero { to, .. }
-                | Instruction::JumpUnlessEqual { to, .. }
-                | Instruction::JumpUnlessNotEqual { to, .. }
-                | Instruction::JumpUnlessLess { to, .. }
-                | Instruction::JumpUnlessLessOrEqual { to, .. }
-                | Instruction::JumpUnlessEqualImmediate { to, .. }
-                | Instruction::JumpUnlessNotEqualImmediate { to, .. }
-                | Instruction::JumpUnlessLessImmediate { to, .. }
-                | Instruction::JumpUnlessLessOrEqualImmediate { to, .. }
-                | Instruction::JumpUnlessGreaterImmediate { to, .. }
-                | Instruction::JumpUnlessGreaterOrEqualImmediate { to, .. }
-                | Instruction::JumpUnlessFloatLess { to, .. }
-                | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
-                | Instruction::JumpIfIsset { to, .. }
-                | Instruction::Try { to, .. }
-                | Instruction::CatchIf { to, .. }
-                | Instruction::JumpUnlessIsset { to, .. }
-                | Instruction::IncrementSet { to, .. }
-                | Instruction::Next { to, .. },
-            ) = self.instructions.get_mut(jump)
-            {
+            if let Some(to) = self.instructions.get_mut(jump).and_then(target) {
                 *to = place;
             }
         }
@@ -1027,21 +1100,18 @@ impl Writer<'_> {
             Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
             // Only a compiled exception object holds a message of its own, apart from its property.
             Statement::Message(..) => {}
-            Statement::ArraySet(Place::Local(array), key, value) => {
-                let array = self.local(*array)?.at;
+            Statement::ArraySet(place, key, value) => {
                 let key = self.first_operand(key, value)?;
                 let value = self.operand(value)?;
-                self.instructions.push(Instruction::Insert { array, key, value });
+                self.in_place(place, |array| Instruction::Insert { array, key, value })?;
             }
-            Statement::ArrayPush(Place::Local(array), value) => {
-                let array = self.local(*array)?.at;
+            Statement::ArrayPush(place, value) => {
                 let value = self.operand(value)?;
-                self.instructions.push(Instruction::Push { array, value });
+                self.in_place(place, |array| Instruction::Push { array, value })?;
             }
-            Statement::ArrayIncrement(Place::Local(array), key) => {
-                let array = self.local(*array)?.at;
+            Statement::ArrayIncrement(place, key) => {
                 let key = self.operand(key)?;
-                self.instructions.push(Instruction::Increment { array, key });
+                self.in_place(place, |array| Instruction::Increment { array, key })?;
             }
             _ => return Err(format!("This statement is not interpreted yet: {statement:?}")),
         }
@@ -1527,29 +1597,33 @@ impl Writer<'_> {
                 self.call_named(named.iter(), by, arguments, to)?;
             }
             Expression::Mutate("sharp_array_share" | "sharp_mixed_share", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
-                self.instructions.push(Instruction::ShareEntry { to, array, key });
+                self.in_place(place, |array| Instruction::ShareEntry { to, array, key })?;
             }
             Expression::Mutate("sharp_array_bind" | "sharp_mixed_bind", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
                 let shared = self.shared_part(passed.get(1))?;
-                self.instructions.push(Instruction::BindEntry { array, key: Some(key), shared });
+                self.in_place(place, |array| Instruction::BindEntry { array, key: Some(key), shared })?;
             }
             Expression::Mutate("sharp_array_bind_next" | "sharp_mixed_bind_next", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let shared = self.shared_part(passed.first())?;
-                self.instructions.push(Instruction::BindEntry { array, key: None, shared });
+                self.in_place(place, |array| Instruction::BindEntry { array, key: None, shared })?;
+            }
+            Expression::Mutate("sharp_offset_unset", place, passed, _) => {
+                let key = self.shared_part(passed.first())?;
+                self.in_place(place, |array| Instruction::Remove { array, key })?;
+            }
+            Expression::Runtime("sharp_property_share", _, passed) => {
+                let [object, Expression::Text(name)] = passed.as_slice() else {
+                    return Err("A reference to a property of no name".to_owned());
+                };
+                let object = self.shared_part(Some(object))?;
+                let name = self.text(name);
+                self.instructions.push(Instruction::PropertyShare { to, object, name });
+            }
+            Expression::Runtime("sharp_call_spread", _, passed) => {
+                let (from, given) = passed.split_last().ok_or("A call of no value")?;
+                self.call_named(std::iter::once(from), By::Spread, given, to)?;
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;
@@ -1558,6 +1632,13 @@ impl Writer<'_> {
             Expression::Runtime("sharp_shared_of", _, passed) => {
                 let from = self.shared_part(passed.first())?;
                 self.instructions.push(Instruction::SharedOf { to, from });
+            }
+            Expression::Runtime("sharp_superglobal", _, passed) => {
+                let [Expression::Text(name)] = passed.as_slice() else {
+                    return Err("A superglobal of no name".to_owned());
+                };
+                let name = self.text(name);
+                self.instructions.push(Instruction::Superglobal { to, name });
             }
             Expression::Runtime("sharp_shared_get", _, passed) => {
                 let from = self.shared_part(passed.first())?;
@@ -1715,7 +1796,10 @@ impl Writer<'_> {
                 for item in items {
                     let instruction = match item {
                         Item::Next(value) => Instruction::Push { array, value: self.operand(value)? },
-                        Item::Spread(values) => Instruction::Spread { array, values: self.operand(values)? },
+                        Item::Spread(values) => {
+                            self.spread(array, values)?;
+                            continue;
+                        }
                         Item::At(key, value) => {
                             let key = self.first_operand(key, value)?;
                             Instruction::Insert { array, key, value: self.operand(value)? }

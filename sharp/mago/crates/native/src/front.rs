@@ -408,6 +408,24 @@ fn resolved(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Ex
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
 }
 
+/// What `called` gave: why it failed, which throws the exception, or nothing.
+fn refused(body: &mut Body<'_>, called: mir::Expression, exception: mir::Exception) -> mir::Expression {
+    let held = body.temporary(Type::Text);
+    let done = mir::Expression::Binary(
+        mir::Binary::Equal,
+        Type::Text,
+        Box::new(mir::Expression::Assign(held, Box::new(called))),
+        Box::new(mir::Expression::Text(Vec::new())),
+    );
+    let thrown = mir::Expression::Exception(exception, Box::new(mir::Expression::Local(held)));
+
+    mir::Expression::Conditional(
+        Box::new(done),
+        Box::new(mir::Expression::Local(held)),
+        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
+    )
+}
+
 /// What `called`, a call of `sharp_json_encode` or `sharp_stored_value`, gave as a `kind`. A value JSON can't hold
 /// throws, as on the engine.
 fn json_written(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
@@ -866,8 +884,17 @@ enum Use {
     MakesGeneric,
     /// The program calls a `defaultValue` of a property or a field.
     ReadsInitials,
+    /// The program includes a PHP file as it runs.
+    IncludesFiles,
     Class(Instance),
     Method(Instance, Vec<u8>, Vec<Concrete>),
+}
+
+/// Whether the code that uses these includes a PHP file, which may throw any of PHP's exceptions and make any of the
+/// classes a text does.
+#[must_use]
+pub fn includes_files(used: &BTreeSet<Specialization>) -> bool {
+    used.iter().any(|specialization| matches!(specialization.0, Use::IncludesFiles))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1837,7 +1864,12 @@ impl Tables {
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
-            Use::Named(_) | Use::MakesGeneric | Use::ReadsInitials | Use::Class(_) | Use::Method(..) => None,
+            Use::Named(_)
+            | Use::MakesGeneric
+            | Use::ReadsInitials
+            | Use::IncludesFiles
+            | Use::Class(_)
+            | Use::Method(..) => None,
         }));
         // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
         // has a slot for each of its methods.
@@ -2055,19 +2087,22 @@ impl Tables {
                     continue;
                 }
                 let service = method.name == CONSTRUCTOR && served.contains(template.key.as_slice());
-                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && (!method.when_used || service)
-                {
-                    vec![Vec::new()]
-                } else {
-                    used.iter()
-                        .filter_map(|specialization| match &specialization.0 {
-                            Use::Method(class, name, types) if *class == instance && *name == method.name => {
-                                Some(types.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                };
+                // The class the program starts in runs though no code calls it, as one of the standard library may, and a
+                // file the program includes may call any method.
+                let starts = template.file == entry.as_bytes() || includes_files(used);
+                let copies: Vec<Vec<Concrete>> =
+                    if method.type_parameters.is_empty() && (!method.when_used || service || starts) {
+                        vec![Vec::new()]
+                    } else {
+                        used.iter()
+                            .filter_map(|specialization| match &specialization.0 {
+                                Use::Method(class, name, types) if *class == instance && *name == method.name => {
+                                    Some(types.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    };
                 for types in copies {
                     let mut arguments = arguments.clone();
                     arguments.extend(bound(&method.type_parameters, &types).ok_or_else(|| unknown(&method.name))?);
@@ -2407,6 +2442,12 @@ impl Tables {
                 let raw = bounds.and_then(|bounds| signatures.get(&(instance.clone(), method.name.clone(), bounds)));
                 if let Some(held) = raw {
                     layout.inherited.push((method.name.clone(), held.id));
+                }
+            }
+            // A read by name, as an included file makes one, runs a computed property as its `get` hook.
+            for method in template.methods.iter().filter(|method| method.computed && !method.is_static) {
+                if let Some(held) = inheritance::implementation(&templates, &signatures, instance, &method.name) {
+                    layout.inherited.push(([b"$".as_slice(), &method.name, b"::get"].concat(), held.id));
                 }
             }
             // A method of a class above that reads `Self`, which this class has a copy of, is found by name here too.
@@ -9050,6 +9091,19 @@ impl<'program, 'check> Front<'program, 'check> {
         if stored.is_maybe() && !kind.is_maybe() {
             value = mir::Expression::Unwrap(Box::new(value));
         }
+        // What a narrowed `(int|string)?` still holds lands among values of any type, as `?? ""` gives one.
+        if kind == Type::Mixed {
+            let held = match stored {
+                Type::MaybeInt => Type::Int,
+                Type::MaybeFloat => Type::Float,
+                Type::MaybeBool => Type::Bool,
+                other => other,
+            };
+            let Some(boxed) = boxed_as_any(held, value) else {
+                return self.refuse(expression, "A `??` of these values");
+            };
+            value = boxed;
+        }
         let other = match right.unparenthesized() {
             Expression::Leave(leave) => mir::Expression::Leave(Box::new(self.leave(body, leave)?), kind),
             _ => self.branch(body, right, kind)?,
@@ -13685,7 +13739,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())
             } else {
-                builtins::internal(name.value)
+                builtins::internal(name.value, arguments.arguments.len())
             };
             let Some(mut builtin) = builtin else {
                 if names_global(object)
@@ -13695,6 +13749,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 return self.refuse(expression, "A call of this PHP function or native");
             };
+            if builtin.symbol == builtins::INCLUDE_GLOBAL {
+                self.used.borrow_mut().insert(Specialization(Use::IncludesFiles));
+            }
             // A built-in of a `string` takes no `List` or `Map` in its place, as `str_replace` may be given: the
             // runtime's table answers that call.
             if names_global(object) {
@@ -13840,6 +13897,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
                 "sharp_resolve" => return Ok(resolved(body, called, builtin.returns)),
+                builtins::INCLUDE_GLOBAL => return Ok(refused(body, called, mir::Exception::Io)),
+                builtins::WRITE_ELEMENT => return Ok(refused(body, called, mir::Exception::Argument)),
                 "sharp_yaml_decode" | "sharp_toml_decode" => {
                     return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
                 }

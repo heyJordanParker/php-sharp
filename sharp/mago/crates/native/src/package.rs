@@ -687,7 +687,7 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
         if class.interface || class.name.ends_with(b"::") {
             continue;
         }
-        let own = [class.name.to_ascii_lowercase(), b"::".to_vec()].concat();
+        let own = [class.spelled().to_ascii_lowercase(), b"::".to_vec()].concat();
         let mut filled = Vec::new();
         for interface in interfaces {
             if !class.above.iter().any(|held| held.eq_ignore_ascii_case(&interface.name)) {
@@ -831,7 +831,7 @@ fn declared_again(links: &[Linked], classes: &[Class]) -> HashSet<(Vec<u8>, Vec<
     }
     let mut again = HashSet::default();
     for class in classes.iter().filter(|class| !class.name.ends_with(b"::")) {
-        let Some(methods) = declared.get(class.name.to_ascii_lowercase().as_slice()) else {
+        let Some(methods) = declared.get(class.spelled().to_ascii_lowercase().as_slice()) else {
             continue;
         };
         for above in &class.above {
@@ -851,7 +851,7 @@ fn with_inherited(mut links: Vec<Linked>, classes: &[Class]) -> Vec<Linked> {
     let mut names: HashSet<Vec<u8>> = links.iter().map(|held| held.name.clone()).collect();
     let mut added = Vec::new();
     for class in classes.iter().filter(|class| !class.name.ends_with(b"::")) {
-        let own = [class.name.to_ascii_lowercase(), b"::".to_vec()].concat();
+        let own = [class.spelled().to_ascii_lowercase(), b"::".to_vec()].concat();
         for (method, function) in &class.inherited {
             let name = [own.clone(), method.to_ascii_lowercase()].concat();
             if let Some(at) = places.get(&function.0)
@@ -933,7 +933,7 @@ fn extend(program: &mut Program, base: Offsets<'_>, slots: &[(Vec<u8>, Vec<u8>, 
 
         held.clone()
     });
-    let prefix = [above.name.to_ascii_lowercase(), b"::".to_vec()].concat();
+    let prefix = [above.spelled().to_ascii_lowercase(), b"::".to_vec()].concat();
     let mut inherited = stub.as_ref().map_or_else(|| above.inherited.clone(), |stub| stub.inherited.clone());
     for (at, function) in program.functions[base.functions..].iter().enumerate() {
         let lower = function.name.to_ascii_lowercase();

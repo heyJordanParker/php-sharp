@@ -14,6 +14,7 @@ mod write;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
@@ -30,6 +31,8 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Words;
+use sharp_runtime::offsets;
+use sharp_runtime::shared;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
@@ -247,6 +250,11 @@ struct Slot {
 
 /// No register, where `foreach` has no key.
 const NONE: Register = Register::MAX;
+
+/// The words a register window holds where every function of the program fits, and where one does not. A window has a
+/// size the compiler knows, so no register access is checked.
+const NARROW: usize = 1 << 8;
+const WIDE: usize = 1 << 16;
 
 #[derive(Clone, Copy)]
 enum Instruction {
@@ -614,6 +622,28 @@ enum Instruction {
         at: Register,
         from: Register,
     },
+    /// The property's value, which the property holds no more when it is an array.
+    TakeField {
+        to: Register,
+        object: Register,
+        at: Register,
+    },
+    /// Gives the property back the array taken from it.
+    PutField {
+        object: Register,
+        at: Register,
+        from: Register,
+    },
+    /// `unset` of the key of what the register holds.
+    Remove {
+        array: Register,
+        key: Register,
+    },
+    PropertyShare {
+        to: Register,
+        object: Register,
+        name: u32,
+    },
     /// Calls the function the class of the object holds in the slot, as `Call` does.
     Invoke {
         slot: Register,
@@ -710,6 +740,11 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    /// The holder every function shares of the superglobal of the name.
+    Superglobal {
+        to: Register,
+        name: u32,
+    },
     SharedRead {
         to: Register,
         from: Register,
@@ -733,9 +768,18 @@ enum Instruction {
         array: Register,
         value: Register,
     },
+    /// Puts an array's entries at the end of `array`, then goes on at `done`. A `Traversable` object goes on with the
+    /// loop that walks it.
     Spread {
         array: Register,
         values: Register,
+        done: u32,
+    },
+    /// The entry a spread `Traversable` gives, numbered anew unless its key is a string.
+    SpreadEntry {
+        array: Register,
+        key: Register,
+        value: Register,
     },
     Insert {
         array: Register,
@@ -809,6 +853,8 @@ enum Instruction {
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// A call of a value with the arguments of an array.
+    Spread,
     /// The function of a row of the library.
     Row,
     /// The same, for one that reads which class calls it.
@@ -901,6 +947,8 @@ pub(crate) type Later = Box<dyn Fn(usize) -> Option<(usize, u32)>>;
 
 struct Written {
     functions: Vec<Code>,
+    /// Whether every function's words fit the narrow register window.
+    narrow: bool,
     /// What the table of names knows each class by, for each declared in it.
     declared: Vec<Cell<u32>>,
     /// Declares a class written inside a block or a function, and gives its number and what the table of names
@@ -1143,7 +1191,7 @@ const SEGMENT: usize = 8 << 20;
 const LEFT: usize = 512 << 10;
 
 /// The runs that stay on the thread's own stack, which the smallest thread here holds.
-const ON_THE_THREAD: u32 = 32;
+const ON_THE_THREAD: u32 = 16;
 
 thread_local! {
     static NESTED: Cell<u32> = const { Cell::new(0) };
@@ -1317,13 +1365,19 @@ fn run_frames(
     };
 
     let turned = nesting.on_enough_stack(|| {
-        interpreting(&stand, || turns(&stand, main, arguments, values, words, suspension, runs, output))
+        interpreting(&stand, || {
+            if written.narrow {
+                turns::<NARROW>(&stand, main, arguments, values, words, suspension, runs, output)
+            } else {
+                turns::<WIDE>(&stand, main, arguments, values, words, suspension, runs, output)
+            }
+        })
     });
 
     turned.unwrap_or(Err(Fault::Deep))
 }
 
-fn turns(
+fn turns<const WINDOW: usize>(
     stand: &Stand,
     main: usize,
     arguments: Vec<Mixed>,
@@ -1383,7 +1437,14 @@ fn turns(
     let mut line = Vec::new();
     stand.frames.set(&raw const frames);
     'functions: loop {
-        let w = words.get_mut(base..base + code.words).ok_or(Fault::Form)?;
+        if words.len() < base + WINDOW {
+            // The pages a new allocation never writes take no memory, which growing by `resize` would.
+            let mut wider = vec![0i64; (base + WINDOW).max(words.len() * 2)];
+            let used = words.len().min(base + code.words);
+            wider.get_mut(..used).ok_or(Fault::Form)?.copy_from_slice(words.get(..used).ok_or(Fault::Form)?);
+            *words = wider;
+        }
+        let w: &mut [i64; WINDOW] = words.get_mut(base..).and_then(<[i64]>::first_chunk_mut).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
         stand.function.set(function);
         stand.bases.set((base, value_base));
@@ -1399,11 +1460,12 @@ fn turns(
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
         loop {
-            let instruction = instructions.get(at).ok_or(Fault::Form)?;
+            // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns.
+            let instruction = unsafe { instructions.get_unchecked(at) };
             at += 1;
             macro_rules! word {
                 ($register:expr) => {
-                    w[$register as usize]
+                    w[$register as usize & (WINDOW - 1)]
                 };
             }
             macro_rules! value {
@@ -1449,9 +1511,6 @@ fn turns(
                     at = 0;
                     base += $first as usize;
                     value_base += $first_value as usize;
-                    if words.len() < base + code.words {
-                        words.resize(base + code.words, 0);
-                    }
                     if values.len() < value_base + code.values {
                         values.resize(value_base + code.values, Mixed::Null);
                     }
@@ -1736,6 +1795,37 @@ fn turns(
                     let value = value!(from).clone();
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
+                Instruction::TakeField { to, object, at: field } => {
+                    let object = object_of(&value!(object))?;
+                    let found = object.field(usize::from(field)).ok_or(Fault::Form)?;
+                    if matches!(found, Mixed::Array(_)) {
+                        object.set_field(usize::from(field), Mixed::Null).ok_or(Fault::Form)?;
+                    }
+                    value!(to) = found;
+                }
+                Instruction::PutField { object, at: field, from } => {
+                    let value = std::mem::replace(&mut value!(from), Mixed::Null);
+                    // An object stays in its property, whose method may have given the property another.
+                    if matches!(value, Mixed::Array(_)) {
+                        object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
+                    }
+                }
+                Instruction::Remove { array, key } => match object_entries(&value!(array)) {
+                    Some(held) => {
+                        let passed = vec![held, value!(key).clone()];
+                        called!(names::invoke_method(b"offsetUnset", passed, b""));
+                    }
+                    None => {
+                        if !matches!(value!(array), Mixed::Null) && !is_unset(&value!(array)) {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.remove(&key);
+                        }
+                    }
+                },
+                Instruction::PropertyShare { to, object, name } => {
+                    let name = written.texts.get(name as usize).ok_or(Fault::Form)?;
+                    value!(to) = shared::of_property(&value!(object), name).ok_or(Fault::Form)?.into_value();
+                }
                 Instruction::CallNamed { to, name, by, first, count } => {
                     // The call takes its arguments, so no register holds an object past it.
                     let passed = &mut v[first as usize..][..count as usize];
@@ -1878,6 +1968,10 @@ fn turns(
                             unsafe { answered.take() }
                         }
                         (By::Callable, _) => called!(callable::made(given, b"")),
+                        (By::Spread, [from, ..]) => match given.as_slice() {
+                            [callee, Mixed::Array(arguments)] => names::call_spread(callee, arguments, from),
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
@@ -2013,6 +2107,10 @@ fn turns(
                 Instruction::SharedOf { to, from } => {
                     let held = value!(from).clone();
                     value!(to) = Shared::of_value(&held).unwrap_or_else(|| Shared::new(held)).into_value();
+                }
+                Instruction::Superglobal { to, name } => {
+                    let name = written.texts.get(name as usize).ok_or(Fault::Form)?;
+                    value!(to) = statics::sharp_superglobal(ManuallyDrop::new(name.clone())).into_value();
                 }
                 Instruction::SharedRead { to, from } => {
                     let shared = Shared::of_value(&value!(from));
@@ -2236,15 +2334,49 @@ fn turns(
                             let passed = vec![held, Mixed::Null, value];
                             called!(names::invoke_method(b"offsetSet", passed, b""));
                         }
-                        None => array_mut(&mut value!(array))?.push(value),
+                        None if writes_as_array(&value!(array)) => array_mut(&mut value!(array))?.push(value),
+                        None => {
+                            called!({
+                                offsets::push(&mut value!(array), &value);
+                                Mixed::Null
+                            });
+                        }
                     }
                 }
-                Instruction::Spread { array, values } => {
+                Instruction::Spread { array, values, done } => {
                     let values = value!(values).clone();
-                    if !matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
-                        return Err(Fault::Form);
+                    if matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
+                        compiled::spread(array_mut(&mut value!(array))?, &values);
+                        at = done as usize;
+                    } else if !matches!(values, Mixed::Object(_)) || is_plain(&values) {
+                        called!({
+                            let message = "Only arrays and Traversables can be unpacked";
+                            if !names::raise(b"Error", message) {
+                                return Err(Fault::Form);
+                            }
+                            Mixed::Null
+                        });
+                        at = done as usize;
                     }
-                    compiled::spread(array_mut(&mut value!(array))?, &values);
+                }
+                Instruction::SpreadEntry { array, key, value } => {
+                    let value = value!(value).clone();
+                    match &value!(key) {
+                        Mixed::Int(_) => array_mut(&mut value!(array))?.push(value),
+                        Mixed::String(_) => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                        _ => {
+                            called!({
+                                let message = "Keys must be of type int|string during array unpacking";
+                                if !names::raise(b"Error", message) {
+                                    return Err(Fault::Form);
+                                }
+                                Mixed::Null
+                            });
+                        }
+                    }
                 }
                 Instruction::Insert { array, key, value } => {
                     let value = value!(value).clone();
@@ -2253,9 +2385,16 @@ fn turns(
                             let passed = vec![held, value!(key).clone(), value];
                             called!(names::invoke_method(b"offsetSet", passed, b""));
                         }
-                        None => {
+                        None if writes_as_array(&value!(array)) => {
                             let key = compiled::key(&value!(key));
                             array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                        None => {
+                            let key = value!(key).clone();
+                            called!({
+                                offsets::set(&mut value!(array), &key, &value);
+                                Mixed::Null
+                            });
                         }
                     }
                 }
@@ -2345,7 +2484,9 @@ fn turns(
                         },
                     }
                 }
-                Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && std_class::is_one(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
@@ -2358,7 +2499,9 @@ fn turns(
                         None => at = to as usize,
                     }
                 }
-                Instruction::Next { array, position, key, value, to: done, .. } if generator::is_in(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && generator::is_in(&value!(array)) =>
+                {
                     let walked = object_of(&value!(array))?.clone();
                     let first = word!(position) == 0;
                     word!(position) = 1;
@@ -2373,14 +2516,20 @@ fn turns(
                     }
                 }
                 // An `IteratorAggregate` is walked by the iterator it gives, which the loop holds in its place.
-                Instruction::Next { array, position, .. } if word!(position) == 0 && is_aggregate(&value!(array)) => {
+                Instruction::Next { array, position, .. }
+                    if matches!(value!(array), Mixed::Object(_))
+                        && word!(position) == 0
+                        && is_aggregate(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     let own = code.class.as_slice();
                     value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
                     at -= 1;
                 }
                 // An object that is no iterator is walked by the properties the code here reaches.
-                Instruction::Next { array, position, key, value, to: done, .. } if is_plain(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && is_plain(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     let from = word!(position) as usize;
                     match std_class::walk(&subject, from, key != NONE, &code.class, (b"", 0)) {
@@ -2453,6 +2602,12 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
         Mixed::Object(object) => Ok(object),
         _ => Err(Fault::Form),
     }
+}
+
+/// Whether an entry written into the value goes into an array, which a null or unset one becomes.
+#[inline]
+fn writes_as_array(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_) | Mixed::Null) || is_unset(value)
 }
 
 /// The value, where it is an object, whose own methods answer `[...]`.

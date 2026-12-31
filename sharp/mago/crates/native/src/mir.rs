@@ -205,18 +205,24 @@ pub struct Class {
 }
 
 impl Class {
+    /// The name its functions start with. A class of a file that does more than declare has marks after it.
+    #[must_use]
+    pub fn spelled(&self) -> &[u8] {
+        self.name.split(|byte| matches!(byte, 1 | 2)).next().unwrap_or_default()
+    }
+
     /// Its name as `above` spells a class, with `\` between its parts, as plain PHP does.
     #[must_use]
-    pub fn spelled(&self) -> Vec<u8> {
-        self.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect()
+    pub fn backslashed(&self) -> Vec<u8> {
+        self.spelled().iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect()
     }
 
     /// Whether `below` is under it: it extends or implements it, however far up.
     #[must_use]
     pub fn is_above(&self, below: &Self) -> bool {
         let spells = |name: &Vec<u8>| {
-            name.len() == self.name.len()
-                && name.iter().zip(&self.name).all(|(one, other)| one == other || (*one, *other) == (b'\\', b'.'))
+            name.len() == self.spelled().len()
+                && name.iter().zip(self.spelled()).all(|(one, other)| one == other || (*one, *other) == (b'\\', b'.'))
         };
 
         below.above.iter().any(spells)

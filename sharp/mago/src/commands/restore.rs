@@ -47,6 +47,7 @@ impl Install {
 
     /// The static library a native program links, and the folder of the system's libraries and start files it links with,
     /// which the install holds in `libexec/sharp/native`.
+    #[cfg(feature = "native")]
     #[must_use]
     pub fn native(&self) -> (PathBuf, PathBuf) {
         let folder = self.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("native"));

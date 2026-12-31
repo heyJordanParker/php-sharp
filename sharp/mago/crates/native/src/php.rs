@@ -184,6 +184,8 @@ pub struct Outside {
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The lowercase full name of the class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
     pub records: Option<Vec<u8>>,
+    /// Whether the program includes a file as it runs, which the files are then linked for as for a text.
+    pub includes: bool,
 }
 
 /// The classes and functions the package gave a program of PHP#.
@@ -338,12 +340,12 @@ fn lower_reached(
         made: HashSet::default(),
         closures: HashMap::default(),
         named: HashSet::default(),
-        runs_text: false,
+        runs_text: outside.includes,
         computed: false,
         clones_any: false,
         reflects: false,
         computed_names: false,
-        evals: false,
+        evals: outside.includes,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
         discarded: false,
@@ -1097,6 +1099,10 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
         (b"strtolower", 1) => ("sharp_php_strtolower", &[Text], Text),
         (b"strtoupper", 1) => ("sharp_php_strtoupper", &[Text], Text),
         (b"ucfirst", 1) => ("sharp_php_ucfirst", &[Text], Text),
+        (b"lcfirst", 1) => ("sharp_php_lcfirst", &[Text], Text),
+        (b"stripcslashes", 1) => ("sharp_php_stripcslashes", &[Text], Text),
+        (b"ip2long", 1) => ("sharp_php_ip2long", &[Text], Mixed),
+        (b"inet_ntop", 1) => ("sharp_php_inet_ntop", &[Text], Mixed),
         (b"trim", 1) => ("sharp_trim", &[Text], Text),
         (b"ltrim", 1) => ("sharp_ltrim", &[Text], Text),
         (b"rtrim", 1) => ("sharp_php_rtrim", &[Text], Text),
@@ -1173,6 +1179,24 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     };
 
     Some(found)
+}
+
+/// The function that answers PHP's `ctype_` function of the name for a `string`.
+fn of_a_string(name: &[u8]) -> Option<&'static str> {
+    Some(match name {
+        b"ctype_alnum" => "sharp_php_ctype_alnum",
+        b"ctype_alpha" => "sharp_php_ctype_alpha",
+        b"ctype_cntrl" => "sharp_php_ctype_cntrl",
+        b"ctype_digit" => "sharp_php_ctype_digit",
+        b"ctype_lower" => "sharp_php_ctype_lower",
+        b"ctype_graph" => "sharp_php_ctype_graph",
+        b"ctype_print" => "sharp_php_ctype_print",
+        b"ctype_punct" => "sharp_php_ctype_punct",
+        b"ctype_space" => "sharp_php_ctype_space",
+        b"ctype_upper" => "sharp_php_ctype_upper",
+        b"ctype_xdigit" => "sharp_php_ctype_xdigit",
+        _ => return None,
+    })
 }
 
 /// The value of a call that gives none, which is null once it has run.
@@ -3088,7 +3112,7 @@ impl<'program> Front<'program> {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
             reference::declare_kept(&mut body, &self.kept, &mut statements);
         }
-        if !self.scoped && !self.script {
+        if !self.scoped {
             let named = block.statements.iter().map(Node::Statement);
             reference::declare_superglobals(&mut body, named, &mut statements);
         }
@@ -5874,6 +5898,13 @@ impl<'program> Front<'program> {
                 let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
                 let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
                 return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
+            }
+            // A `ctype_` function of a `string` needs no value of any type.
+            (_, [text]) if of_a_string(&name).is_some() => {
+                let (value, found) = self.value(body, text)?;
+                if let (Type::Text, Some(symbol)) = (found, of_a_string(&name)) {
+                    return Ok((mir::Expression::Given(symbol, Type::Bool, vec![value]), Type::Bool));
+                }
             }
             (b"strlen", [text]) => {
                 let text = Box::new(self.value_of(body, text, Type::Text)?);

@@ -362,13 +362,13 @@ struct Variant {
 #[derive(Default)]
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
-    classes: HashMap<Vec<u8>, Class>,
+    classes: hashbrown::HashMap<Vec<u8>, Class, foldhash::fast::RandomState>,
     /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
     members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
-    aliases: HashMap<Vec<u8>, Vec<u8>>,
+    aliases: hashbrown::HashMap<Vec<u8>, Vec<u8>, foldhash::fast::RandomState>,
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
@@ -1260,10 +1260,17 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
         }
         return object.field(at);
     }
+    let reference = object;
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     // A parent's private property of the name stands before the class's own.
-    let field = class.fields.iter().rev().find(|field| field.name == name)?;
+    let Some(field) = class.fields.iter().rev().find(|field| field.name == name) else {
+        let (hook, held) = (class.hook(name, "get")?, class.name.clone());
+        let object = Mixed::Object(reference.clone());
+        drop(names);
+
+        return Some(invoke_static(&held, &hook, vec![object], &held));
+    };
 
     Some(read(field.read, object))
 }
@@ -3594,13 +3601,24 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
     let Mixed::Array(arguments) = (*arguments.lent()).clone() else {
         return Words::new(Mixed::Null);
     };
+
+    Words::new(call_spread(&callee, &arguments, &from))
+}
+
+/// Calls the value with the arguments of an array, as `...` passes them.
+///
+/// # Panics
+///
+/// Panics for a value that is not callable in a program that holds no `Error` to throw.
+#[must_use]
+pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
     declare_library();
 
-    Words::new(call_with(&callee, &arguments, &from, &from).unwrap_or_else(|| {
+    call_with(callee, arguments, from, from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
 
         Mixed::Null
-    }))
+    })
 }
 
 /// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value

@@ -138,8 +138,12 @@ impl std::fmt::Display for Unparsed {
 impl std::error::Error for Unparsed {}
 
 /// What a text's lowering asks the program it runs in.
-const COMPILED: php::Compiled =
-    php::Compiled { class: names::makes, writes: library::writes, declares: names::declares_variant };
+const COMPILED: php::Compiled = php::Compiled {
+    class: names::makes,
+    interface: names::is_interface,
+    writes: library::writes,
+    declares: names::declares_variant,
+};
 
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_script(file, text, COMPILED).map_err(|refused| {
@@ -505,6 +509,22 @@ pub unsafe extern "C" fn sharp_eval(
     let returned = run_with(scope, |scope| guarded(|| run_in(&text, &file, scope, this, &class, &mut Console)));
 
     ended(returned.map(Words::new))
+}
+
+/// What `Internal.includeGlobal` calls: an `include` whose top-level variables are the program's globals. It gives why
+/// the file cannot be read, or nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_include_global(path: ManuallyDrop<Text>) -> Text {
+    let file = Path::new(OsStr::from_bytes(&path));
+    match guarded(|| include(file, false, &mut Console)) {
+        Ok(Some(_)) => Text::new(Vec::new()),
+        Ok(None) => Text::new(format!("PhpGlobals.include: \"{}\" cannot be read", file.display()).into_bytes()),
+        Err(error) => {
+            ended(Err(error));
+
+            Text::new(Vec::new())
+        }
+    }
 }
 
 /// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`

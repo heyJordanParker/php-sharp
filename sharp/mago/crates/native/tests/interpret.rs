@@ -458,6 +458,41 @@ class Made
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_direct_calls_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Direct
+{
+    public static function run(int $n): int
+    {
+        echo lcfirst("Ab"), " ", stripcslashes('a\tb'), " ", inet_ntop("\x7f\0\0\1"), PHP_EOL;
+        var_dump(ip2long("192.168.10.1"), ip2long("Ab"), inet_ntop("abc"));
+        self::classes("Ab", $n + 48);
+        return 0;
+    }
+
+    private static function classes(string $word, int $code): void
+    {
+        var_dump(ctype_alpha($word), ctype_upper($word), ctype_alnum(""), ctype_alpha($code), ctype_digit($code));
+    }
+}
+"#;
+
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Direct.php", source)], b"Direct", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "ab a\tb 127.0.0.1\nint(3232238081)\nbool(false)\nbool(false)\nbool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\n0\n"
+    );
+
+    Ok(())
+}
+
 /// A program that links ICU answers its functions.
 #[cfg(all(feature = "llvm", target_os = "linux"))]
 #[test]
@@ -1318,6 +1353,34 @@ fn four_thousand_runs_inside_one_another_end() -> Result<(), Box<dyn std::error:
     mago_native::eval::include(&main_file, false, &mut output)?;
 
     assert_eq!(String::from_utf8(output)?, "4000");
+
+    Ok(())
+}
+
+/// A function of more `int`s than the narrow register window holds, so the program runs in the wide one. The lines PHP
+/// 8.5 prints for the same code.
+#[test]
+fn deep_recursion_in_the_wide_register_window_ends() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    let parameters: Vec<String> = (0..300).map(|at| format!("int $p{at}")).collect();
+    let arguments: Vec<String> = (0..300).map(|at| at.to_string()).collect();
+    std::fs::write(
+        &main_file,
+        format!(
+            "<?php function wide({}) {{ return $p0 * 1000 + $p299; }} \
+             function down($n) {{ return $n > 0 ? array_map(fn($m) => down($m), [$n - 1])[0] + 1 : 0; }} \
+             function deep(int $n): int {{ return $n > 0 ? deep($n - 1) + 1 : 0; }} \
+             echo wide({}), ' ', down(4000), ' ', deep(100000);",
+            parameters.join(", "),
+            arguments.join(", "),
+        ),
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "299 4000 100000");
 
     Ok(())
 }
@@ -14515,6 +14578,62 @@ echo json_encode(f());
     mago_native::eval::run(text, &mut output)?;
 
     let said = r#"10,20;{"x":{"n":6,"k":"x"},"y":{"n":7,"k":"y"}};{"one":1,"two":"b"};{"left":3}"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints: a property's array takes writes and `unset`, a property takes a reference, and a call passes
+/// the arguments of an array.
+#[test]
+fn a_text_writes_and_references_properties_and_spreads_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Bag {
+    public array $items = [];
+    public int $count = 0;
+    public function fill() {
+        $this->items['a'] = 1;
+        $this->items[] = 2;
+        $this->items['b'] = count($this->items);
+        $kept = $this->items;
+        unset($this->items['a']);
+        return json_encode($this->items) . json_encode($kept);
+    }
+}
+$bag = new Bag();
+echo $bag->fill(), ';';
+$count = &$bag->count;
+$count = 7;
+echo $bag->count, ';';
+function joined($first, $second = 'none') { return \"$first,$second\"; }
+$in_order = [1, 2];
+echo joined(...$in_order), ';', joined(...[3, 4]);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = r#"{"0":2,"b":2}{"a":1,"0":2,"b":2};7;1,2;3,4"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints: `...` walks a `Traversable` into an array, and a write at an offset of a string changes it.
+#[test]
+fn a_text_spreads_a_generator_and_writes_an_offset_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function two() { yield 1; yield 'k' => 2; }
+echo json_encode([0, ...two()]), ';';
+$word = 'ab';
+$word[1] = 'z';
+echo $word;
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = r#"{"0":0,"1":1,"k":2};az"#;
     assert_eq!(String::from_utf8(output)?, said);
 
     Ok(())

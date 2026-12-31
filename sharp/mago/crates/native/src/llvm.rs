@@ -847,7 +847,7 @@ fn emit<'context>(
                 declaring.call(context, module, declare_interfaces, &[name.into(), above.into()])?;
                 continue;
             }
-            let builder_of = by_class.get(class.name.as_slice()).map(|at| &methods[*at]);
+            let builder_of = by_class.get(class.spelled()).map(|at| &methods[*at]);
             let make = builder_of.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
             let above = names.literal(&class.above.join(&b'|'));
@@ -4791,6 +4791,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"
                         | "sharp_debug_print_backtrace"
+                        | "sharp_include_global"
                         | "sharp_load_class"
                         | "sharp_clone_object"
                         | "sharp_extract"

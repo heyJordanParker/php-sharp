@@ -6,7 +6,6 @@
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_void;
-use std::sync::LazyLock;
 
 use argon2::Argon2;
 use argon2::Params;
@@ -43,6 +42,9 @@ struct Ops {
     is_crypto: u32,
     context_align: usize,
 }
+
+// SAFETY: ext/hash never writes a table, and what its pointers reach is as constant as the table.
+unsafe impl Sync for Ops {}
 
 /// src/engine/hash.h's `zend_string`, `zval` and `HashTable`.
 #[repr(C)]
@@ -179,12 +181,6 @@ impl Running {
     }
 }
 
-// SAFETY: a table of ext/hash is a constant, and what it points at is one too.
-unsafe impl Sync for Ops {}
-
-// SAFETY: as above.
-unsafe impl Send for Ops {}
-
 #[derive(Clone, Copy)]
 enum Kind {
     Crate(fn(&[&[u8]]) -> Vec<u8>, fn() -> Box<dyn Parts>, usize),
@@ -217,46 +213,48 @@ fn md5_of(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 macro_rules! algorithms {
-    ($($before:literal => $first:ident),*; $($name:literal => $symbol:ident),*) => {
+    (
+        $($before:literal => $first:ident),*;
+        $($name:literal => $symbol:ident),*;
+        $alias:literal = $of:ident;
+        $($later:literal => $last:ident),*
+    ) => {
         unsafe extern "C" {
             $(static $first: Ops;)*
             $(static $symbol: Ops;)*
+            $(static $last: Ops;)*
         }
+
+        const fn of_table(ops: &'static Ops) -> Algorithm {
+            Algorithm(Kind::Engine(ops))
+        }
+
+        const fn crated(of: fn(&[&[u8]]) -> Vec<u8>, start: fn() -> Box<dyn Parts>, block: usize) -> Algorithm {
+            Algorithm(Kind::Crate(of, start, block))
+        }
+
+        // SAFETY: ext/hash defines each table as a constant.
+        static ALGORITHMS: &[(&str, Algorithm)] = unsafe {
+            &[
+                $(($before, of_table(&$first)),)*
+                ("md5", crated(md5_of, started_md5, 64)),
+                ("sha1", of_table(&php_hash_sha1_ops)),
+                ("sha224", crated(digested::<Sha224>, started::<Sha224>, 64)),
+                ("sha256", crated(digested::<Sha256>, started::<Sha256>, 64)),
+                ("sha384", crated(digested::<Sha384>, started::<Sha384>, 128)),
+                ("sha512/224", crated(digested::<Sha512_224>, started::<Sha512_224>, 128)),
+                ("sha512/256", crated(digested::<Sha512_256>, started::<Sha512_256>, 128)),
+                ("sha512", crated(digested::<Sha512>, started::<Sha512>, 128)),
+                $(($name, of_table(&$symbol)),)*
+                ($alias, of_table(&$of)),
+                $(($later, of_table(&$last)),)*
+            ]
+        };
 
         /// The names `hash_algos` answers, in its order.
         #[must_use]
         pub fn algorithms() -> &'static [(&'static str, Algorithm)] {
-            static ALGORITHMS: LazyLock<Vec<(&'static str, Algorithm)>> = LazyLock::new(listed);
-
-            &ALGORITHMS
-        }
-
-        fn listed() -> Vec<(&'static str, Algorithm)> {
-            let engine = |ops: &'static Ops| Algorithm(Kind::Engine(ops));
-            let crated = |of: fn(&[&[u8]]) -> Vec<u8>, start: fn() -> Box<dyn Parts>, block| {
-                Algorithm(Kind::Crate(of, start, block))
-            };
-            // SAFETY: ext/hash defines each table as a constant.
-            unsafe {
-                let mut algorithms = vec![
-                    $(($before, engine(&$first)),)*
-                    ("md5", crated(md5_of, started_md5, 64)),
-                    ("sha1", engine(&php_hash_sha1_ops)),
-                    ("sha224", crated(digested::<Sha224>, started::<Sha224>, 64)),
-                    ("sha256", crated(digested::<Sha256>, started::<Sha256>, 64)),
-                    ("sha384", crated(digested::<Sha384>, started::<Sha384>, 128)),
-                    ("sha512/224", crated(digested::<Sha512_224>, started::<Sha512_224>, 128)),
-                    ("sha512/256", crated(digested::<Sha512_256>, started::<Sha512_256>, 128)),
-                    ("sha512", crated(digested::<Sha512>, started::<Sha512>, 128)),
-                    $(($name, engine(&$symbol)),)*
-                ];
-                // PHP lists Snefru under a second name, right after its first.
-                if let Some(at) = algorithms.iter().position(|&(name, _)| name == "snefru") {
-                    algorithms.insert(at + 1, ("snefru256", algorithms[at].1));
-                }
-
-                algorithms
-            }
+            ALGORITHMS
         }
     };
 }
@@ -283,7 +281,9 @@ algorithms! {
     "tiger128,4" => php_hash_4tiger128_ops,
     "tiger160,4" => php_hash_4tiger160_ops,
     "tiger192,4" => php_hash_4tiger192_ops,
-    "snefru" => php_hash_snefru_ops,
+    "snefru" => php_hash_snefru_ops;
+    // PHP lists Snefru under a second name, right after its first.
+    "snefru256" = php_hash_snefru_ops;
     "gost" => php_hash_gost_ops,
     "gost-crypto" => php_hash_gost_crypto_ops,
     "adler32" => php_hash_adler32_ops,

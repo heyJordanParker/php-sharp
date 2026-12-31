@@ -1,0 +1,16 @@
+namespace Sharp.Analysis;
+
+import Sharp.System.Environment;
+
+public class HostProgram
+{
+    public HostProgram(
+        private Environment environment,
+    ) {}
+
+    public void main()
+    {
+        const words = this.environment.arguments();
+        Hosts.load(words[1], words[2]);
+    }
+}

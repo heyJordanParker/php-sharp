@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10372,6 +10372,214 @@ echo "The native program's parse of text ran as expected."
 
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
+php_globals() {
+# A plain PHP file a program includes runs, shares the program's globals and superglobals, makes its classes and may
+# implement its interfaces, what it throws is caught by the program, and a missing one throws an `IOException`.
+cd "$project"
+"$sharp" new console php-globals-app
+cd php-globals-app
+cat > app/Greeter.sharp <<'SHARP'
+namespace App;
+
+public interface Greeter
+{
+    string greet();
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+public class Label
+{
+    public string text { get; }
+
+    private int times;
+
+    public Label(string text, int times = 2)
+    {
+        this.text = text;
+        this.times = times;
+    }
+
+    public string shout() => `${this.text} x${this.times}`;
+
+    public string loud { get => `${this.text}!`; }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
+
+extern Ticket uses none;
+
+public class Commands
+{
+    public Commands(private Console console, private PhpGlobals globals) {}
+
+    public void main()
+    {
+        this.globals.include("says.php");
+        this.globals.include("implements.php");
+        this.globals.include("new.php");
+        const ticket = new Ticket();
+        ticket.show();
+        this.globals.set("greeting", "hello");
+        this.globals.write(Superglobal.Get, "q", "shoes");
+        this.globals.include("globals.php");
+        this.show(this.globals.get("answer"));
+        this.show(this.globals.read(Superglobal.Get, "q"));
+        this.show(this.globals.read(Superglobal.Get, "none"));
+        this.show(this.globals.get("unset"));
+        this.globals.set("_GET", "flat");
+        try {
+            this.globals.write(Superglobal.Get, "q", "boots");
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            this.globals.include("throws.php");
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            this.globals.include("none.php");
+        } catch (IOException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+
+    private void show(Any? value)
+    {
+        if (value is string text) {
+            this.console.writeLine(text);
+        } else {
+            this.console.writeLine(`${value == null}`);
+        }
+    }
+}
+SHARP
+cat > globals.php <<'PHP'
+<?php
+
+echo $greeting, " ", $_GET["q"], "\n";
+$answer = "$greeting back";
+PHP
+printf '<?php\n\necho "included\\n";\n' > says.php
+printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
+cat > new.php <<'PHP'
+<?php
+
+$label = new App\Label("made");
+echo $label->shout(), " ", $label->text, "\n";
+echo (new App\Label("thrice", 3))->shout(), "\n";
+echo $label->loud, "\n";
+PHP
+# A class of a file that also runs is made by the program and by the file itself.
+cat > app/Ticket.php <<'PHP'
+<?php
+
+namespace App;
+
+class Ticket
+{
+    public function show(): void
+    {
+        echo get_class(new Ticket()), "\n";
+    }
+}
+
+echo "ran\n";
+PHP
+cat > implements.php <<'PHP'
+<?php
+
+final class Hi implements App\Greeter
+{
+    public function greet(): string
+    {
+        return "hi";
+    }
+}
+
+echo (new Hi())->greet(), "\n";
+var_dump(new Hi() instanceof App\Greeter);
+PHP
+"$sharp" debug native "$project/globals" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/globals") - <<'OUTPUT'
+included
+hi
+bool(true)
+made x2 made
+thrice x3
+made!
+ran
+App\Ticket
+hello shoes
+hello back
+shoes
+true
+true
+PhpGlobals.write: $_GET holds string, not an array
+thrown by the file
+PhpGlobals.include: "none.php" cannot be read
+OUTPUT
+echo "The native program included plain PHP files."
+}
+
+hosts() {
+# An extension host's file compiles ahead with the analysis SDK, and runs until its worker asks for mago.
+cd "$project"
+"$sharp" new console hosts-app
+cd hosts-app
+mkdir app/Checks
+cat > app/Checks/host.php <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class Probe implements Plugin, BeforeAnalysisHook
+{
+    public PluginDefinition $definition { get => new PluginDefinition('probe', 'Probe', 'Probes.'); }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void {}
+}
+
+echo (new Probe())->definition->name, "\n";
+echo get_class(new Probe()), "\n";
+var_dump((new Probe()) instanceof Plugin);
+
+new Worker(new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]))->run();
+PHP
+"$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
+    --system "$SHARP_SYSTEM_LIBRARIES"
+local output status
+output=$("$project/host" probe app/Checks/host.php 2>&1) && status=0 || status=$?
+[[ $status -ne 0 ]]
+diff <(head -n 3 <<<"$output") - <<'OUTPUT'
+Probe
+Probe
+bool(true)
+OUTPUT
+grep -q "ProtocolViolationException: A worker runs inside mago" <<<"$output"
+echo "The native program compiled an extension host and ran it up to its worker."
+}
+
 getters() {
 cd "$project"
 "$sharp" new console getters-app
@@ -12626,6 +12834,9 @@ public class Commands
     // A union of a class and a built-in type, as `Markup.text` takes.
     private string name(Badge|string value) => value is Badge badge ? badge.kind : "text";
 
+    // What `??` gives of a union that holds null is a union too.
+    private string given((int|string)? value) => value is string text ? text : `${value ?? "none"}`;
+
     public void main()
     {
         Tagged tagged = new Badge { kind: "sale" };
@@ -12637,6 +12848,7 @@ public class Commands
         List<int|string> ids = [1, "b"];
         this.console.writeLine(`${ids.count()} ${this.show(ids[1])}`);
         this.console.writeLine(`${this.name(new Badge { kind: "new" })} ${this.name("a")}`);
+        this.console.writeLine(`${this.given(7)} ${this.given(null)} ${this.given("s")}`);
     }
 }
 SHARP
@@ -12648,6 +12860,7 @@ int 1
 text
 2 text
 new text
+7 none s
 OUTPUT
 echo "The native program's unions ran as expected."
 }
@@ -16808,14 +17021,17 @@ changed untitled
 OUTPUT
 }
 
+# An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which
+# holds the runtime's functions too, in the runtime's place.
 spec() {
 cd "$root"
-"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_EVAL_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
 }
 
+# The programs link the interpreter with the runtime as the spec's examples do, which is what a user's program links.
 programs() {
 cd "$root"
-"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/native-programs "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/native-programs "$SHARP_EVAL_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
 }
 
 # Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What

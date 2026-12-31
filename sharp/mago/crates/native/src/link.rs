@@ -108,7 +108,12 @@ pub fn link(
             ["ld64.lld", "-arch", architecture, "-platform_version", "macos", MACOS, MACOS]
                 .into_iter()
                 .map(str::to_owned)
-                .chain(["-syslibroot".to_owned(), text(sdk), "-dead_strip".to_owned()])
+                .chain([
+                    "-syslibroot".to_owned(),
+                    text(sdk),
+                    "-dead_strip".to_owned(),
+                    "-no_exported_symbols".to_owned(),
+                ])
                 .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()

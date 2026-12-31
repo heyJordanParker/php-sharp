@@ -33,6 +33,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
 use crate::commands::compile::restored_server;
@@ -68,6 +69,10 @@ pub struct NativeCommand {
     /// Writes the program that runs the project's tests, as `sharp test` reads it.
     #[arg(long)]
     pub tests: bool,
+
+    /// Writes the program of the extension host whose file this is, which takes the host's name and file.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
+    pub host: Option<String>,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -95,7 +100,7 @@ impl NativeCommand {
 
     /// Compiles from `server`, the analysis the build that just ran holds, or else from the one the last build left.
     pub(crate) fn execute_from(
-        self,
+        mut self,
         server: Option<Server>,
         mut configuration: Configuration,
         color_choice: ColorChoice,
@@ -111,8 +116,19 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
-        compile_library(server.database_mut(), self.tests);
+        compile_library(server.database_mut(), self.tests, self.host.is_some());
         let database = server.database();
+        // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
+        // with each method and property hook the file's statements may run by name.
+        let mut hosted = Vec::new();
+        if let Some(host) = &self.host {
+            let Some(file) = database.files().find(|file| file.name.as_ref() == host.as_bytes()) else {
+                return Ok(refuse(&format!("{host} is no file of the project's `app/`.")));
+            };
+            hosted = hosted_calls(&file);
+            let entry = database.files().find(|file| file.is_standard_library && file.name.ends_with(HOST_PROGRAM));
+            self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
+        }
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
@@ -211,7 +227,8 @@ impl NativeCommand {
                 used = found;
             };
 
-            break if plain.is_empty() {
+            let includes = front::includes_files(&used);
+            break if plain.is_empty() && !includes {
                 program
             } else {
                 let stubs: Vec<(String, Vec<u8>)> = children
@@ -220,9 +237,13 @@ impl NativeCommand {
                     .collect();
                 let sources: Vec<(&str, &[u8])> =
                     packages.iter().chain(&stubs).map(|(name, text)| (name.as_str(), text.as_slice())).collect();
-                let calls: Vec<(&[u8], &[u8])> =
-                    plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
+                let calls: Vec<(&[u8], &[u8])> = plain
+                    .iter()
+                    .map(|(class, method)| (class.as_slice(), method.as_slice()))
+                    .chain(hosted.iter().map(|(class, method)| (class.as_slice(), method.as_slice())))
+                    .collect();
                 let mut outside = front::plain_outside(&declared);
+                outside.includes = includes;
                 outside.records =
                     self.records.as_ref().map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
                 outside.stubs = children
@@ -246,8 +267,11 @@ impl NativeCommand {
                             used.extend(raw);
                             continue 'program;
                         }
-                        let made: Vec<_> =
-                            made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
+                        // A file the program includes makes any class of the program by its name.
+                        let made: Vec<_> = made
+                            .into_iter()
+                            .filter(|held| includes || linked.made_by_name.contains(&held.name))
+                            .collect();
                         mago_native::package::join(
                             program,
                             linked.classes,
@@ -363,8 +387,8 @@ impl Named {
                     .types
                     .iter()
                     .filter_map(|hint| match hint {
-                        Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
-                        _ => None,
+                        Hint::Generic(generic) => names.resolve(&generic.name).map(<[u8]>::to_ascii_lowercase),
+                        _ => named(&names, hint),
                     })
                     .collect::<Vec<_>>(),
             ),
@@ -611,6 +635,12 @@ fn is_compiled(file: &File, tests: bool) -> bool {
     file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
 }
 
+/// Where the standard library keeps the analysis SDK.
+const SDK: &[u8] = b"/sharp/analysis/";
+
+/// The file of the class whose `main` a host's program runs.
+const HOST_PROGRAM: &[u8] = b"/Sharp/Analysis/HostProgram.sharp";
+
 /// The class the type names.
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
     match hint {
@@ -621,7 +651,7 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
-fn compile_library(database: &mut Database<'_>, tests: bool) {
+fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -663,6 +693,17 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         .collect();
     for (id, contents) in own {
         database.update(id, Cow::Borrowed(contents));
+    }
+    // A host's file is plain PHP that may name any class of the analysis SDK.
+    if host {
+        let analysis = database.files().filter(|file| file.is_standard_library).filter_map(|file| {
+            let name = file.name.to_ascii_lowercase();
+            let at = name.windows(SDK.len()).position(|part| part == SDK)? + 1;
+            let class = name[at..].strip_suffix(b".sharp")?;
+
+            Some(class.iter().map(|&byte| if byte == b'/' { b'\\' } else { byte }).collect::<Vec<u8>>())
+        });
+        named.called.extend(analysis);
     }
     if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made
@@ -709,6 +750,37 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         file.file_type = FileType::Host;
         database.add(file);
     }
+}
+
+/// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.
+fn hosted_calls(file: &File) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let names = NameResolver::new(&arena).resolve(program);
+    let classes = Node::Program(program).filter_map(|node| match node {
+        Node::Class(class) => Some((names.get(&class.name).to_ascii_lowercase(), class.members.as_slice())),
+        _ => None,
+    });
+
+    classes
+        .iter()
+        .flat_map(|(class, members)| {
+            let run = members.iter().filter_map(|member| match member {
+                ClassLikeMember::Method(method) => Some(method.name.value.to_vec()),
+                ClassLikeMember::Property(Property::Hooked(property)) => {
+                    let mut hooks = property.hook_list.hooks.iter();
+                    hooks.any(|hook| hook.name.value.eq_ignore_ascii_case(b"get")).then(|| {
+                        let name = property.item.variable().name;
+
+                        [b"$", name.strip_prefix(b"$").unwrap_or(name), b"::get"].concat()
+                    })
+                }
+                _ => None,
+            });
+
+            std::iter::once(Vec::new()).chain(run).map(|method| (class.clone(), method)).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The full name of each class-like the file declares.

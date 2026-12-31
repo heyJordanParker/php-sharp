@@ -16,11 +16,17 @@ public class ExceptionThroughPlainCatch
     public void main()
     {
         try {
-            new Timebox().returnEarly().call((Timebox box) => this.fail(), 0);
+            new Timebox()
+                .returnEarly()
+                .call((Timebox box) => this.fail(), 0);
         } catch (InvalidOperationException error) {
             this.console.writeLine(`caught ${error.getMessage()}`);
         }
-        this.console.writeLine(`kept ${new Timebox().returnEarly().call((Timebox box) => "value", 0)}`);
+        this.console.writeLine(
+            `kept ${new Timebox()
+                .returnEarly()
+                .call((Timebox box) => "value", 0)}`,
+        );
     }
 
     private string fail()

@@ -60,11 +60,22 @@ pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
     Ok((read > 0).then(|| bytes[..size].to_vec()))
 }
 
+/// PHP's `ip2long`: the address of an IPv4 text as an int, or `None` where it returns false.
+#[must_use]
+pub fn ip2long(address: &[u8]) -> Option<i64> {
+    let address = std::str::from_utf8(address).ok()?.parse::<std::net::Ipv4Addr>().ok()?;
+
+    Some(i64::from(u32::from(address)))
+}
+
 /// PHP's `inet_ntop`: the text of a 4 or 16 byte address, or `None` where it returns false.
 #[must_use]
 pub fn inet_ntop(address: &[u8]) -> Option<Vec<u8>> {
+    // An IPv4 address is four numbers, which every C library writes alike, so none is asked.
+    if let &[first, second, third, fourth] = address {
+        return Some(std::net::Ipv4Addr::new(first, second, third, fourth).to_string().into_bytes());
+    }
     let family = match address.len() {
-        4 => libc::AF_INET,
         16 => libc::AF_INET6,
         _ => return None,
     };
