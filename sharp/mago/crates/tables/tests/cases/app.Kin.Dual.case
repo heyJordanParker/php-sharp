@@ -6,5 +6,5 @@ public class Dual : Labelled, Headed, Subtitled // expect: ambiguous-inherited-m
 
     public string label => "a";
 
-    public int size { get => 1; }
+    public int size { get => 1; } // expect: incompatible-property-access
 }

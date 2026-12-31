@@ -366,7 +366,8 @@ impl Checker<'_> {
                 let interface = self.of_interface(replaced);
                 let unwritable =
                     !interface && theirs.is_none() && (mine == Some(false) || mine.is_some() && !self.sharp(owner));
-                let [writes, stated] = [member, replaced].map(|one| self.writes(one));
+                let writes = self.writes(member);
+                let stated = self.writes(replaced);
                 // An override keeps or widens what may write, and an interface's `set` or `init` is given as such.
                 let narrowed = match (writes, stated) {
                     _ if !self.sharp(owner) => false,

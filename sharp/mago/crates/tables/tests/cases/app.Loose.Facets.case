@@ -1,0 +1,7 @@
+namespace App.Loose;
+
+public interface Facets // expect: too-wide-member
+{
+    int sides { get; }
+    string label { get; init; }
+}

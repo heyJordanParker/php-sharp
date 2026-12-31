@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Holder // expect: too-wide-member
+public class Vault // expect: too-wide-member
 {
     public virtual int shown { get; set; } = 0; // expect: too-wide-member
     public virtual int kept { get; private set; } = 0; // expect: too-wide-member
