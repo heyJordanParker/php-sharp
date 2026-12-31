@@ -127,7 +127,7 @@ public class Kept // expect: too-wide-member, unused-class
         this.use(Json.encode(keyed)); // expect: invalid-json-key
     }
 
-    public void released(Function<int> work) // expect: too-wide-member
+    public void released<TResult>(Function<TResult()> work) // expect: too-wide-member
     {
         try {
             this.use(work());
@@ -138,7 +138,7 @@ public class Kept // expect: too-wide-member, unused-class
 
     public void escaped() // expect: too-wide-member
     {
-        this.released(async () => await this.later()); // expect: async-escapes-finally
+        this.released(() => this.later()); // expect: async-escapes-finally
     }
 
     private async int later() => 1;
