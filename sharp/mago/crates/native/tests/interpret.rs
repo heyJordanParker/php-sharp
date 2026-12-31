@@ -476,7 +476,7 @@ class Dates
         echo (int) $reader->getCalendarObject()->getTime(), PHP_EOL;
         $at = new DateTimeImmutable('2024-07-01 00:00:00 UTC');
         echo (new DateTimeZone('Europe/Paris'))->getOffset($at), ' ', INTL_ICU_VERSION[0], ' ',
-            IntlTimeZone::getIanaID('US/Eastern'), PHP_EOL;
+            IntlTimeZone::getIanaID('US/Eastern'), ' ', locale_get_default(), PHP_EOL;
 
         return $turns;
     }
@@ -489,7 +489,7 @@ class Dates
 
     assert_eq!(
         compiled(&program)?,
-        "Europe/Paris GMT+05:30 Etc/Unknown 3600000\n3600000 0\n3600000 1\n1711848600 3\n1711846800 1\n53 1740588\n2023-11-15T03:13:20+05:00 0053-06-21T05:00:00+05:00\n1 1700000000500\n7200 7 America/New_York\n0\n"
+        "Europe/Paris GMT+05:30 Etc/Unknown 3600000\n3600000 0\n3600000 1\n1711848600 3\n1711846800 1\n53 1740588\n2023-11-15T03:13:20+05:00 0053-06-21T05:00:00+05:00\n1 1700000000500\n7200 7 America/New_York en_US_POSIX\n0\n"
     );
 
     Ok(())
