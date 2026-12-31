@@ -1,0 +1,217 @@
+//! Whether the arms of a `match` handle each value of what it matches, once.
+
+use mago_syntax::cst::NodeKind;
+
+use super::Checker;
+use crate::declarations::At;
+use crate::declarations::Sort;
+use crate::types::NULL;
+use crate::types::Shape;
+use crate::types::TypeId;
+
+/// One of the values a `match` can be asked to handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Null,
+    Case(u32),
+    Class(TypeId),
+}
+
+/// What a matched type lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Set {
+    /// The cases of an enum, or the implementers of a sealed interface: no `default` stands for one of them.
+    Closed,
+    /// The members of a union of classes, which a `default` may stand for.
+    Union,
+}
+
+impl Checker<'_> {
+    /// Refuses the arms of the `match` at `at` over `matched`, a value of `of`, that miss a value or handle it twice.
+    pub(super) fn exhaustive(&mut self, at: At, matched: At, of: TypeId, arms: &[At]) {
+        let held = self.types.without(of, NULL);
+        let Some((set, mut left)) = self.listed(held) else {
+            return;
+        };
+        if self.types.holds(of, NULL) {
+            left.push(Value::Null);
+        }
+        self.tested_already(matched, &mut left);
+
+        let mut fallback = None;
+        let mut covering = None;
+        let mut handled = Vec::new();
+        for &arm in arms {
+            for inner in self.parts(arm) {
+                if self.kind(inner) == NodeKind::PatternMatchDefaultArm {
+                    fallback = Some(inner);
+                    continue;
+                }
+                // A guard may refuse any value of its arm.
+                if self.child(inner, NodeKind::MatchGuard).is_some() {
+                    continue;
+                }
+                let Some(pattern) = self.child(inner, NodeKind::Pattern) else {
+                    continue;
+                };
+                let mut taken = Vec::new();
+                self.covers(pattern, &left, &handled, &mut taken);
+                if taken.is_empty() {
+                    continue;
+                }
+                if taken.iter().all(|value| handled.contains(value)) {
+                    self.found("impossible-type-comparison", pattern);
+                    if matches!(taken[0], Value::Class(_)) {
+                        self.found("unreachable-match-arm", pattern);
+                    }
+                    continue;
+                }
+                covering = Some(pattern);
+                handled.extend(taken);
+            }
+        }
+
+        let missed = left.iter().filter(|value| !handled.contains(value)).count();
+        match fallback {
+            Some(fallback) if missed > 0 && set == Set::Closed => self.found("match-not-exhaustive", fallback),
+            Some(_) if missed == 0 => {
+                if let Some(covering) = covering {
+                    self.found("match-arm-always-true", covering);
+                }
+            }
+            None if missed > 0 => self.found("match-not-exhaustive", at),
+            _ => {}
+        }
+    }
+
+    /// The values of `of` when it is a closed set of them.
+    fn listed(&mut self, of: TypeId) -> Option<(Set, Vec<Value>)> {
+        match self.types.shape(of) {
+            Shape::Union => {
+                let members = self.types.all[of as usize].arguments.clone();
+                let classes = members.iter().all(|&one| self.types.shape(one) == Shape::Class);
+
+                classes.then(|| (Set::Union, members.iter().map(|&one| Value::Class(one)).collect()))
+            }
+            Shape::Class => {
+                let class = self.types.all[of as usize].key;
+                match self.declarations.classes[class as usize].kind {
+                    NodeKind::Enum => {
+                        let cases = self.declarations.classes[class as usize]
+                            .members
+                            .values()
+                            .copied()
+                            .filter(|&member| self.declarations.members[member as usize].sort == Sort::Case)
+                            .map(Value::Case)
+                            .collect();
+
+                        Some((Set::Closed, cases))
+                    }
+                    NodeKind::Interface if self.sealed(class) => Some((Set::Closed, self.implementers(of))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn sealed(&mut self, class: u32) -> bool {
+        let at = self.declarations.classes[class as usize].at;
+
+        self.parts(at)
+            .into_iter()
+            .any(|part| self.kind(part) == NodeKind::Modifier && self.text(self.name(part)) == b"sealed")
+    }
+
+    /// Each class of the project that is an `of`.
+    fn implementers(&mut self, of: TypeId) -> Vec<Value> {
+        let mut found = Vec::new();
+        for class in 0..self.declarations.classes.len() as u32 {
+            let kind = self.declarations.classes[class as usize].kind;
+            if !matches!(kind, NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
+                || self.declarations.classes[class as usize].above.is_empty()
+            {
+                continue;
+            }
+            let one = self.instance(class);
+            if self.fits(one, of) {
+                found.push(Value::Class(one));
+            }
+        }
+
+        found
+    }
+
+    /// Takes from `left` what a test above the `match` already ruled out of the local it matches.
+    fn tested_already(&mut self, matched: At, left: &mut Vec<Value>) {
+        let Some(local) = self.read(matched) else {
+            return;
+        };
+        let ruled: Vec<u64> = self
+            .known
+            .iter()
+            .filter(|atom| atom.local as usize == local && !atom.holds)
+            .map(|atom| atom.test)
+            .collect();
+        for test in ruled {
+            left.retain(|&value| match value {
+                Value::Case(member) => {
+                    let case = self.declarations.members[member as usize].name;
+                    test >> 32 != 2 || !self.ends_in(test as u32, case)
+                }
+                Value::Class(one) => test >> 32 != 1 || !self.fits(one, test as u32),
+                Value::Null => true,
+            });
+        }
+    }
+
+    /// Whether the name `tested`, written `Enum\Case`, is of the case `case`.
+    fn ends_in(&self, tested: u32, case: u32) -> bool {
+        self.text(tested).rsplit(|&byte| byte == b'\\').next() == Some(self.text(case))
+    }
+
+    /// Adds to `taken` each of `left` that `pattern` handles whatever else is true of the value. One in `handled` is
+    /// added too, so a second arm for it shows.
+    fn covers(&mut self, pattern: At, left: &[Value], handled: &[Value], taken: &mut Vec<Value>) {
+        match self.kind(pattern) {
+            NodeKind::Pattern => {
+                for part in self.parts(pattern) {
+                    self.covers(part, left, handled, taken);
+                }
+            }
+            NodeKind::BinaryPattern => {
+                let parts = self.parts(pattern);
+                if self.text(self.name(pattern)) != b"and" {
+                    for part in parts {
+                        self.covers(part, left, handled, taken);
+                    }
+                }
+            }
+            NodeKind::Literal if self.text(self.name(pattern)) == b"null" => {
+                taken.extend(left.iter().copied().filter(|&value| value == Value::Null));
+            }
+            NodeKind::PropertyAccess => {
+                if let Some(&named) = self.parts(pattern).get(1) {
+                    let case = self.name(named);
+                    taken.extend(left.iter().copied().filter(|&value| {
+                        matches!(value, Value::Case(member) if self.declarations.members[member as usize].name == case)
+                    }));
+                }
+            }
+            NodeKind::TypePattern => {
+                let Some(hint) = self.child(pattern, NodeKind::Hint) else {
+                    return;
+                };
+                let wanted = self.hint(hint, self.class, self.member);
+                for &value in left {
+                    if let Value::Class(one) = value
+                        && self.fits(one, wanted)
+                    {
+                        taken.push(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

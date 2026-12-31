@@ -11,6 +11,7 @@ mod generics;
 mod inherit;
 pub mod load;
 mod locals;
+mod matches;
 mod mcp;
 mod owned;
 mod parallel;
@@ -2217,7 +2218,8 @@ impl Checker<'_> {
                 let Some((&matched, arms)) = parts.split_first() else {
                     return ANY;
                 };
-                self.value(matched, ANY);
+                let of = self.value(matched, ANY);
+                self.exhaustive(at, matched, of, arms);
                 let before = self.now.clone();
                 let mut all = NEVER;
                 for &arm in arms {
@@ -2885,7 +2887,13 @@ impl Checker<'_> {
         let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
         let count = self.declarations.members[member as usize].parameters.len();
         let mut had = vec![false; count];
+        let mut named_before = vec![false; count];
         let mut position = 0;
+        let mut unknown = false;
+        let variadic = self.declarations.members[member as usize].parameters.last().is_some_and(|one| one.variadic);
+        if written.len() > count && !variadic {
+            self.found("too-many-arguments", at);
+        }
         for argument in written {
             let inner = self.parts(argument);
             let (slot, value) = match (self.kind(argument), inner.as_slice()) {
@@ -2893,18 +2901,27 @@ impl Checker<'_> {
                     let called = self.name(named);
                     let slot =
                         self.declarations.members[member as usize].parameters.iter().position(|one| one.name == called);
-                    if slot.is_none() {
-                        self.found("invalid-named-argument", argument);
+                    match slot {
+                        None => {
+                            self.found("invalid-named-argument", argument);
+                            unknown = true;
+                        }
+                        Some(slot)
+                            if had[slot] && !self.declarations.members[member as usize].parameters[slot].variadic =>
+                        {
+                            let code = if named_before[slot] {
+                                "duplicate-named-argument"
+                            } else {
+                                "named-argument-overrides-positional"
+                            };
+                            self.found(code, argument);
+                        }
+                        Some(slot) => named_before[slot] = true,
                     }
                     (slot, value)
                 }
                 (_, &[value]) => {
-                    let parameters = &self.declarations.members[member as usize].parameters;
-                    let variadic = parameters.last().is_some_and(|one| one.variadic);
                     let slot = if position < count { Some(position) } else { variadic.then(|| count - 1) };
-                    if position == count && !variadic {
-                        self.found("too-many-arguments", at);
-                    }
                     position += 1;
                     (slot, value)
                 }
@@ -2969,7 +2986,8 @@ impl Checker<'_> {
             .iter()
             .zip(&had)
             .any(|(parameter, &had)| !had && !parameter.default && !parameter.variadic);
-        if missing {
+        // A name no parameter has may be the missing one, misspelled.
+        if missing && !unknown {
             self.found("too-few-arguments", at);
         }
         self.defaults(member, &had, given);
@@ -2980,6 +2998,37 @@ impl Checker<'_> {
         let class = self.types.all[of as usize].key;
 
         self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Data\\Expression"
+    }
+
+    /// The arguments of a call of the function value `value`, checked against the parameters its type lists, and
+    /// what it returns.
+    fn applied(&mut self, value: TypeId, arguments: Option<At>, at: At) -> TypeId {
+        if self.types.shape(value) != Shape::Function {
+            self.loose(arguments);
+
+            return ANY;
+        }
+        let taken = self.types.all[value as usize].arguments.clone();
+        let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
+        // A spread gives as many as its list holds, and a name is no part of a function type.
+        let counted = written.iter().all(|&one| self.kind(one) == NodeKind::PositionalArgument && self.name(one) == 0);
+        if counted && written.len() + 1 > taken.len() {
+            self.found("too-many-arguments", at);
+        } else if counted && written.len() + 1 < taken.len() {
+            self.found("too-few-arguments", at);
+        }
+        for (number, argument) in written.into_iter().enumerate() {
+            let Some(&given) = self.parts(argument).last() else {
+                continue;
+            };
+            let wanted = taken.get(number + 1).copied().filter(|_| counted);
+            let got = self.value(given, wanted.unwrap_or(ANY));
+            if let Some(wanted) = wanted {
+                self.take(got, wanted, given, "invalid-argument", "possibly-null-argument");
+            }
+        }
+
+        taken.first().copied().unwrap_or(ANY)
     }
 
     /// Types the arguments of a call whose parameters nothing names.
@@ -3084,9 +3133,8 @@ impl Checker<'_> {
         if sort != Sort::Method && sort != Sort::Case {
             let value = self.value_of(member);
             let value = self.apply(value, &given);
-            self.loose(arguments);
 
-            return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
+            return self.applied(value, arguments, at);
         }
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
@@ -3162,10 +3210,9 @@ impl Checker<'_> {
         let short = self.short_name(full);
         if let Some(local) = self.local(short) {
             let value = self.now.types[local];
-            self.loose(arguments);
             self.parallel_value_call(local);
 
-            return if self.types.shape(value) == Shape::Function { self.types.argument(value, 0) } else { ANY };
+            return self.applied(value, arguments, at);
         }
         self.loose(arguments);
         // PHP# code names no function on its own.
