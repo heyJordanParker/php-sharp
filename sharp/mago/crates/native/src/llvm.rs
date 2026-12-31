@@ -3876,6 +3876,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if matches!(
                     *symbol,
                     "sharp_property_set"
+                        | "sharp_shared_set"
                         | "sharp_property_write"
                         | "sharp_property_remove"
                         | "sharp_unpack"
