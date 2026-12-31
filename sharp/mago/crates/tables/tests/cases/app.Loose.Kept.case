@@ -40,4 +40,12 @@ public class Kept // expect: too-wide-member, unused-class
     {
         this.use(new Kept.unwritten()); // expect: non-existent-method
     }
+
+    public string shown(Kept other) // expect: too-wide-member
+    {
+        const made = this.side(); // expect: no-value
+        this.use(made);
+
+        return `${other}`; // expect: invalid-operand
+    }
 }

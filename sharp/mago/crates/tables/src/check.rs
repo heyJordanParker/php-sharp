@@ -1304,6 +1304,16 @@ impl Checker<'_> {
         false
     }
 
+    /// Whether `held` is an object with no text: its class declares no `toString()`.
+    fn textless(&mut self, held: TypeId) -> bool {
+        if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
+            return false;
+        }
+        let names = [self.tables.names.intern(b"toString"), self.tables.names.intern(b"__toString")];
+
+        names.into_iter().all(|name| self.find(held, name).is_none())
+    }
+
     /// An indexer's accessors, which take its parameters, and `value` where one sets.
     fn indexer(&mut self, class: u32, at: At) {
         let held = self.child(at, NodeKind::Hint).map_or(ANY, |hint| self.hint(hint, class, u32::MAX));
@@ -2399,6 +2409,9 @@ impl Checker<'_> {
         let got = value.map(|value| {
             let reached = !self.now.dead;
             let got = self.value(value, wanted.unwrap_or(ANY));
+            if got == VOID {
+                self.found("no-value", value);
+            }
             // What always throws or exits gives the local nothing, and nothing after it runs.
             if reached && got == NEVER {
                 self.found("impossible-assignment", value);
@@ -2715,7 +2728,9 @@ impl Checker<'_> {
                     if self.kind(one) == NodeKind::BracedExpressionStringPart {
                         for inner in self.parts(one) {
                             let held = self.value(inner, ANY);
-                            if matches!(self.types.shape(held), Shape::List | Shape::Map | Shape::Set | Shape::Tuple) {
+                            if matches!(self.types.shape(held), Shape::List | Shape::Map | Shape::Set | Shape::Tuple)
+                                || self.textless(held)
+                            {
                                 self.found("invalid-operand", inner);
                             }
                         }
@@ -4589,6 +4604,13 @@ impl Checker<'_> {
             self.initializer(at, ANY, &Given::new());
             if let Some(named) = written.filter(|&one| self.kind(one) == NodeKind::Identifier) {
                 self.found_over("non-existent-class-like", named);
+            }
+
+            if let Some(&named) = parts.first().filter(|&&one| self.kind(one) == NodeKind::Parenthesized) {
+                let held = self.value(named, ANY);
+                if matches!(held, INT | FLOAT | BOOL | NULL) {
+                    self.found("invalid-class-string-expression", named);
+                }
             }
 
             return self.unknown("a construction of an undeclared class");
