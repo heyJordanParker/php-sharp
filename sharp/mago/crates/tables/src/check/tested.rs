@@ -5,6 +5,7 @@ use mago_syntax::cst::NodeKind;
 
 use super::Checker;
 use crate::declarations::At;
+use crate::types::ANY;
 use crate::types::MIXED;
 use crate::types::OBJECT;
 use crate::types::Shape;
