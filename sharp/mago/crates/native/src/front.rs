@@ -15447,7 +15447,7 @@ fn named_fields(
             visibility,
             declared_by: template.name.clone(),
             written: if *kind == mir::Type::Object {
-                text.clone()
+                text
             } else if *kind == mir::Type::Mixed {
                 union_text(member.and_then(|member| member.spelled()))
             } else {
