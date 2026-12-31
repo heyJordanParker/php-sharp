@@ -114,7 +114,7 @@ public class Kept // expect: too-wide-member, unused-class
         this.use(n % 0); // expect: invalid-operand, no-value
     }
 
-    public void old(Type one) // expect: too-wide-member
+    public void old(Type one) // expect: too-wide-member, non-existent-class-like
     {
         this.use(one);
     }
