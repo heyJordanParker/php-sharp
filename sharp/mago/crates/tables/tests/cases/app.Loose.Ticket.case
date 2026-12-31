@@ -6,7 +6,7 @@ public machine Ticket : string // expect: too-wide-member
     {
         public Ticket.Paid pay(int cents)
         {
-            const bad = 1 + "x"; // expect: invalid-operand, write-only-local
+            const bad = 1 + "x"; // expect: invalid-operand
             return Ticket.Paid(cents);
         }
     }

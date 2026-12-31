@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Basket // expect: too-wide-member
+public class Basket // expect: too-wide-member, unused-class
 {
     public Ticket status { get; private set; } = Ticket.open(); // expect: too-wide-member
     public Ticket copied { get; set; } = Ticket.open(); // expect: invalid-machine, too-wide-member
@@ -15,6 +15,6 @@ public class Basket // expect: too-wide-member
         this.status.ship(); // expect: invalid-machine
         this.status = Ticket.open(); // expect: invalid-machine
         const built = Ticket.Paid(3); // expect: invalid-machine
-        return built is Ticket.Paid; // expect: redundant-type-comparison
+        return built is Ticket.Paid;
     }
 }
