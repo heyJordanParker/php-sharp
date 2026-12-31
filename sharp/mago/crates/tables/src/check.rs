@@ -3441,7 +3441,10 @@ impl Checker<'_> {
             return if set { asked } else { value };
         }
         if let Some((called, namespace)) = self.namespace_function(before, after) {
-            return self.native_call(called, &namespace, self.child(at, NodeKind::ArgumentList), at);
+            let value = self.native_call(called, &namespace, self.child(at, NodeKind::ArgumentList), at);
+            self.plain_call(at, value);
+
+            return value;
         }
         let start = self.effects.made.len();
         let guarded = self.kind(at) == NodeKind::NullSafeMethodCall;
@@ -3570,6 +3573,11 @@ impl Checker<'_> {
         }
         let owner = self.declarations.classes[self.declarations.members[member as usize].class as usize].name;
         let method = self.text(called).to_vec();
+        if method == b"run" && self.text(owner) == b"Sharp\\Net\\Tenants" {
+            let taken = self.parameter_of(member, 0);
+            let tenant = self.apply(taken, &given);
+            self.tenant_run(at, tenant);
+        }
         self.needs_line(member, at);
         let externed = self.externed(owner, &method);
         let reached = externed.unwrap_or(member);
@@ -3585,6 +3593,9 @@ impl Checker<'_> {
         let mut value = self.apply(returned, &given);
         if value == NEVER {
             self.now.dead = true;
+        }
+        if self.declarations.members[member as usize].at.file as usize >= self.tables.files.len() {
+            self.plain_call(at, value);
         }
         if self.declarations.members[member as usize].is_async {
             if let Some(promise) = self.prelude(b"Sharp\\Async") {

@@ -1,0 +1,11 @@
+namespace App.Wired;
+
+import Vendor.Wiring;
+
+public class Rung
+{
+    public void ring()
+    {
+        const bell = Wiring.bell(); // expect: invalid-binding, unused-variable
+    }
+}

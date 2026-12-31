@@ -74,6 +74,10 @@ struct Walk<'services> {
 #[derive(Default)]
 pub(super) struct Modules {
     all: Vec<Module>,
+    /// Each call of plain PHP, with what it gives.
+    returned: Vec<(At, TypeId)>,
+    /// Each `Tenants.run`, with the tenant it takes.
+    tenants: Vec<(At, TypeId)>,
     built: HashMap<(Node, Vec<usize>), std::rc::Rc<[Built]>>,
 }
 
@@ -90,6 +94,65 @@ impl Checker<'_> {
             self.built_unbound(class);
         }
         self.import_cycles();
+        self.bound_from_plain();
+        self.tenant_runs();
+    }
+
+    /// Notes that the call at `at` of plain PHP gives `value`.
+    pub(super) fn plain_call(&mut self, at: At, value: TypeId) {
+        self.modules.returned.push((at, value));
+    }
+
+    /// Notes that the `Tenants.run` at `at` takes the tenant `tenant`.
+    pub(super) fn tenant_run(&mut self, at: At, tenant: TypeId) {
+        self.modules.tenants.push((at, tenant));
+    }
+
+    /// Refuses a plain PHP call that gives a class a module binds, which reaches code through the container alone.
+    fn bound_from_plain(&mut self) {
+        for (at, value) in std::mem::take(&mut self.modules.returned) {
+            let given = if self.types.shape(value) == Shape::Union {
+                self.types.all[value as usize].arguments.to_vec()
+            } else {
+                vec![value]
+            };
+            let refused = !self.library(at.file)
+                && given.into_iter().filter(|&one| self.types.shape(one) == Shape::Class).any(|one| {
+                    let key = self.types.all[one as usize].key;
+                    let plain = self.declarations.classes[key as usize].at.file as usize >= self.tables.files.len();
+                    let bound = self.modules.all.iter().any(|module| {
+                        module.kind != Kind::Test && module.bindings.iter().any(|b| b.service == Some(one))
+                    });
+                    // A binding's own lambda adapts a plain class to the service it binds.
+                    let adapted = plain
+                        && self.modules.all.iter().flat_map(|module| &module.bindings).any(|binding| {
+                            let held = binding.at;
+
+                            binding.service == Some(one)
+                                && matches!(binding.value, Value::Expression)
+                                && held.file == at.file
+                                && held.row <= at.row
+                                && at.row < self.tables.files[held.file as usize][held.row as usize].end
+                        });
+
+                    bound && !adapted
+                });
+            if refused {
+                self.found_once("invalid-binding", at);
+            }
+        }
+    }
+
+    /// Refuses a `Tenants.run` of a tenant whose store no module binds.
+    fn tenant_runs(&mut self) {
+        for (at, tenant) in std::mem::take(&mut self.modules.tenants) {
+            let served = self.modules.all.iter().any(|module| {
+                module.bindings.iter().any(|one| one.service.and_then(|one| self.served_tenant(one)) == Some(tenant))
+            });
+            if !served && self.types.shape(tenant) == Shape::Class {
+                self.found_once("invalid-binding", at);
+            }
+        }
     }
 
     fn read_modules(&mut self) {
