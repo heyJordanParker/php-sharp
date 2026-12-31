@@ -499,7 +499,7 @@ class Dates
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_reads_the_constant_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 interface Coded
 {

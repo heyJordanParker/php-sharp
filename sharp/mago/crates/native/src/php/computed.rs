@@ -124,7 +124,11 @@ impl Front<'_> {
         let class = self.value_of(body, access.class, mir::Type::Mixed)?;
         let name = super::boxed(mir::Type::Text, mir::Expression::Text(name.value.to_vec()));
 
-        Ok((mir::Expression::Runtime("sharp_constant_of", mir::Type::Mixed, vec![class, name]), Type::Mixed))
+        // The class whose code reads, which may reach what is `protected` or `private`.
+        let from = self.classes[self.class].full.to_vec();
+        let from = super::boxed(mir::Type::Text, mir::Expression::Text(from));
+
+        Ok((mir::Expression::Runtime("sharp_constant_of", mir::Type::Mixed, vec![class, name, from]), Type::Mixed))
     }
 
     /// Has each constant a value may name written, of the class at `place` of the used ones.
