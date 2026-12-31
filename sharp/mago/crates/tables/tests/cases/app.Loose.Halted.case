@@ -2,7 +2,7 @@ namespace App.Loose;
 
 public class Halted // expect: too-wide-member, unused-class
 {
-    public never halt() { throw new IOException("x"); } // expect: too-wide-member
+    public never halt() { while (true) {} } // expect: too-wide-member
 
     public int give() // expect: too-wide-member
     {
