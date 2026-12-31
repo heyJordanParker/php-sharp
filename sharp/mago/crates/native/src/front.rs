@@ -233,6 +233,9 @@ const ELEMENTS: &[u8] = b"elements";
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
 
+/// The key of the library's `Iterable`.
+const ITERABLE: &[u8] = b"sharp\\iterable";
+
 /// The interfaces a declaration names, each with the type arguments it writes.
 type Heritage = Vec<(Vec<u8>, Vec<Written>)>;
 
@@ -1970,6 +1973,26 @@ impl Tables {
                 signatures: Vec::new(),
                 uses: Vec::new(),
             };
+            // Plain PHP asks what a class is by name: each class above it and each interface it implements.
+            let mut above: Vec<Vec<u8>> = Vec::new();
+            for class in inheritance::lineage(&templates, &instance.class) {
+                let held = if class.key == template.key { arguments.as_slice() } else { &[] };
+                if class.key != template.key {
+                    above.push(type_of::spelled(&templates, &interfaces, &class.key));
+                }
+                for implemented in closure(&interfaces, &class.implements, held) {
+                    if interfaces.contains_key(&implemented.class) {
+                        above.push(type_of::spelled(&templates, &interfaces, &implemented.class));
+                    }
+                    // A class that is an `Iterable` is the `Traversable` plain PHP loops over.
+                    if implemented.class == ITERABLE {
+                        above.push(b"Traversable".to_vec());
+                    }
+                }
+            }
+            above.sort_unstable();
+            above.dedup();
+            layout.above = above;
             holds.push(held.clone());
             if template.kind == Kind::Struct {
                 // A `lazy` property's value is one `==` leaves out: it follows from the other fields, and only one
