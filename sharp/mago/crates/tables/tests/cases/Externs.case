@@ -1,7 +1,7 @@
 namespace Planted;
 
 import DateTime;
-import Exception;
+import Exception; // expect: php-exception-name
 import Vendor.Mail;
 import Vendor.Mail.Courier;
 import Vendor.Mail.Mailer;
@@ -30,7 +30,7 @@ public class Unlined
 
 extern Courier.track uses none;
 extern Courier.locate uses none; // expect: non-existent-method
-extern Exception uses none;
+extern Exception uses none; // expect: php-exception-name
 extern DateTime.format uses none;
 
 public class Sender

@@ -25,8 +25,8 @@ public class Kept
 
     public int thrown(int? size)
     {
-        const held = size ?? throw new Exception("No size.");
-        const second = match (held) { 1 => 2, default => throw new Exception("Too big.") };
+        const held = size ?? throw new Exception("No size."); // expect: php-exception-name
+        const second = match (held) { 1 => 2, default => throw new Exception("Too big.") }; // expect: php-exception-name
         let lost = 0;
         lost = second; // expect: write-only-local
 
@@ -35,7 +35,7 @@ public class Kept
 
     public int either(Kept? first, Kept? second)
     {
-        const held = first?.counted ?? second?.counted ?? throw new Exception("Neither.");
+        const held = first?.counted ?? second?.counted ?? throw new Exception("Neither."); // expect: php-exception-name
         if (first != null) {
             return first.counted;
         }

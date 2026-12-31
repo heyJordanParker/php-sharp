@@ -128,6 +128,7 @@ impl Checker<'_> {
         };
         let init = self.parts(hooks).into_iter().any(|hook| {
             self.child(hook, NodeKind::LocalIdentifier).is_some_and(|one| self.text(self.name(one)) == b"init")
+                && !self.modified(hook, b"private")
         });
         let valued = self
             .child(at, NodeKind::PropertyItem)

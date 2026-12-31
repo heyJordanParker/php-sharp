@@ -1577,11 +1577,21 @@ impl Checker<'_> {
         let member_name = self.kind(compared) == NodeKind::PropertyAccess
             && self.parts(compared).last().is_some_and(|&one| self.text(self.name(one)) == b"name");
 
-        of == TEXT
-            && self.kind(fixed) == NodeKind::LiteralString
-            && !member_name
-            && !self.library(fixed.file)
-            && !self.in_tests(fixed.file)
+        of == TEXT && self.fixed_text(fixed) && !member_name && !self.library(fixed.file) && !self.in_tests(fixed.file)
+    }
+
+    /// Whether `at` is a text written out whole.
+    fn fixed_text(&self, at: At) -> bool {
+        match self.kind(at) {
+            NodeKind::LiteralString => true,
+            NodeKind::CompositeString => self.parts(at).into_iter().all(|one| {
+                self.parts(one).into_iter().all(|part| {
+                    self.child(part, NodeKind::LiteralStringPart).is_some()
+                        || self.kind(part) == NodeKind::LiteralStringPart
+                })
+            }),
+            _ => false,
+        }
     }
 
     fn condition(&mut self, at: At) {
@@ -1603,7 +1613,7 @@ impl Checker<'_> {
             Some(true) if looped => {}
             Some(always) => {
                 match self.kind(at) {
-                    NodeKind::Binary => self.found("redundant-comparison", at),
+                    NodeKind::Binary => self.found_once("redundant-comparison", at),
                     NodeKind::Is if always => self.found("redundant-type-comparison", at),
                     NodeKind::Is => self.found("impossible-type-comparison", at),
                     _ => {}
@@ -2268,6 +2278,9 @@ impl Checker<'_> {
                     return ANY;
                 };
                 let of = self.value(matched, ANY);
+                for &arm in arms {
+                    self.selected_by_text(arm, of);
+                }
                 self.exhaustive(at, matched, of, arms);
                 let before = self.now.clone();
                 let mut all = NEVER;
@@ -2446,7 +2459,7 @@ impl Checker<'_> {
                     .iter()
                     .all(|&one| matches!(self.kind(one), NodeKind::LiteralInteger | NodeKind::LiteralString))
                 {
-                    self.found("redundant-comparison", at);
+                    self.found_once("redundant-comparison", at);
                 }
                 if self.selects(first, left, second) || self.selects(second, right, first) {
                     self.found("invalid-operand", at);

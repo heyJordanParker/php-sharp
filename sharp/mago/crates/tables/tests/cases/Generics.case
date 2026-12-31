@@ -10,7 +10,7 @@ extern Loose.shaped uses none;
 extern Loose.key uses none;
 extern Loose.unused uses none;
 
-public final class Crate<T>
+public final class Crate<T> // expect: unused-template-parameter
 {
     public static int count { get; set; } = 0;
     public static int size() => 1;
@@ -28,7 +28,7 @@ public enum Choice<T>
     case Done(T value);
 }
 
-public class Root<T>
+public class Root<T> // expect: unused-template-parameter
 {
 }
 
@@ -38,7 +38,7 @@ public class Scion : Root // expect: missing-template-parameter
 
 public class Packer
 {
-    public Crate kept { get; set; } // expect: missing-template-parameter
+    public Crate kept { get; set; } // expect: missing-template-parameter, uninitialized-property
     public void takes(Crate one) {} // expect: missing-template-parameter
     public Crate? gives() => null; // expect: missing-template-parameter
     public void few(Couple<int> one) {} // expect: missing-template-parameter

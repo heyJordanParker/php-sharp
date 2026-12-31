@@ -79,7 +79,7 @@ impl Checker<'_> {
     }
 
     /// Whether `member`, a property `declaring` declares, is one a constructor of `class` has to give its value.
-    fn starts_empty(&mut self, class: u32, declaring: u32, member: u32) -> bool {
+    fn starts_empty(&self, class: u32, declaring: u32, member: u32) -> bool {
         let property = &self.declarations.members[member as usize];
         let (sort, is_static, at) = (property.sort, property.is_static, property.at);
         if sort != Sort::Property
@@ -95,6 +95,7 @@ impl Checker<'_> {
         if self.kind(written) == NodeKind::ComputedProperty
             || self.modified(written, b"late")
             || self.modified(written, b"abstract")
+            || self.modified(written, b"extern")
         {
             return false;
         }
@@ -162,9 +163,7 @@ impl Checker<'_> {
     /// What is assigned once `at` is done, from what `assigned` holds before it. A `return` adds what it had to
     /// `returned`.
     fn set_after(&mut self, at: At, mut assigned: Assigned, returned: &mut Assigned) -> Assigned {
-        if assigned.is_none() {
-            return None;
-        }
+        assigned.as_ref()?;
         let parts = self.parts(at);
         match self.kind(at) {
             NodeKind::Throw => None,

@@ -55,7 +55,6 @@ impl Checker<'_> {
                     continue;
                 };
                 let mut taken = Vec::new();
-                self.selected_by_text(pattern, held);
                 self.covers(pattern, &left, &mut taken);
                 if taken.is_empty() {
                     continue;
@@ -171,9 +170,12 @@ impl Checker<'_> {
     }
 
     /// Refuses a fixed text `pattern` tests a text against, spec section 24.
-    fn selected_by_text(&mut self, pattern: At, held: TypeId) {
+    pub(super) fn selected_by_text(&mut self, pattern: At, held: TypeId) {
         match self.kind(pattern) {
-            NodeKind::Pattern | NodeKind::BinaryPattern => {
+            NodeKind::PatternMatchArm
+            | NodeKind::PatternMatchPatternArm
+            | NodeKind::Pattern
+            | NodeKind::BinaryPattern => {
                 for part in self.parts(pattern) {
                     self.selected_by_text(part, held);
                 }

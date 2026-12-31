@@ -87,7 +87,7 @@ public static class Lists
 {
     extension<T>(List<T>)
     {
-        public static int none() => 0;
+        public static int none() => 0; // expect: unused-template-parameter
     }
 }
 
@@ -611,7 +611,7 @@ public class Kept
         Kept.loose = store; // expect: effect-object-in-static
     }
 
-    public Any? read() => Kept.loose ?? Kept.kept;
+    public Any? read() => Kept.loose ?? Kept.kept; // expect: imprecise-type
 
     public void set(Function<void() uses Named> run) {} // expect: invalid-effect
 

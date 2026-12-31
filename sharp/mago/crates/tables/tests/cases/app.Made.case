@@ -23,7 +23,7 @@ public class Made // expect: too-wide-member, unused-class
         } catch (Throwable error) {
         }
         if (n == 3) {
-            throw new InvalidOperationException("x");
+            throw new Exception("x"); // expect: php-exception-name
         } else {
             this.d = n;
         }

@@ -4,6 +4,7 @@
 use mago_names::HOST_EXCEPTIONS;
 use mago_syntax::cst::NodeKind;
 
+use crate::Name;
 use crate::declarations::At;
 
 use super::Checker;
@@ -18,7 +19,11 @@ impl Checker<'_> {
         for class in 1..self.declarations.classes.len() as u32 {
             let row = &self.declarations.classes[class as usize];
             let (kind, at, internal) = (row.kind, row.at, row.internal);
-            if at.file as usize >= self.tables.files.len() || kind == NodeKind::Extension || self.library(at.file) {
+            if at.file as usize >= self.tables.files.len() || self.library(at.file) {
+                continue;
+            }
+            if kind == NodeKind::Extension {
+                self.unused_extension_parameters(at);
                 continue;
             }
             self.unused_type_parameters(at);
@@ -35,10 +40,12 @@ impl Checker<'_> {
         let rows = self.tables.files[file as usize].len() as u32;
         for row in 0..rows {
             let at = At { file, row };
-            if !matches!(self.kind(at), NodeKind::Hint | NodeKind::Instantiation | NodeKind::UseItem) {
+            if !matches!(self.kind(at), NodeKind::Hint | NodeKind::Instantiation | NodeKind::UseItem | NodeKind::Extern)
+            {
                 continue;
             }
-            let Some(&named) = self.parts(at).first() else {
+            let Some(named) = self.parts(at).into_iter().find(|&one| !matches!(self.kind(one), NodeKind::Modifier))
+            else {
                 continue;
             };
             if !matches!(self.kind(named), NodeKind::Identifier | NodeKind::LocalIdentifier) {
@@ -128,5 +135,36 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Refuses a static member of the extension at `at` that writes no type naming one of the extension's parameters.
+    fn unused_extension_parameters(&mut self, at: At) {
+        let Some(list) = self.child(at, NodeKind::TypeParameterList) else {
+            return;
+        };
+        for parameter in self.parts(list) {
+            let Some(wanted) = self.child(parameter, NodeKind::LocalIdentifier).map(|one| self.name(one)) else {
+                continue;
+            };
+            for method in self.parts(at) {
+                if self.kind(method) == NodeKind::Method
+                    && self.modified(method, b"static")
+                    && !self.writes(method, wanted)
+                    && let Some(named) = self.child(method, NodeKind::LocalIdentifier)
+                {
+                    self.found("unused-template-parameter", named);
+                }
+            }
+        }
+    }
+
+    /// Whether some row below `at` is the name `wanted`.
+    fn writes(&self, at: At, wanted: Name) -> bool {
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+
+        (at.row + 1..end).map(|row| At { file: at.file, row }).any(|one| {
+            self.kind(one) == NodeKind::Identifier && self.short_name(self.name(one)) == wanted
+                || self.kind(one) == NodeKind::LocalIdentifier && self.name(one) == wanted
+        })
     }
 }
