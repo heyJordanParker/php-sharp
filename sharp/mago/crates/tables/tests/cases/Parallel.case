@@ -16,6 +16,10 @@ public static class ListMembers
         public ParallelList<T> parallel() => new ParallelList<T>(items);
 
         public bool contains(T value) => true;
+
+        public List<T> filter(Function<bool(T)> predicate) => items;
+
+        public List<TResult> map<TResult>(Function<TResult(T)> transform) => [];
     }
 
     extension<T>(ref List<T> list)
