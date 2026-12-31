@@ -1,0 +1,6 @@
+namespace App.Loose;
+
+public interface Drawn // expect: too-wide-member
+{
+    static Drawn make();
+}

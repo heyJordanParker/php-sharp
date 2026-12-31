@@ -3474,6 +3474,13 @@ impl Checker<'_> {
 
     /// The class the row before a `.` names, when it names one rather than a value.
     fn static_target(&mut self, at: At) -> Option<TypeId> {
+        // `super.name` names the member of the class this one extends.
+        if self.kind(at) == NodeKind::Parent {
+            return self.above(self.this).into_iter().find(|&above| {
+                self.types.shape(above) == Shape::Class
+                    && self.declarations.classes[self.types.all[above as usize].key as usize].kind == NodeKind::Class
+            });
+        }
         if self.kind(at) == NodeKind::GenericClass {
             let named = *self.parts(at).first()?;
             let full = match self.kind(named) {
@@ -4313,7 +4320,19 @@ impl Checker<'_> {
         let owner = &self.declarations.members[member as usize];
         let sort = owner.sort;
         let through_class = named && matches!(self.kind(before), NodeKind::ConstantAccess | NodeKind::GenericClass);
-        if through_class && sort == Sort::Method && !owner.is_static && self.find(of, called).is_some() {
+        let written = owner.at;
+        let interface = through_class
+            && self.types.shape(of) == Shape::Class
+            && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Interface;
+        if self.kind(before) == NodeKind::Parent
+            && (written.file as usize) < self.tables.files.len()
+            && self.modified(written, b"abstract")
+        {
+            self.found("abstract-super-call", at);
+        }
+        if interface && sort == Sort::Method {
+            self.found("static-access-on-interface", at);
+        } else if through_class && sort == Sort::Method && !owner.is_static && self.find(of, called).is_some() {
             self.found("invalid-static-method-access", at);
         }
         self.reach(member, false, at, "invalid-method-access");

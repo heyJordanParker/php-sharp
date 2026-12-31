@@ -1,0 +1,10 @@
+namespace App.Loose;
+
+public class Square : Shape // expect: too-wide-member, unused-class
+{
+    public override void draw() // expect: too-wide-member
+    {
+        super.draw(); // expect: abstract-super-call
+        Drawn.make(); // expect: static-access-on-interface
+    }
+}
