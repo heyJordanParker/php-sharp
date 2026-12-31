@@ -12,6 +12,7 @@ Fix `Hashed<string>` columns in `DbContext` so saved rows read back without thro
 
 1. A `Hashed<string>` column saves to the database, but reading the row back throws `createInstance cannot create Sharp\Security\Hashed: its parameter value takes string, and was given null` at `DbContext.sharp:1444`.
 2. `Hashed<string>.verify(password)` checks the JSON-encoded text of `password` (`"\"secret\""`), so standard bcrypt (`$2y$12$`) and argon2id hashes of the raw password string never match.
+3. Broader architectural gap: `DbContext.structOf` (`DbContext.sharp:1429-1436`) silently passes `null` for any struct whose constructor parameter names do not match its stored property names, so any transforming or opaque struct compiles, saves, and crashes only when read back.
 
 ## Why
 
@@ -32,18 +33,23 @@ Apps migrating existing user tables or authenticating users with `Hashed<string>
 
 ## Solution
 
-1. **Hydrate `Hashed<T>` directly in `DbContext` without re-hashing:**
-   - Map `Hashed<T>` as a single-column value in `DbContext.fromCell` / `EntityModel`, hydrating the stored PHC hash string directly into `Hashed<T>`'s `hash` field (the same way `Json.decode` hydrates `{"hashed": stored}`), never calling `new Hashed(value)` via `structOf`.
+Follow Entity Framework Core 10's built-in `ValueConverter` precedent for `Hashed<T>`, and close the broader `structOf` gap at compile time:
+
+1. **Hydrate `Hashed<T>` directly in `DbContext` without re-hashing (EF Core 10 built-in `ValueConverter`):**
+   - Map `Hashed<T>` as a single-column value in `DbContext.toCell` / `DbContext.fromCell` / `EntityModel`, storing and hydrating the PHC hash string directly into `Hashed<T>`'s `hash` field (the same way `Json.decode` hydrates `{"hashed": stored}`), never calling `new Hashed(value)` via `structOf` and preserving `Hashed<T>`'s encapsulation (`private string hash`, `toString() => "**********"`).
 2. **Hash and verify `string` raw with legacy fallback in `Internal.hashValue` / `Internal.verifyHash`:**
-   - When `value` is `string`, `Internal.hashValue(value)` hashes the raw string directly (no JSON quotes).
+   - When `value` is `string`, `Internal.hashValue(value)` hashes the raw UTF-8 string bytes directly (matching standard bcrypt/argon2id password hashes).
    - When `value` is `string`, `Internal.verifyHash(hash, value)` checks `password_verify(value, hash)` first; if false, it falls back to `password_verify(json_encode(value), hash)` so any existing `Hashed<string>` previously serialized via `Json.encode` continues to verify.
    - Non-string `T` values keep JSON serialization.
+3. **Shift-left compile-time guard in `lower/mapping.rs` for all non-backed structs:**
+   - When an entity declares a struct column that is neither a backed struct (`: string` / `: int`) nor a built-in converted type (`Hashed<T>`), verify at build time that every required constructor parameter matches a stored property name. Refuse the build if not, instead of letting `DbContext.structOf` silently pass `null` at runtime.
 
 ## Ways
 
-- **CURRENT (`structOf` + JSON-only verify):** Throws on read-back and rejects all standard bcrypt/argon2id hashes. Rejected.
-- **Hydrate `hash` only (keep JSON-only verify):** Fixes read-back, but every migrated bcrypt/argon2id password hash fails sign-in. Rejected.
-- **Hydrate `hash` directly + raw-string hash/verify with JSON fallback (picked):** Fixes read-back, interoperates with standard bcrypt/argon2id hashes, and keeps backward compatibility with legacy JSON-hashed rows.
+- **CURRENT (`structOf` + JSON-only verify):** Throws on read-back, rejects all standard bcrypt/argon2id hashes, and silently allows unhydratable structs to compile. Rejected.
+- **Shape A (special-case `Hashed<T>` in `DbContext.fromCell` only):** Fixes `Hashed<string>`, but leaves `DbContext.structOf` silently crashing at runtime on any other transforming/opaque struct. Rejected.
+- **Shape B (make `Hashed<T>` a `: string` backed struct like `Decimal : string`, `Instant : string`):** Reuses backed-struct `parse` automatically, but weakens `Hashed<T>`'s security encapsulation by exposing the raw hash string as its backing value. Rejected.
+- **Shape C (EF Core 10 built-in `ValueConverter` for `Hashed<T>` + raw-string hash/verify with JSON fallback + compile-time struct-constructor guard in `lower/mapping.rs`, picked):** Preserves `Hashed<T>` encapsulation, interoperates with standard bcrypt/argon2id hashes and legacy JSON rows, and closes the entire class of `structOf` read-back crashes at compile time.
 
 ## User's perspective
 
@@ -130,11 +136,14 @@ Owned by `sharp/composer/library/Sharp/Data/DbContext.sharp` and `Sharp.Security
    - `aSavedHashReadsBack`: save an entity with `new Hashed<string>("secret")`, read it back through `DbContext`, assert `verify("secret") == true` and `verify("wrong") == false`.
    - `aLaravelPasswordHashVerifies`: insert raw bcrypt (`$2y$12$`) and argon2id hashes into the column, read back through `DbContext`, assert `verify("secret") == true` and `verify("wrong") == false`.
    - Legacy fallback test: a `Hashed<string>` holding a hash of `json_encode("secret")` still returns `true` for `verify("secret")` and `false` for `verify("wrong")`.
+2. Failing-first compile test: an entity with a non-backed struct whose required constructor parameter does not match any stored property is refused at build time.
 
 ## Done when
 
 1. `aSavedHashReadsBack`, `aLaravelPasswordHashVerifies`, and the legacy JSON-hash fallback test pass on PostgreSQL, MySQL, and SQLite.
+2. The compile-time guard refuses unhydratable non-backed structs on entities.
 
 ## Revisions
 
 - 1: First revision.
+- 2: Explored all 3 shapes (including `: string` backed struct, rejected to preserve `Hashed<T>` encapsulation), anchored on EF Core 10's built-in `ValueConverter` precedent, and shifted left to add a compile-time check in `lower/mapping.rs` refusing any non-backed struct whose required constructor parameters do not match its stored properties.
