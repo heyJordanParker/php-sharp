@@ -107,6 +107,16 @@ pub struct Answers {
     pub type_arguments: Vec<(u32, Box<[TypeId]>)>,
 }
 
+/// The class table of the whole run, which every file's answers name members and types of.
+pub struct Classes<'a> {
+    pub tables: &'a Tables,
+    pub declarations: &'a Declarations,
+    pub types: &'a Types,
+}
+
+/// Compiles one file, from its answers.
+pub type Compile<'a> = dyn FnMut(u32, Answers, &Classes<'_>) + 'a;
+
 pub struct Report {
     pub bodies: usize,
     pub expressions: usize,
@@ -285,7 +295,7 @@ struct Checker<'tables> {
 ///
 /// Panics when the prelude this binary embeds does not decode.
 #[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
-pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnMut(u32, Answers)) -> Report {
+pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut Compile<'_>) -> Report {
     let declarations = Declarations::collect(tables);
     // The class-likes and the functions alone: nothing here reads the rest of the prelude.
     let prelude: CodebaseMetadata =
@@ -3292,7 +3302,7 @@ impl Checker<'_> {
     }
 
     /// Gives the answers of `file` to `compile`, and keeps none.
-    fn hand(&mut self, file: u32, compile: &mut dyn FnMut(u32, Answers)) {
+    fn hand(&mut self, file: u32, compile: &mut Compile<'_>) {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
@@ -3300,7 +3310,7 @@ impl Checker<'_> {
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
-        compile(file, answers);
+        compile(file, answers, &Classes { tables: self.tables, declarations: &self.declarations, types: &self.types });
     }
 
     /// Keeps the type of the expression at `at`.

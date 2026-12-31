@@ -99,7 +99,7 @@ fn check() -> (Vec<String>, Vec<String>, bool) {
         }
     }
 
-    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _| {});
+    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _, _| {});
     let mut reported: Vec<_> = report
         .found
         .iter()
