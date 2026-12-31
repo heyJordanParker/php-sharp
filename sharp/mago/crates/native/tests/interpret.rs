@@ -15190,3 +15190,31 @@ echo $word;
 
     Ok(())
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_fault_after_a_loop_jumps_back_is_thrown_on_its_own_line() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Made
+{
+    public static function run(int $n): int
+    {
+        try {
+            eval("for (\$i = 3; \$i > -1; \$i--) {\n\$left = 10 % \$i;\n}");
+        } catch (DivisionByZeroError $caught) {
+            return $caught->getMessage() === 'Modulo by zero' && $caught->getLine() === 2 ? 1 : 0;
+        }
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1\n");
+
+    Ok(())
+}

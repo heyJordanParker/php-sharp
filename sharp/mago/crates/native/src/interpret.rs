@@ -9,6 +9,7 @@
 pub(crate) mod callable;
 mod generator;
 mod operators;
+mod words;
 mod write;
 
 use std::cell::Cell;
@@ -259,27 +260,12 @@ const WIDE: usize = 1 << 16;
 
 #[derive(Clone, Copy)]
 enum Instruction {
-    /// Gives the globals the frame has back to their table. `kept` stays in its register too, as every one does when
-    /// the frame leaves.
-    Publish {
-        kept: Register,
-        leaving: bool,
-    },
-    /// Takes the frame's globals from their table.
-    Load,
+    // The instructions on words alone come first, so their loop tells them from the others by one comparison.
     Constant {
         to: Register,
         word: i64,
     },
-    Text {
-        to: Register,
-        text: u32,
-    },
     Copy {
-        to: Register,
-        from: Register,
-    },
-    CopyValue {
         to: Register,
         from: Register,
     },
@@ -446,6 +432,22 @@ enum Instruction {
         left: Register,
         right: Register,
         to: u32,
+    },
+    /// Gives the globals the frame has back to their table. `kept` stays in its register too, as every one does when
+    /// the frame leaves.
+    Publish {
+        kept: Register,
+        leaving: bool,
+    },
+    /// Takes the frame's globals from their table.
+    Load,
+    Text {
+        to: Register,
+        text: u32,
+    },
+    CopyValue {
+        to: Register,
+        from: Register,
     },
     /// Calls the function, whose frame starts at these registers, where its arguments are.
     Call {
@@ -1710,6 +1712,12 @@ fn turns<const WINDOW: usize>(
                             return Err(Fault::Ended);
                         }
                         go!($to as usize);
+                        // The loop's words are run where the next instruction and the window stay in registers.
+                        let (reached, ran) = words::run::<WINDOW>(instructions, next, w);
+                        next = reached;
+                        if let Err(fault) = ran {
+                            divided!(Err::<(), Fault>(fault));
+                        }
                     }
                 }};
             }
