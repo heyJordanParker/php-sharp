@@ -17,6 +17,7 @@ use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::mir::Unary;
 use crate::walk::Child;
 use crate::walk::Node;
 use crate::walk::children;
@@ -34,10 +35,13 @@ struct Characters {
     functions: Vec<Function>,
     /// The copy of each function that takes the parameter as a number, or none where it asks for the text.
     copies: HashMap<(usize, usize), Option<usize>>,
+    /// The function and the parameter whose copy is being made, and where that goes.
+    making: Option<((usize, usize), usize)>,
 }
 
 pub(crate) fn hold(program: &mut Program) {
-    let mut characters = Characters { functions: std::mem::take(&mut program.functions), copies: HashMap::default() };
+    let functions = std::mem::take(&mut program.functions);
+    let mut characters = Characters { functions, copies: HashMap::default(), making: None };
     let mut function = 0;
     while function < characters.functions.len() {
         if reads_characters(&characters.functions[function]) {
@@ -91,19 +95,34 @@ impl Characters {
 
     /// The copy of the function that takes the parameter as a number, where all it does with it can be done with one.
     fn copy(&mut self, function: usize, parameter: usize) -> Option<usize> {
+        // One that calls itself with the character calls its copy.
+        if let Some((made, copy)) = self.making
+            && made == (function, parameter)
+        {
+            return Some(copy);
+        }
         if let Some(copy) = self.copies.get(&(function, parameter)) {
             return *copy;
         }
-        // One that calls itself with the character is no such function while it is looked at.
+        // One that is called again through another is no such function while it is looked at.
         self.copies.insert((function, parameter), None);
         let of = &self.functions[function];
         if of.locals.get(parameter) != Some(&Type::Text) || of.asynchronous || of.yields.is_some() {
             return None;
         }
         let of = of.clone();
-        let copy = self.changed(of, Some(Local(parameter)))?;
-        self.functions.push(copy);
-        let copy = self.functions.len() - 1;
+        let copy = self.functions.len();
+        self.functions.push(of.clone());
+        let outer = self.making.replace(((function, parameter), copy));
+        let changed = self.changed(of, Some(Local(parameter)));
+        self.making = outer;
+        let Some(changed) = changed else {
+            if self.functions.len() == copy + 1 {
+                self.functions.pop();
+            }
+            return None;
+        };
+        self.functions[copy] = changed;
         self.copies.insert((function, parameter), Some(copy));
 
         Some(copy)
@@ -267,6 +286,14 @@ impl Writer<'_> {
                         self.number(other);
                         **one = number;
                     }
+                    // The text is read first, which nobody can tell where it only stands somewhere.
+                    ([true, false], ..) if matches!(bare(other), Expression::Local(_) | Expression::Field(..)) => {
+                        return self.asked(expression, "sharp_text_is_character");
+                    }
+                    ([false, true], ..) => {
+                        std::mem::swap(one, other);
+                        return self.asked(expression, "sharp_text_is_character");
+                    }
                     _ => {
                         self.text(one);
                         self.text(other);
@@ -274,6 +301,12 @@ impl Writer<'_> {
                     }
                 }
                 *kind = Type::Int;
+            }
+            Expression::Runtime("sharp_str_contains", _, taken) if self.is_character(&taken[1]) => {
+                let number = taken.pop().unwrap_or(Expression::Int(-1));
+                let text = taken.pop().unwrap_or(Expression::Null(Type::Text));
+                *expression = Expression::Binary(Binary::Equal, Type::Text, Box::new(number), Box::new(text));
+                self.asked(expression, "sharp_text_has_character");
             }
             Expression::Runtime(symbol @ "sharp_text_kinds", _, taken) if self.is_character(&taken[0]) => {
                 *symbol = "sharp_text_character_kinds";
@@ -303,6 +336,19 @@ impl Writer<'_> {
             }
             expression => children(expression, &mut |child| self.child(child)),
         }
+    }
+
+    /// Has the runtime's function say of a text and a character what the comparison of the character with the text does.
+    fn asked(&mut self, compared: &mut Expression, symbol: &'static str) {
+        let Expression::Binary(operator, _, character, text) = compared else {
+            return;
+        };
+        self.number(character);
+        self.text(text);
+        let is_equal = *operator == Binary::Equal;
+        let taken = [text, character].map(|value| std::mem::replace(&mut **value, Expression::Int(0)));
+        let asked = Expression::Runtime(symbol, Type::Bool, taken.into());
+        *compared = if is_equal { asked } else { Expression::Unary(Unary::Not, Box::new(asked)) };
     }
 
     /// Makes a text of the character that the expression gives.

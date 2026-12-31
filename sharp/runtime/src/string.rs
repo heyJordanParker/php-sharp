@@ -66,8 +66,40 @@ pub fn strpos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, Va
 
 /// PHP's `str_contains`.
 #[must_use]
+#[inline]
 pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
+    if let [byte] = *needle
+        && text.len() <= SHORT
+    {
+        return has_byte(text, byte);
+    }
+
     find(text, needle).is_some()
+}
+
+/// Whether the byte stands in a short text, looked for 8 bytes at a time, of which the last overlap those before them.
+#[inline]
+#[expect(clippy::host_endian_bytes, reason = "it asks whether a byte is there, and not where")]
+fn has_byte(text: &[u8], byte: u8) -> bool {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let has = |word: u64| {
+        let same = word ^ (LOW * u64::from(byte));
+
+        same.wrapping_sub(LOW) & !same & (LOW << 7) != 0
+    };
+    if let Some(last) = text.last_chunk::<8>() {
+        let whole = &text[..text.len() - 1];
+
+        return whole.as_chunks::<8>().0.iter().any(|word| has(u64::from_ne_bytes(*word)))
+            || has(u64::from_ne_bytes(*last));
+    }
+    if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+        let [first, last] = [first, last].map(|bytes| u64::from(u32::from_ne_bytes(*bytes)));
+
+        return has(first | (last << 32));
+    }
+
+    text.contains(&byte)
 }
 
 /// Whether two texts of one length are the same, with no call for as few bytes as most have.

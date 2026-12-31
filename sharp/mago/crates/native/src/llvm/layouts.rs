@@ -102,7 +102,7 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
 }
 
 /// The bits of a [`string`]'s word that hold its length.
-pub(super) const TEXT_LENGTH: u64 = (1 << 36) - 1;
+pub(super) const TEXT_LENGTH: u64 = (1 << 35) - 1;
 
 /// The bit of it that says its bytes are elsewhere.
 pub(super) const TEXT_APART: u64 = 1 << 36;

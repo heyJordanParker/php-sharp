@@ -2,11 +2,15 @@
 //!
 //! `text.characters()` gives a `List` of a reference for each character, which takes eight times the memory of the
 //! text. A lexer keeps one and reads `letters[at]`. So a local or a field that holds nothing else, and that nothing
-//! else reads, holds what sharp/runtime's `sharp_text_letters` gives: a text of characters as wide as each other.
+//! else reads, holds what sharp/runtime's `sharp_text_letters` gives: a text of characters as wide as each other. So does
+//! a parameter that every call gives such a one.
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use crate::flat::called_through;
+use crate::flat::methods_of;
+use crate::llvm::finds_by_name;
 use crate::mir::Binary;
 use crate::mir::Class;
 use crate::mir::Element;
@@ -41,7 +45,8 @@ pub(crate) fn hold(program: &mut Program, shows: bool) {
     if !cuts.contains(&true) {
         return;
     }
-    let mut found = Found { cuts, uses: HashMap::default(), known: HashSet::default(), of: HashMap::default() };
+    let named = named(program);
+    let mut found = Found { cuts, named, uses: HashMap::default(), known: HashSet::default(), of: HashMap::default() };
     for (id, function) in program.functions.iter().enumerate() {
         found.function(id, function);
     }
@@ -88,8 +93,34 @@ fn bare(mut expression: &Expression) -> &Expression {
     expression
 }
 
+/// Whether each function runs only where a call names it.
+fn named(program: &Program) -> Vec<bool> {
+    let is_plain = |function: &Function| !function.asynchronous && function.yields.is_none();
+    let mut named: Vec<bool> = program.functions.iter().map(is_plain).collect();
+    let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
+    let methods = if finds_by_name(program) { methods_of } else { called_through };
+    let outside = program.classes.iter().flat_map(methods);
+    for function in outside.chain(worker.into_iter().flatten()).chain([program.main.0]) {
+        named[function] = false;
+    }
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| match node {
+            Node::Expression(
+                Expression::Sorted(called, ..)
+                | Expression::Parallel(called, ..)
+                | Expression::New(_, called, _)
+                | Expression::Value(_, called, _),
+            ) => named[called.0] = false,
+            _ => {}
+        });
+    }
+
+    named
+}
+
 struct Found {
     cuts: Vec<bool>,
+    named: Vec<bool>,
     /// How often each slot is read, less the reads that ask for a count or a character.
     uses: HashMap<Slot, isize>,
     /// The slots that hold the characters of a text.
@@ -149,6 +180,10 @@ impl Found {
                     Expression::Initialize(_, class, values) => {
                         written.extend(values.iter().map(|(field, value)| (Slot::Field(class.0, *field), value)));
                     }
+                    Expression::Call(called, values) if self.named[called.0] => {
+                        let given = values.iter().enumerate();
+                        written.extend(given.map(|(local, value)| (Slot::Local(called.0, local), value)));
+                    }
                     // What stands anywhere but alone gives its value to what is around it.
                     Expression::Assign(local, _)
                     | Expression::Replace(local, _)
@@ -206,8 +241,10 @@ impl Found {
         for (slot, value) in written {
             self.give(id, slot, value);
         }
-        for local in 0..function.parameters {
-            *self.uses.entry(Slot::Local(id, local)).or_default() += 1;
+        if !self.named[id] {
+            for local in 0..function.parameters {
+                *self.uses.entry(Slot::Local(id, local)).or_default() += 1;
+            }
         }
     }
 
@@ -336,6 +373,13 @@ impl Letters<'_> {
             Expression::Initialize(_, class, values) => {
                 for (field, value) in values {
                     if self.held.contains(&Slot::Field(class.0, *field)) {
+                        self.give(value);
+                    }
+                }
+            }
+            Expression::Call(called, values) => {
+                for (local, value) in values.iter_mut().enumerate() {
+                    if self.held.contains(&Slot::Local(called.0, local)) {
                         self.give(value);
                     }
                 }

@@ -39,6 +39,7 @@ use crate::layout::Layout;
 use crate::string::are_same;
 use crate::string::find_byte;
 use crate::string::ordered;
+use crate::string::str_contains;
 
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock::new(|| {
@@ -48,8 +49,10 @@ static TEXT_HASHER: LazyLock<(foldhash::fast::RandomState, [u64; 3])> = LazyLock
     (hasher, seeds)
 });
 
-/// The bits of a text's word that say how many bytes it has, 64 GB at most.
-const LENGTH: u64 = (1 << 36) - 1;
+/// The bits of a text's word that say how many bytes it has, 32 GB at most.
+const LENGTH: u64 = (1 << 35) - 1;
+/// Set where the text ends in its bytes and grew, so it has the room [`room_of`] says, and zeros in what is left of it.
+const GROWN: u64 = 1 << 35;
 /// Set where the bytes are elsewhere, at the place the object names after its word.
 const APART: u64 = 1 << 36;
 /// Set with [`UTF8_VALID`] where each character is one byte.
@@ -125,9 +128,12 @@ impl Bytes {
         Self { word: AtomicU64::new(length as u64) }
     }
 
+    /// The word, read as compiled code reads it, so LLVM reads it once where nothing in between writes one. Another thread
+    /// only ever adds what it found out, in one step, which whoever reads the word before finds out again.
     #[inline(always)]
     fn known(&self) -> u64 {
-        self.word.load(Ordering::Relaxed)
+        // SAFETY: the word is there, and a processor reads and writes it whole.
+        unsafe { self.word.as_ptr().read() }
     }
 
     /// Keeps what was found out about the bytes. What another thread finds out meanwhile may be lost, and is then found
@@ -146,7 +152,7 @@ impl Bytes {
     #[inline(always)]
     fn set_length(&mut self, length: usize) {
         let word = self.word.get_mut();
-        *word = *word & APART | length as u64;
+        *word = *word & (APART | GROWN) | length as u64;
     }
 }
 
@@ -206,7 +212,7 @@ struct Buffered {
 }
 
 /// The characters of a text whose characters are not one byte each, to be read by index: four bytes for each, filled up
-/// with zeros. No other function than [`Text::letters`]' own reads one.
+/// with zeros. Its length is how many characters there are. No other function than [`Text::letters`]' own reads one.
 #[repr(C)]
 struct Wide(Buffered);
 
@@ -273,6 +279,8 @@ impl Drop for Buffered {
 /// The tables of a `string` that ends in its bytes, of one with a buffer, of a part of another and of a number. Each is
 /// one place, so its address says what an object is.
 static WHOLE: Table = table(free_whole);
+/// As [`WHOLE`], of one that is [`GROWN`].
+static GROWN_WHOLE: Table = table(free_grown);
 static BUFFERED: Table = table(Object::<Buffered>::free);
 static WIDE: Table = table(Object::<Wide>::free);
 static VIEW: Table = table(Object::<View>::free);
@@ -289,6 +297,20 @@ unsafe extern "C" fn free_whole(object: NonNull<Header>) {
         let length = object.cast::<Object<Bytes>>().as_ref().body.length();
         sharp_free(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
     }
+}
+
+unsafe extern "C" fn free_grown(object: NonNull<Header>) {
+    // SAFETY: only a text that grew has this table, and its last holder is gone.
+    unsafe {
+        let length = object.cast::<Object<Bytes>>().as_ref().body.length();
+        sharp_free(object.as_ptr().cast(), size_of::<Object<Bytes>>() + room_of(length));
+    }
+}
+
+/// How many bytes a text of so many that grew has room for, so not each letter that is added to it makes another.
+#[inline(always)]
+const fn room_of(length: usize) -> usize {
+    if length <= GROWS / 2 { GROWS / 2 } else { GROWS }
 }
 
 /// The most bytes a text has that ends in them. A longer one is seldom one of many, and may grow.
@@ -457,7 +479,11 @@ impl Text {
             sign.encode_utf8(held);
         }
 
-        Self(Reference::tabled(&WIDE, Wide(Buffered::holding(wide))))
+        let count = wide.len() / WIDE_LETTER;
+        let mut wide = Buffered::holding(wide);
+        wide.apart.bytes.set_length(count);
+
+        Self(Reference::tabled(&WIDE, Wide(wide)))
     }
 
     #[inline(always)]
@@ -468,21 +494,33 @@ impl Text {
     /// How many characters [`Self::letters`] gave.
     #[inline(always)]
     pub(crate) fn count_letters(&self) -> usize {
-        if self.is_wide() { self.len() / WIDE_LETTER } else { self.len() }
+        self.len()
     }
 
     /// The character at an index [`Self::letters`] gave.
     #[inline(always)]
     pub(crate) fn letter(&self, index: usize) -> Self {
-        if self.is_wide() { self.wide_letter(index) } else { Self::of_byte(self[index]) }
+        let character = self.character(index);
+
+        u8::try_from(character).map_or_else(|_| Self::of_character(character), Self::of_byte)
     }
 
-    #[inline(never)]
-    fn wide_letter(&self, index: usize) -> Self {
-        Self::of_character(u32::from_le_bytes(self.as_chunks::<WIDE_LETTER>().0[index]))
+    /// The bytes of the character at an index the letters have, which the compiled code asked for before.
+    #[inline(always)]
+    fn character(&self, index: usize) -> u32 {
+        let start = self.as_ptr();
+        // SAFETY: there are as many characters as the text says, of four bytes each where it is wide.
+        unsafe {
+            if self.is_wide() {
+                u32::from_le_bytes(start.cast::<[u8; WIDE_LETTER]>().add(index).read())
+            } else {
+                start.add(index).read().into()
+            }
+        }
     }
 
     /// The text of the character whose bytes the number holds, the first one the lowest.
+    #[inline(never)]
     fn of_character(held: u32) -> Self {
         // Only the character of one zero byte starts with a zero.
         match (u32::BITS - held.leading_zeros()).div_ceil(u8::BITS) {
@@ -996,6 +1034,28 @@ impl Text {
             && has_room(BEFORE + self.len(), BEFORE + total)
     }
 
+    /// The text with `more` bytes that `write` writes, in an object with room for more than those.
+    ///
+    /// # Safety
+    ///
+    /// `write` writes each of the bytes from the place it is given, and the text has [`GROWS`] bytes at most with them.
+    #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
+    unsafe fn grown(&self, more: usize, write: impl FnOnce(*mut u8)) -> Self {
+        let (length, total) = (self.len(), self.len() + more);
+        let object = sharp_allocate(size_of::<Object<Bytes>>() + room_of(total)).cast::<Object<Bytes>>();
+        // SAFETY: the object has room for its header and as many bytes after it, by the caller's contract.
+        unsafe {
+            let start = object.add(1).cast::<u8>();
+            start.write_bytes(0, room_of(total));
+            std::ptr::copy_nonoverlapping(self.as_ptr(), start, length);
+            write(start.add(length));
+            let header = Header::of(&GROWN_WHOLE);
+            object.write(Object { header, body: Bytes { word: AtomicU64::new(total as u64 | GROWN) } });
+
+            Self(Reference(NonNull::new_unchecked(object).cast()))
+        }
+    }
+
     /// What a text with a buffer holds, where it has room for `more` bytes, and how many bytes it has with them.
     ///
     /// # Safety
@@ -1059,7 +1119,22 @@ impl Text {
             // SAFETY: nobody else holds the text, and its memory has room.
             return unsafe { self.lengthened(total, write) };
         }
-        if self.holders() != 1 || total < GROWS {
+        let is_alone = self.holders() == 1;
+        if is_alone && self.bytes().known() & GROWN != 0 && total <= room_of(length) {
+            // SAFETY: nobody else holds the text, and there is room for the bytes behind its own.
+            unsafe {
+                let object = self.0.0.cast::<Object<Bytes>>();
+                write(object.add(1).cast::<u8>().as_ptr().add(length));
+                (*object.as_ptr()).body.set_length(total);
+            }
+
+            return self;
+        }
+        if is_alone && total < GROWS {
+            // SAFETY: `write` writes what follows the text's own bytes.
+            return unsafe { self.grown(more, write) };
+        }
+        if !is_alone {
             // SAFETY: `write` writes what follows the text's own bytes.
             return unsafe {
                 Self::written(total, |room| {
@@ -1353,10 +1428,11 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
             return append_with_room(text, start, word);
         }
         // This calls nothing, so it saves no register.
-        if known & APART == 0 && total <= before.next_multiple_of(8) {
+        let room = if known & GROWN == 0 { before.next_multiple_of(8) } else { room_of(before) };
+        if known & APART == 0 && total <= room {
             let object = text.0.0.cast::<Object<Bytes>>();
             copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
-            (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept) };
+            (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept | known & GROWN) };
 
             return text;
         }
@@ -1558,20 +1634,30 @@ pub extern "C" fn sharp_text_character_kinds(number: i64, kinds: i64) -> i64 {
 
 /// The bytes of a character that a number holds, the first one the lowest. Only that of one zero byte starts with a zero.
 fn character_bytes(held: &[u8; 8]) -> &[u8] {
-    let zeros = held.iter().rev().take_while(|byte| **byte == 0).count();
+    let zeros = u64::from_le_bytes(*held).leading_zeros() / u8::BITS;
 
-    &held[..(held.len() - zeros).max(1)]
+    &held[..(held.len() - zeros as usize).max(1)]
 }
 
 /// The bytes of the character at an index the letters have, as a number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_at(letters: ManuallyDrop<Text>, index: i64) -> i64 {
-    let index = index as usize;
-    if letters.is_wide() {
-        u32::from_le_bytes(letters.as_chunks::<WIDE_LETTER>().0[index]).into()
-    } else {
-        letters[index].into()
+    letters.character(index as usize).into()
+}
+
+/// Whether the text is the character whose bytes the number holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_is_character(text: ManuallyDrop<Text>, number: i64) -> bool {
+    match **text {
+        [byte] => i64::from(byte) == number,
+        _ => **text == *character_bytes(&number.to_le_bytes()),
     }
+}
+
+/// Whether the text holds the character whose bytes the number holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_has_character(text: ManuallyDrop<Text>, number: i64) -> bool {
+    str_contains(&text, character_bytes(&number.to_le_bytes()))
 }
 
 /// The text of the character whose bytes the number holds.

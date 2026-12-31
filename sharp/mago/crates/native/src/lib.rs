@@ -3,8 +3,9 @@
 //!
 //! The `llvm` feature holds everything that needs LLVM, so a build without it needs none.
 
-mod builtins;
 #[cfg(feature = "llvm")]
+mod asked;
+mod builtins;
 mod characters;
 #[cfg(feature = "llvm")]
 mod choices;

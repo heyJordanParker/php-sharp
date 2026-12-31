@@ -48,6 +48,7 @@ use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use self::entries::Key;
+use crate::asked;
 use crate::characters;
 use crate::choices;
 use crate::extend;
@@ -126,8 +127,8 @@ mod parse;
 mod sorted;
 mod stacked;
 mod steady;
-mod texts;
 mod tags;
+mod texts;
 mod trace;
 mod web;
 
@@ -202,7 +203,7 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
 }
 
 /// Whether code that only knows a name may read or write a field, or call a method.
-fn finds_by_name(program: &Program) -> bool {
+pub(crate) fn finds_by_name(program: &Program) -> bool {
     let mut finds = false;
     for function in &program.functions {
         each_in(&function.body, &mut |node| {
@@ -278,6 +279,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     given::give(&mut program);
     paused::unpause(&mut program);
     slices::slice(&mut program);
+    asked::branch(&mut program);
     characters::hold(&mut program);
     choices::branch(&mut program);
     splice::splice(&mut program);
@@ -587,9 +589,9 @@ fn emit<'context>(
     let direct = direct::Direct::of(program);
     let written_fields = borrow::written(program, &constructors, &direct);
     let kills = steady::Kills::of(program, &written_fields);
+    let tags = tags::Tags::of(program);
     let handed = ends::taken(program);
     let reads = !program.classes.iter().any(|class| class.destructs);
-    let tags = tags::Tags::of(program);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
@@ -630,9 +632,9 @@ fn emit<'context>(
         roomy: Vec::new(),
         kept_lists: Vec::new(),
         kills: &kills,
+        tags: &tags,
         lists: &lists,
         alone: mago_hash::HashSet::default(),
-        tags: &tags,
         found: None,
         kinds: Vec::new(),
         scopes: Vec::new(),
@@ -1955,10 +1957,10 @@ struct Writer<'context, 'program, 'body> {
     kept_lists: Vec<kept::Kept<'context, 'body>>,
     /// Which code can take a list from the field that holds it.
     kills: &'program steady::Kills,
-    /// The fields that hold a list alone, and the locals of the function that do.
-    lists: &'program alone::Alone,
     /// How many cases each enum with data has.
     tags: &'program tags::Tags,
+    /// The fields that hold a list alone, and the locals of the function that do.
+    lists: &'program alone::Alone,
     alone: mago_hash::HashSet<Local>,
     /// The slot of the key that the write being written looks for.
     found: Option<entries::Found<'context, 'body>>,
@@ -5692,13 +5694,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         class: ClassId,
         index: usize,
     ) -> Result<(), Failure> {
-        let classes = self.classes;
-        let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
         if let Some(end) = self.tags.end(class, index)
             && let Some(load) = value.as_instruction_value()
         {
             memory::below(self.context, load, end)?;
         }
+        let classes = self.classes;
+        let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());
         };
         let Unset { flag, exception, message, .. } = found;
