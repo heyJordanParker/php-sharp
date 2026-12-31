@@ -583,6 +583,7 @@ strtotime 0 0
 mktime 0 0
 gmmktime 0 0
 date_default_timezone_get 0 0
+locale_get_default 0 0
 timezone_name_from_abbr 0 0
 timezone_abbreviations_list 0 0
 date_default_timezone_set 0 0
