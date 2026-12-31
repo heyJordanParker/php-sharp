@@ -889,7 +889,9 @@ impl Checker<'_> {
             (Shape::Map, Shape::Iterable) => true,
             // A plain `array<int, T>`, a list whose key is 1, takes a map by number too.
             (Shape::Map, Shape::List) if self.types.all[wanted as usize].key == 1 => {
-                self.fits(taken[0], INT) && self.fits(taken[1], asked[0])
+                let held = [self.types.argument(value, 0), self.types.argument(value, 1)];
+
+                self.fits(held[0], INT) && self.fits(held[1], asked[0])
             }
             (Shape::Tuple, Shape::List | Shape::Iterable) => {
                 let one = self.types.argument(wanted, 0);
