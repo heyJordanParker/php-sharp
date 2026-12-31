@@ -3543,7 +3543,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let index = index.into_int_value();
         let (start, length) = self.elements(list)?;
         let inside = self.builder.build_int_compare(IntPredicate::ULT, index, length, "")?;
-        let stays = self.builder.build_and(self.held_alone(list)?, inside, "")?;
+        let stays =
+            if self.is_own(outer) { inside } else { self.builder.build_and(self.held_alone(list)?, inside, "")? };
         let (lies, copies, after) = (self.block("lies"), self.block("copies"), self.block("after"));
         self.expect(stays, lies, copies)?;
         self.builder.position_at_end(lies);
@@ -4294,7 +4295,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (calls, after) = (self.block("calls"), self.block("after"));
         let is_first = index.is_const() && index.get_zero_extended_constant() == Some(0);
         let first = if is_first && moving.is_none() {
-            Some(self.remove_first(list, (start, length), kind, after)?)
+            Some(self.remove_first((list, alone), (start, length), kind, after)?)
         } else {
             None
         };
@@ -4354,7 +4355,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// while. Gives the element and the block it comes from.
     fn remove_first(
         &self,
-        list: PointerValue<'context>,
+        (list, alone): (PointerValue<'context>, bool),
         (start, length): (PointerValue<'context>, IntValue<'context>),
         kind: Type,
         after: BasicBlock<'context>,
@@ -4370,7 +4371,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let goes = self.builder.build_int_compare(IntPredicate::SLT, room, most, "")?;
         let stays = self.builder.build_int_compare(IntPredicate::UGT, length, integer.const_int(1, false), "")?;
         let goes = self.builder.build_and(goes, stays, "")?;
-        let goes = self.builder.build_and(goes, self.held_alone(list)?, "")?;
+        let goes = if alone { goes } else { self.builder.build_and(goes, self.held_alone(list)?, "")? };
         let (moves, other) = (self.block("moves"), self.block("other"));
         self.builder.build_conditional_branch(goes, moves, other)?;
         self.builder.position_at_end(moves);
@@ -5792,8 +5793,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     && returns.element() != Element::Mixed
                 {
                     let removed = {
-                        let alone = matches!(place.as_ref(), Place::Local(local)
-                            if self.alone.contains(&loops::Held::Local(*local)));
+                        let alone = self.is_own(place)
+                            || matches!(place.as_ref(), Place::Local(local)
+                                if self.alone.contains(&loops::Held::Local(*local)));
                         let is_last = given
                             .first()
                             .and_then(near_count)
