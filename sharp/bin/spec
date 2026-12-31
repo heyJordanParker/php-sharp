@@ -1563,7 +1563,7 @@ function native_entry(array $file, array $claims): ?array
     $class = substr(strrchr('\\' . $file['entry'], '\\'), 1);
     $contents = $file['contents'];
     if ($file['entry'] !== "App\\$class") {
-        return native_entry_elsewhere($file, $claims);
+        return null;
     }
     $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
     // The services an example class takes in its constructor come to `Commands`, which a program builds with them.
@@ -1608,57 +1608,74 @@ function native_claims(string $contents, array $claims): string
 }
 
 /**
- * The entry of an example whose run is a method of a class outside App, which stays where it is, the plain PHP class
- * `Entry` that calls it, and the `Commands` class of a console program that calls that.
- *
- * @return list<array<string, mixed>>|null
+ * The class of an example whose run is a method of a class that stays where it is, with its claims written as a program
+ * runs them, or null for one that builds its own objects.
  */
-function native_entry_elsewhere(array $file, array $claims): ?array
+function native_class_file(array $file, array $claims): ?array
 {
     $class = substr(strrchr('\\' . $file['entry'], '\\'), 1);
     if (preg_match('~\bpublic ' . $class . '\(~', $file['contents']) === 1) {
         return null;
     }
     $contents = $file['contents'];
-    if (!str_contains($contents, 'import App.Outcome;')) {
+    if ($file['entry'] !== 'App\\' . $class && !str_contains($contents, 'import App.Outcome;')) {
         $contents = preg_replace('~^(namespace [^;]+;)~m', '$1 import App.Outcome;', $contents, 1);
     }
-    $contents = native_claims($contents, $claims);
-    // A plain PHP class in no namespace runs it, so the program's `Commands` in App and the example's namespace import
-    // nothing of each other.
-    $entry = "<?php\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n        (new \\{$file['entry']}())->run();\n    }\n}\n";
+
+    return ['contents' => native_claims($contents, $claims), 'entry' => null] + $file;
+}
+
+/**
+ * The plain PHP class `Entry`, which runs the method of an example's class and then the statements of an example's plain
+ * PHP script, and the `Commands` class of a console program that calls it. A plain PHP class in no namespace keeps the
+ * program's `Commands` in App and the example's namespace from importing each other.
+ *
+ * @return list<array<string, mixed>>
+ */
+function native_entry_files(?array $class, ?array $script): array
+{
+    $statements = '';
+    $imports = [[]];
+    if ($script !== null) {
+        $statements = preg_replace('~^<\?php\s*~', '', $script['contents'], 1);
+        $statements = preg_replace('~^namespace App;\s*~m', '', $statements, 1);
+        // A claim that throws records the message of what it threw, and one that runs through records nothing.
+        $statements = preg_replace('~\\\\App\\\\Outcome::threw\((\d+), \$e\)~', '\\\\App\\\\Outcome::value($1, $e->getMessage())', $statements);
+        $statements = preg_replace('~\\\\App\\\\Outcome::ran\(\d+\);~', '', $statements);
+        // An import stands above the class, not inside its method.
+        preg_match_all('~^use [^;]+;\s*$~m', $statements, $imports);
+        $statements = preg_replace('~^use [^;]+;\s*$~m', '', $statements);
+    }
+    $runs = $class === null ? '' : "        (new \\{$class['entry']}())->run();\n";
+    $entry = "<?php\n\n" . implode("\n", $imports[0]) . "\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$runs$statements\n    }\n}\n";
     $commands = "namespace App; import Sharp.IO.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
 
     return [
-        ['contents' => $contents, 'entry' => null] + $file,
         ['path' => 'app/Entry.php', 'contents' => $entry, 'map' => [], 'names' => ['Entry'], 'entry' => null],
         ['path' => 'app/Commands.sharp', 'contents' => $commands, 'map' => [], 'names' => ['App\\Commands'], 'entry' => null],
     ];
 }
 
 /**
- * The entry of an example whose run is a plain PHP script, as the class `App\Entry`, whose `run` holds the script's
- * statements, and the `Commands` class of a console program that calls it.
+ * The files of an example whose run is a plain PHP script, a method of a class outside App, or both.
  *
- * @return list<array<string, mixed>>
+ * @param array<int, array<string, mixed>> $entries the entry files of the example
+ *
+ * @return list<array<string, mixed>>|null
  */
-function native_script(array $file): array
+function native_plain(array $entries, array $claims): ?array
 {
-    $statements = preg_replace('~^<\?php\s*~', '', $file['contents'], 1);
-    $statements = preg_replace('~^namespace App;\s*~m', '', $statements, 1);
-    // A claim that throws records the message of what it threw, and one that runs through records nothing.
-    $statements = preg_replace('~\\\\App\\\\Outcome::threw\((\d+), \$e\)~', '\\\\App\\\\Outcome::value($1, $e->getMessage())', $statements);
-    $statements = preg_replace('~\\\\App\\\\Outcome::ran\(\d+\);~', '', $statements);
-    // An import stands above the class, not inside its method.
-    preg_match_all('~^use [^;]+;\s*$~m', $statements, $imports);
-    $statements = preg_replace('~^use [^;]+;\s*$~m', '', $statements);
-    $entry = "<?php\n\n" . implode("\n", $imports[0]) . "\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$statements\n    }\n}\n";
-    $commands = "namespace App; import Sharp.IO.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
+    $scripts = array_values(array_filter($entries, static fn (array $file): bool => $file['entry'] === 'script'));
+    $classes = array_values(array_filter($entries, static fn (array $file): bool => $file['entry'] !== 'script'));
+    if (count($scripts) > 1 || count($classes) > 1 || count($entries) !== count($scripts) + count($classes)) {
+        return null;
+    }
+    $class = $classes === [] ? null : native_class_file($classes[0], $claims);
+    if ($classes !== [] && $class === null) {
+        return null;
+    }
 
-    return [
-        ['path' => 'app/Entry.php', 'contents' => $entry, 'map' => [], 'names' => ['Entry'], 'entry' => null],
-        ['path' => 'app/Commands.sharp', 'contents' => $commands, 'map' => [], 'names' => ['App\\Commands'], 'entry' => null],
-    ];
+    return array_merge($class === null ? [] : [$class], native_entry_files($class, $scripts[0] ?? null));
 }
 
 /**
@@ -1785,20 +1802,20 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         }
         $files = variant_files($example, $reads, $variant);
         $entries = array_keys(array_filter($files, static fn (array $file): bool => $file['entry'] !== null));
-        $script = count($entries) === 1 && $files[$entries[0]]['entry'] === 'script';
+        // An example run by a method of a class of App is the program's `Commands`, and any other is run by a plain PHP class.
+        $script = !(count($entries) === 1 && preg_match('~^App\\\\[^\\\\]+$~', $files[$entries[0]]['entry']) === 1);
         $entry = match (true) {
-            count($entries) !== 1 => null,
-            $script => native_script($files[$entries[0]]),
+            $entries === [] || count($entries) > 2 => null,
+            $script => native_plain(array_map(static fn (int $at): array => $files[$at], $entries), $claims),
             default => native_entry($files[$entries[0]], $claims),
         };
         if ($entry === null) {
             continue;
         }
-        if (is_array($entry) && array_is_list($entry)) {
-            $script = true;
-        }
         if ($script) {
-            unset($files[$entries[0]]);
+            foreach ($entries as $at) {
+                unset($files[$at]);
+            }
             array_push($files, ...$entry);
         } else {
             $files[$entries[0]] = $entry;
