@@ -232,10 +232,13 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     }
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O3>", &machine, passes).map_err(|message| message.to_string())?;
-    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
-    let written =
-        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
-    traces.write(&context, &module, written.as_slice())?;
+    if traces.lists {
+        // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy
+        // is.
+        let written =
+            machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
+        traces.write(&context, &module, written.as_slice())?;
+    }
     machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
 }
 
@@ -781,7 +784,7 @@ fn emit<'context>(
     let closes = program.classes.iter().any(|class| class.destructs)
         || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let copies = Copies::new(context, module, program);
-    let traces = trace::Traces::new(module);
+    let traces = trace::Traces::new(module, program);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
@@ -1348,7 +1351,7 @@ fn names_encodings(program: &Program) -> bool {
     found
 }
 
-/// Hands `main`'s arguments to the runtime.
+/// Hands `main`'s arguments to the runtime, and the table of what a trace lists, where the program has one.
 fn keep_arguments<'context>(
     context: &'context Context,
     module: &Module<'context>,
@@ -1362,8 +1365,10 @@ fn keep_arguments<'context>(
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
     ];
     builder.build_call(keep, &arguments, "")?;
+    let Some(table) = trace::table(module) else {
+        return Ok(());
+    };
     let pointer = context.ptr_type(AddressSpace::default());
-    let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
     let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
     let takes = context.void_type().fn_type(&[pointer.into()], false);
     let handed = module.add_function("sharp_trace_table", takes, None);

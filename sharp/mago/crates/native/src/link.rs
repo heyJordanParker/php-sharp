@@ -8,6 +8,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use object::Object;
+use object::ObjectSymbol;
+
 mod order;
 mod trimmed;
 
@@ -71,6 +74,15 @@ impl Library {
     }
 }
 
+/// Whether the program of the object hands the runtime the table its traces are read with.
+fn shows_traces(object: &[u8]) -> bool {
+    let Ok(object) = object::File::parse(object) else {
+        return true;
+    };
+
+    object.symbols().any(|symbol| symbol.name() == Ok("sharp_trace_table"))
+}
+
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
@@ -103,16 +115,20 @@ pub fn link(
     }
     let [ordered, trimmed, unwinder] =
         ["order", "runtime.a", "unwind.a"].map(|extension| executable.with_extension(extension));
+    // What says how to go back over a frame is only read by a trace, a panic a caller catches, C++, and a profiler.
+    let mut walks = true;
     if let System::Musl { libraries: musl } = system {
         let read = |path: &Path| std::fs::read(path).map_err(|why| format!("{} can't be read: {why}.", path.display()));
         let write = |path: &Path, bytes: &[u8]| {
             std::fs::write(path, bytes).map_err(|why| format!("{} can't be written: {why}.", path.display()))
         };
         let libc = musl.join("libc.a");
-        let (held, system) = (trimmed::of(read(runtime)?), read(&libc)?);
+        let (held, system) = (read(runtime)?, read(&libc)?);
+        walks = named || !libraries.is_empty() || !trimmed::ends_on_a_panic(&held) || shows_traces(&read(object)?);
+        let held = trimmed::of(held, walks);
         write(&ordered, order::of(&[(runtime, &held), (&libc, &system)])?.as_bytes())?;
         write(&trimmed, &held)?;
-        write(&unwinder, &trimmed::of(read(&musl.join("libunwind.a"))?))?;
+        write(&unwinder, &trimmed::of(read(&musl.join("libunwind.a"))?, walks))?;
     }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
@@ -126,8 +142,10 @@ pub fn link(
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr", "-o"]
+        System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections"]
             .into_iter()
+            .chain(walks.then_some("--eh-frame-hdr"))
+            .chain(["-o"])
             .map(str::to_owned)
             .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
             // A function the program runs without is in the order too.

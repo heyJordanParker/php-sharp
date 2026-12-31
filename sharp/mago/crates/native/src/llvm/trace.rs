@@ -40,6 +40,8 @@ pub(super) struct Traces<'context> {
     builder: DebugInfoBuilder<'context>,
     unit: DICompileUnit<'context>,
     listed: RefCell<HashMap<String, Listed>>,
+    /// Whether a trace lists some function. Nothing walks the stack of a program without one.
+    pub(super) lists: bool,
 }
 
 #[derive(Debug)]
@@ -50,7 +52,8 @@ struct Listed {
 }
 
 impl<'context> Traces<'context> {
-    pub(super) fn new(module: &Module<'context>) -> Self {
+    pub(super) fn new(module: &Module<'context>, program: &mir::Program) -> Self {
+        let lists = program.functions.iter().any(|function| first_site(function).is_some());
         let version = module.get_context().i32_type().const_int(3, false);
         module.add_basic_value_flag("Debug Info Version", FlagBehavior::Warning, version);
         let (builder, unit) = module.create_debug_info_builder(
@@ -71,19 +74,18 @@ impl<'context> Traces<'context> {
             "",
             "",
         );
-        let pointer = module.get_context().ptr_type(AddressSpace::default());
-        module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
+        if lists {
+            let pointer = module.get_context().ptr_type(AddressSpace::default());
+            module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
+        }
 
-        Self { builder, unit, listed: RefCell::default() }
+        Self { builder, unit, listed: RefCell::default(), lists }
     }
 
     /// Gives `declared` the information its code is found by. One whose body says no line is listed in no trace.
     pub(super) fn declare(&self, context: &'context Context, declared: FunctionValue<'context>, body: &mir::Function) {
         let name = declared.get_name().to_string_lossy().into_owned();
-        let site = body.body.iter().find_map(|statement| match statement {
-            mir::Statement::Line(site) => Some(site),
-            _ => None,
-        });
+        let site = first_site(body);
         let line = site.map_or(0, |site| site.line);
         let file = self.unit.get_file();
         let kind = self.builder.create_subroutine_type(file, None, &[], DIFlags::PUBLIC);
@@ -91,6 +93,12 @@ impl<'context> Traces<'context> {
         let subprogram =
             self.builder.create_function(scope, &name, None, file, line, kind, true, true, line, DIFlags::PUBLIC, true);
         declared.set_subprogram(subprogram);
+        if !self.lists {
+            // Nothing goes back over its frame, so no table says how to.
+            let never = inkwell::attributes::Attribute::get_named_enum_kind_id("nounwind");
+            declared.add_attribute(AttributeLoc::Function, context.create_enum_attribute(never, 0));
+            return;
+        }
         // A call that returns to its caller's caller would leave the caller out.
         let kept = context.create_string_attribute("disable-tail-calls", "true");
         declared.add_attribute(AttributeLoc::Function, kept);
@@ -215,6 +223,14 @@ impl<'context> Traces<'context> {
 
         Ok(())
     }
+}
+
+/// Where the body starts, as it says itself.
+fn first_site(body: &mir::Function) -> Option<&mir::Site> {
+    body.body.iter().find_map(|statement| match statement {
+        mir::Statement::Line(site) => Some(site),
+        _ => None,
+    })
 }
 
 pub(super) fn private<'context>(
