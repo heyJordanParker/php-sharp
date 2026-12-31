@@ -1,0 +1,9 @@
+namespace Sharp;
+
+public static class ListMembers
+{
+    extension<T>(List<T> items)
+    {
+        public bool contains(T value) => true;
+    }
+}

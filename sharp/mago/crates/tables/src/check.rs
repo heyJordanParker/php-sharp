@@ -1868,6 +1868,9 @@ impl Checker<'_> {
                 local.origin = origin;
                 local.from = from;
             }
+            if let Some(last) = self.now.fixed.last_mut() {
+                *last = held;
+            }
             if let Some(number) = from.and_then(|from| self.integer(from))
                 && let Some(range) = self.now.ranges.last_mut()
             {

@@ -9,5 +9,7 @@ public static class StringMembers
         public bool startsWith(string prefix) => true;
 
         public string trim() => text;
+
+        public bool equals(string other) => true;
     }
 }
