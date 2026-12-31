@@ -2718,7 +2718,8 @@ impl<'program> Front<'program> {
             self.enter((declared, text));
             match member {
                 ClassLikeMember::TraitUse(used) => {
-                    if used.trait_names.iter().any(|name| self.class_at(name).is_none())
+                    let named = |name| self.name_written(name).is_some_and(|full| self.of_program(full));
+                    if used.trait_names.iter().any(|name| self.class_at(name).is_none() && !named(name))
                         && self.unloadable(declared).is_none()
                     {
                         return self.refuse(member, "A trait no file declares");

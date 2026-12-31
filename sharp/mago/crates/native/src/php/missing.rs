@@ -38,18 +38,24 @@ impl<'program> Front<'program> {
         Some(full_name(self.names.get(unit)?, name))
     }
 
+    /// Whether the name is of a class or an interface of the program, which the program declares and no file, or of the
+    /// trait that holds an interface's default bodies.
+    pub(super) fn of_program(&self, name: &[u8]) -> bool {
+        let name = name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase();
+        let interface = name.strip_suffix(b"\\defaults").unwrap_or(&name).to_vec();
+
+        self.outside.classes.contains(&name) || self.outside.classes.contains(&interface)
+    }
+
     /// The first class it extends or implements, or theirs, that no file declares.
     pub(super) fn unloadable(&self, declared: usize) -> Option<&'program [u8]> {
         self.closure(declared).into_iter().find_map(|at| {
             let held = &self.classes[at];
             let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
 
-            // A class or an interface of the program is declared by the program, and no file.
-            let of_program = |name: &[u8]| {
-                self.outside.classes.contains(&name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
-            };
-
-            above.find(|name| self.class_named(name).is_none() && !of_program(name)).and_then(|name| of_a_package(name))
+            above
+                .find(|name| self.class_named(name).is_none() && !self.of_program(name))
+                .and_then(|name| of_a_package(name))
         })
     }
 
