@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Basket // expect: too-wide-member, unused-class
+public class Basket // expect: too-wide-member
 {
     public Ticket status { get; private set; } = Ticket.open(); // expect: too-wide-member
     public Ticket copied { get; set; } = Ticket.open(); // expect: invalid-machine, too-wide-member

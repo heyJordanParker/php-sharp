@@ -155,7 +155,7 @@ public class Kept // expect: too-wide-member, unused-class
 
     public void unbracketed() // expect: too-wide-member
     {
-        const made = new Basket.of.again; // expect: replaced-by-syntax
+        const made = new Basket.of.again; // expect: replaced-by-syntax, non-existent-method
         this.use(made);
     }
 }
