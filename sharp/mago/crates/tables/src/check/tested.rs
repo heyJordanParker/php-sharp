@@ -55,7 +55,7 @@ impl Checker<'_> {
 
     /// Keeps what a `catch` of the type at `hint` reads, each member of a union by itself, since each catches its own.
     pub(super) fn caught_tests(&mut self, hint: At) {
-        let written = self.written(hint);
+        let written = self.inner_hint(hint);
         if self.kind(written) == NodeKind::UnionHint {
             for member in self.parts(written) {
                 self.caught_tests(member);
@@ -69,7 +69,7 @@ impl Checker<'_> {
     /// whose objects carry no type arguments, as a plain PHP one.
     pub(super) fn typeof_test(&mut self, hint: At) {
         let of = self.hint(hint, self.class, self.member);
-        let generic = self.kind(self.written(hint)) == NodeKind::GenericHint;
+        let generic = self.kind(self.inner_hint(hint)) == NodeKind::GenericHint;
         if self.types.shape(of) == Shape::Class && !self.is_trait(of) {
             let class = self.types.all[of as usize].key;
             let declared = &self.declarations.classes[class as usize];
@@ -83,7 +83,7 @@ impl Checker<'_> {
     }
 
     /// The type the hint at `hint` writes, inside the rows that only hold it.
-    fn written(&self, hint: At) -> At {
+    fn inner_hint(&self, hint: At) -> At {
         let mut written = hint;
         while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
             && let Some(&inner) = self.parts(written).first()
@@ -114,7 +114,7 @@ impl Checker<'_> {
     /// intersection, a nullable type or a plain PHP trait, and never a class or a scalar alone.
     fn read_whole(&self, hint: At, of: TypeId) -> bool {
         let composite = matches!(
-            self.kind(self.written(hint)),
+            self.kind(self.inner_hint(hint)),
             NodeKind::GenericHint
                 | NodeKind::UnionHint
                 | NodeKind::IntersectionHint
