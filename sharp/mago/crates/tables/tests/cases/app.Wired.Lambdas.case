@@ -1,10 +1,10 @@
 namespace App.Wired;
 
-public static class Lambdas
+public static class Lambdas // expect: too-wide-member, unused-class
 {
     public static async T run<T>(Function<Async<T>()> body) => await body(); // expect: too-wide-member
 
-    public static async void start()
+    public static async void start() // expect: too-wide-member
     {
         await Lambdas.run(async () => {});
         await Lambdas.run(async () => { return; });

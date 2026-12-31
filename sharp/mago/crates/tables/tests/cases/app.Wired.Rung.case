@@ -2,10 +2,10 @@ namespace App.Wired;
 
 import Vendor.Wiring;
 
-public class Rung
+public class Rung // expect: too-wide-member, unused-class
 {
-    public void ring()
+    public void ring() // expect: too-wide-member
     {
-        const bell = Wiring.bell(); // expect: invalid-binding, unused-variable
+        const bell = Wiring.bell(); // expect: invalid-binding, missing-extern
     }
 }
