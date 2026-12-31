@@ -617,13 +617,16 @@ impl Checker<'_> {
 
     /// Whether a method of `class`, or of a class above it, is marked `[Test]`.
     fn test_class(&mut self, class: u32) -> bool {
-        std::iter::once(class).chain(self.parents(class)).collect::<Vec<_>>().into_iter().any(|one| {
-            let members: Vec<u32> = self.declarations.classes[one as usize].members.values().copied().collect();
-            members.into_iter().any(|member| {
-                let attributes = self.declarations.members[member as usize].attributes().to_vec();
-                self.has_attribute(&attributes, b"Test")
-            })
-        })
+        let mut classes = self.parents(class);
+        classes.push(class);
+        let attributes: Vec<At> = classes
+            .into_iter()
+            .flat_map(|one| self.declarations.classes[one as usize].members.values())
+            .flat_map(|&member| self.declarations.members[member as usize].attributes())
+            .copied()
+            .collect();
+
+        self.has_attribute(&attributes, b"Test")
     }
 
     /// The classes the container builds with no binding: a program, a test class and a listener.
@@ -635,11 +638,11 @@ impl Checker<'_> {
             return;
         }
         let main = self.tables.names.intern(b"main");
-        let members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
-        let program = self.declarations.classes[class as usize].members.contains_key(&main);
+        let members = &self.declarations.classes[class as usize].members;
+        let program = members.contains_key(&main);
         let listener = members
-            .into_iter()
-            .any(|member| self.child(self.declarations.members[member as usize].at, NodeKind::On).is_some());
+            .values()
+            .any(|&member| self.child(self.declarations.members[member as usize].at, NodeKind::On).is_some());
         for _ in 0..usize::from(program) + usize::from(listener) {
             self.takes_of_built(class, &[]);
         }
