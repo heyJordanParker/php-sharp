@@ -316,6 +316,7 @@ public class Commands
         if (!stands) {
             throw new InvalidOperationException(`the steps of sharp run read:\n${result.errorOutput}`);
         }
+        Expect.that(stands);
         await project.remove();
     }
 
