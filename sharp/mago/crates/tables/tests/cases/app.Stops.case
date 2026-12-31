@@ -70,7 +70,7 @@ public class Stops // expect: too-wide-member, unused-class
                 continue; // expect: invalid-continue
             };
         }
-        if (list.count() > 0) {
+        if (list.contains(1)) {
             break; // expect: invalid-break
         }
     }

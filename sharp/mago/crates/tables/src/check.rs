@@ -1489,8 +1489,12 @@ impl Checker<'_> {
             NodeKind::Block => {
                 let count = self.locals.len();
                 let known = self.known.len();
-                for one in parts {
+                for (number, one) in parts.into_iter().enumerate() {
                     if self.now.dead {
+                        // A block entered from code that never finishes is refused there.
+                        if number > 0 {
+                            self.found("unevaluated-code", one);
+                        }
                         break;
                     }
                     self.statement(one);
@@ -1578,6 +1582,9 @@ impl Checker<'_> {
                 self.now.dead |= !reached;
             }
             NodeKind::Break => {
+                if self.breaks.is_empty() {
+                    self.found("invalid-break", at);
+                }
                 if let Some(taken) = self.breaks.last_mut() {
                     match taken {
                         Some(taken) => {
@@ -1590,7 +1597,12 @@ impl Checker<'_> {
                 }
                 self.now.dead = true;
             }
-            NodeKind::Continue => self.now.dead = true,
+            NodeKind::Continue => {
+                if self.breaks.is_empty() {
+                    self.found("invalid-continue", at);
+                }
+                self.now.dead = true;
+            }
             NodeKind::Yield => {
                 for one in parts {
                     for inner in self.parts(one) {
@@ -1665,7 +1677,11 @@ impl Checker<'_> {
         let Some(&condition) = parts.first() else {
             return;
         };
+        let reached = !self.now.dead;
         self.condition(condition);
+        if reached && self.now.dead {
+            self.found("unevaluated-code", condition);
+        }
         // What a condition binds stays after the `if`, where only its true side gets there.
         let count = self.locals.len();
         let before = self.now.clone();
@@ -1728,7 +1744,11 @@ impl Checker<'_> {
                 NodeKind::ForOfTarget => {}
                 NodeKind::ForBody | NodeKind::WhileBody | NodeKind::Block => body = Some(part),
                 _ if self.kind(at) == NodeKind::ForOf => {
+                    let reached = !self.now.dead;
                     let over = self.value(part, ANY);
+                    if reached && self.now.dead {
+                        self.found("unevaluated-code", part);
+                    }
                     self.nullable(over, part, "possibly-null-iterator", "null-iterator");
                     let over = self.types.without(over, NULL);
                     let element = self.element(over, part);
@@ -3210,6 +3230,8 @@ impl Checker<'_> {
         let count = self.locals.len();
         let before = self.now.clone();
         self.lambdas += 1;
+        // A `break` in a lambda leaves no loop around it.
+        let breaks = std::mem::take(&mut self.breaks);
         let wanted = self.types.without(wanted, NULL);
         let typed = self.types.shape(wanted) == Shape::Function;
         let mut taken = vec![ANY];
@@ -3247,6 +3269,7 @@ impl Checker<'_> {
             }
         }
         self.lambdas -= 1;
+        self.breaks = breaks;
         self.leave(count);
         self.restore(&before);
 
