@@ -18,6 +18,7 @@ pub mod load;
 mod locals;
 mod matches;
 mod mcp;
+mod modules;
 mod owned;
 mod parallel;
 mod php;
@@ -159,6 +160,7 @@ struct Checker<'tables> {
     /// The plain PHP classes looked for.
     tried: mago_hash::HashSet<Vec<u8>>,
     functions_loaded: bool,
+    modules: modules::Modules,
     /// The classes taken from the prelude, by their name there.
     outside: HashMap<u32, Word>,
     /// The names of each named tuple type's elements.
@@ -233,6 +235,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         plain,
         tried: mago_hash::HashSet::default(),
         functions_loaded: false,
+        modules: modules::Modules::default(),
         stated: mago_hash::HashMap::default(),
         lined: mago_hash::HashSet::default(),
         needs: mago_hash::HashMap::default(),
@@ -307,6 +310,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.use_rules();
     checker.family_keys();
     checker.declared_values();
+    checker.modules();
     checker.imports();
     checker.extern_lines();
     checker.effect_declarations();

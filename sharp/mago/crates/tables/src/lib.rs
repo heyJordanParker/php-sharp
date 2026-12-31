@@ -121,6 +121,9 @@ pub struct Tables {
     pub files: Vec<Box<[Row]>>,
     /// Where each file is in its project.
     pub places: Vec<Place>,
+    /// The environment each file holds a module for by its name: empty for `Module.sharp`, and none for a file no
+    /// module is named.
+    pub module_files: Vec<Option<Box<[u8]>>>,
     /// Whether the project is a library, whose uses are in the projects that install it.
     pub library: bool,
     pub declarations: Vec<Declaration>,
@@ -150,8 +153,19 @@ impl Tables {
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
         self.places.push(Place::of(&file.name));
+        self.module_files.push(module_file(&file.name));
         self.reading.clear();
     }
+}
+
+fn module_file(name: &[u8]) -> Option<Box<[u8]>> {
+    let name = name.rsplit(|&byte| byte == b'/').next()?;
+    if name == b"Module.sharp" {
+        return Some(Box::default());
+    }
+    let environment = name.strip_prefix(b"Module.")?.strip_suffix(b".sharp")?;
+
+    (!environment.is_empty() && !environment.contains(&b'.')).then(|| environment.into())
 }
 
 struct Reader<'tables, 'arena> {
@@ -214,6 +228,8 @@ impl<'arena> Reader<'_, 'arena> {
                 declaration.keyword.as_ref().map_or(0, |keyword| self.source(keyword))
             }
             Node::Literal(literal) => self.source(literal),
+            // How long a binding's service lives, which its keyword alone says.
+            Node::Binding(binding) => self.source(&binding.lifetime),
             // What an `extern` line names, as written: the name's own row holds only its class.
             // `extern event` marks the class an event, which its keyword alone says.
             Node::Extern(declaration) if declaration.event.is_some() => {

@@ -35,6 +35,9 @@ impl Checker<'_> {
         if under(b"PHPUnit") {
             return self.found("phpunit-import", at);
         }
+        if written.contains(&b'\\') && self.list_refuses(at.file, &written) {
+            self.found("unlisted-import", at);
+        }
         if self.declarations.by_name.contains_key(&full) || self.outside_class(full).is_some() {
             return;
         }
