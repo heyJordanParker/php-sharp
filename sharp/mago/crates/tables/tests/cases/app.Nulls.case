@@ -51,8 +51,8 @@ public class Nulls // expect: too-wide-member, unused-class
         if (true) {} // expect: redundant-condition
         if (false) { this.again(flag, maybe, number); } // expect: impossible-condition
         if (!false) {} // expect: redundant-condition
-        if (flag && true) {}
-        if (flag || false) {}
+        if (flag && true) {} // expect: redundant-logical-operation
+        if (flag || false) {} // expect: redundant-logical-operation
         const yes = true;
         if (yes) {}
         if (number == number) {}
