@@ -87,6 +87,14 @@ pub struct Found {
     pub note: Box<str>,
 }
 
+/// The member the call or access at `row` runs, read from a value of the type `of`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Target {
+    pub row: u32,
+    pub member: u32,
+    pub of: TypeId,
+}
+
 pub struct Report {
     pub bodies: usize,
     pub expressions: usize,
@@ -95,9 +103,8 @@ pub struct Report {
     /// The type of each expression a body writes, each written type and each local declared without one, by file
     /// and row, which compiling and law proving read. A file where none was checked has no rows here.
     pub answers: Vec<Vec<TypeId>>,
-    /// The member each call, `new` and member access runs, by the file and row it is written at, with the type it
-    /// is read from.
-    pub targets: HashMap<(u32, u32), (u32, TypeId)>,
+    /// The member each call, `new` and member access runs, by file, in the order of the rows.
+    pub targets: Vec<Vec<Target>>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
     /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
@@ -338,7 +345,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
             unknown: 0,
             types: 0,
             answers: Vec::new(),
-            targets: HashMap::default(),
+            targets: Vec::new(),
             found: Vec::new(),
             why: BTreeMap::new(),
             repeats: Vec::new(),
@@ -386,6 +393,12 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         .report
         .found
         .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
+    // A body checked again for a loop answers again.
+    for targets in &mut checker.report.targets {
+        targets.sort_unstable();
+        targets.dedup_by_key(|target| target.row);
+        targets.shrink_to_fit();
+    }
     checker.report.types = checker.types.all.len();
 
     checker.report
@@ -3270,7 +3283,11 @@ impl Checker<'_> {
 
     /// Keeps the member the call or access at `at` runs, read from a value of `of`.
     fn runs(&mut self, at: At, member: u32, of: TypeId) {
-        self.report.targets.insert((at.file, at.row), (member, of));
+        let file = at.file as usize;
+        if self.report.targets.len() <= file {
+            self.report.targets.resize_with(file + 1, Vec::new);
+        }
+        self.report.targets[file].push(Target { row: at.row, member, of });
     }
 
     fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
