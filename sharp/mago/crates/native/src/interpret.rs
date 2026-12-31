@@ -942,8 +942,6 @@ enum By {
     Unsilence,
     /// What the first value, taken as something to call, gives for the others.
     Value,
-    /// The same, for the arguments of the array the second holds, then the class whose code calls.
-    Spread,
     /// The arguments of the array in the order of the parameters the signature names.
     Ordered,
 }
