@@ -1366,6 +1366,17 @@ impl Checker<'_> {
             return None;
         }
         let class = self.prelude(b"Sharp\\Class");
+        if self.types.shape(held) == Shape::Union {
+            let members = &self.types.all[held as usize].arguments;
+            if members
+                .iter()
+                .all(|&one| self.types.shape(one) == Shape::Class && Some(self.types.all[one as usize].key) == class)
+            {
+                self.found("ambiguous-instantiation-target", at);
+
+                return None;
+            }
+        }
         let of = (self.types.shape(held) == Shape::Class && Some(self.types.all[held as usize].key) == class)
             .then(|| self.types.all[held as usize].arguments.first().copied())
             .flatten();
@@ -3929,10 +3940,15 @@ impl Checker<'_> {
     fn static_target(&mut self, at: At) -> Option<TypeId> {
         // `super.name` names the member of the class this one extends.
         if self.is_super(at) {
-            return self.above(self.this).into_iter().find(|&above| {
+            let parent = self.above(self.this).into_iter().find(|&above| {
                 self.types.shape(above) == Shape::Class
                     && self.declarations.classes[self.types.all[above as usize].key as usize].kind == NodeKind::Class
             });
+            if parent.is_none() {
+                self.found_once("invalid-parent-type", at);
+            }
+
+            return parent;
         }
         if self.kind(at) == NodeKind::GenericClass {
             let named = *self.parts(at).first()?;
