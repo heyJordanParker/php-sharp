@@ -1,0 +1,6 @@
+namespace App.Wired;
+
+public class Keeper
+{
+    public Keeper(Held held) {}
+}

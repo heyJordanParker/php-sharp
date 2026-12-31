@@ -1,0 +1,8 @@
+namespace App.Wired.Mail;
+
+import App.Wired.Inner.Order; // expect: import-cycle
+
+public class Post
+{
+    private Order? order = null; // expect: unused-property
+}

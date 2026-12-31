@@ -1,0 +1,18 @@
+namespace Tests;
+
+import App.Wired.Alarm;
+import App.Wired.Bell;
+import Sharp.Testing.Test;
+
+module : App.Wired
+{
+    singleton Alarm = Bell; // expect: test-replaces-non-effect
+}
+
+public class WiredTest
+{
+    public WiredTest(Alarm alarm) {}
+
+    [Test]
+    public void rings() {}
+}

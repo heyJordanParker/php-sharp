@@ -1,0 +1,9 @@
+namespace App.Wired;
+
+public class Needy
+{
+    public Needy(
+        Alarm alarm,
+        int count,
+    ) {}
+}

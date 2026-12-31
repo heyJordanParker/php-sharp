@@ -1,0 +1,18 @@
+namespace App.Wired;
+
+module
+{
+    singleton Alarm = Bell;
+    singleton Alarm = Bell; // expect: invalid-binding
+    transient Unbound = Loud; // expect: invalid-binding
+    transient Bell = Held; // expect: invalid-binding
+    singleton Ping = Ping; // expect: service-cycle
+    transient Pong = Pong;
+    scoped Held = Held;
+    singleton Keeper = Keeper; // expect: captive-service
+    transient Stream = Stream;
+    transient Reader = Reader; // expect: unowned-disposable
+    transient Wants = Wants;
+    transient Needy = Needy; // expect: missing-service
+    transient Nothing = Nothing; // expect: non-existent-class-like
+}

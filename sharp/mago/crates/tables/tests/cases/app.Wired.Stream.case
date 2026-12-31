@@ -1,0 +1,8 @@
+namespace App.Wired;
+
+import Sharp.Disposable;
+
+public class Stream : Disposable
+{
+    public void dispose() {} // expect: too-wide-member
+}

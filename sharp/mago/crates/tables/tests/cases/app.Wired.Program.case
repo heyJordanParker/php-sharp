@@ -1,0 +1,8 @@
+namespace App.Wired;
+
+public class Program
+{
+    public Program(Unbound unbound) {} // expect: missing-service
+
+    public void main() {}
+}

@@ -1,0 +1,10 @@
+namespace App.Wired.Inner;
+
+import App.Wired.Bell; // expect: unlisted-import
+import App.Wired.Mail.Post; // expect: import-cycle
+
+public class Order
+{
+    private Bell? bell = null; // expect: unused-property
+    private Post? post = null; // expect: unused-property
+}
