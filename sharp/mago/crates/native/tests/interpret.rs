@@ -566,6 +566,80 @@ final class Constants
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same reads of XML through ext/dom.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_xml_through_dom() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Xml
+{
+    private static function parse(string $xml): DOMElement
+    {
+        $document = new DOMDocument();
+        $document->loadXML($xml);
+
+        return $document->documentElement;
+    }
+
+    private static function walk(DOMElement $element): void
+    {
+        $formats = $element->getElementsByTagName('format');
+        echo $formats->length, ' ', $formats->item(0)->firstChild->nodeValue, PHP_EOL;
+        echo (int) (null === $formats->item(2)), ' ', (int) ($formats->item(0) instanceof DOMElement), PHP_EOL;
+        foreach ($formats as $at => $format) {
+            echo $at, ' [', $format->getAttribute('pattern'), '] ', (int) $format->hasAttribute('pattern'), ' ',
+                $format->nodeValue, PHP_EOL;
+        }
+        $copy = $element->cloneNode(true);
+        $copy->removeChild($copy->getElementsByTagName('format')->item(0));
+        echo $copy->getElementsByTagName('format')->length, ' ', $formats->length, PHP_EOL;
+    }
+
+    public static function run(int $turns): int
+    {
+        $root = self::parse(<<<'XML'
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE territory [<!ELEMENT territory ANY>]>
+            <territory id="33"><!-- national --><format pattern="(\d)
+                x">$1 &amp; &lt;2&#62;</format><format>$2</format></territory>
+            XML);
+        echo $root->getAttribute('id'), ' [', $root->getAttribute('none'), ']', PHP_EOL;
+        self::walk($root);
+        $document = new DOMDocument();
+        echo (int) (null === $document->documentElement), PHP_EOL;
+        echo (int) @$document->loadXML('<a><b></a>'), PHP_EOL;
+        echo (int) @$document->load('/nowhere.xml'), PHP_EOL;
+        try {
+            $document->loadXML('');
+        } catch (ValueError $error) {
+            echo $error->getMessage(), PHP_EOL;
+        }
+        file_put_contents('/tmp/sharp-dom.xml', '<a><format>one</format></a>');
+        $document->load('/tmp/sharp-dom.xml');
+        $document->normalizeDocument();
+        foreach ($document->getElementsByTagName('format') as $format) {
+            echo $format->nodeValue, PHP_EOL;
+        }
+        unlink('/tmp/sharp-dom.xml');
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Xml.php", source)], b"Xml", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "33 []\n2 $1 & <2>\n1 1\n0 [(\\d)     x] 1 $1 & <2>\n1 [] 0 $2\n1 2\n1\n0\n0\nDOMDocument::loadXML(): Argument #1 ($source) must not be empty\none\n0\n"
+    );
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {

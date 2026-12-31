@@ -25,6 +25,7 @@ use crate::classes::array_object;
 use crate::classes::caching_iterator;
 use crate::classes::date_time;
 use crate::classes::directory;
+use crate::classes::dom;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
@@ -445,6 +446,10 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&date_time::INTERVAL_CLASS);
     names.declare_built_in(&locale::CLASS);
     names.declare_built_in(&intl_time_zone::CLASS);
+    names.declare_built_in(&dom::DOCUMENT_CLASS);
+    names.declare_built_in(&dom::ELEMENT_CLASS);
+    names.declare_built_in(&dom::TEXT_CLASS);
+    names.declare_built_in(&dom::LIST_CLASS);
     names.declare_built_in(&intl_date_formatter::CLASS);
     names.declare_built_in(&intl_calendar::GREGORIAN_CLASS);
     let calendar = names.classes.entry(folded(b"IntlCalendar")).or_default();

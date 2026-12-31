@@ -66,6 +66,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     [
         b"AppendIterator".as_slice(),
         b"DateInterval",
+        b"DOMDocument",
+        b"DOMElement",
+        b"DOMNodeList",
+        b"DOMText",
         b"DateTime",
         b"DateTimeImmutable",
         b"DateTimeInterface",
