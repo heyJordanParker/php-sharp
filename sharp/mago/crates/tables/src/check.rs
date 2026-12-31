@@ -1244,8 +1244,14 @@ impl Checker<'_> {
             _ => vec![caught],
         };
         for one in each {
-            if self.types.shape(one) == Shape::Class && self.outside_error(self.types.all[one as usize].key) {
+            if self.types.shape(one) != Shape::Class {
+                continue;
+            }
+            let class = self.types.all[one as usize].key;
+            if self.outside_error(class) {
                 self.found("avoid-catching-error", at);
+            } else if self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Error" {
+                self.found("invalid-catch-type", at);
             }
         }
     }
