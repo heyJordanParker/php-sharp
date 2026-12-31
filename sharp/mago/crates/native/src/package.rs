@@ -669,13 +669,17 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
                     .get(&[own.clone(), name.clone()].concat())
                     .or_else(|| class.above.iter().find_map(|above| named(above)))
                     .copied();
-                let Some(target) =
-                    found.filter(|target| program.functions[target.0].parameters == member.parameters.len() + 1)
-                else {
-                    continue;
+                let target =
+                    found.filter(|target| program.functions[target.0].parameters == member.parameters.len() + 1);
+                // A property the interface states as `{ get; }` is what the class holds under the name.
+                let held = class.properties.iter().find(|held| held.name.eq_ignore_ascii_case(name));
+                let bridge = match (target, held) {
+                    (Some(target), _) => slotted(target, member),
+                    (None, Some(held)) if member.parameters.is_empty() => property_slotted(&held.name, member),
+                    _ => continue,
                 };
                 let number = program.functions.len() + added.len();
-                added.push(slotted(target, member));
+                added.push(bridge);
                 filled.push((member.column, FunctionId(number)));
             }
         }
@@ -739,6 +743,34 @@ fn slotted(target: FunctionId, member: &PlainMember) -> Function {
         parameters: locals.len(),
         locals,
         returns,
+        asynchronous: false,
+        yields: None,
+        body,
+    }
+}
+
+/// The function that takes the object and gives what its property of the name holds, for the slot of the interface's
+/// property.
+fn property_slotted(property: &[u8], member: &PlainMember) -> Function {
+    let passed = vec![
+        Expression::Boxed(Type::Object, Box::new(Expression::Local(Local(0)))),
+        Expression::Text(property.to_vec()),
+        Expression::Text(Vec::new()),
+        Expression::Boxed(Type::Int, Box::new(Expression::Int(0))),
+    ];
+    let read = Expression::Runtime("sharp_property", Type::Mixed, passed);
+    let body = match member.returns {
+        None => vec![Statement::Evaluate(read)],
+        Some(Type::Mixed) => vec![Statement::Return(Some(read))],
+        Some(Type::Object) => vec![Statement::Return(Some(Expression::Unboxed(Type::Object, Box::new(read))))],
+        Some(kind) => vec![Statement::Return(Some(Expression::Cast(kind, Box::new(read))))],
+    };
+
+    Function {
+        name: b"bridge".to_vec(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: member.returns,
         asynchronous: false,
         yields: None,
         body,
