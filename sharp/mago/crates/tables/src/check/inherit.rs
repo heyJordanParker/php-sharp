@@ -260,6 +260,11 @@ impl Checker<'_> {
 
             mine != theirs
         });
+        let [mine, theirs_waits] =
+            [member, replaced].map(|one| self.modified(self.declarations.members[one as usize].at, b"async"));
+        if mine != theirs_waits {
+            self.found("incompatible-async-modifier", at);
+        }
         if renamed {
             self.found("incompatible-parameter-name", at);
         }

@@ -602,6 +602,36 @@ impl Checker<'_> {
         self.declarations.by_name.get(&called).copied().or_else(|| self.outside_class(called))
     }
 
+    /// `of` with each `Async<T>` in it as its `T`.
+    fn run(&mut self, of: TypeId) -> TypeId {
+        match self.prelude(b"Sharp\\Async") {
+            Some(promise) => self.awaited(of, promise),
+            None => of,
+        }
+    }
+
+    /// Why `value` doesn't go where `wanted` does, when a wait is all that is between them.
+    fn unawaited(&mut self, value: TypeId, wanted: TypeId) -> Option<&'static str> {
+        if self.types.shape(value) == Shape::Function && self.types.shape(wanted) == Shape::Function {
+            let [given, asked] = [value, wanted].map(|one| self.types.argument(one, 0));
+
+            return (self.run(given) != given && self.run(asked) == asked).then_some("await-outside-async");
+        }
+        let done = self.run(value);
+
+        (done != value && self.fits(done, wanted)).then_some("async-needs-await")
+    }
+
+    /// The value of `of` where one is needed, which an `Async` isn't until it is awaited.
+    fn needed(&mut self, of: TypeId, at: At) -> TypeId {
+        let done = self.run(of);
+        if done != of {
+            self.found_once("async-needs-await", at);
+        }
+
+        done
+    }
+
     fn awaited(&mut self, of: TypeId, promise: u32) -> TypeId {
         let made = &self.types.all[of as usize];
         match made.shape {
@@ -925,6 +955,9 @@ impl Checker<'_> {
         if self.fits(value, wanted) {
             self.holds_functions(value, wanted, at, code);
             return;
+        }
+        if let Some(code) = self.unawaited(value, wanted) {
+            return self.found(code, at);
         }
         let rest = self.types.without(value, NULL);
         if value != NULL && self.types.holds(value, NULL) && self.fits(rest, wanted) {
@@ -1718,6 +1751,12 @@ impl Checker<'_> {
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
+            let awaited = self.child(at, NodeKind::Keyword).is_some_and(|word| self.text(self.name(word)) == b"await");
+            if !awaited {
+                self.found("async-not-awaited", at);
+            } else if !self.waits {
+                self.found("await-outside-async", at);
+            }
             let events = self.tables.names.intern(b"Sharp\\Events");
             let events = self.effect_named(events, at);
             let emitted = self.effect_entry(vec![events]);
@@ -1743,7 +1782,10 @@ impl Checker<'_> {
             NodeKind::ExpressionStatement => {
                 for one in parts {
                     self.alone = Some(one);
-                    self.value(one, ANY);
+                    let held = self.value(one, ANY);
+                    if self.run(held) != held {
+                        self.found("async-not-awaited", one);
+                    }
                     // A `throw` inside an expression, as `?? throw`, leaves the statements after it reached.
                     self.now.dead |= self.kind(one) == NodeKind::Throw;
                 }
@@ -2165,6 +2207,7 @@ impl Checker<'_> {
                 let full = parts.first().map_or(0, |&one| self.name(one));
                 let short = self.short_name(full);
                 if let Some(local) = self.local(short) {
+                    self.locals[local].unrun = None;
                     self.set_read(local, true);
                     self.parallel_read(Some(local), self.now.types[local]);
 
@@ -2285,10 +2328,23 @@ impl Checker<'_> {
                 let operator = self.text(self.name(parts[0])).to_vec();
                 let value = self.value(parts[1], ANY);
                 match operator.as_slice() {
-                    b"await" => match self.prelude(b"Sharp\\Async") {
-                        Some(promise) => self.awaited(value, promise),
-                        None => value,
-                    },
+                    b"await" => {
+                        if !self.waits {
+                            self.found("await-outside-async", at);
+                        }
+                        let done = self.run(value);
+                        if done == value && !self.types.is_any(value) {
+                            self.found("await-of-value", at);
+                        }
+                        if let Some(local) = self.read(parts[1]) {
+                            if self.now.ran[local] {
+                                self.found("async-awaited-twice", at);
+                            }
+                            self.now.ran[local] = true;
+                        }
+
+                        done
+                    }
                     b"(string)" => {
                         if matches!(self.types.shape(value), Shape::List | Shape::Map | Shape::Set | Shape::Tuple) {
                             self.found("invalid-operand", parts[1]);
@@ -2474,6 +2530,7 @@ impl Checker<'_> {
         let (wanted, local) = match self.read(target) {
             Some(local) => {
                 self.assigns(local, target);
+                self.now.ran[local] = false;
 
                 (self.locals[local].declared, Some(local))
             }
@@ -2560,6 +2617,12 @@ impl Checker<'_> {
             return ANY;
         };
         let operator = self.text(self.name(operator)).to_vec();
+        if operator != b"??" {
+            for side in [first, second] {
+                let held = self.type_at(side);
+                self.needed(held, side);
+            }
+        }
         match operator.as_slice() {
             b"&&" | b"||" => {
                 let left = self.condition(first);
@@ -2981,7 +3044,8 @@ impl Checker<'_> {
         if self.kind(before) == NodeKind::TypeOf {
             return (self.type_of(before), true, false);
         }
-        let mut of = self.value(before, ANY);
+        let held = self.value(before, ANY);
+        let mut of = self.needed(held, before);
         let nullable = self.types.holds(of, NULL);
         // Inside a chain that a `?.` already leaves, only a member that may itself be null needs another.
         let skipped = self.shortened == Some(before);
@@ -3147,6 +3211,31 @@ impl Checker<'_> {
     }
 
     /// The arguments of a call of `member`, checked against its parameters.
+    /// Refuses a lambda that only awaits one call, where the call it awaits is what is wanted.
+    fn only_awaits(&mut self, value: At, wanted: TypeId) {
+        if self.kind(value) != NodeKind::ArrowFunction || self.text(self.name(value)) != b"async" {
+            return;
+        }
+        if self.types.shape(wanted) != Shape::Function {
+            return;
+        }
+        let result = self.types.argument(wanted, 0);
+        if self.run(result) == result {
+            return;
+        }
+        let Some(&body) = self.parts(value).last() else {
+            return;
+        };
+        let parts = self.parts(body);
+        if self.kind(body) == NodeKind::UnaryPrefix
+            && parts.len() == 2
+            && self.text(self.name(parts[0])) == b"await"
+            && self.kind(parts[1]) == NodeKind::MethodCall
+        {
+            self.found("await-of-value", value);
+        }
+    }
+
     fn given(&mut self, member: u32, arguments: Option<At>, given: &mut Given, at: At) {
         let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
         let count = self.declarations.members[member as usize].parameters.len();
@@ -3244,6 +3333,7 @@ impl Checker<'_> {
             }
             let wanted = self.apply(parameter, given);
             self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
+            self.only_awaits(value, wanted);
         }
         let missing = self.declarations.members[member as usize]
             .parameters
@@ -3783,6 +3873,7 @@ impl Checker<'_> {
             }
         }
         self.parallel_own(asynchronous);
+        let outer_waits = std::mem::replace(&mut self.waits, asynchronous);
         let returns = if typed { self.types.argument(wanted, 0) } else { ANY };
         if let Some(body) = body {
             if self.kind(body) == NodeKind::Block {
@@ -3794,6 +3885,10 @@ impl Checker<'_> {
                 taken[0] = self.value(body, returns);
             }
         }
+        if asynchronous && let Some(promise) = self.prelude(b"Sharp\\Async") {
+            taken[0] = self.types.make(Shape::Class, promise, &[taken[0]]);
+        }
+        self.waits = outer_waits;
         self.lambdas -= 1;
         self.breaks = breaks;
         self.leave(count);
