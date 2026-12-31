@@ -2609,6 +2609,7 @@ impl<'program> Front<'program> {
     /// The value of a class's constant, written where it is read.
     fn class_constant(
         &mut self,
+        body: &mut Body,
         expression: &Expression<'_>,
         access: &ClassConstantAccess<'_>,
     ) -> Result<Value, Unsupported> {
@@ -2628,6 +2629,12 @@ impl<'program> Front<'program> {
             }
             if let Some(value) = classes::runtime_constant(full, name.value) {
                 return Ok(value);
+            }
+            // A class of the program, which no file declares, gives its constant by the function `const$` names.
+            if (self.script || self.stubs) && self.names_program_class(named) {
+                let accessor = [b"const$".as_slice(), name.value].concat();
+
+                return self.named_call(body, "sharp_call_static", &[full, &accessor], &[]);
             }
         }
         let class = match access.class {
@@ -5176,7 +5183,7 @@ impl<'program> Front<'program> {
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
-                None => self.class_constant(expression, access),
+                None => self.class_constant(body, expression, access),
             },
             Expression::Access(Access::NullSafeProperty(access)) => self.safe_read(body, access),
             Expression::Access(access) => {

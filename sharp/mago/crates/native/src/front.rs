@@ -966,6 +966,8 @@ pub struct Declared {
     constants: Vec<(Vec<u8>, f64)>,
     /// The constants whose value is a case of an enum: each with the enum's key and the case's name.
     case_constants: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    /// The name of each constant of a class of the program, which plain PHP reads by a function of its own.
+    named_constants: Vec<Vec<u8>>,
     /// The stored properties that have an initial value, which `parse` keeps when the data leaves them out.
     initialized: Vec<Vec<u8>>,
     /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
@@ -1114,6 +1116,8 @@ struct ClassInfo {
     /// The type of each of the class's type parameters.
     arguments: Vec<(Vec<u8>, Concrete)>,
     statics: Option<Statics>,
+    /// The function that reads each constant for plain PHP, by the name of the constant.
+    constants: Vec<(Vec<u8>, mir::FunctionId)>,
 }
 
 /// The statics of a class, the fields of one object the program holds.
@@ -1223,7 +1227,7 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
     }
     let cases = template.cases.iter().enumerate().map(|(index, (name, _))| (name.clone(), index)).collect();
 
-    Some(ClassInfo { id, kind: template.kind, cases, fields, arguments, statics: None })
+    Some(ClassInfo { id, kind: template.kind, cases, fields, arguments, statics: None, constants: Vec::new() })
 }
 
 /// What `method` takes and gives with `arguments` for the type parameters it reads.
@@ -2155,6 +2159,14 @@ impl Tables {
                     body.id
                 };
                 layout.methods[slot.index] = Some(function);
+            }
+            if template.type_parameters.is_empty() {
+                for name in &template.named_constants {
+                    let function = mir::FunctionId(next);
+                    next += 1;
+                    layout.inherited.push(([b"const$".as_slice(), name].concat(), function));
+                    info.constants.push((name.clone(), function));
+                }
             }
             if !shared.is_empty() {
                 // The ready flag, `STARTED` and `FAILURE`.
@@ -4451,6 +4463,9 @@ pub fn lower(
                     ));
                 }
             }
+            for (name, read) in &info.constants {
+                functions.push(front.constant_read(tables, class, info, name, *read)?);
+            }
             functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
                 .signatures
@@ -5132,6 +5147,7 @@ impl<'program, 'check> Front<'program, 'check> {
             cases: Vec::new(),
             constants: Vec::new(),
             case_constants: Vec::new(),
+            named_constants: Vec::new(),
             initialized: Vec::new(),
             backed: false,
             wraps: None,
@@ -6272,6 +6288,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut fields = Vec::new();
         let mut constants = Vec::new();
         let mut case_constants = Vec::new();
+        let mut named_constants = Vec::new();
         let mut statics = Vec::new();
         let mut code_statics = Vec::new();
         let mut static_constructor = false;
@@ -6534,6 +6551,9 @@ impl<'program, 'check> Front<'program, 'check> {
                             let class = self.checked.names().get(&name.name).to_ascii_lowercase();
                             case_constants.push((item.name.value.to_vec(), class, case.value.to_vec()));
                         }
+                        if !self.checked.file().is_standard_library {
+                            named_constants.push(item.name.value.to_vec());
+                        }
                         // A value that is no literal is worked out once, on the first use of the class's statics, and
                         // a read of the constant then reads the static that holds it.
                         let held = constant.hint.as_ref().map(|hint| self.written(hint, &type_parameters));
@@ -6646,6 +6666,7 @@ impl<'program, 'check> Front<'program, 'check> {
             cases,
             constants,
             case_constants,
+            named_constants,
             initialized: self.initialized(class),
             backed: class.backing.is_some(),
             wraps,
@@ -6950,6 +6971,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 cases,
                 constants: Vec::new(),
                 case_constants: Vec::new(),
+                named_constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
                 wraps: None,
@@ -7860,6 +7882,59 @@ impl<'program, 'check> Front<'program, 'check> {
         ));
 
         Ok(functions)
+    }
+
+    /// The function that gives a constant's value to plain PHP, which reads it by the name `const$` and the constant's.
+    fn constant_read(
+        &self,
+        tables: &Tables,
+        class: Item<'program>,
+        info: &ClassInfo,
+        name: &[u8],
+        id: mir::FunctionId,
+    ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
+        let value = class.members.iter().find_map(|member| {
+            let ClassLikeMember::Constant(constant) = member else {
+                return None;
+            };
+
+            constant.items.iter().find(|item| item.name.value == name).map(|item| item.value)
+        });
+        let Some(value) = value else {
+            return self.refuse(class.name, "A constant with no value");
+        };
+        let mut body = Body {
+            awaits: false,
+            tables,
+            this: None,
+            arguments: &info.arguments,
+            locals: Vec::new(),
+            scopes: vec![HashMap::default()],
+            loops: Vec::new(),
+            cells: HashMap::default(),
+            captured: Vec::new(),
+            returns: None,
+            yields: None,
+            any_items: false,
+            copies: Vec::new(),
+            field: None,
+        };
+        let kind = self.type_of(&body, value)?;
+        let held = self.expression(&mut body, value)?;
+        let given = if kind == Type::Mixed { held } else { mir::Expression::Boxed(kind, Box::new(held)) };
+
+        Ok((
+            id,
+            mir::Function {
+                name: [class.name.value, b"::const$", name].concat(),
+                parameters: 0,
+                locals: body.locals,
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(given))],
+            },
+        ))
     }
 
     /// The object, class, index and type of the static `access` names, when it names one.
