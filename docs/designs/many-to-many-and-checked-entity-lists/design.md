@@ -36,40 +36,44 @@ Adopt EF Core 10's skip-navigation model with PHP#'s explicit-declaration deviat
 
 1. **One explicit declaration for every `List<T>` where `T` is an entity (zero "by convention" guessing):**
    - **`[InverseProperty(nameof(Child.parent))]`** for one-to-many: `check_entity_type_argument` verifies that `Child.parent` exists on `Child` and is a single reference to the declaring entity (or nullable reference).
-   - **`[JoinTable("post_labels")]`** for many-to-many skip-navigation (moves many-to-many out of `Left out` in `Sharp.Data/Precedent.md`): explicitly names the join table (no implicit alphabetical table-name guessing). If both `Post.labels` and `Label.posts` declare `[JoinTable]`, the build verifies they name the same table. `DbContext.include`, `saveChanges`, and `sharp migrations add` load, insert/delete, and migrate the join table with composite primary key and foreign keys to both tables.
+   - **`[UsingEntity(typeof(PostLabel))]`** for many-to-many skip-navigation (lifted verbatim from EF Core 10's `.UsingEntity<PostLabel>()`, matching how PHP# already lifts `ToJson()`, `HasComputedColumnSql()`, and `OnDelete()` into `[ToJson]`, `[ComputedColumnSql]`, and `[OnDelete]`, and moving many-to-many out of `Left out` in `Sharp.Data/Precedent.md`): points to the join entity class `PostLabel`, which is the single source of truth for `[Table("post_labels")]`, `[Column]`, `[ForeignKey]`, `[OnDelete]`, and `[Index]` using existing `Sharp.Data` attributes. The build verifies `PostLabel` is a `[Table]` entity holding references to both `Post` and `Label`. `DbContext.include`, `saveChanges`, and `sharp migrations add` load, insert/delete, and migrate through `PostLabel`.
    - **`[ToJson]`** for JSON-serialized list columns.
-   - **No attribute (or conflicting attributes) on `List<Entity>`:** refused at build time with an error naming `[InverseProperty]`, `[JoinTable]`, or `[ToJson]`.
+   - **No attribute (or conflicting attributes) on `List<Entity>`:** refused at build time with an error naming `[InverseProperty]`, `[UsingEntity]`, or `[ToJson]`.
 2. **Whole relation system check in `entity_type.rs`:**
-   - Every `[ForeignKey]` (existing) and every `List<Entity>` / `[InverseProperty]` / `[JoinTable]` (new) is validated in `check_entity_type_argument`, so no relation can pass `sharp build` and fail at runtime on `include` or silently drop rows on `saveChanges`.
+   - Every `[ForeignKey]` (existing) and every `List<Entity>` / `[InverseProperty]` / `[UsingEntity]` (new) is validated in `check_entity_type_argument`, so no relation can pass `sharp build` and fail at runtime on `include` or silently drop rows on `saveChanges`.
 
 ## Ways
 
 - **CURRENT (silently skip unannotated entity lists):** Drops data on save and throws at runtime on `include`. Rejected.
 - **Shape A (EF Core implicit "by convention" for one-to-many and alphabetical join-table names):** Works without attributes, but introduces hidden naming conventions and two ways to write the same relation. Rejected.
-- **Shape B (refuse many-to-many at build time, keep explicit join entity classes only):** Stops silent drops, but forces boilerplate join classes for every payload-free pivot table. Rejected.
-- **Shape C (100% explicit attributes `[InverseProperty]` / `[JoinTable("name")]` / `[ToJson]` + compile-time refusal of every undeclared or invalid entity list, picked):** Gives one explicit, compiler-checked way for every relation, eliminates silent data loss and hidden conventions, and supports existing pivot tables directly via `[JoinTable]`.
+- **Shape B (`[JoinTable("post_labels")]`):** JPA/Hibernate name (not EF Core 10), duplicates the table name on both classes, and cannot express custom FK column names, `[OnDelete]`, or indexes without inventing more JPA attributes. Rejected.
+- **Shape C (`[UsingEntity(typeof(PostLabel))]` + `[InverseProperty]` + `[ToJson]`, with compile-time refusal of every undeclared or invalid entity list, picked):** Verbatim EF Core 10 precedent, single source of truth (`PostLabel` uses existing `[Table]`, `[ForeignKey]`, `[Column]`, `[OnDelete]`, `[Index]` attributes), zero "by convention" magic, and full compile-time verification.
 
 ## User's perspective
 
-A developer declares `[JoinTable("post_labels")]` on `Post.labels` and `Label.posts` (or `[InverseProperty(nameof(Comment.post))]` for one-to-many), loads them with `include`, saves changes cleanly, and gets an immediate build error telling them what to write if they forget the attribute or name the wrong property.
+A developer declares `[UsingEntity(typeof(PostLabel))]` on `Post.labels` (and optionally `Label.posts`), loads them with `include(p => p.labels)`, adds/removes links and calls `saveChanges`, and gets an immediate build error telling them what to write if they forget the attribute or point at an invalid type/property.
 
 ## UX
 
 ```sharp
+[Table("post_labels")]
+internal class PostLabel
+{
+    public int postId { get; set; }
+    [ForeignKey(nameof(postId))]
+    public late Post post { get; set; }
+
+    public int labelId { get; set; }
+    [ForeignKey(nameof(labelId))]
+    public late Label label { get; set; }
+}
+
 internal class Post
 {
     public int id { get; set; }
 
-    [JoinTable("post_labels")]
+    [UsingEntity(typeof(PostLabel))]
     public late List<Label> labels { get; set; }
-}
-
-internal class Label
-{
-    public int id { get; set; }
-
-    [JoinTable("post_labels")]
-    public late List<Post> posts { get; set; }
 }
 
 const posts = await db.posts.include(p => p.labels).toList();
@@ -77,7 +81,7 @@ const posts = await db.posts.include(p => p.labels).toList();
 
 ## Architecture
 
-`sharp/mago/crates/analyzer/src/expression/call/entity_type.rs` validates every `List<Entity>`, `[InverseProperty]`, and `[JoinTable]` at compile time. `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs` emits explicit skip-navigation metadata for `[JoinTable]` lists into `__sharpMapping()`. `DbContext` (`include` and `saveChanges`) and `sharp migrations add` consume that metadata to query, update, and migrate join tables.
+`sharp/mago/crates/analyzer/src/expression/call/entity_type.rs` validates every `List<Entity>`, `[InverseProperty]`, and `[UsingEntity]` at compile time. `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs` emits explicit skip-navigation metadata for `[UsingEntity]` lists into `__sharpMapping()`, reading table and FK column names from the referenced join entity. `DbContext` (`include` and `saveChanges`) and `sharp migrations add` consume that metadata.
 
 ## Sharp.Data, `sharp/composer/library/Sharp/Data`
 
@@ -129,7 +133,7 @@ const posts = await db.posts.include(p => p.labels).toList();
 
 ```diff
   - Sharp.Data.DbContext
-  - Sharp.Data.JoinTable
+  - Sharp.Data.UsingEntity
 ```
 
 ### Depends on
@@ -147,11 +151,11 @@ Owned by `sharp/mago` (entity mapping lowering) and `sharp/composer/library/Shar
 ## Verification
 
 1. Failing-first compile tests:
-   - Unannotated entity `List<T>` (both one-to-many without `[InverseProperty]` and many-to-many without `[JoinTable]`) is refused at build time with a message naming `[InverseProperty]`, `[JoinTable]`, or `[ToJson]`.
+   - Unannotated entity `List<T>` (both one-to-many without `[InverseProperty]` and many-to-many without `[UsingEntity]`) is refused at build time with a message naming `[InverseProperty]`, `[UsingEntity]`, or `[ToJson]`.
    - Invalid `[InverseProperty]` pointing at a missing or non-reference property (including another `List<T>`) is refused at build time.
-   - Mismatched `[JoinTable]` names on two sides of a many-to-many pair are refused at build time.
+   - Invalid `[UsingEntity]` pointing at a class that is not a `[Table]` entity or lacks foreign keys to both sides is refused at build time.
 2. Failing-first runtime tests on PostgreSQL, MySQL, and SQLite:
-   - `aManyToManyListLoads`: create `Post` and `Label` with `[JoinTable("post_labels")]`, link via `post.labels`, `saveChanges`, reload with `include(p => p.labels)`, verify links load, remove a link and save, verify link is removed.
+   - `aManyToManyListLoads`: create `Post` and `Label` with `[UsingEntity(typeof(PostLabel))]`, link via `post.labels`, `saveChanges`, reload with `include(p => p.labels)`, verify links load, remove a link and save, verify link is removed.
 
 ## Done when
 
@@ -162,3 +166,4 @@ Owned by `sharp/mago` (entity mapping lowering) and `sharp/composer/library/Shar
 
 - 1: First revision.
 - 2: Removed all "by convention" inference (both one-to-many and implicit alphabetical join-table names); every entity `List<T>` must explicitly declare `[InverseProperty]`, `[JoinTable("name")]`, or `[ToJson]`, validated across the whole relation system in `entity_type.rs`.
+- 3: Replaced JPA-style `[JoinTable("name")]` with EF Core 10's `[UsingEntity(typeof(JoinEntity))]` so the join entity is the single source of truth for `[Table]`, `[ForeignKey]`, `[Column]`, `[OnDelete]`, and `[Index]`, matching `[ToJson]`, `[ComputedColumnSql]`, and `[OnDelete]`.
