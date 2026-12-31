@@ -1,6 +1,6 @@
 namespace App.Hosted;
 
-public class Prices // expect: unused-class
+public class Prices // expect: too-wide-member
 {
     public static int round(int price) => price; // expect: too-wide-member
 

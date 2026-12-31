@@ -1,0 +1,8 @@
+namespace Sharp;
+
+public class Class<T>
+{
+    public string name() => "";
+
+    public string fields() => "";
+}
