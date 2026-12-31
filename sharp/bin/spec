@@ -1717,7 +1717,7 @@ function native_harness(string $root, array $harness, array $files): array
             foreach ($names as $name) {
                 if (preg_match('~\b' . substr(strrchr('\\' . $name, '\\'), 1) . '\b~', $text) === 1) {
                     $named[$path] = $names;
-                    $text .= file_get_contents("$root/" . HARNESS . "/$path");
+                    $text .= str_starts_with($path, 'app/') ? file_get_contents("$root/" . HARNESS . "/$path") : '';
                     $found = true;
                     break;
                 }
@@ -1734,18 +1734,21 @@ function native_harness(string $root, array $harness, array $files): array
  */
 function native_externs(string $root, array $named): string
 {
-    $stubs = file_get_contents("$root/" . HARNESS . '/app/Stubs/Libraries.sharp');
+    $stubs = implode("\n", array_map(static fn (string $stub): string => file_get_contents($stub), glob("$root/" . HARNESS . '/app/Stubs/*.sharp')));
     $text = "namespace App.Stubs;\n\n";
     $externs = '';
     foreach (array_keys($named) as $path) {
         if (!str_ends_with($path, '.php')) {
             continue;
         }
-        $class = basename($path, '.php');
         foreach ($named[$path] as $full) {
-            $short = substr(strrchr('\\' . $full, '\\'), 1);
-            if (preg_match('~^extern ' . $short . ' uses \w+;$~m', $stubs, $m) === 1) {
-                $text .= 'import ' . str_replace('\\', '.', $full) . ";\n";
+            $dotted = str_replace('\\', '.', $full);
+            if (preg_match('~^import ' . preg_quote($dotted, '~') . '( as (\w+))?;$~m', $stubs, $import) !== 1) {
+                $import = ["import $dotted;"];
+            }
+            $short = $import[2] ?? substr(strrchr('\\' . $full, '\\'), 1);
+            if (preg_match('~^((?:\[[^\]]*\]\n)?)extern ' . $short . ' uses \w+;$~m', $stubs, $m) === 1) {
+                $text .= $import[0] . "\n";
                 $externs .= $m[0] . "\n";
             }
         }
