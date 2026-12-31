@@ -2533,6 +2533,8 @@ impl Checker<'_> {
         match operator.as_slice() {
             b"&&" | b"||" => {
                 let left = self.condition(first);
+                // Asked before the operand narrows what it tests.
+                let decided = left == TRUE || left == FALSE || self.constant(first).is_some();
                 let before = self.now.clone();
                 let known = self.known.len();
                 self.assume(first, operator == b"&&");
@@ -2541,9 +2543,7 @@ impl Checker<'_> {
                 // An operand whose result is known, by itself or by the one before it, leaves the operator nothing
                 // to do.
                 let after = self.report.found.split_off(reported);
-                let mut useless = [(first, left), (second, right)]
-                    .into_iter()
-                    .any(|(one, of)| of == TRUE || of == FALSE || self.constant(one).is_some());
+                let mut useless = decided || right == TRUE || right == FALSE || self.constant(second).is_some();
                 for one in after {
                     if one.row == second.row && matches!(one.code, "redundant-condition" | "impossible-condition") {
                         useless = true;

@@ -108,7 +108,7 @@ impl Checker<'_> {
         self.outside
             .get(&class)
             .and_then(|&one| self.prelude.get_class_like(one))
-            .is_some_and(|one| one.all_parent_interfaces.contains(&word("throwable")))
+            .is_some_and(|one| one.name == word("throwable") || one.all_parent_interfaces.contains(&word("throwable")))
     }
 
     /// Whether the prelude's class `class` is written `abstract`.
