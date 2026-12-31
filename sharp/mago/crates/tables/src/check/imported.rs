@@ -19,6 +19,9 @@ impl Checker<'_> {
             {
                 self.found("internal-access", at);
             }
+            if let Some(&class) = self.declarations.by_name.get(&full) {
+                self.uses_test_code(class, at);
+            }
             if !self.library(at.file) {
                 self.imported(at, full, &held);
             }

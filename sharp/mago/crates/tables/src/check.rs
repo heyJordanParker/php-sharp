@@ -29,6 +29,7 @@ mod readonly;
 mod routes;
 mod shape;
 mod stored;
+mod test_rules;
 mod uses;
 mod values;
 mod wide;
@@ -480,6 +481,8 @@ impl Checker<'_> {
                 }
             }
             if let Some(&class) = self.declarations.by_name.get(&one) {
+                self.uses_test_code(class, at);
+
                 return Some(class);
             }
             if let Some(class) = self.outside_class(one) {
@@ -1138,6 +1141,9 @@ impl Checker<'_> {
 
     fn class(&mut self, class: u32) {
         let at = self.declarations.classes[class as usize].at;
+        if self.in_tests(at.file) {
+            self.test_class(class);
+        }
         for part in self.parts(at) {
             match self.kind(part) {
                 NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
@@ -1284,6 +1290,19 @@ impl Checker<'_> {
         }
     }
 
+    /// Refuses at `at` that production code names `class`, which a test file declares.
+    fn uses_test_code(&mut self, class: u32, at: At) {
+        let declared = self.declarations.classes[class as usize].at.file;
+        let tables = self.tables.files.len();
+        if (at.file as usize) < tables
+            && (declared as usize) < tables
+            && !self.in_tests(at.file)
+            && self.in_tests(declared)
+        {
+            self.found_once("production-uses-test-code", at);
+        }
+    }
+
     /// Refuses a `.sharp` file outside the standard library that declares a namespace of the library's.
     fn reserved_namespaces(&mut self) {
         for file in 0..self.tables.files.len() as u32 {
@@ -1316,6 +1335,7 @@ impl Checker<'_> {
         };
         let called = self.declarations.classes[class as usize].name;
         let sharp = self.text(called).starts_with(b"Sharp\\");
+        self.test_method(at, named);
         if self.modified(at, b"extern") && !(sharp && self.library(at.file)) {
             self.found("native-body-outside-library", named);
         }
