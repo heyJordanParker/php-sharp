@@ -475,6 +475,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       auto found = options.find(name);
       return found != options.end() && !found->second->addOccurrence(0, name, value);
     };
+    if (const char *extra = getenv("SHARP_LLVM_OPTS")) { SmallVector<StringRef> all; StringRef(extra).split(all, ' '); for (StringRef one : all) { auto [n, v] = one.split('='); if (!give(n, v)) errs() << "no option " << n << "\n"; } }
     // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
     bool ordered = give("force-ordered-reductions", "true");
     // A loop that fills a list with the room for it gets a copy that never asks for more.
@@ -498,7 +499,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
-      passes.addPass(WideLoops());
+      if (!getenv("SHARP_NARROW")) passes.addPass(WideLoops());
     });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
       passes.addPass(MergedPhis());

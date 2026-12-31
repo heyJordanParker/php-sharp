@@ -98,11 +98,12 @@ impl Alone {
                 reads.all -= 1;
             }
             // The list leaves with the function, but for a `finally` that can still change it.
-            if let Node::Statement(Statement::Return(Some(value))) = node
-                && let Expression::Local(local) = bare(value)
-                && let Some(reads) = found.get_mut(local)
-            {
-                reads.all -= 1;
+            if let Node::Statement(Statement::Return(Some(value))) = node {
+                left_with(value, &mut |local| {
+                    if let Some(reads) = found.get_mut(&local) {
+                        reads.all -= 1;
+                    }
+                });
             }
             if let Some(Expression::Assign(local, value)) = done(node)
                 && let Some(reads) = found.get_mut(local)
@@ -325,6 +326,21 @@ fn gives(node: Node<'_>, given: &mut dyn FnMut(Local)) {
         Node::Expression(Expression::Mutate(..) | Expression::SetElement(..))
         | Node::Statement(Statement::Append(..)) => {}
         _ => changed_by(node, given),
+    }
+}
+
+/// Calls `leaves` with each local whose value the returned one is, or holds in one of its fields.
+fn left_with(returned: &Expression, leaves: &mut dyn FnMut(Local)) {
+    match bare(returned) {
+        Expression::Local(local) => leaves(*local),
+        Expression::Fields(_, None, fields) if fields.iter().all(|(_, value)| is_quiet(value)) => {
+            for (_, value) in fields {
+                if let Expression::Local(local) = bare(value) {
+                    leaves(*local);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

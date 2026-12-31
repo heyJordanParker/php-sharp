@@ -280,13 +280,12 @@ impl Entry for (u64, u64) {
     }
 }
 
-/// The fewest entries a radix sort is faster for, and the most that a processor holds close.
-const MANY: usize = 256;
+/// The most entries that a processor holds close.
 const CLOSE: usize = 1 << 15;
 
-/// The bits of a rank that a round over many entries looks at, and one over few.
+/// The bits of a rank that a round looks at, the most first. A round over fewer entries looks at fewer.
+const DIGITS: [u32; 3] = [DIGIT, 8, 6];
 const DIGIT: u32 = 11;
-const SHORT_DIGIT: u32 = 8;
 
 /// The `count` entries `entry` gives, in the order of their ranks. Entries of one rank keep their order.
 ///
@@ -307,7 +306,7 @@ where
     if sorted || count <= CLOSE {
         let mut entries: Vec<E> = (0..count).map(entry).collect();
         if !sorted {
-            sort_close(&mut entries, &mut Vec::new());
+            sort_close(&mut entries, &mut Vec::new(), differ);
         }
 
         return entries;
@@ -332,7 +331,7 @@ where
     let (mut start, mut spare) = (0, Vec::new());
     for end in ends {
         if shift > 0 {
-            sort_close(&mut entries[start..end], &mut spare);
+            sort_close(&mut entries[start..end], &mut spare, differ & ((1 << shift) - 1));
         }
         start = end;
     }
@@ -340,48 +339,63 @@ where
     entries
 }
 
-/// Sorts the entries in place, a round for each digit their ranks differ in, the lowest first.
-fn sort_close<E>(entries: &mut [E], spare: &mut Vec<E>)
+/// Sorts the entries in place, whose ranks differ in no bit but those of `differ`: by a round for each digit of these,
+/// the lowest first, or by comparing them where that takes fewer steps.
+fn sort_close<E>(entries: &mut [E], spare: &mut Vec<E>, differ: u64)
 where
     E: Entry,
 {
-    if entries.len() < MANY {
+    let length = entries.len();
+    if differ == 0 || length < 2 {
+        return;
+    }
+    let first = differ.trailing_zeros();
+    let bits = u64::BITS - differ.leading_zeros() - first;
+    let steps = |digit: u32| bits.div_ceil(digit) as usize * (10 * length + (3 << digit));
+    let digit = DIGITS.into_iter().min_by_key(|&digit| steps(digit)).unwrap_or(DIGIT);
+    if steps(digit) > 8 * length * length.ilog2() as usize {
         entries.sort_by_key(|entry| entry.rank());
         return;
     }
-    let digit = if entries.len() < 1 << 13 { SHORT_DIGIT } else { DIGIT };
-    let first = entries[0].rank();
-    let differ = entries.iter().fold(0, |differ, entry| differ | entry.rank() ^ first);
-    if differ == 0 {
-        return;
+    if spare.len() < length {
+        spare.resize(length, E::default());
     }
-    if spare.len() < entries.len() {
-        spare.resize(entries.len(), E::default());
-    }
-    let length = entries.len();
+    let round = match digit {
+        6 => by_digit::<E, { 1 << 6 }>,
+        8 => by_digit::<E, { 1 << 8 }>,
+        _ => by_digit::<E, { 1 << DIGIT }>,
+    };
     let (mut from, mut to) = (&mut *entries, &mut spare[..length]);
-    let (mut shift, mut turned) = (differ.trailing_zeros(), false);
-    while shift < u64::BITS && differ >> shift != 0 {
-        let place = |entry: E| (entry.rank() >> shift) as usize & ((1 << digit) - 1);
-        let mut ends = [0usize; 1 << DIGIT];
-        for entry in from.iter() {
-            ends[place(*entry)] += 1;
-        }
-        let mut next = 0;
-        for end in &mut ends[..1 << digit] {
-            next += std::mem::replace(end, next);
-        }
-        for entry in from.iter() {
-            let end = &mut ends[place(*entry)];
-            to[*end] = *entry;
-            *end += 1;
-        }
+    let mut turned = false;
+    for shift in (first..first + bits).step_by(digit as usize) {
+        round(from, to, shift);
         std::mem::swap(&mut from, &mut to);
         turned = !turned;
-        shift += digit;
     }
     if turned {
         to.copy_from_slice(from);
+    }
+}
+
+/// Writes the entries to `to`, in the order of the digit of their ranks that starts at the bit `shift` and has `VALUES`
+/// values.
+fn by_digit<E, const VALUES: usize>(from: &[E], to: &mut [E], shift: u32)
+where
+    E: Entry,
+{
+    let place = |entry: E| (entry.rank() >> shift) as usize % VALUES;
+    let mut ends = [0u32; VALUES];
+    for entry in from {
+        ends[place(*entry)] += 1;
+    }
+    let mut next = 0;
+    for end in &mut ends {
+        next += std::mem::replace(end, next);
+    }
+    for entry in from {
+        let end = &mut ends[place(*entry)];
+        to[*end as usize] = *entry;
+        *end += 1;
     }
 }
 
