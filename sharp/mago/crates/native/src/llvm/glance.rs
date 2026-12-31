@@ -34,6 +34,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.written(object, lent, value, *class, *index)?;
                 value
             }
+            Expression::Index(list, index, kind) if let Some(kept) = self.kept_list(list) => {
+                self.element_of(kept, index, *kind)?
+            }
             Expression::Index(list, index, kind) => {
                 let (list, lent) = self.glance(list)?;
                 self.element_at(list, lent, index, *kind)?

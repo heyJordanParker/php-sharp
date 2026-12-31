@@ -83,6 +83,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Some(kept) = self.kept_list(list) {
+            let value = self.element_of(kept, index, kind)?;
+            self.retain(value)?;
+
+            return Ok(value);
+        }
         let (list, lent) = if self.is_quiet(index) { self.glance(list)? } else { self.lend(list)? };
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
@@ -110,6 +116,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.within(index, length)?;
         }
         self.kept.truncate(mark);
+        let held = value_type(self.context, kind);
+        // SAFETY: the index is one the list has.
+        let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
+
+        self.load_element(held, slot)
+    }
+
+    /// The element at the index of the list whose elements start there and are as many.
+    pub(super) fn element_of(
+        &mut self,
+        (start, length): (PointerValue<'context>, IntValue<'context>),
+        index: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let is_checked = matches!(index, Expression::Within(..));
+        let index = self.value(index)?.into_int_value();
+        if !is_checked {
+            self.within(index, length)?;
+        }
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };

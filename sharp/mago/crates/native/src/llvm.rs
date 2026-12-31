@@ -114,6 +114,7 @@ mod exchange;
 mod facts;
 mod glance;
 mod goto;
+mod kept;
 mod keys;
 mod layouts;
 mod lists;
@@ -625,6 +626,8 @@ fn emit<'context>(
         types: &[],
         owned: Vec::new(),
         roomy: Vec::new(),
+        kept_lists: Vec::new(),
+        kills: &kills,
         lists: &lists,
         alone: mago_hash::HashSet::default(),
         found: None,
@@ -1945,6 +1948,10 @@ struct Writer<'context, 'program, 'body> {
     /// The lists of those loops that no turn gives another holder, each with whether it has the room for all that the
     /// loop adds and one holder.
     roomy: Vec<(Local, IntValue<'context>)>,
+    /// The lists that the loops around this leave as they are.
+    kept_lists: Vec<kept::Kept<'context, 'body>>,
+    /// Which code can take a list from the field that holds it.
+    kills: &'program steady::Kills,
     /// The fields that hold a list alone, and the locals of the function that do.
     lists: &'program alone::Alone,
     alone: mago_hash::HashSet<Local>,
@@ -2438,6 +2445,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         self.own(local, element)?;
                     }
                 }
+                let kept_lists = self.kept_lists.len();
+                if *test_first {
+                    self.keep_lists(condition, body, step)?;
+                }
                 let (test, turn) = (self.block("test"), self.block("turn"));
                 let (next, after) = (self.block("next"), self.block("after"));
                 self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
@@ -2458,6 +2469,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.scopes.pop();
                 self.owned.truncate(owned);
                 self.roomy.truncate(roomy);
+                self.kept_lists.truncate(kept_lists);
                 self.builder.position_at_end(after);
             }
             Statement::Break(out) | Statement::Continue(out) => {
@@ -3863,6 +3875,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.let_go(value, lent)?;
                 missing.into()
             }
+            Expression::Count(list) if let Some((_, length)) = self.kept_list(list) => length.into(),
             Expression::Count(list) => {
                 let (list, lent) = self.glance(list)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
@@ -4416,6 +4429,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = Memory::Field(*index, kind).read(self.context, value)?;
                 self.written(object, lent, value, *class, *index)?;
                 value
+            }
+            Expression::Index(list, index, kind) if let Some(kept) = self.kept_list(list) => {
+                self.element_of(kept, index, *kind)?
             }
             Expression::Index(list, index, kind) => {
                 let (list, lent) = self.lend(list)?;

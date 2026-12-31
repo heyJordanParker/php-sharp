@@ -53,7 +53,7 @@ impl Kills {
         Self { functions, slots, counted }
     }
 
-    fn node(&self, node: Node<'_>) -> bool {
+    pub(super) fn node(&self, node: Node<'_>) -> bool {
         let of = |place: &Place| {
             let mut place = place;
             while let Place::Element(outer, _) = place {

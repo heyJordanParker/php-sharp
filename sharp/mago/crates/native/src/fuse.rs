@@ -13,6 +13,7 @@ mod pieces;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use crate::llvm::borrow::changed_by;
 use crate::mir::Binary;
 use crate::mir::Catch;
 use crate::mir::Class;
@@ -82,6 +83,31 @@ pub(crate) fn fuse(program: &mut Program) {
     }
     program.classes = chains.classes;
     program.functions = chains.functions;
+    program.functions.iter_mut().for_each(drop_counters);
+}
+
+/// Takes out each local that only counts the turns that reach it, as the index of a list that a chain no longer makes.
+fn drop_counters(function: &mut Function) {
+    let mut others = vec![0isize; function.locals.len()];
+    each_in(&function.body, &mut |node| match node {
+        Node::Expression(Expression::Local(local)) => others[local.0] += 1,
+        Node::Statement(Statement::Set(local, value)) if *value == next(*local) => others[local.0] -= 1,
+        Node::Statement(Statement::Set(local, value)) if *value != Expression::Int(0) => others[local.0] += 1,
+        Node::Statement(Statement::Set(..)) => {}
+        node => changed_by(node, &mut |local| others[local.0] += 1),
+    });
+    let is_counter = |local: &Local| local.0 >= function.parameters && others[local.0] == 0;
+    drop_sets(&mut function.body, &|statement| {
+        matches!(statement, Statement::Set(local, value) if is_counter(local) && function.locals[local.0] == Type::Int
+            && (*value == next(*local) || *value == Expression::Int(0)))
+    });
+}
+
+fn drop_sets(statements: &mut Vec<Statement>, drops: &dyn Fn(&Statement) -> bool) {
+    statements.retain(|statement| !drops(statement));
+    for statement in statements {
+        blocks(statement, &mut |statements| drop_sets(statements, drops));
+    }
 }
 
 /// Whether each function of the classes' `==` and `hash()` only works its result out from what it is given.
