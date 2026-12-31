@@ -760,7 +760,7 @@ struct Peer {
 /// the connection and of its requests goes through.
 struct Transport {
     stream: TcpStream,
-    tls: Option<Mutex<ServerConnection>>,
+    tls: Option<Box<Mutex<ServerConnection>>>,
 }
 
 /// A tokio socket as `std::io` reads and writes it, each without waiting: `WouldBlock` when it isn't ready.
@@ -1489,6 +1489,15 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
     }
 }
 
+/// The room a read of a connection has.
+const READ: usize = 16 * 1024;
+
+thread_local! {
+    /// The buffers of the connections the thread serves that wait for a request, which the next one to read takes. A
+    /// connection that waits holds none, so many of them take little memory.
+    static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Reads what the transport holds into `buffer`, once it holds anything: 0 when the peer closed it. Over TLS, it reads
 /// records into the session, writes what the session answers, as the handshake's messages, and gives its plaintext; a
 /// peer that sends no TLS, or breaks it, gets the session's alert and an `InvalidData` error.
@@ -1504,13 +1513,24 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
                 read
             }
             None => {
-                buffer.reserve(16 * 1024);
+                if buffer.capacity() == 0 {
+                    *buffer = BUFFERS.with_borrow_mut(Vec::pop).unwrap_or_default();
+                }
+                buffer.reserve(READ);
                 stream.try_read_buf(buffer)
             }
         };
         match read {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             read => return read,
+        }
+        if buffer.is_empty() && buffer.capacity() <= 2 * READ {
+            let given = std::mem::take(buffer);
+            BUFFERS.with_borrow_mut(|buffers| {
+                if buffers.len() < 4 {
+                    buffers.push(given);
+                }
+            });
         }
         let Some(session) = &transport.tls else {
             stream.readable().await?;
@@ -1550,10 +1570,22 @@ async fn write_all(transport: &Transport, bytes: &[u8]) -> std::io::Result<()> {
     let rate = &settings().min_response_data_rate;
     if let Some(session) = &transport.tls {
         lock(session).writer().write_all(bytes)?;
-        return write_session(&transport.stream, session, Some(rate)).await;
+        return Box::pin(write_session(&transport.stream, session, Some(rate))).await;
+    }
+    let mut left = bytes;
+    // The socket mostly takes a response at once, which needs no timer.
+    while !left.is_empty() {
+        match transport.stream.try_write(left) {
+            Ok(written) => left = &left[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => return Err(error),
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
     }
     let deadline = rate.deadline(tokio::time::Instant::now(), bytes.len());
-    match tokio::time::timeout_at(deadline, write_each(&transport.stream, bytes)).await {
+    match Box::pin(tokio::time::timeout_at(deadline, write_each(&transport.stream, left))).await {
         Ok(written) => written,
         Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
     }
@@ -1722,9 +1754,17 @@ fn file_response(file: &Path, content_type: &str, request: &Head, head_only: boo
 /// close doesn't reset the connection before the peer reads the refusal.
 async fn refuse(transport: &Transport, status: StatusCode) {
     if write_all(transport, &refusal(status)).await.is_ok() {
-        let mut drained = [0; 16 * 1024];
-        while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
+        drain(transport);
     }
+}
+
+/// Reads what the peer already sent. The room for it is on the stack of a refusal alone, as it would be on that of each
+/// request in [`refuse`].
+#[cold]
+#[inline(never)]
+fn drain(transport: &Transport) {
+    let mut drained = [0; 16 * 1024];
+    while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
 }
 
 /// A request ready to run, as the connection that read it holds it.
@@ -1875,6 +1915,29 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
     }
 }
 
+/// The transport of a connection once its TLS handshake is done, or none for one that ended, as an HTTP/2 connection has
+/// that was served here.
+async fn secured(
+    stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    peer: &Peer,
+    generation: &Arc<Generation>,
+) -> std::io::Result<Option<Transport>> {
+    let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
+    let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+        return Ok(None);
+    };
+    let accepted = accepted?;
+    if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
+        return http2(accepted, peer, generation).await.map(|()| None);
+    }
+    let (stream, mut session) = accepted.into_inner();
+    // A write of the worker goes whole into the session, which `send` then writes out.
+    session.set_buffer_limit(None);
+
+    Ok(Some(Transport { stream, tls: Some(Box::new(Mutex::new(session))) }))
+}
+
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
@@ -1890,24 +1953,15 @@ async fn connection(
     peer: &Peer,
     generation: &Arc<Generation>,
 ) -> std::io::Result<()> {
+    // What only a TLS connection waits for has memory of its own, so a plain one, which mostly waits, holds little.
     let transport = match tls {
-        Some(config) => {
-            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
-                return Ok(());
-            };
-            let accepted = accepted?;
-            if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
-                return http2(accepted, peer, generation).await;
-            }
-            let (stream, mut session) = accepted.into_inner();
-            // A write of the worker goes whole into the session, which `send` then writes out.
-            session.set_buffer_limit(None);
-            Transport { stream, tls: Some(Mutex::new(session)) }
-        }
+        Some(config) => match Box::pin(secured(stream, config, peer, generation)).await? {
+            Some(transport) => transport,
+            None => return Ok(()),
+        },
         None => Transport { stream, tls: None },
     };
-    let mut buffer = Vec::with_capacity(16 * 1024);
+    let mut buffer = Vec::new();
     let mut head = Head {
         method: 0..0,
         target: 0..0,
@@ -1920,23 +1974,28 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
+    // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
+    // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
+    let mut waits = false;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            let mut closing = std::pin::pin!(generation.closing.notified());
-            closing.as_mut().enable();
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
             let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
             let read = std::future::poll_fn(|context| {
-                while closing.as_mut().poll(context).is_ready() {
+                while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
                         return std::task::Poll::Ready(None);
                     }
                     closing.set(generation.closing.notified());
                     closing.as_mut().enable();
+                    waits = false;
                 }
+                waits = true;
                 reading.as_mut().poll(context).map(Some)
             })
             .await;
@@ -2503,10 +2562,19 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     }
 }
 
+/// Grows the process's table of descriptors to hold a thousand. The kernel grows it in steps, and each step of a process
+/// with threads waits milliseconds for every processor, which the workers' loops would each start behind.
+fn make_room_for_descriptors() {
+    // SAFETY: a copy of standard error at a number no descriptor has, closed at once. Where the limit is lower or
+    // standard error is closed, it makes none, and close refuses it.
+    unsafe { libc::close(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 1000)) };
+}
+
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
 /// caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
+    make_room_for_descriptors();
     let signals = replace::signals();
     // SAFETY: the set is initialized.
     let blocked = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut()) };
@@ -2869,6 +2937,34 @@ mod tests {
             assert!(reply.contains("\r\ncontent-type: text/plain\r\n"), "{reply}");
             assert!(reply.ends_with("\r\n\r\nPOST /hi?n=1 body"), "{reply}");
             assert!(!closed);
+        });
+    }
+
+    #[test]
+    fn a_connection_that_waits_for_a_request_holds_no_read_buffer() {
+        paused(async {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+            let mut client =
+                std::net::TcpStream::connect(listener.local_addr().expect("its address")).expect("a connection");
+            let (server, _) = listener.accept().expect("the server's end");
+            server.set_nonblocking(true).expect("a non-blocking server");
+            let stream = TcpStream::from_std(server).expect("the server's end on the runtime");
+            let transport = Transport { stream, tls: None };
+            let mut buffer = Vec::new();
+
+            {
+                let mut reading = std::pin::pin!(read_more(&transport, &mut buffer));
+                std::future::poll_fn(|context| {
+                    assert!(reading.as_mut().poll(context).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+
+            assert_eq!(buffer.capacity(), 0);
+            client.write_all(b"GET").expect("the start of a request is sent");
+            assert_eq!(read_more(&transport, &mut buffer).await.expect("a read"), 3);
+            assert_eq!(buffer, b"GET");
         });
     }
 
