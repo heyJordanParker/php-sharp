@@ -3944,6 +3944,10 @@ impl Checker<'_> {
 
             return self.applied(value, arguments, at);
         }
+        // What the receiver's type gives is fixed, so no argument of the call widens it.
+        let open = self.written_arguments.len();
+        let received = given.iter().filter(|one| one.1 != NEVER).map(|one| one.0);
+        self.written_arguments.extend(received);
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
                 let argument = self.hint(hint, self.class, self.member);
@@ -3963,6 +3967,7 @@ impl Checker<'_> {
         let held = self.values_held();
         self.given(member, arguments, &mut given, at);
         self.inferred_bounds(member, &given, at);
+        self.written_arguments.truncate(open);
         if site == Some(true) {
             self.parallel_end(None);
         } else if site == Some(false) {
