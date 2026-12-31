@@ -1072,9 +1072,9 @@ struct Stand {
     /// What the run's top-level code is listed as.
     entered: &'static [u8],
     function: Cell<usize>,
-    /// Points at the run's place of the instruction after the one being run. A pointer to it, so the run writes it
+    /// Points at the run's pointer to the instruction after the one being run. A pointer to it, so the run writes it
     /// to memory only before what may read it, and not at each instruction.
-    at: Cell<*const usize>,
+    next: Cell<*const *const Instruction>,
     /// Where the running function's registers start in the two files, and their first ones.
     bases: Cell<(usize, usize)>,
     words: Cell<*const i64>,
@@ -1096,8 +1096,18 @@ impl Interpreted for Stand {
         };
         let (base, value_base) = self.bases.get();
         // SAFETY: as the callers below, the run's own place lives as long as the run.
-        let Some(&at) = (unsafe { self.at.get().as_ref() }) else {
+        let Some(&next) = (unsafe { self.next.get().as_ref() }) else {
             return;
+        };
+        let Some(code) = self.written.functions.get(self.function.get()) else {
+            return;
+        };
+        // A run not yet at its first instruction holds no pointer.
+        let at = if next.is_null() {
+            0
+        } else {
+            // SAFETY: the pointer is into the running function's instructions, or one past them.
+            unsafe { next.offset_from_unsigned(code.instructions.as_ptr()) }
         };
         let current = (self.function.get(), at, base, value_base);
         let callers = frames.iter().rev().map(|held| (held.function, held.at, held.words, held.values));
@@ -1387,7 +1397,7 @@ fn run_frames(
         written: Rc::clone(written),
         entered: ENTERED.replace(b""),
         function: Cell::new(main),
-        at: Cell::new(std::ptr::null()),
+        next: Cell::new(std::ptr::null()),
         bases: Cell::new((0, 0)),
         words: Cell::new(std::ptr::null()),
         values: Cell::new(std::ptr::null()),
@@ -1425,8 +1435,10 @@ fn turns<const WINDOW: usize>(
     let written = &stand.written;
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
+    // Where the next function, or one come back to, goes on.
     let mut at = 0;
-    stand.at.set(&raw const at);
+    let mut next: *const Instruction = std::ptr::null();
+    stand.next.set(&raw const next);
     let (mut base, mut value_base) = (0, 0);
     let mut frames: Vec<Frame> = Vec::new();
     let mut tries: Vec<Handler> = Vec::new();
@@ -1480,6 +1492,8 @@ fn turns<const WINDOW: usize>(
         let w: &mut [i64; WINDOW] = words.get_mut(base..).and_then(<[i64]>::first_chunk_mut).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
         stand.function.set(function);
+        // Set with the function, since a trace reads the one in the other.
+        next = code.instructions.as_ptr().wrapping_add(at);
         stand.bases.set((base, value_base));
         stand.words.set(w.as_ptr());
         stand.values.set(v.as_ptr());
@@ -1493,9 +1507,22 @@ fn turns<const WINDOW: usize>(
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
         loop {
-            // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns.
-            let instruction = unsafe { instructions.get_unchecked(at) };
-            at += 1;
+            // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns,
+            // and every other place a run goes on from is one it reached.
+            let instruction = unsafe { &*next };
+            next = next.wrapping_add(1);
+            // The number of the instruction after the one being run.
+            macro_rules! here {
+                () => {
+                    // SAFETY: `next` points into these instructions, or one past them.
+                    unsafe { next.offset_from_unsigned(instructions.as_ptr()) }
+                };
+            }
+            macro_rules! go {
+                ($to:expr) => {
+                    next = instructions.as_ptr().wrapping_add($to)
+                };
+            }
             macro_rules! word {
                 ($register:expr) => {
                     w[$register as usize & (WINDOW - 1)]
@@ -1509,12 +1536,12 @@ fn turns<const WINDOW: usize>(
             macro_rules! jump_ints {
                 ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
                     let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
-                    let next = if holds { $yes } else { $no } as usize;
+                    let target = if holds { $yes } else { $no } as usize;
                     // Only a loop jumps back.
-                    if next < at && ending::asked() {
+                    if target < here!() && ending::asked() {
                         return Err(Fault::Ended);
                     }
-                    at = next;
+                    go!(target);
                 }};
             }
             macro_rules! enter {
@@ -1538,7 +1565,7 @@ fn turns<const WINDOW: usize>(
                     if ending::asked() {
                         return Err(Fault::Ended);
                     }
-                    frames.push(Frame { function, at, words: base, values: value_base, to: $to });
+                    frames.push(Frame { function, at: here!(), words: base, values: value_base, to: $to });
                     function = $callee as usize;
                     code = written.functions.get(function).ok_or(Fault::Form)?;
                     at = 0;
@@ -1552,7 +1579,7 @@ fn turns<const WINDOW: usize>(
             }
             macro_rules! throw {
                 ($exception:expr) => {{
-                    let exception: Mixed = placed($exception, written, code, at);
+                    let exception: Mixed = placed($exception, written, code, here!());
                     // Each frame the exception leaves gives its globals back.
                     let kept = tries.last().map_or(0, |handler| handler.depth);
                     let catches = !tries.is_empty();
@@ -1593,7 +1620,7 @@ fn turns<const WINDOW: usize>(
                         if let Some(exception) = names::thrown() {
                             // With no `try` open it stays on its way out, as it is.
                             if tries.is_empty() {
-                                names::rethrow(placed(exception, written, code, at));
+                                names::rethrow(placed(exception, written, code, here!()));
                                 return Err(Fault::Thrown);
                             }
                             throw!(exception);
@@ -1671,7 +1698,7 @@ fn turns<const WINDOW: usize>(
                     let holds: bool = $holds;
                     if !holds {
                         std::hint::cold_path();
-                        at = $to as usize;
+                        go!($to as usize);
                     }
                 }};
             }
@@ -1682,7 +1709,7 @@ fn turns<const WINDOW: usize>(
                         if ending::asked() {
                             return Err(Fault::Ended);
                         }
-                        at = $to as usize;
+                        go!($to as usize);
                     }
                 }};
             }
@@ -1747,10 +1774,10 @@ fn turns<const WINDOW: usize>(
                 Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
                 Instruction::Jump { to } => {
                     // Only a loop jumps back.
-                    if (to as usize) < at && ending::asked() {
+                    if (to as usize) < here!() && ending::asked() {
                         return Err(Fault::Ended);
                     }
-                    at = to as usize;
+                    go!(to as usize);
                 }
                 Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
                 Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
@@ -2134,7 +2161,7 @@ fn turns<const WINDOW: usize>(
                 Instruction::CatchIf { exception, name, to } => {
                     let class = written.caught.get(name as usize).ok_or(Fault::Form)?;
                     if names::is_a(&value!(exception), class) {
-                        at = to as usize;
+                        go!(to as usize);
                     }
                 }
                 Instruction::Property { to, held, name, file, line } => {
@@ -2261,7 +2288,7 @@ fn turns<const WINDOW: usize>(
                         && let Some(result) = of_ints(operator, one, two)
                     {
                         value!(to) = result;
-                        at = done as usize;
+                        go!(done as usize);
                     }
                 }
                 Instruction::IntsImmediate { operator, to, left, right, done } => {
@@ -2269,7 +2296,7 @@ fn turns<const WINDOW: usize>(
                         && let Some(result) = of_ints(operator, one, i64::from(right))
                     {
                         value!(to) = result;
-                        at = done as usize;
+                        go!(done as usize);
                     }
                 }
                 Instruction::JumpInts { operator, left, right, yes, to } => {
@@ -2409,7 +2436,7 @@ fn turns<const WINDOW: usize>(
                     let values = value!(values).clone();
                     if matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
                         compiled::spread(array_mut(&mut value!(array))?, &values);
-                        at = done as usize;
+                        go!(done as usize);
                     } else if !matches!(values, Mixed::Object(_)) || is_plain(&values) {
                         called!({
                             let message = "Only arrays and Traversables can be unpacked";
@@ -2418,7 +2445,7 @@ fn turns<const WINDOW: usize>(
                             }
                             Mixed::Null
                         });
-                        at = done as usize;
+                        go!(done as usize);
                     }
                 }
                 Instruction::SpreadEntry { array, key, value } => {
@@ -2499,16 +2526,16 @@ fn turns<const WINDOW: usize>(
                     };
                     let written = array_mut(held)?;
                     if called!(compiled::with_key(key, |key| compiled::increment_set(written, key))) {
-                        at = to as usize;
+                        go!(to as usize);
                     }
                 }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
                 Instruction::Yield { to, key, value, dropped } => {
                     let key = (key != NONE).then(|| value!(key).clone());
-                    pause!(key, value!(value).clone(), to, at, false, dropped);
+                    pause!(key, value!(value).clone(), to, here!(), false, dropped);
                 }
                 Instruction::YieldFrom { to, from, sent, position, dropped } => {
-                    let resume = at - 1;
+                    let resume = here!() - 1;
                     let first = word!(position) == 0;
                     match &value!(from) {
                         Mixed::Object(object) if generator::is_one(object) => {
@@ -2558,7 +2585,7 @@ fn turns<const WINDOW: usize>(
                             value!(value) = held;
                             word!(position) = next as i64;
                         }
-                        None => at = to as usize,
+                        None => go!(to as usize),
                     }
                 }
                 Instruction::Next { array, position, key, value, to: done, .. }
@@ -2574,7 +2601,7 @@ fn turns<const WINDOW: usize>(
                                 value!(key) = found;
                             }
                         }
-                        None => at = done as usize,
+                        None => go!(done as usize),
                     }
                 }
                 // An `IteratorAggregate` is walked by the iterator it gives, which the loop holds in its place.
@@ -2586,7 +2613,7 @@ fn turns<const WINDOW: usize>(
                     let subject = value!(array).clone();
                     let own = code.class.as_slice();
                     value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
-                    at -= 1;
+                    next = next.wrapping_sub(1);
                 }
                 // An object that is no iterator is walked by the properties the code here reaches.
                 Instruction::Next { array, position, key, value, to: done, .. }
@@ -2602,7 +2629,7 @@ fn turns<const WINDOW: usize>(
                             value!(value) = held;
                             word!(position) = next as i64;
                         }
-                        None => at = done as usize,
+                        None => go!(done as usize),
                     }
                 }
                 Instruction::Next { array, position, key, value, to: done, .. }
@@ -2620,7 +2647,7 @@ fn turns<const WINDOW: usize>(
                             value!(key) = called!(call(b"key"));
                         }
                     } else {
-                        at = done as usize;
+                        go!(done as usize);
                     }
                 }
                 Instruction::Next { array, position, key, value, site, to } => {
@@ -2650,7 +2677,7 @@ fn turns<const WINDOW: usize>(
                             value!(value) = held;
                             word!(position) = next as i64;
                         }
-                        None => at = to as usize,
+                        None => go!(to as usize),
                     }
                 }
             }
