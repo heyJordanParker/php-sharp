@@ -35,5 +35,7 @@ public class Tested // expect: too-wide-member, unused-class
 
     private string name() => "n";
 
+    public string shows() => `${this.name}`; // expect: too-wide-member, invalid-operand
+
     private void keep(string held) {}
 }

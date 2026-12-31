@@ -1516,7 +1516,7 @@ impl Checker<'_> {
     /// Whether a template shows a value of `held`: `int`, `float`, `string`, `bool` or one with a `toString()`.
     fn shown(&mut self, held: TypeId) -> bool {
         match self.types.shape(held) {
-            Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Null => false,
+            Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Null | Shape::Function => false,
             Shape::Union => self.types.all[held as usize].arguments.clone().into_iter().all(|one| self.shown(one)),
             // A value of a type the check doesn't know is left as it is, unlike one declared to be anything.
             _ => held != MIXED && held != OBJECT && !self.textless(held),
