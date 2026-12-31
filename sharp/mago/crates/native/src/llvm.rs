@@ -1393,6 +1393,26 @@ impl<'context, 'module> Counting<'context, 'module> {
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
         let header = layouts::header(context);
+        // What frees an object whose last holder let go is one function, so the code of each release stays short.
+        let frees = module.add_function("frees", signature, Some(Linkage::Internal));
+        frees.add_attribute(
+            AttributeLoc::Function,
+            context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0),
+        );
+        {
+            let builder = context.create_builder();
+            builder.position_at_end(context.append_basic_block(frees, "entry"));
+            let object = frees.get_nth_param(0).ok_or(Failure::new("a free takes no object"))?.into_pointer_value();
+            // What frees the object sees every write its other holders made.
+            builder.build_fence(AtomicOrdering::Acquire, false, "")?;
+            let slot = builder.build_struct_gep(header, object, 1, "")?;
+            let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let own = if shared { layouts::SHARED_DROP } else { 0 };
+            let drop = builder.build_struct_gep(layouts::table(context), table, own, "")?;
+            let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
+            builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+            builder.build_return(None)?;
+        }
         for (function, step) in [(retain, 1i64), (release, -1)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
@@ -1430,14 +1450,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
-                // What frees the object sees every write its other holders made.
-                builder.build_fence(AtomicOrdering::Acquire, false, "")?;
-                let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
-                let own = if shared { layouts::SHARED_DROP } else { 0 };
-                let drop = builder.build_struct_gep(entries, table, own, "")?;
-                let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
-                builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                builder.build_call(frees, &[object.into()], "")?;
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
