@@ -1034,6 +1034,37 @@ impl Text {
         starts && (length <= 8 || same_for(one, other))
     }
 
+    /// [`Self::same`] where that takes no call: for two that are one text, and for those that differ in their length or
+    /// their first word, or have two at most.
+    #[inline(always)]
+    pub(crate) fn same_at_once(&self, other: &Self) -> Option<bool> {
+        if self.0.0 == other.0.0 {
+            return Some(true);
+        }
+        let words = [self.bytes().known(), other.bytes().known()];
+        if (words[0] ^ words[1]) << LENGTH.leading_zeros() != 0 {
+            return Some(false);
+        }
+        if (words[0] | words[1]) & APART != 0 {
+            return None;
+        }
+        let length = words[0] & LENGTH;
+        if length == 0 {
+            return Some(true);
+        }
+        let starts = [self.held(length), other.held(length)].map(|bytes| bytes.as_ptr().cast::<[u8; 8]>());
+        // SAFETY: each ends in its bytes, the last word of which is filled up with zeros.
+        let is_same = |word: usize| unsafe { *starts[0].add(word) == *starts[1].add(word) };
+        if !is_same(0) {
+            return Some(false);
+        }
+        match length {
+            0..=8 => Some(true),
+            9..=16 => Some(is_same(1)),
+            _ => None,
+        }
+    }
+
     /// How many hold the text.
     #[must_use]
     pub fn holders(&self) -> i64 {

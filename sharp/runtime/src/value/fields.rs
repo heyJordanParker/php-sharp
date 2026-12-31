@@ -75,17 +75,18 @@ impl Shape {
         self.words as usize
     }
 
-    /// Calls `each` with the place of each counted word of the elements.
+    /// Calls `each` with the place of each counted word of the elements: of one word of each element, and then of the
+    /// next.
+    #[inline(always)]
     fn each(self, words: usize, mut each: impl FnMut(usize)) {
-        if self.counted == 0 {
-            return;
-        }
-        for start in (0..words).step_by(self.size()) {
-            let mut left = self.counted;
-            while left != 0 {
-                each(start + left.trailing_zeros() as usize);
-                left &= left - 1;
+        let mut left = self.counted;
+        while left != 0 {
+            let mut place = left.trailing_zeros() as usize;
+            while place < words {
+                each(place);
+                place += self.size();
             }
+            left &= left - 1;
         }
     }
 
@@ -99,20 +100,25 @@ impl Shape {
         });
     }
 
-    /// Lets one holder of each go.
+    /// Lets one holder of each go, of which `leads` says whether one can be in a cycle.
     #[inline]
-    fn let_go(self, words: &[u64]) {
-        if self.counted != 0 {
-            self.let_go_each(words);
+    fn let_go(self, words: &[u64], leads: bool) {
+        if self.counted == 0 {
+        } else if leads {
+            // SAFETY: the words are a holder of each object, which they give up here.
+            self.let_go_each(words, |object| drop(unsafe { Reference::given(object) }));
+        } else {
+            // SAFETY: as above.
+            self.let_go_each(words, |object| unsafe { Reference::let_go_plain(object) });
         }
     }
 
+    /// Calls `go` on each object the words refer to.
     #[inline(never)]
-    fn let_go_each(self, words: &[u64]) {
+    fn let_go_each(self, words: &[u64], go: impl Fn(NonNull<Header>)) {
         self.each(words.len(), |at| {
             if let Some(object) = object(words[at]) {
-                // SAFETY: the words are a holder of the object, which they give up here.
-                drop(unsafe { Reference::given(object) });
+                go(object);
             }
         });
     }
@@ -149,7 +155,7 @@ impl Fields {
     fn become_of(&mut self, words: Vec<u64>) {
         let mut held = Self::new(words, self.shape);
         held.around = Around::behind(self.around.words());
-        std::mem::forget(std::mem::replace(self, held));
+        *self = held;
     }
 
     /// Leaves so many more places before the elements, which start after them.
@@ -200,10 +206,10 @@ impl Fields {
     }
 
     /// Lets go of each element but the `length` from `start` on, which stay where they are.
-    fn keep(&mut self, start: usize, length: usize) {
+    fn keep(&mut self, start: usize, length: usize, leads: bool) {
         let (size, end) = (self.shape.size(), start + length);
-        self.shape.let_go(&self.words()[..start * size]);
-        self.shape.let_go(&self.words()[end * size..]);
+        self.shape.let_go(&self.words()[..start * size], leads);
+        self.shape.let_go(&self.words()[end * size..], leads);
         self.length = length;
         self.skip(start);
     }
@@ -303,12 +309,31 @@ impl Fields {
     }
 }
 
-impl Drop for Fields {
+impl Drop for Plain {
+    #[inline]
     fn drop(&mut self) {
-        self.shape.let_go(self.words());
-        if self.is_behind() {
-            return;
+        self.0.free(false);
+    }
+}
+
+impl Drop for Leading {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.free(true);
+    }
+}
+
+impl Fields {
+    #[inline(always)]
+    fn free(&self, leads: bool) {
+        self.shape.let_go(self.words(), leads);
+        if !self.is_behind() {
+            self.free_room();
         }
+    }
+
+    #[inline(never)]
+    fn free_room(&self) {
         let (room, capacity) = self.room();
         // SAFETY: the parts are those of a `Vec`, whose elements were let go.
         drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
@@ -510,13 +535,20 @@ impl FieldList {
     }
 
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
+    #[inline(always)]
     fn own(&mut self) -> &mut Fields {
         if self.0.holders() > 1 {
-            *self = self.with_copies(self.fields().words(), self.count().max(self.few()));
+            self.leave();
         }
 
         // SAFETY: as in `fields`, and no other holder reads it.
         unsafe { &mut self.0.0.cast::<Object<Plain>>().as_mut().body.0 }
+    }
+
+    /// Leaves the list to its other holders, and becomes a copy of it.
+    #[inline(never)]
+    fn leave(&mut self) {
+        *self = self.with_copies(self.fields().words(), self.count().max(self.few()));
     }
 }
 
@@ -612,17 +644,19 @@ pub extern "C" fn sharp_list_slice_fields(mut list: FieldList, start: usize, len
     if list.0.holders() > 1 || length < list.fields().capacity as usize / 2 {
         return list.part(start, length);
     }
-    list.own().keep(start, length);
+    let leads = list.leads();
+    list.own().keep(start, length, leads);
 
     list
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_clear_fields(list: &mut FieldList) {
+    let leads = list.leads();
     let fields = list.own();
     let count = std::mem::take(&mut fields.length) * fields.shape.size();
     // SAFETY: the list had as many words there, which are nobody's now.
-    fields.shape.let_go(unsafe { std::slice::from_raw_parts(fields.start.as_ptr(), count) });
+    fields.shape.let_go(unsafe { std::slice::from_raw_parts(fields.start.as_ptr(), count) }, leads);
 }
 
 #[unsafe(no_mangle)]
@@ -700,7 +734,7 @@ mod tests {
                 }
                 5 if seed.is_multiple_of(101) => {
                     let count = (deque.len() - at) / 2;
-                    list.keep(at, count);
+                    list.keep(at, count, false);
                     deque = deque.range(at..at + count).copied().collect();
                 }
                 5 => list.reserve(seed % 9, true),

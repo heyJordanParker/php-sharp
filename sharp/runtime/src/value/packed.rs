@@ -64,7 +64,7 @@ const END: u32 = u32::MAX;
 static NO_HEADS: [u32; 2] = [END; 2];
 
 /// The room of a table that gets its first entry.
-const FEW: usize = 2;
+const FEW: usize = 4;
 
 /// The most room that a table has behind its own object.
 const BEHIND: usize = 4;
@@ -213,7 +213,15 @@ impl Entries {
     #[inline(always)]
     fn find(&self, hash: u64, size: usize, is: impl Fn(*const u64) -> bool) -> *mut u64 {
         // SAFETY: the shift leaves a chain the table has.
-        let mut place = unsafe { self.heads.add(chain(hash, self.shift)).read() };
+        let first = unsafe { self.heads.add(chain(hash, self.shift)).read() };
+
+        self.find_from(first, size, is)
+    }
+
+    /// [`Self::find`] from the place on of a chain.
+    #[inline(always)]
+    fn find_from(&self, first: u32, size: usize, is: impl Fn(*const u64) -> bool) -> *mut u64 {
+        let mut place = first;
         while place != END {
             let entry = self.at(place as usize, size);
             if is(entry) {
@@ -294,6 +302,7 @@ impl Entries {
         self.hold_at(unsafe { NonNull::new_unchecked(words.as_mut_ptr()) }, room);
     }
 
+    #[inline(always)]
     fn hold_at(&mut self, start: NonNull<u64>, room: usize) {
         self.start = start;
         // SAFETY: the heads lie behind the room for the entries.
@@ -333,10 +342,17 @@ impl Entries {
         true
     }
 
+    #[inline(always)]
     fn chain_all(&mut self) {
+        self.heads().fill(END);
+        if self.places > 0 {
+            self.chain_each();
+        }
+    }
+
+    #[inline(never)]
+    fn chain_each(&mut self) {
         let (size, shift, places, start) = (self.shape.size(), self.shift, self.places, self.start.as_ptr());
-        let heads = self.heads();
-        heads.fill(END);
         let is_int = self.shape.kind == Kind::Int;
         let heads = self.heads();
         for place in 0..places {
@@ -420,6 +436,23 @@ impl Packed {
         Self(if leads { Reference::new(Leading(entries)) } else { Reference::new(Plain(entries)) })
     }
 
+    /// A table of no entries that has the room for its first ones behind it.
+    fn first(shape: &'static Shape, leads: bool) -> Self {
+        let entries = |start| {
+            let mut entries = Entries::new(shape);
+            entries.hold_at(start, FEW);
+
+            entries
+        };
+        let words = words_for(FEW, shape.size());
+
+        Self(if leads {
+            Reference::with_room(words, |start| Leading(entries(start)))
+        } else {
+            Reference::with_room(words, |start| Plain(entries(start)))
+        })
+    }
+
     #[inline(always)]
     fn entries(&self) -> &Entries {
         // SAFETY: the object's body is `Entries`, whichever of the two tables it has.
@@ -430,6 +463,10 @@ impl Packed {
     fn own(&mut self) -> &mut Entries {
         if self.0.holders() > 1 {
             let entries = self.entries();
+            if entries.places == 0 {
+                *self = Self::first(entries.shape, self.leads());
+                return self.alone();
+            }
             entries.each().for_each(|entry| entries.shape.each(entry, hold));
             *self = entries.moved(entries.length.next_power_of_two().max(FEW), self.leads());
         }
@@ -506,9 +543,41 @@ pub extern "C" fn sharp_packed_find_text(
     find_text(table, key, hash, size)
 }
 
+/// It calls nothing before it returns, so it keeps no register: a key that takes more to compare is looked for by
+/// [`find_long`] from there on.
 #[inline(never)]
 extern "C" fn find_text(table: ManuallyDrop<Packed>, key: ManuallyDrop<Text>, hash: u64, size: usize) -> *mut u64 {
-    table.entries().find(hash, size, |entry| holds_text(entry, hash, &key))
+    let entries = table.entries();
+    // SAFETY: the shift leaves a chain the table has, which leads to entries of the table alone, and each holds its key
+    // after its head.
+    unsafe {
+        let mut place = entries.heads.add(chain(hash, entries.shift)).read();
+        while place != END {
+            let entry = entries.at(place as usize, size);
+            if holds_hash(entry, hash) {
+                let held = &*entry.add(HEAD).cast::<ManuallyDrop<Text>>();
+                match held.same_at_once(&key) {
+                    Some(true) => return entry,
+                    Some(false) => {}
+                    None => return find_long(table, key, hash, size, place),
+                }
+            }
+            place = entry.read() as u32;
+        }
+    }
+
+    null_mut()
+}
+
+#[inline(never)]
+extern "C" fn find_long(
+    table: ManuallyDrop<Packed>,
+    key: ManuallyDrop<Text>,
+    hash: u64,
+    size: usize,
+    place: u32,
+) -> *mut u64 {
+    table.entries().find_from(place, size, |entry| holds_text(entry, hash, &key))
 }
 
 /// The entry of the fields at `key`, or null. A program writes the function it gives into its own copy of this one.

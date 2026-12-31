@@ -664,7 +664,67 @@ impl Clone for Reference {
 }
 
 impl Drop for Reference {
+    #[inline]
     fn drop(&mut self) {
+        if parallel::threaded() {
+            return self.give_up();
+        }
+        // SAFETY: this is the holder that goes.
+        if unsafe { self.give_up_plain() } && self.header().table.get().visit.is_some() {
+            self.may_circle();
+        }
+    }
+}
+
+impl Reference {
+    /// Lets go of this holder, in a program with no threads that share the object. Says whether another one is left, and
+    /// frees the object where none is. An object that no cycle can hold needs no more than this.
+    ///
+    /// # Safety
+    ///
+    /// The caller gives the holder up.
+    #[inline(always)]
+    unsafe fn give_up_plain(&self) -> bool {
+        let header = self.header();
+        let left = header.holders.get() - HOLDER;
+        header.holders.set(left);
+        if left < 0 {
+            // SAFETY: the object's own table frees it, and no holder is left to read it.
+            unsafe { (header.table.get().free)(self.0) };
+        }
+
+        left >= 0
+    }
+
+    /// Lets go of the holder of an object that no cycle can hold.
+    ///
+    /// # Safety
+    ///
+    /// The object is live, and the caller gives the holder up.
+    #[inline(always)]
+    pub(crate) unsafe fn let_go_plain(object: NonNull<Header>) {
+        let held = ManuallyDrop::new(Self(object));
+        if parallel::threaded() {
+            held.give_up();
+        } else {
+            // SAFETY: the caller's contract above.
+            unsafe { held.give_up_plain() };
+        }
+    }
+
+    /// Hands the object, which has other holders, to the collector.
+    #[inline(never)]
+    fn may_circle(&self) {
+        if self.header().holders() < LASTING {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+    }
+
+    /// Lets go of this holder, in a program whose threads may share the object.
+    #[cold]
+    #[inline(never)]
+    fn give_up(&self) {
         let table = self.header().table.get();
         let left = self.header().count(-1);
         if left == 0 {
