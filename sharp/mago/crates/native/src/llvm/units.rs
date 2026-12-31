@@ -110,7 +110,10 @@ fn compile(plan: &Plan, unit: usize) -> Result<Written, String> {
 /// Writes `module`, which holds no table of the code, as the archive `object`. The units split off it are written on a
 /// thread each, and one more object holds the table, which says where the code of each is.
 pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
+    let cores = std::env::var("SHARP_UNITS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from).min(64));
     eprintln!("STEP plan-begin {}", stamp());
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     // SAFETY: the module is whole and nothing else reads it while it is planned.
