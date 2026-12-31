@@ -1933,10 +1933,10 @@ for lock in "$target"/*/.cargo-lock; do
     echo "pgrep is missing, so no check sees a process running from $target, and $profile keeps what no build reads." >&2
     continue
   fi
-  running=$(pgrep -d, -f "$target/" || true)
+  running=$(pgrep -fl "$target/" || true)
   if [[ -n $running ]]; then
     echo "These processes run from $target, so $profile keeps what no build reads:" >&2
-    ps -o pid=,command= -p "$running" >&2
+    echo "$running" >&2
     continue
   fi
   if [[ " ${profiles[*]} " != *" $profile "* ]]; then
