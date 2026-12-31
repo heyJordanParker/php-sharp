@@ -31,6 +31,7 @@ mod filtering;
 mod hashing;
 mod intl;
 mod multibyte;
+mod openssl;
 mod program;
 mod signals;
 mod standard;
@@ -551,7 +552,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         if a.get(1).is_some_and(Mixed::to_bool) {
             return Err((b"Error", "unserialize() with options is not answered yet".to_owned()));
         }
-        var::unserialize(&bytes(at(a, 0)), &mut names::warn).map_err(|why| (b"Error".as_slice(), why.to_owned()))
+        var::unserialize(&bytes(at(a, 0)), &mut names::warn).map_err(|why| (b"Error".as_slice(), why))
     }),
     alone::STRREV,
     ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
@@ -1255,11 +1256,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(found.map(|part| written(part.to_vec()))))
     }),
     ("strripos(string $haystack, string $needle, int $offset=)", |a| {
-        if a.get(2).is_some_and(|offset| int(offset) != 0) {
-            return Err((b"Error", "strripos() with an offset is not answered yet".to_owned()));
-        }
-
-        Ok(or_false(string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1))).map(Mixed::Int)))
+        let found =
+            string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(or_false(found.map(Mixed::Int)))
     }),
     ("array_intersect_assoc(array $array, array ...$arrays)", |a| {
         let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
@@ -1513,6 +1512,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
         .chain(curl::CURL)
+        .chain(openssl::OPENSSL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
@@ -2699,11 +2699,9 @@ fn json_decode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 3, "json_decode", JSON_OBJECT_AS_ARRAY)?;
     let depth = json_depth(arguments, 2, "json_decode")?;
     let text = bytes(at(arguments, 0));
-    let decoded = json::json_decode(&text, depth);
     let arrays = given(arguments, 1).map_or(flags & JSON_OBJECT_AS_ARRAY != 0, Mixed::to_bool);
-    if !arrays && decoded.is_ok() && opens_an_object(&text) {
-        return Err((b"Error", "json_decode() into objects is not answered yet".to_owned()));
-    }
+    let decode = if arrays { json::json_decode } else { json::json_decode_objects };
+    let decoded = decode(&text, depth);
 
     json_given(decoded, flags, Mixed::Null)
 }
@@ -2723,18 +2721,6 @@ fn json_validate(arguments: &[Mixed]) -> Given {
     let checked = json::checked(&bytes(at(arguments, 0)), depth);
 
     json_given(checked.map(|()| Mixed::Bool(true)), flags, Mixed::Bool(false))
-}
-
-/// Whether a valid JSON document holds an object.
-fn opens_an_object(text: &[u8]) -> bool {
-    let (mut quoted, mut escaped) = (false, false);
-    text.iter().any(|&byte| {
-        let opens = byte == b'{' && !quoted;
-        quoted ^= byte == b'"' && !escaped;
-        escaped = quoted && byte == b'\\' && !escaped;
-
-        opens
-    })
 }
 
 fn get_debug_type(arguments: &[Mixed]) -> Given {

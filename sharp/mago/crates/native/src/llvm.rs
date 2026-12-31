@@ -65,6 +65,7 @@ use crate::joined;
 use crate::letters;
 use crate::link::MACOS;
 use crate::live::BY_NAME;
+use crate::mir;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Catch;
@@ -789,6 +790,8 @@ fn emit<'context>(
             let visibility = *restricted.get(&place).unwrap_or(&0);
             byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
         };
+        let held = [pointer.into(), pointer.into(), byte.into(), pointer.into(), pointer.into(), pointer.into()];
+        let declare_constant = module.add_function("sharp_declare_constant", nothing.fn_type(&held, false), None);
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
         // What a name calls has its copy too, and a call on a run's thread picks it.
@@ -915,6 +918,20 @@ fn emit<'context>(
                 let Some((wrapper, called)) = found else {
                     continue;
                 };
+                if let [mir::CONSTANT, held, name @ ..] = method.as_slice() {
+                    let shape = byte.const_int(u64::from(*held), false);
+                    let (class, declared_by) = (names.literal(&class.name), names.literal(&wrapper.class));
+                    let arguments = [
+                        class.into(),
+                        names.literal(name).into(),
+                        shape.into(),
+                        declared_by.into(),
+                        (*called).into(),
+                        pointer.const_null().into(),
+                    ];
+                    declaring.call(context, module, declare_constant, &arguments)?;
+                    continue;
+                }
                 let (class, method) = (names.literal(&class.name), names.literal(method));
                 let arguments = [
                     class.into(),
@@ -946,6 +963,20 @@ fn emit<'context>(
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];
                 declaring.call(context, module, declare_function, &arguments)?;
+                continue;
+            }
+            if let [mir::CONSTANT, held, name @ ..] = wrapper.method.as_slice() {
+                let shape = byte.const_int(u64::from(*held), false);
+                let class = names.literal(&wrapper.class);
+                let arguments = [
+                    class.into(),
+                    names.literal(name).into(),
+                    shape.into(),
+                    class.into(),
+                    called.into(),
+                    pointer.const_null().into(),
+                ];
+                declaring.call(context, module, declare_constant, &arguments)?;
                 continue;
             }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
@@ -1185,6 +1216,12 @@ fn keep_arguments<'context>(
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
     ];
     builder.build_call(keep, &arguments, "")?;
+    let pointer = context.ptr_type(AddressSpace::default());
+    let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
+    let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
+    let takes = context.void_type().fn_type(&[pointer.into(), pointer.into()], false);
+    let handed = module.add_function("sharp_trace_table", takes, None);
+    builder.build_call(handed, &[table.into(), main.as_global_value().as_pointer_value().into()], "")?;
 
     Ok(())
 }
@@ -1290,6 +1327,63 @@ impl<'context> ExceptionLayout<'context> {
 }
 
 /// The bytes of `text` as a constant, and their length.
+/// The most entries an array of literals is built with a call for each.
+const STORED_PAST: usize = 64;
+
+/// Writes the array of the items as PHP's `serialize` does, and gives how many entries it and its arrays hold. Gives
+/// nothing where an entry is no literal, or where some entries name their key and others do not.
+fn store_array(items: &[Item], stored: &mut Vec<u8>) -> Option<usize> {
+    stored.extend_from_slice(format!("a:{}:{{", items.len()).as_bytes());
+    let keyed = matches!(items.first(), Some(Item::At(..)));
+    let mut entries = items.len();
+    for (at, item) in items.iter().enumerate() {
+        let value = match item {
+            Item::Next(value) if !keyed => {
+                stored.extend_from_slice(format!("i:{at};").as_bytes());
+                value
+            }
+            Item::At(key, value) if keyed => {
+                let written = stored.len();
+                store_literal(key, stored)?;
+                if !matches!(stored.get(written), Some(b'i' | b's')) {
+                    return None;
+                }
+                value
+            }
+            _ => return None,
+        };
+        entries += store_literal(value, stored)?;
+    }
+    stored.push(b'}');
+
+    Some(entries)
+}
+
+/// Writes the value of a literal as PHP's `serialize` does, and gives how many entries it holds.
+fn store_literal(expression: &Expression, stored: &mut Vec<u8>) -> Option<usize> {
+    match expression {
+        Expression::Int(value) => stored.extend_from_slice(format!("i:{value};").as_bytes()),
+        Expression::Float(value) if value.is_finite() => {
+            stored.extend_from_slice(format!("d:{value:e};").as_bytes());
+        }
+        Expression::Bool(value) => stored.extend_from_slice(format!("b:{};", u8::from(*value)).as_bytes()),
+        Expression::Null(Type::Mixed) => stored.extend_from_slice(b"N;"),
+        Expression::Text(text) => {
+            stored.extend_from_slice(format!("s:{}:\"", text.len()).as_bytes());
+            stored.extend_from_slice(text);
+            stored.extend_from_slice(b"\";");
+        }
+        Expression::ArrayOf(items) => return store_array(items, stored),
+        Expression::Boxed(_, inner)
+        | Expression::At(_, inner)
+        | Expression::Called(_, inner)
+        | Expression::Gave(_, inner) => return store_literal(inner, stored),
+        _ => return None,
+    }
+
+    Some(0)
+}
+
 fn constant_text<'context>(
     context: &'context Context,
     module: &Module<'context>,
@@ -1476,6 +1570,7 @@ impl<'context> Tables<'context> {
 #[derive(Clone, Copy)]
 struct Arrays<'context> {
     new: FunctionValue<'context>,
+    literal: FunctionValue<'context>,
     count: FunctionValue<'context>,
     get: FunctionValue<'context>,
     isset: FunctionValue<'context>,
@@ -1506,6 +1601,7 @@ impl<'context> Arrays<'context> {
 
         Self {
             new: declare("sharp_array_new", object.fn_type(&[], false)),
+            literal: declare("sharp_array_literal", object.fn_type(&[pointer, word], false)),
             count: declare("sharp_array_count", context.i64_type().fn_type(&[pointer], false)),
             get: declare("sharp_array_get", nothing.fn_type(&[pointer, word, word, pointer], false)),
             isset: declare("sharp_array_isset", context.bool_type().fn_type(&[pointer, word, word], false)),
@@ -4782,6 +4878,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_property_remove"
                         | "sharp_unpack"
                         | "sharp_constant"
+                        | "sharp_constant_of"
                         | "sharp_define"
                         | "sharp_exit"
                         | "sharp_json_decode_as"
@@ -4801,6 +4898,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_suspend_pair"
                         | "sharp_suspend_from"
                         | "sharp_object_equals"
+                        | "sharp_zone_offsets"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
@@ -5357,6 +5455,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn array_of(&mut self, items: &'body [Item]) -> Result<BasicValueEnum<'context>, Failure> {
+        // A call for each entry of a data file makes a function LLVM takes minutes on, so a large array of literals is
+        // one constant, which the runtime reads.
+        let mut stored = Vec::new();
+        if store_array(items, &mut stored).is_some_and(|entries| entries > STORED_PAST) {
+            return self.called(self.runtime.arrays.literal, &self.text(&stored));
+        }
         let slot = self.room(self.context.ptr_type(AddressSpace::default()).into())?;
         let array = self.called(self.runtime.arrays.new, &[])?;
         self.builder.build_store(slot, array)?;

@@ -17,3 +17,7 @@ grapheme_str_split
 grapheme_levenshtein
 idn_to_ascii
 idn_to_utf8
+IntlTimeZone
+IntlCalendar
+IntlGregorianCalendar
+IntlDateFormatter

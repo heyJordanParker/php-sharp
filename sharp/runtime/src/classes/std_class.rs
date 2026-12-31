@@ -217,10 +217,10 @@ pub fn walk(
     keyed: bool,
     scope: &[u8],
     (file, line): (&[u8], i64),
-) -> Option<(usize, Option<Key>, Mixed)> {
+) -> Option<(usize, Option<Mixed>, Mixed)> {
     let entry = |array: &Array| {
         if keyed {
-            array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
+            array.entry_from(from).map(|(next, key, value)| (next, Some(key_value(&key)), value))
         } else {
             array.value_from(from).map(|(next, value)| (next, None, value))
         }
@@ -229,6 +229,7 @@ pub fn walk(
         Mixed::Array(array) => entry(array),
         Mixed::Object(object) => object.with_properties(entry).unwrap_or_else(|| {
             classes::walked(object, from)
+                .map(|held| held.map(|(next, key, value)| (next, key.map(|key| key_value(&key)), value)))
                 .or_else(|| classes::iterator::walked(subject, from, keyed))
                 .unwrap_or_else(|| declared(object, from, keyed, scope))
         }),
@@ -240,13 +241,13 @@ pub fn walk(
 }
 
 /// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
-fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
+fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Mixed>, Mixed)> {
     let mut properties = names::slots(object)?.properties.into_iter().enumerate().skip(from);
     let (at, property) = properties.find(|(_, property)| {
         property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
     })?;
 
-    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
+    Some((at + 1, keyed.then(|| key_value(&key_of(&Text::new(property.name)))), property.value))
 }
 
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
@@ -416,7 +417,7 @@ pub unsafe extern "C" fn sharp_iteration_next(
         return false;
     };
     if let (Some(out), Some(key)) = (key_out, key) {
-        *out = key_value(&key).into_slot();
+        *out = key.into_slot();
     }
     *value_out = value.into_slot();
     *position = next;

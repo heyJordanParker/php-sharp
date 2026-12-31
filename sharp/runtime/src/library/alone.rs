@@ -19,6 +19,7 @@ use super::stream;
 use super::streamed;
 use super::string;
 use super::url;
+use super::value_error;
 use super::written;
 
 alone! {
@@ -79,7 +80,9 @@ alone! {
     };
     STRREV sharp_row_strrev "strrev(string $string)" |a| Ok(written(string::strrev(&bytes(at(a, 0)))));
     STRRPOS sharp_row_strrpos "strrpos(string $haystack, string $needle, int $offset=)" |a| {
-        Ok(string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1))).map_or(Mixed::Bool(false), Mixed::Int))
+        let found =
+            string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     };
     SYS_GET_TEMP_DIR sharp_row_sys_get_temp_dir "sys_get_temp_dir()" |_| Ok(written(file::sys_get_temp_dir()));
     TIME sharp_row_time "time()" |_| Ok(Mixed::Int(clock::time()));

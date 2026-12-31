@@ -21,7 +21,6 @@ use super::Body;
 use super::Field;
 use super::Front;
 use super::Kind;
-use super::NEW;
 use super::Value;
 use super::boxed;
 use super::full_name;
@@ -67,6 +66,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     [
         b"AppendIterator".as_slice(),
         b"DateInterval",
+        b"DOMDocument",
+        b"DOMElement",
+        b"DOMNodeList",
+        b"DOMText",
         b"DateTime",
         b"DateTimeImmutable",
         b"DateTimeInterface",
@@ -80,6 +83,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"Fiber",
         b"FilesystemIterator",
         b"InfiniteIterator",
+        b"IntlCalendar",
+        b"IntlDateFormatter",
+        b"IntlGregorianCalendar",
+        b"IntlTimeZone",
         b"IteratorIterator",
         b"LimitIterator",
         b"Locale",
@@ -236,16 +243,8 @@ impl Front<'_> {
             statements.push(mir::Statement::Throw(thrown));
             return Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements));
         }
-        let Some(error) = self.class_named(b"ValueError") else {
-            return Err(self.unsupported("A class that no file declares"));
-        };
-        self.made.insert(error);
-        let thrown = self.use_class(error)?;
-        let maker = self.function_of(error, &[NEW, b" ", site].concat());
-        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
-        let thrown = mir::Expression::New(thrown, maker, arguments);
-        let at = mir::Site { file: self.file.to_owned(), line };
-        statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
+        let thrown = self.error_made(b"ValueError", line, message)?;
+        statements.push(mir::Statement::Throw(thrown));
 
         Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
     }
@@ -759,28 +758,40 @@ impl Front<'_> {
 
             return Ok(Some((self.property_read(object, name, access), Type::Mixed)));
         }
-        let (Expression::Variable(Variable::Direct(variable)), ClassLikeMemberSelector::Identifier(name)) =
-            (property.object, &property.property)
-        else {
+        let ClassLikeMemberSelector::Identifier(name) = &property.property else {
             return Ok(None);
         };
-        // `$this` of an abstract class is an object of a class below it, which may declare what the class lacks.
-        let (local, class) = if variable.name == b"$this" {
-            let node = self.classes.get(self.class).and_then(|held| held.class);
-            if !node.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
-                return Ok(None);
+        let (held, class) = match property.object {
+            // `$this` of an abstract class is an object of a class below it, which may declare what the class lacks.
+            Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this" => {
+                let node = self.classes.get(self.class).and_then(|held| held.class);
+                if !node.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+                    return Ok(None);
+                }
+
+                (mir::Expression::Local(body.this()), self.class)
             }
+            Expression::Variable(Variable::Direct(variable)) => {
+                let Some(&local) = body.names.get(variable.name) else {
+                    return Ok(None);
+                };
+                let Some(class) = body.classes.get(local.0).copied().flatten() else {
+                    return Ok(None);
+                };
 
-            (body.this(), self.class)
-        } else {
-            let Some(&local) = body.names.get(variable.name) else {
-                return Ok(None);
-            };
-            let Some(class) = body.classes.get(local.0).copied().flatten() else {
-                return Ok(None);
-            };
+                (mir::Expression::Local(local), class)
+            }
+            object @ Expression::Access(Access::Property(_)) => {
+                let (value, Type::Object) = self.value(body, object)? else {
+                    return Ok(None);
+                };
+                let Some(class) = self.class_of(body, &value) else {
+                    return Ok(None);
+                };
 
-            (local, class)
+                (value, class)
+            }
+            _ => return Ok(None),
         };
         if !self.is_interface(class) {
             let id = self.use_class(class)?;
@@ -790,7 +801,7 @@ impl Front<'_> {
             }
         }
         self.read_by_name(access)?;
-        let object = boxed(Type::Object, mir::Expression::Local(local));
+        let object = boxed(Type::Object, held);
         let name = mir::Expression::Text(name.value.to_vec());
 
         Ok(Some((self.property_read(object, name, access), Type::Mixed)))

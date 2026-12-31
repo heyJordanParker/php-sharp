@@ -767,7 +767,7 @@ pub(crate) mod text {
             (!needle.is_empty()).then(|| places::first(text, needle, start).map_or(-1, |found| found as i64))
         },
         sharp_mb_strrpos mb_strrpos |offset| |text: &[u8], needle: &[u8]| {
-            (offset == 0).then(|| string::strrpos(text, needle).unwrap_or(-1))
+            (offset == 0).then(|| string::strrpos(text, needle, 0).ok().flatten().unwrap_or(-1))
         }, |_: &Text, _: &[u8], _: i64| None,
     }
 

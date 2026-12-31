@@ -12,7 +12,7 @@ use crate::walk::Node;
 use crate::walk::each_in;
 
 /// The runtime's functions that find a class, a method or a field of the program by its name.
-pub(crate) const BY_NAME: [&str; 38] = [
+pub(crate) const BY_NAME: [&str; 39] = [
     "sharp_eval",
     "sharp_include",
     "sharp_include_global",
@@ -37,6 +37,7 @@ pub(crate) const BY_NAME: [&str; 38] = [
     "sharp_property_isset",
     "sharp_new_of",
     "sharp_load_class",
+    "sharp_constant_of",
     "sharp_clone_object",
     "sharp_generator",
     "sharp_suspend",

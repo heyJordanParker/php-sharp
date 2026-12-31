@@ -471,16 +471,36 @@ pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'t
     Ok(at.map(|at| &text[at..]))
 }
 
-/// PHP's `strrpos` with no offset: where `needle` last starts in `text`.
-#[must_use]
-pub fn strrpos(text: &[u8], needle: &[u8]) -> Option<i64> {
-    let found = match *needle {
+/// PHP's `strrpos`: where `needle` last starts in `text`, at `offset` or after it, or no further than a negative
+/// `offset` from the end.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an `offset` outside the text.
+pub fn strrpos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, ValueError> {
+    let outside = ValueError("strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
+    let searched = searched(text.len(), needle.len(), offset).ok_or(outside)?;
+
+    Ok(last(&text[searched.clone()], needle).map(|at| (searched.start + at) as i64))
+}
+
+/// The part of a text of `size` bytes that `strrpos` searches from `offset`, or none for an offset outside it.
+fn searched(size: usize, needle: usize, offset: i64) -> Option<Range<usize>> {
+    let distance = usize::try_from(offset.unsigned_abs()).ok().filter(|&distance| distance <= size)?;
+    if offset >= 0 {
+        return Some(distance..size);
+    }
+    // A match may start at the offset, and reach past it by the needle's length.
+    Some(0..if distance < needle { size } else { size - distance + needle })
+}
+
+/// Where `needle` last starts in `text`.
+fn last(text: &[u8], needle: &[u8]) -> Option<usize> {
+    match *needle {
         [] => Some(text.len()),
         [byte] => memrchr(byte, text),
         [first, ..] => rfind(text, needle, first),
-    };
-
-    found.map(|at| at as i64)
+    }
 }
 
 fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
@@ -889,10 +909,14 @@ fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
     at.unwrap_or(text.len()) as i64
 }
 
-/// PHP's `strripos` with no offset: [`strrpos`] with ASCII letters lowered.
-#[must_use]
-pub fn strripos(text: &[u8], needle: &[u8]) -> Option<i64> {
-    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+/// PHP's `strripos`: [`strrpos`] with ASCII letters lowered.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an `offset` outside the text.
+pub fn strripos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, ValueError> {
+    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase(), offset)
+        .map_err(|_| ValueError("strripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"))
 }
 
 /// PHP's `strrchr`: `text` from where the first byte of `needle` last is, or the part before it.

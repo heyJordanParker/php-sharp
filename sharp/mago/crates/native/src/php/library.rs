@@ -59,6 +59,11 @@ pub(crate) fn row_alone(number: i64) -> Option<String> {
     said.ends_with(" alone").then(|| format!("sharp_row_{name}"))
 }
 
+/// Whether PHP's own function of the name is one of the table's.
+pub(super) fn is_library(name: &[u8]) -> bool {
+    row(name).is_some()
+}
+
 /// The number of the row that answers a call of `name` with `arguments` arguments from what it is passed alone, where
 /// its answer doesn't depend on the class that calls it, and a bit for each argument it writes. A row that writes one
 /// gives a list of its answer and then each argument as it left it.
@@ -102,7 +107,7 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        if !named || self.script {
+        if !named {
             return Ok(None);
         }
         let mut placed = vec![None; parameters.len()];
@@ -181,6 +186,14 @@ impl Front<'_> {
         let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments.is_empty());
         let found = row(name).filter(|_| !unanswered && !writes_argument(name));
         let Some((place, (written, read), reads_caller)) = found else {
+            // A package's code runs until it reaches a call of a function there is none of.
+            if self.stubs && row(name).is_none() {
+                let message = [b"Call to undefined function ".as_slice(), name, b"()"].concat();
+                let line = self.line_of(expression);
+                let error = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+
+                return Ok((mir::Expression::Throw(Box::new(error), mir::Type::Mixed), mir::Type::Mixed));
+            }
             return self.refuse(expression, "A call of this function");
         };
         self.unserializes |= name == b"unserialize" && !self.script;
@@ -221,6 +234,7 @@ impl Front<'_> {
 type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
 
 const NAMED: &[Named] = &[
+    (b"array_slice", &[b"array", b"offset", b"length", b"preserve_keys"], 2, &[None, Some(0)]),
     (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),

@@ -209,6 +209,8 @@ class DivisionByZeroError extends ArithmeticError {}
 class ArgumentCountError extends TypeError {}
 
 class ReflectionException extends Exception {}
+class IntlException extends Exception {}
+class DOMException extends Exception {}
 
 final class FiberError extends Error {}
 

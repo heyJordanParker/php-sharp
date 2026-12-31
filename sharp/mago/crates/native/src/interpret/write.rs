@@ -2,6 +2,8 @@
 
 use std::cell::OnceCell;
 
+use sharp_runtime::compiled;
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::statics;
@@ -41,12 +43,15 @@ pub(super) type Scope = Vec<(Text, Register)>;
 
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
+    let mut literals = Vec::new();
     let mut scopes = Vec::new();
     // A class the program compiled may close an object that the text lets go of.
     let destructs = program.functions.iter().any(|held| held.name.to_ascii_lowercase().ends_with(b"::__destruct"))
         || names::any_destructor();
-    let functions =
-        program.functions.iter().map(|function| code(program, function, destructs, &mut texts, &mut scopes));
+    let functions = program
+        .functions
+        .iter()
+        .map(|function| code(program, function, destructs, &mut texts, &mut literals, &mut scopes));
     let mut functions: Vec<Code> = functions.collect::<Result<_, _>>()?;
     if let Some(main) = functions.get_mut(program.main.0) {
         main.listed.clear();
@@ -68,6 +73,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
         methods,
         cases,
         texts,
+        literals,
         caught: Vec::new(),
         scopes,
     })
@@ -135,6 +141,11 @@ fn advance(register: Register, by: usize) -> Result<Register, String> {
         .ok_or_else(|| "A function with more registers than the interpreter has".to_owned())
 }
 
+/// The place of a parameter, as an instruction holds it.
+fn place(at: i64) -> Result<u16, String> {
+    u16::try_from(at).map_err(|_| "A function with more parameters than the interpreter has".to_owned())
+}
+
 type Within = Vec<(u32, bool)>;
 /// A label's name, its place, the `try`s open around it and what else is.
 type Label = (Vec<u8>, u32, usize, Within);
@@ -144,6 +155,7 @@ type Goto = (usize, Vec<u8>, usize, Within);
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
+    literals: &'program mut Vec<Mixed>,
     scopes: &'program mut Vec<Scope>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
@@ -224,12 +236,14 @@ fn code(
     function: &Function,
     destructs: bool,
     texts: &mut Vec<Text>,
+    literals: &mut Vec<Mixed>,
     scopes: &mut Vec<Scope>,
 ) -> Result<Code, String> {
     let (locals, next) = slots(function)?;
     let mut writer = Writer {
         program,
         texts,
+        literals,
         scopes,
         locals,
         destructs,
@@ -325,6 +339,43 @@ const fn is_comparison(operator: Binary) -> bool {
 }
 
 /// The constant an immediate operand holds.
+/// The value of an expression that is the same each time it runs.
+fn literal(expression: &Expression) -> Option<Mixed> {
+    match expression {
+        Expression::Int(value) => Some(Mixed::Int(*value)),
+        Expression::Float(value) => Some(Mixed::Float(*value)),
+        Expression::Bool(value) => Some(Mixed::Bool(*value)),
+        Expression::Text(text) => Some(Mixed::String(Text::new(text.clone()))),
+        Expression::Null(Type::Mixed) => Some(Mixed::Null),
+        Expression::ArrayOf(items) => literal_array(items),
+        Expression::Boxed(_, inner)
+        | Expression::At(_, inner)
+        | Expression::Called(_, inner)
+        | Expression::Gave(_, inner) => literal(inner),
+        _ => None,
+    }
+}
+
+/// The array of the items, where each is a literal under a literal `int` or `string` key, or none.
+fn literal_array(items: &[Item]) -> Option<Mixed> {
+    let mut array = Array::new();
+    for item in items {
+        match item {
+            Item::Next(value) => array.push(literal(value)?),
+            Item::At(key, value) => {
+                let key = literal(key)?;
+                if !matches!(key, Mixed::Int(_) | Mixed::String(_)) {
+                    return None;
+                }
+                array.insert(compiled::key(&key), literal(value)?);
+            }
+            Item::Spread(_) => return None,
+        }
+    }
+
+    Some(Mixed::Array(array))
+}
+
 fn immediate(expression: &Expression) -> Option<i32> {
     match expression {
         Expression::Int(value) => i32::try_from(*value).ok(),
@@ -526,11 +577,13 @@ impl Writer<'_> {
                 | "sharp_call_value"
                 | "sharp_call_spread"
                 | "sharp_property_share"
+                | "sharp_spread"
                 | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
                 | "sharp_trace"
                 | "sharp_trace_text"
+                | "sharp_spread_get"
                 | operators::NOT,
                 ..,
             )
@@ -539,7 +592,10 @@ impl Writer<'_> {
                 "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
-            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share" | "sharp_offset_unset", ..)
+            | Expression::Mutate(
+                "sharp_array_share" | "sharp_mixed_share" | "sharp_array_unset" | "sharp_offset_unset",
+                ..,
+            )
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -1334,6 +1390,24 @@ impl Writer<'_> {
             Expression::Given(symbol @ ("sharp_eval" | "sharp_include" | "sharp_require"), _, arguments) => {
                 self.run_text(symbol, arguments, to)?;
             }
+            Expression::Runtime("sharp_left_out", _, held) => {
+                let [Expression::Int(local), Expression::Int(position)] = held.as_slice() else {
+                    return Err("A parameter with no place".to_owned());
+                };
+                let (local, position) = (place(*local)?, place(*position)?);
+                self.instructions.push(Instruction::LeftOut { to, local, position });
+            }
+            Expression::Runtime(symbol @ ("sharp_spread_get" | "sharp_spread_has"), _, held) => {
+                let [ordered, Expression::Int(at)] = held.as_slice() else {
+                    return Err("An argument with no place".to_owned());
+                };
+                let (array, at) = (self.shared_part(Some(ordered))?, place(*at)?);
+                self.instructions.push(if *symbol == "sharp_spread_has" {
+                    Instruction::SpreadHas { to, array, at }
+                } else {
+                    Instruction::SpreadGet { to, array, at }
+                });
+            }
             Expression::Given("sharp_variables", _, held) => {
                 let scope = self.scope(held)?;
                 self.instructions.push(Instruction::Variables { to, scope });
@@ -1519,6 +1593,7 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
+                | "sharp_spread"
                 | "sharp_new_of"
                 | "sharp_callable"
                 | "sharp_exit"
@@ -1557,6 +1632,7 @@ impl Writer<'_> {
                     "sharp_arm" => By::Arm,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
+                    "sharp_spread" => By::Ordered,
                     "sharp_new_of" => By::NewOf,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
@@ -1609,7 +1685,7 @@ impl Writer<'_> {
                 let shared = self.shared_part(passed.first())?;
                 self.in_place(place, |array| Instruction::BindEntry { array, key: None, shared })?;
             }
-            Expression::Mutate("sharp_offset_unset", place, passed, _) => {
+            Expression::Mutate("sharp_array_unset" | "sharp_offset_unset", place, passed, _) => {
                 let key = self.shared_part(passed.first())?;
                 self.in_place(place, |array| Instruction::Remove { array, key })?;
             }
@@ -1789,10 +1865,17 @@ impl Writer<'_> {
                 let (told, classes) = (self.text(told), self.text(classes));
                 self.instructions.push(Instruction::Check { mask: types, to, from, told, classes });
             }
+            Expression::ArrayOf(items) if !items.is_empty() && literal_array(items).is_some() => {
+                let literal = self.literals.len() as u32;
+                self.literals.extend(literal_array(items));
+                self.instructions.push(Instruction::Literal { to, literal });
+            }
             Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.
                 let array = self.take(File::Value)?;
                 self.instructions.push(Instruction::NewArray { to: array });
+                // The array holds what each item gave, so the next item takes the same registers.
+                let item_mark = self.next;
                 for item in items {
                     let instruction = match item {
                         Item::Next(value) => Instruction::Push { array, value: self.operand(value)? },
@@ -1806,6 +1889,7 @@ impl Writer<'_> {
                         }
                     };
                     self.instructions.push(instruction);
+                    self.next = item_mark;
                 }
                 self.copy(into, array);
             }
@@ -1897,6 +1981,11 @@ impl Writer<'_> {
             },
             Type::Float => Instruction::Float { operator, to, left, right },
             Type::Mixed => Instruction::Operate { operator, to, left, right },
+            Type::Object if operator == Binary::Equal => Instruction::SameObject { to, left, right },
+            Type::Object if operator == Binary::NotEqual => {
+                self.instructions.push(Instruction::SameObject { to, left, right });
+                Instruction::Unary { operator: Unary::Not, to, from: to }
+            }
             Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
             Type::Text if operator == Binary::NotEqual => {
                 self.instructions.push(Instruction::TextEqual { to, left, right });

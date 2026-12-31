@@ -236,6 +236,73 @@ greet('you');
 }
 
 #[test]
+fn a_text_names_its_arguments_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    // What a function called by name prints goes to the console, so each gives back its text.
+    let text = b"
+function pair($a, $b = 'b', $c = 'c')
+{
+    return $a . $b . $c . ';';
+}
+function said($word)
+{
+    echo $word;
+
+    return $word;
+}
+function numbers($a, $b = 2 * 3)
+{
+    yield $a;
+    yield $b;
+}
+class Held
+{
+    public function __construct($left = 'l', $right = 'r')
+    {
+        echo $left, $right, ';';
+    }
+
+    public function both($one = 1, $two = 2)
+    {
+        return $one . $two . ';';
+    }
+
+    public static function last($first = 'f', $second = 's')
+    {
+        return $first . $second . ';';
+    }
+}
+
+echo pair(a: 'A');
+echo pair(c: 'C', a: 'A');
+echo pair('A', c: 'C');
+echo pair(b: said('2'), a: said('1'));
+$held = new Held(right: 'R');
+echo $held->both(two: 'T');
+echo Held::last(second: 'S');
+echo pair(...['a' => 'x'], c: 'z');
+$value = function ($one = 'o', $two = 't') {
+    return $one . $two . ';';
+};
+echo $value();
+echo $value(two: 'W');
+echo (new Held(...['L']))->both(...[9]);
+echo call_user_func('pair', 'd');
+echo call_user_func('pair', c: 'u', a: 'a');
+foreach (call_user_func('numbers', 1) as $number) {
+    echo $number;
+}
+echo ';';
+echo implode(',', array_slice([4, 5, 6], 1, preserve_keys: true)), ';';
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "Abc;AbC;AbC;2112c;lR;1T;fS;xbz;ot;oW;Lr;92;dbc;abu;16;5,6;");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 $list[] = 'a';
@@ -254,6 +321,54 @@ return $last * 2;
 
     assert_eq!(String::from_utf8(output)?, "0=a;1=b;c=3;");
     assert!(matches!(returned, sharp_runtime::mixed::Mixed::Int(6)));
+
+    Ok(())
+}
+
+/// PHP 8.5 reads a list of any length, as a package's data file holds one.
+#[test]
+fn an_array_literal_holds_more_entries_than_a_function_has_registers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "<?php
+class Posting
+{{
+    public static function run(int $turns): int
+    {{
+        $held = [{}];
+
+        return count($held);
+    }}
+}}
+",
+        "1,".repeat(70000)
+    );
+
+    assert_eq!(interpreted(&[("Posting.php", source.as_bytes())], b"Posting", b"run", 1)?, "70000\n");
+
+    Ok(())
+}
+
+/// What PHP 8.5 gives for the same code: a write to a literal array leaves the literal as it was written.
+#[test]
+fn an_array_literal_is_as_written_each_time_it_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+class Posting
+{
+    public static function run(int $turns): int
+    {
+        $told = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            $held = ['7' => 'b', 'a' => [1, 2]];
+            $held[] = 'c';
+            $told = $told * 10 + count($held);
+        }
+
+        return $told;
+    }
+}
+";
+
+    assert_eq!(interpreted(&[("Posting.php", source)], b"Posting", b"run", 2)?, "33\n");
 
     Ok(())
 }
@@ -368,6 +483,473 @@ echo Printing::run(10), PHP_EOL;
     mago_native::eval::run(text, &mut output)?;
 
     assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm9fullmm Number\n");
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints for the same calls of ext/intl's calendars, time zones and date formatters.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_dates_through_icu() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Dates
+{
+    private static function zone(string $name): IntlTimeZone
+    {
+        return IntlTimeZone::createTimeZone($name);
+    }
+
+    private static function calendar(IntlTimeZone $zone): IntlCalendar
+    {
+        return new IntlGregorianCalendar($zone, 'en_US_POSIX');
+    }
+
+    private static function formatter(string $pattern, string $zone): IntlDateFormatter
+    {
+        return new IntlDateFormatter('en_US_POSIX', IntlDateFormatter::FULL,
+            IntlDateFormatter::FULL, self::zone($zone), IntlDateFormatter::GREGORIAN, $pattern);
+    }
+
+    public static function run(int $turns): int
+    {
+        $paris = self::zone('Europe/Paris');
+        echo $paris->getID(), ' ', self::zone('GMT+0530')->getID(), ' ',
+            self::zone('Nowhere/City')->getID(), ' ', $paris->getRawOffset(), PHP_EOL;
+        $paris->getOffset(1_700_000_000_000.0, false, $raw, $saving);
+        echo $raw, ' ', $saving, PHP_EOL;
+        $paris->getOffset(1_719_792_000_000, true, $_, $summer);
+        echo $summer, ' ', (int) $paris->useDaylightTime(), PHP_EOL;
+        $calendar = self::calendar($paris);
+        $calendar->clear();
+        $calendar->setDateTime(2024, 2, 31, 2, 30, 0);
+        $calendar->set(IntlCalendar::FIELD_EXTENDED_YEAR, 2024);
+        echo (int) ($calendar->getTime() / 1000), ' ', $calendar->get(IntlCalendar::FIELD_HOUR_OF_DAY), PHP_EOL;
+        $calendar->setSkippedWallTimeOption(IntlCalendar::WALLTIME_NEXT_VALID);
+        $calendar->clear();
+        $calendar->setDateTime(2024, 2, 31, 2, 30, 0);
+        echo (int) ($calendar->getTime() / 1000), ' ', (int) ($calendar instanceof IntlCalendar), PHP_EOL;
+        $calendar->setTime(-86_400_000 * 700_000);
+        echo $calendar->get(IntlCalendar::FIELD_EXTENDED_YEAR), ' ',
+            $calendar->get(IntlCalendar::FIELD_JULIAN_DAY), PHP_EOL;
+        $formatter = self::formatter("uuuu-MM-dd'T'HH:mm:ssxxx", 'GMT+05:00');
+        echo $formatter->format(1_700_000_000), ' ', $formatter->format($calendar), PHP_EOL;
+        $reader = self::formatter('uuuu-MM-dd HH:mm:ss.SSS', 'UTC');
+        $read = $reader->getCalendarObject();
+        $read->clear();
+        $reader->setCalendar($read);
+        echo (int) (false === $reader->parseToCalendar('not a date')), ' ';
+        $reader->parseToCalendar('2023-11-14 22:13:20.500');
+        echo (int) $reader->getCalendarObject()->getTime(), PHP_EOL;
+        $at = new DateTimeImmutable('2024-07-01 00:00:00 UTC');
+        echo (new DateTimeZone('Europe/Paris'))->getOffset($at), ' ', INTL_ICU_VERSION[0], ' ',
+            IntlTimeZone::getIanaID('US/Eastern'), ' ', locale_get_default(), PHP_EOL;
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Dates.php", source)], b"Dates", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "Europe/Paris GMT+05:30 Etc/Unknown 3600000\n3600000 0\n3600000 1\n1711848600 3\n1711846800 1\n53 1740588\n2023-11-15T03:13:20+05:00 0053-06-21T05:00:00+05:00\n1 1700000000500\n7200 7 America/New_York en_US_POSIX\n0\n"
+    );
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints for the same reads of a constant of a class a value names.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_the_constant_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Coded
+{
+    public const CODE = 'interface';
+}
+
+class Prefixes_33
+{
+    public const DATA = [33 => 'France', 331 => 'Paris'];
+    protected const KEPT = 'kept';
+
+    public static function read(string $class): string
+    {
+        return $class::KEPT;
+    }
+}
+
+final class Prefixes_331 extends Prefixes_33
+{
+}
+
+final class Named implements Coded
+{
+}
+
+enum Side
+{
+    case Left;
+}
+
+final class Constants
+{
+    public static function run(int $turns): int
+    {
+        foreach (['33', '331'] as $prefix) {
+            $class = 'Prefixes_' . $prefix;
+            echo (int) class_exists($class), ' ', $class::DATA[33], ' ', Prefixes_33::read($class), PHP_EOL;
+        }
+        $named = new Named();
+        $side = 'Side';
+        echo $named::CODE, ' ', $side::Left->name, PHP_EOL;
+        foreach (['Prefixes_1', 'Named', 'Prefixes_33', 7] as $class) {
+            try {
+                echo $class::KEPT, PHP_EOL;
+            } catch (Error $error) {
+                echo $error->getMessage(), PHP_EOL;
+            }
+        }
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Constants.php", source)], b"Constants", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "1 France kept\n1 France kept\ninterface Left\nClass \"Prefixes_1\" not found\nUndefined constant Named::KEPT\nCannot access protected constant Prefixes_33::KEPT\nClass name must be a valid object or a string\n0\n"
+    );
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints for the same reads of XML through ext/dom.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_xml_through_dom() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Xml
+{
+    private static function parse(string $xml): DOMElement
+    {
+        $document = new DOMDocument();
+        $document->loadXML($xml);
+
+        return $document->documentElement;
+    }
+
+    private static function walk(DOMElement $element): void
+    {
+        $formats = $element->getElementsByTagName('format');
+        echo $formats->length, ' ', count($formats), ' ', $formats->item(0)->firstChild->nodeValue, PHP_EOL;
+        echo (int) (null === $formats->item(2)), ' ', (int) ($formats->item(0) instanceof DOMElement), PHP_EOL;
+        foreach ($formats as $at => $format) {
+            echo $at, ' [', $format->getAttribute('pattern'), '] ', (int) $format->hasAttribute('pattern'), ' ',
+                $format->nodeValue, PHP_EOL;
+        }
+        $copy = $element->cloneNode(true);
+        $copy->removeChild($copy->getElementsByTagName('format')->item(0));
+        echo $copy->getElementsByTagName('format')->length, ' ', $formats->length, PHP_EOL;
+    }
+
+    public static function run(int $turns): int
+    {
+        $root = self::parse(<<<'XML'
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE territory [<!ELEMENT territory ANY>]>
+            <territory id="33"><!-- national --><format pattern="(\d)
+                x">$1 &amp; &lt;2&#62;</format><format>$2</format></territory>
+            XML);
+        echo $root->getAttribute('id'), ' [', $root->getAttribute('none'), ']', PHP_EOL;
+        self::walk($root);
+        $document = new DOMDocument();
+        echo (int) (null === $document->documentElement), PHP_EOL;
+        echo (int) @$document->loadXML('<a><b></a>'), PHP_EOL;
+        echo (int) @$document->load('/nowhere.xml'), PHP_EOL;
+        try {
+            $document->loadXML('');
+        } catch (ValueError $error) {
+            echo $error->getMessage(), PHP_EOL;
+        }
+        file_put_contents('/tmp/sharp-dom.xml', '<a><format>one</format></a>');
+        $document->load('/tmp/sharp-dom.xml');
+        $document->normalizeDocument();
+        foreach ($document->getElementsByTagName('format') as $format) {
+            echo $format->nodeValue, PHP_EOL;
+        }
+        unlink('/tmp/sharp-dom.xml');
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Xml.php", source)], b"Xml", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "33 []\n2 2 $1 & <2>\n1 1\n0 [(\\d)     x] 1 $1 & <2>\n1 [] 0 $2\n1 2\n1\n0\n0\nDOMDocument::loadXML(): Argument #1 ($source) must not be empty\none\n0\n"
+    );
+
+    Ok(())
+}
+
+/// A polyfill declares each function PHP lacks, and PHP runs its own where it has one.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_runs_php_s_own_function_over_a_polyfill() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+if (!function_exists('mb_substr')) {
+    function mb_substr($string, $start, $length = null)
+    {
+        return 'polyfill';
+    }
+}
+
+if (!function_exists('no_such_function')) {
+    function no_such_function()
+    {
+        return 'declared';
+    }
+}
+
+final class Polyfilled
+{
+    public static function run(int $turns): int
+    {
+        echo mb_substr('abc', 1), ' ', no_such_function(), PHP_EOL;
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Polyfilled.php", source)], b"Polyfilled", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "bc declared\n0\n");
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints as it reads a serialized enum case.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_unserializes_an_enum_case() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+enum Source: int
+{
+    case Unspecified = 0;
+    case Dialed = 5;
+
+    public const Home = self::Dialed;
+}
+
+final class PhoneNumber
+{
+    public ?Source $source = Source::Unspecified;
+
+    public function __serialize(): array
+    {
+        return [$this->source];
+    }
+
+    public function __unserialize(array $data): void
+    {
+        [$this->source] = $data;
+    }
+}
+
+final class Reads
+{
+    public static function run(int $turns): int
+    {
+        $number = new PhoneNumber();
+        $number->source = Source::Dialed;
+        $read = unserialize(serialize($number));
+        echo (int) ($read->source === Source::Dialed), ' ', $read->source->value, ' ',
+            (int) (unserialize('E:18:"source:Unspecified";') === Source::Unspecified), PHP_EOL;
+        echo serialize([Source::Dialed, Source::Dialed]), PHP_EOL;
+        echo (int) @unserialize('E:11:"Source:Nope";'), (int) @unserialize('E:11:"Source:Home";'),
+            (int) @unserialize('E:6:"Nope:A";'), (int) @unserialize('E:13:"PhoneNumber:A";'), PHP_EOL;
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1 5 1\na:2:{i:0;E:13:\"Source:Dialed\";i:1;r:2;}\n0000\n0\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_unserializes_an_object_held_twice() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+final class Node
+{
+    public ?Node $peer = null;
+    public int $value = 0;
+}
+
+final class Reads
+{
+    public static function run(int $turns): int
+    {
+        $node = new Node();
+        $twice = unserialize(serialize([$node, $node]));
+        $twice[0]->value = 7;
+        echo (int) ($twice[0] === $twice[1]), $twice[1]->value, PHP_EOL;
+        $node->peer = $node;
+        $read = unserialize(serialize($node));
+        $read->value = 3;
+        echo (int) ($read->peer === $read), $read->peer->value, PHP_EOL;
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "17\n13\n0\n");
+
+    Ok(())
+}
+
+/// What PHP 8.5 prints for the same code: an `int` past its range is a `float`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_s_int_past_its_range_is_a_float() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+final class Reads
+{
+    private static function add(int $one, int $two)
+    {
+        return $one + $two;
+    }
+
+    private static function typed(int $one, int $two): int
+    {
+        return $one * $two;
+    }
+
+    public static function run(int $turns): int
+    {
+        $most = 9223372036854775807;
+        $least = -9223372036854775807 - 1;
+        echo self::add($most, 1), ' ', $most * 2, ' ', $least - 1, ' ', -$least, PHP_EOL;
+        $sum = $most;
+        $sum += 1;
+        $count = $most;
+        $count++;
+        $down = $least;
+        --$down;
+        echo $sum, ' ', $count, ' ', $down, PHP_EOL;
+        for ($at = 0, $hash = 0; $at < 3; $at++) {
+            $hash = $hash * 1000000000 + 999999999;
+        }
+        echo $at, ' ', $hash, PHP_EOL;
+        try {
+            self::typed($most, 2);
+        } catch (TypeError $error) {
+            echo 'TypeError', PHP_EOL;
+        }
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    let past = "9.2233720368548E+18 1.844674407371E+19 -9.2233720368548E+18 9.2233720368548E+18\n\
+                9.2233720368548E+18 9.2233720368548E+18 -9.2233720368548E+18\n3 1.0E+27\nTypeError\n0\n";
+    assert_eq!(compiled(&program)?, past);
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_walks_a_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+final class Reads
+{
+    public static function pairs(): iterable
+    {
+        yield 'a' => 1;
+        yield 'b' => 2;
+    }
+
+    public static function breaks(): iterable
+    {
+        yield 1;
+        throw new RuntimeException('broke');
+    }
+
+    public static function run(int $turns): int
+    {
+        foreach (self::pairs() as $key => $value) {
+            echo $key, $value;
+        }
+        $pairs = self::pairs();
+        foreach ($pairs as $value) {
+            echo $value;
+        }
+        try {
+            foreach ($pairs as $value) {
+                echo $value;
+            }
+        } catch (Exception $e) {
+            echo ' ', $e->getMessage();
+        }
+        try {
+            foreach (self::breaks() as $value) {
+                echo ' ', $value;
+            }
+        } catch (RuntimeException $e) {
+            echo ' ', $e->getMessage(), PHP_EOL;
+        }
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "a1b212 Cannot traverse an already closed generator 1 broke\n0\n");
 
     Ok(())
 }

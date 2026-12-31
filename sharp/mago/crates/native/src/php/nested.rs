@@ -218,9 +218,7 @@ impl Front<'_> {
         self.null_taken(body, &taken, &mut within)?;
         let place = self.array_place(body, access.array)?;
         let key = self.value_of(body, key, Type::Mixed)?;
-        self.offsets(&[b"offsetunset"]);
-        let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
-        within.push(mir::Statement::Evaluate(unset));
+        within.push(self.entry_removed(body, place, key));
         self.put_back(body, taken, &mut within);
         for place in held {
             body.held.remove(&place);

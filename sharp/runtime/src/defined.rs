@@ -49,6 +49,31 @@ pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
     Words::new(read(&compiled::text(&name)))
 }
 
+/// `$class::NAME` as compiled PHP reads it, where `class` holds a class's name or an object of it.
+///
+/// # Safety
+///
+/// `class`, `name` and `from`, the class whose code reads, each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_constant_of(class: *const Slot, name: *const Slot, from: *const Slot) -> Words {
+    // SAFETY: the caller's contract above, for each of the three.
+    let [class, name, from] = [class, name, from].map(|held| borrowed(unsafe { &*held }));
+    let class = match &*class {
+        Mixed::String(class) => class.to_vec(),
+        value => names::class_of(value, b""),
+    };
+    if class.is_empty() {
+        thrown(b"Error", "Class name must be a valid object or a string");
+
+        return Words::new(Mixed::Null);
+    }
+
+    let from = compiled::text(&from);
+    let reached = |constant: &ClassConstant| names::reaches(constant.visibility, &constant.declared_by, &from);
+
+    Words::new(read_of_class(&class, &compiled::text(&name), reached))
+}
+
 /// `defined` as compiled PHP calls it.
 ///
 /// # Safety
@@ -87,7 +112,7 @@ pub fn define(name: &[u8], value: Mixed) -> bool {
 #[must_use]
 pub fn read(name: &[u8]) -> Mixed {
     if let Some((class, constant)) = of_class(name) {
-        return read_of_class(class, constant);
+        return read_of_class(class, constant, reached);
     }
 
     find(name).unwrap_or_else(|| {
@@ -136,7 +161,7 @@ fn reached(constant: &ClassConstant) -> bool {
 }
 
 /// The value of a class's constant as the running call reads it.
-fn read_of_class(class: &[u8], name: &[u8]) -> Mixed {
+fn read_of_class(class: &[u8], name: &[u8], reached: impl Fn(&ClassConstant) -> bool) -> Mixed {
     let class = &names::scoped(class);
     handlers::load_class(class);
     if crate::throw::throwing() {

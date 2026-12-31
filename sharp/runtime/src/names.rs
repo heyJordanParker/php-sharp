@@ -6,8 +6,6 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -28,11 +26,15 @@ use crate::classes::array_object;
 use crate::classes::caching_iterator;
 use crate::classes::date_time;
 use crate::classes::directory;
+use crate::classes::dom;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
 use crate::classes::hash_context;
 use crate::classes::heap;
+use crate::classes::intl_calendar;
+use crate::classes::intl_date_formatter;
+use crate::classes::intl_time_zone;
 use crate::classes::linked_list;
 use crate::classes::locale;
 use crate::classes::object_storage;
@@ -359,10 +361,14 @@ struct Variant {
     parent: Vec<u8>,
 }
 
+/// The tables of names, which every call by name reads, so they hash with the fast hasher.
+type HashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
+type HashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
+
 #[derive(Default)]
 struct Names {
-    functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
-    classes: hashbrown::HashMap<Vec<u8>, Class, foldhash::fast::RandomState>,
+    functions: HashMap<Vec<u8>, Callable>,
+    classes: HashMap<Vec<u8>, Class>,
     /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
     members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
@@ -569,6 +575,20 @@ fn declare_built_ins(names: &mut Names) {
     names.declare_built_in(&date_time::ZONE_CLASS);
     names.declare_built_in(&date_time::INTERVAL_CLASS);
     names.declare_built_in(&locale::CLASS);
+    names.declare_built_in(&intl_time_zone::CLASS);
+    names.declare_built_in(&dom::DOCUMENT_CLASS);
+    names.declare_built_in(&dom::ELEMENT_CLASS);
+    names.declare_built_in(&dom::TEXT_CLASS);
+    names.declare_built_in(&dom::LIST_CLASS);
+    let above = [b"IteratorAggregate".as_slice(), b"Traversable", b"Countable"].map(<[u8]>::to_vec);
+    let above = names.listed(&above);
+    names.classes.entry(folded(dom::LIST_CLASS.name)).or_default().above = above;
+    names.declare_built_in(&intl_date_formatter::CLASS);
+    names.declare_built_in(&intl_calendar::GREGORIAN_CLASS);
+    let calendar = names.classes.entry(folded(b"IntlCalendar")).or_default();
+    calendar.name = b"IntlCalendar".to_vec();
+    let gregorian = names.classes.entry(folded(intl_calendar::GREGORIAN_CLASS.name)).or_default();
+    gregorian.parent = folded(b"IntlCalendar");
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
@@ -702,6 +722,36 @@ fn declare_built_ins(names: &mut Names) {
 /// PHP finds a function, a class and a method without the case of ASCII letters.
 fn folded(name: &[u8]) -> Vec<u8> {
     name.to_ascii_lowercase()
+}
+
+/// A name folded for one lookup, which takes no memory of its own where the name is as short as names are.
+enum Folded {
+    Short([u8; 64], usize),
+    Long(Vec<u8>),
+}
+
+impl Folded {
+    fn new(name: &[u8]) -> Self {
+        let mut short = [0; 64];
+        let Some(held) = short.get_mut(..name.len()) else {
+            return Self::Long(folded(name));
+        };
+        held.copy_from_slice(name);
+        held.make_ascii_lowercase();
+
+        Self::Short(short, name.len())
+    }
+}
+
+impl std::ops::Deref for Folded {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Short(held, length) => &held[..*length],
+            Self::Long(held) => held,
+        }
+    }
 }
 
 /// Declares a function, which replaces one of the same name.
@@ -1574,19 +1624,27 @@ pub(crate) fn unchecked_property(class: &[u8]) -> Option<Vec<u8>> {
     held.fields.iter().find(|field| field.state == State::Unchecked).map(|field| field.name.clone())
 }
 
-/// PHP's `unserialize` of an object of the class, whose properties are `data`: it makes the object with no constructor
-/// run, then fills it, or hands the data to its `__unserialize`. None where the program compiled no such class.
-pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
+/// The object PHP's `unserialize` makes of the class before it reads the data, with no constructor run. None where
+/// the program compiled no such class.
+pub(crate) fn bare_of(class: &[u8]) -> Option<Mixed> {
     handlers::load_class(class);
-    let value = bare(class)?;
+
+    bare(class)
+}
+
+/// Fills the object with the properties `data`, or hands the data to its `__unserialize`. What the class refuses it
+/// throws.
+pub(crate) fn restore(value: &Mixed, data: &Array) {
     let Mixed::Object(object) = &value else {
-        return Some(value);
+        return;
     };
-    let (name, places) = places(object)?;
+    let Some((name, places)) = places(object) else {
+        return;
+    };
     if has_method(&name, b"__unserialize") {
         drop(invoke_method(b"__unserialize", vec![value.clone(), Mixed::Array(data.clone())], &name));
 
-        return Some(value);
+        return;
     }
     let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let keys: Vec<[Vec<u8>; 2]> = places
@@ -1618,17 +1676,17 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
             );
             assert!(raise(b"error", &message), "{message}");
 
-            return Some(Mixed::Null);
+            return;
         };
         if !put(object, &name, &places[at], held, false) {
-            return Some(Mixed::Null);
+            return;
         }
         filled[at] = true;
     }
     if has_method(&name, b"__wakeup") {
         drop(invoke_method(b"__wakeup", vec![value.clone()], &name));
 
-        return Some(value);
+        return;
     }
     let missing = places.iter().zip(&filled).find(|(place, filled)| place.state != State::Held && !**filled);
     if let Some((place, _)) = missing {
@@ -1638,11 +1696,7 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
             shown(&place.name)
         );
         assert!(raise(b"error", &message), "{message}");
-
-        return Some(Mixed::Null);
     }
-
-    Some(value)
 }
 
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
@@ -1884,15 +1938,16 @@ impl Names {
     /// What a call of `method` on the class of the folded name `key` runs, from code of the class `from`, or of no
     /// class.
     fn method(&self, key: &[u8], method: &[u8], from: &[u8], magic: &[u8]) -> Found {
-        let (wanted, from_key) = (folded(method), folded(from));
+        let (wanted, from_key) = (Folded::new(method), Folded::new(from));
+        let (wanted, from_key) = (&*wanted, &*from_key);
         // The calling class's own private method goes before what a class below it declares under the name.
-        let own = self
-            .classes
-            .get(&from_key)
-            .and_then(|held| held.methods.get(&wanted))
-            .filter(|held| held.visibility == Visibility::Private && folded(&held.declared_by) == from_key);
+        let own = Some(from_key)
+            .filter(|from_key| !from_key.is_empty())
+            .and_then(|from_key| self.classes.get(from_key))
+            .and_then(|held| held.methods.get(wanted))
+            .filter(|held| held.visibility == Visibility::Private && *Folded::new(&held.declared_by) == *from_key);
         if let Some(own) = own
-            && self.descends(key, &from_key)
+            && self.descends(key, from_key)
         {
             return Found::Method(own.callable);
         }
@@ -1901,17 +1956,17 @@ impl Names {
         let from_traits = || {
             uses_of(key)
                 .iter()
-                .find_map(|used| self.classes.get(&folded(used)).and_then(|held| held.methods.get(&wanted)))
+                .find_map(|used| self.classes.get(&folded(used)).and_then(|held| held.methods.get(wanted)))
         };
-        let found = class.and_then(|held| held.methods.get(&wanted)).or_else(from_traits);
+        let found = class.and_then(|held| held.methods.get(wanted)).or_else(from_traits);
         if let Some(found) = found {
-            let declaring = folded(&found.declared_by);
+            let declaring = Folded::new(&found.declared_by);
             let reached = match found.visibility {
                 Visibility::Public => true,
-                Visibility::Private => from_key == declaring,
+                Visibility::Private => *from_key == *declaring,
                 Visibility::Protected => {
-                    let first = self.first_declaring(&declaring, &wanted);
-                    !from_key.is_empty() && (self.descends(&from_key, first) || self.descends(first, &from_key))
+                    let first = self.first_declaring(&declaring, wanted);
+                    !from_key.is_empty() && (self.descends(from_key, first) || self.descends(first, from_key))
                 }
             };
             if reached {
@@ -2007,12 +2062,15 @@ pub unsafe extern "C" fn sharp_arguments(
         let (false, Ok(mask), Some(value)) = (untyped, mask.parse::<u64>(), given.get_mut(first + place)) else {
             continue;
         };
-        match crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
+        let gathered = name.starts_with("...");
+        let read = crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask);
+        match read.and_then(|read| if gathered { of_named_class(read, written) } else { Ok(read) }) {
             Ok(read) => *value = read,
             Err(refused) => {
                 let was = type_name(&refused);
                 let position = place + 1;
-                let why = format!("{method}(): Argument #{position} ({name}) must be of type {written}, {was} given");
+                let shown = name.trim_start_matches('.');
+                let why = format!("{method}(): Argument #{position} ({shown}) must be of type {written}, {was} given");
                 assert!(raise(b"typeerror", &why), "{why}");
 
                 return usize::MAX;
@@ -2040,6 +2098,14 @@ pub unsafe extern "C" fn sharp_arguments(
     }
 
     holds.max(first)
+}
+
+/// The value, or the object of no class the written type names. A variadic parameter's function checks none itself.
+fn of_named_class(value: Mixed, written: &str) -> Result<Mixed, Mixed> {
+    let classes = written.strip_prefix('?').unwrap_or(written);
+    let any = classes.split('|').any(|one| matches!(one, "object" | "callable" | "iterable" | "mixed"));
+
+    if !any && is_of_another(&value, classes.as_bytes()) { Err(value) } else { Ok(value) }
 }
 
 /// A copy of the object with its properties, which `__clone` has not run on.
@@ -2382,7 +2448,12 @@ pub(crate) fn method_parameters(class: &[u8], method: &[u8]) -> Option<Parameter
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_signature(class: Text, method: Text, signature: Text) {
     let [class, method, signature] = [class, method, signature].map(std::mem::ManuallyDrop::new);
-    let key = [folded(&class), folded(&method)].join(b"::".as_slice());
+    declare_signature(&class, &method, &signature);
+}
+
+/// Keeps the parameters of the method of a class, or of the function of no class, for calls by name.
+pub fn declare_signature(class: &[u8], method: &[u8], signature: &[u8]) {
+    let key = [folded(class), folded(method)].join(b"::".as_slice());
     let mut names = changing();
     names.signatures.insert(key, signature.to_vec());
 }
@@ -3235,7 +3306,7 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     };
     // PHP calls a static method through an object of its class, and gives it no object.
     if let Some(held) = names.classes.get(class)
-        && held.methods.get(&folded(method)).is_some_and(|found| !found.instance)
+        && held.methods.get(&*Folded::new(method)).is_some_and(|found| !found.instance)
     {
         let name = held.name.clone();
         drop(names);
@@ -3324,7 +3395,8 @@ pub fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &
         }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
             Some(at) => of_class(&name[..at], &name[at + 2..], arguments),
-            None => invoke_function(name, arguments),
+            // One of PHP's own that asks which class calls it, as `array_map` does, is told of this one.
+            None => calling_from(from, called, || invoke_function(name, arguments)),
         },
         Mixed::Array(pair) => {
             let holder = pair.get(&Key::Word(0))?;
@@ -3571,6 +3643,13 @@ thread_local! {
     static TAKEN_GAPS: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The parameters the call by name that now starts gives nothing, a bit for each place. An interpreted function takes
+/// them as it starts.
+#[must_use]
+pub fn take_gaps() -> u64 {
+    GAPS.take()
+}
+
 /// The parameters the call that runs a wrapper gave nothing, which take their defaults.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_arguments_gaps() -> i64 {
@@ -3623,7 +3702,8 @@ pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
 
 /// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value
 /// is not callable, and `null` where PHP throws for the arguments, which this then has.
-pub(crate) fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
+#[must_use]
+pub fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
     let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
         arguments.iter().map(|(_, value)| value).collect()
     } else {

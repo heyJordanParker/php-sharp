@@ -3,6 +3,8 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use crate::value::no_object_key;
+use crate::var::unserialize;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
@@ -68,6 +70,25 @@ pub fn key_value(key: &Key) -> Mixed {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_new() -> Array {
     Array::new()
+}
+
+/// The array of literals the compiler stored as `serialize` writes one.
+///
+/// # Safety
+///
+/// `text` points at `length` bytes.
+///
+/// # Panics
+///
+/// Panics where the bytes are no stored array, which the compiler never writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_array_literal(text: *const u8, length: usize) -> Array {
+    // SAFETY: the caller gives `length` bytes.
+    let stored = unsafe { std::slice::from_raw_parts(text, length) };
+    let read = unserialize(stored, &mut |_| {});
+    let Ok(Mixed::Array(array)) = read else { panic!("The compiler stored an array the runtime does not read.") };
+
+    array
 }
 
 #[unsafe(no_mangle)]
@@ -361,6 +382,13 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     })
 }
 
+/// Throws PHP's `DivisionByZeroError`, and gives what an operator that threw gives.
+fn divided_by_zero(why: &str) -> Mixed {
+    assert!(names::raise(b"DivisionByZeroError", why), "{why}");
+
+    Mixed::Null
+}
+
 fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     if let (0, Mixed::Array(one), Mixed::Array(two)) = (operator, one, two) {
         let mut union = one.clone();
@@ -386,11 +414,15 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
             Number::Float(value) => *value as i64,
         };
         let divisor = whole(&two);
-        assert!(divisor != 0, "Modulo by zero");
+        if divisor == 0 {
+            return divided_by_zero("Modulo by zero");
+        }
 
         return Mixed::Int(whole(&one).checked_rem(divisor).unwrap_or(0));
     }
-    assert!(operator != 3 || float(&two) != 0.0, "Division by zero");
+    if operator == 3 && float(&two) == 0.0 {
+        return divided_by_zero("Division by zero");
+    }
     if let (Number::Int(one), Number::Int(two)) = (&one, &two) {
         let exact = match operator {
             0 => one.checked_add(*two),
@@ -416,7 +448,7 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 ///
 /// # Panics
 ///
-/// Panics for two arrays or two objects, which this does not order yet.
+/// Panics for a `Map`, a `Set`, or an object beside a value of another kind, which this does not order yet.
 pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
     match (one, two) {
         (Mixed::String(one), Mixed::String(two)) => numeric_order(one, two).or_else(|| Some((**one).cmp(&**two))),
@@ -432,6 +464,10 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
         (Mixed::Object(_), Mixed::Object(_)) => crate::mixed::object_order(one, two),
+        (Mixed::Array(one), Mixed::Array(two)) => Some(crate::mixed::compare_arrays(one, two)),
+        // An array is past every value that is no array, but the null and the bool above.
+        (Mixed::Array(_), Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_)) => Some(Ordering::Greater),
+        (Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_), Mixed::Array(_)) => Some(Ordering::Less),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
@@ -720,6 +756,12 @@ pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     read_as(value, mask)
 }
 
+/// Whether an `int` holds the `float` as it is.
+fn whole(float: f64) -> bool {
+    // 2^63 is the first `float` past `i64::MAX`.
+    float.fract() == 0.0 && (i64::MIN as f64..-(i64::MIN as f64)).contains(&float)
+}
+
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
 ///
 /// # Errors
@@ -748,10 +790,10 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
             Some(Number::Int(int)) if takes(INT) => Some(Mixed::Int(int)),
             Some(Number::Int(int)) => Some(Mixed::Float(int as f64)),
             Some(Number::Float(float)) if takes(FLOAT) => Some(Mixed::Float(float)),
-            Some(Number::Float(float)) if float.fract() == 0.0 => Some(Mixed::Int(float as i64)),
+            Some(Number::Float(float)) if whole(float) => Some(Mixed::Int(float as i64)),
             _ => None,
         },
-        Mixed::Float(float) if weak && takes(INT) && float.fract() == 0.0 => Some(Mixed::Int(*float as i64)),
+        Mixed::Float(float) if weak && takes(INT) && whole(*float) => Some(Mixed::Int(*float as i64)),
         Mixed::Bool(bool) if weak && takes(INT) => Some(Mixed::Int(i64::from(*bool))),
         Mixed::Int(_) | Mixed::Float(_) | Mixed::Bool(_) if weak && takes(STRING) => {
             Some(Mixed::String(Text::new(text_of(&value, &mut |_| {}))))

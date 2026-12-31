@@ -474,7 +474,7 @@ fn float_to_text(float: f64, text: &[u8]) -> Ordering {
 
 /// zend_compare_symbol_tables: the shorter is less, then each key's values in the first array's order, and an array
 /// whose key the other lacks is greater.
-fn compare_arrays(one: &Array, two: &Array) -> Ordering {
+pub(crate) fn compare_arrays(one: &Array, two: &Array) -> Ordering {
     if one.same(two) {
         return Ordering::Equal;
     }

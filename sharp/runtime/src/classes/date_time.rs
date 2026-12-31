@@ -170,7 +170,12 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
     name: ZONE_NAME,
     table: &ZONE_TABLE,
     make: construct_zone,
-    methods: &[(b"getName", get_name), (b"__serialize", serialized), (b"__unserialize", unserialized)],
+    methods: &[
+        (b"getName", get_name),
+        (b"getOffset", get_zone_offset),
+        (b"__serialize", serialized),
+        (b"__unserialize", unserialized),
+    ],
     statics: &[(b"__set_state", zone_state), (b"listAbbreviations", listed_abbreviations)],
 };
 
@@ -589,6 +594,45 @@ fn zone_of(value: &Mixed) -> Option<*mut c_void> {
     let kept = followed(object, |object| object.held_by::<Moment>(&ZONE_TABLE).is_some())?;
 
     kept.held_by::<Moment>(&ZONE_TABLE).map(Moment::time)
+}
+
+/// The name of the zone a value holds, where it is a `DateTimeZone`.
+pub(super) fn zone_name(value: &Mixed) -> Option<Vec<u8>> {
+    zone_of(value).map(|zone| read(zone).name.as_bytes().to_vec())
+}
+
+/// The instant of a date, in milliseconds, where the value is one.
+#[expect(clippy::float_arithmetic, reason = "ICU counts an instant in a `double` of milliseconds")]
+pub(super) fn millis(value: &Mixed) -> Option<f64> {
+    let Mixed::Object(object) = value else {
+        return None;
+    };
+    let kept = dated(object)?;
+    let time = read(held(&kept)?.time());
+
+    Some((time.timestamp as f64).mul_add(1000.0, time.microsecond as f64 / 1000.0))
+}
+
+/// `DateTimeZone::getOffset`: the zone's offset from UTC, in seconds, at the instant of the date.
+unsafe extern "C" fn get_zone_offset(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let date = match values.get(1) {
+        Some(Mixed::Object(date)) => dated(date),
+        _ => None,
+    };
+    let (Some(zone), Some(date)) = (values.first().and_then(zone_of), date.as_ref().and_then(held)) else {
+        return thrown(
+            b"typeerror",
+            "DateTimeZone::getOffset(): Argument #1 ($datetime) must be of type DateTimeInterface",
+        );
+    };
+    // SAFETY: the time is timelib's, and the copy is this function's alone.
+    let moved = Moment::new(unsafe { sharp_date_clone(date.time()) });
+    // SAFETY: both are timelib's.
+    unsafe { sharp_date_set_zone(moved.time(), zone) };
+
+    Words::new(Mixed::Int(read(moved.time()).offset))
 }
 
 /// The object that holds a value's interval, where it is a `DateInterval`. An object of a class that extends one has

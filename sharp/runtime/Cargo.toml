@@ -47,6 +47,7 @@ memchr = { workspace = true }
 num-bigint = "0.4"
 rand = { workspace = true }
 ring = { workspace = true }
+roxmltree = "0.21"
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 sha2 = { workspace = true }

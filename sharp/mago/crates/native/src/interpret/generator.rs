@@ -10,6 +10,8 @@ use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
+use sharp_runtime::classes::fiber;
+use sharp_runtime::classes::iterator;
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -36,6 +38,8 @@ const METHODS: [&[u8]; 8] = [b"current", b"key", b"next", b"rewind", b"valid", b
 #[derive(Default)]
 pub(super) struct Suspension {
     pub at: usize,
+    /// The parameters the call that made the generator gave nothing.
+    pub gaps: u64,
     /// Each open `try`: where it goes on, and the register that takes what it catches.
     pub tries: Vec<(usize, Register)>,
     /// What `throw` gives, which the function throws where it waits.
@@ -87,6 +91,7 @@ struct Waiting {
     values: Vec<Mixed>,
     words: Vec<i64>,
     tries: Vec<(usize, Register)>,
+    gaps: u64,
     /// The register the value `send` gives goes in.
     into: Register,
     dropped: u32,
@@ -100,6 +105,8 @@ fn declared() -> u32 {
         let _ = names::declare_interpreted(b"Iterator", b"Traversable", &[]);
         let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
+        // What the step threw stands for the loop to take.
+        iterator::declare_generator(declared, |object, first| step(object, first).ok().flatten());
         for (number, name) in METHODS.iter().enumerate() {
             let context = std::ptr::without_provenance::<c_void>(number);
             names::declare_method(b"Generator", name, run_method, context, Visibility::Public, b"Generator", true);
@@ -110,9 +117,9 @@ fn declared() -> u32 {
 }
 
 /// The generator a call of the function gives.
-pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>) -> Mixed {
+pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>, gaps: u64) -> Mixed {
     let waiting =
-        Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX };
+        Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX, gaps };
     let generator = Generator {
         written: Some(Rc::clone(written)),
         function,
@@ -157,6 +164,9 @@ fn with<T>(object: &Reference, used: impl FnOnce(&mut Generator) -> Result<T, Fa
 pub(super) fn step(object: &Reference, first: bool) -> Result<Option<(Mixed, Mixed)>, Fault> {
     with(object, |generator| {
         if first {
+            if matches!(generator.stage, Stage::Done(_)) {
+                return Err(refused(b"Exception", "Cannot traverse an already closed generator"));
+            }
             generator.rewind()?;
         } else {
             generator.advance(Mixed::Null, None)?;
@@ -211,7 +221,7 @@ impl Generator {
         let mut words = std::mem::take(&mut waiting.words);
         words.resize(code.words, 0);
         let tries = std::mem::take(&mut waiting.tries);
-        let mut suspension = Suspension { at: waiting.at, tries, thrown, paused: None };
+        let mut suspension = Suspension { at: waiting.at, gaps: waiting.gaps, tries, thrown, paused: None };
         let nothing = Mixed::Null;
         let returned = run_frames(
             &written,
@@ -269,28 +279,24 @@ impl Generator {
         let Stage::Compiled(compiled) = &mut self.stage else {
             return Err(Fault::Form);
         };
-        let fiber = compiled.fiber.clone();
-        let call = |method: &[u8], passed: Vec<Mixed>| {
-            let passed = std::iter::once(fiber.clone()).chain(passed).collect();
-
-            names::invoke_method(method, passed, b"")
+        let Mixed::Object(running) = compiled.fiber.clone() else {
+            return Err(Fault::Form);
         };
         let paused = match (compiled.arguments.take(), thrown) {
-            (Some(arguments), None) => call(b"start", arguments),
+            (Some(arguments), None) => fiber::start_with(&running, arguments),
             (Some(_), Some(exception)) => {
                 self.stage = Stage::Done(None);
                 return Err(if names::throw(exception) { Fault::Thrown } else { Fault::Uncatchable });
             }
-            (None, Some(exception)) => call(b"throw", vec![exception]),
-            (None, None) => call(b"resume", vec![sent]),
+            (None, Some(exception)) => fiber::go_on_with(&running, exception, true),
+            (None, None) => fiber::go_on_with(&running, sent, false),
         };
         if throw::throwing() {
             (self.key, self.current, self.stage) = (Mixed::Null, Mixed::Null, Stage::Done(None));
 
             return Err(Fault::Thrown);
         }
-        if call(b"isTerminated", Vec::new()).to_bool() {
-            let returned = call(b"getReturn", Vec::new());
+        if let Some(returned) = fiber::ended_with(&running) {
             (self.key, self.current, self.stage) = (Mixed::Null, Mixed::Null, Stage::Done(Some(returned)));
 
             return Ok(());
@@ -553,7 +559,8 @@ fn suspend_from(mut paused: Vec<Mixed>) -> Mixed {
         array.insert(Key::Word(at as i64), part);
     }
 
-    names::invoke_static(b"Fiber", b"suspend", vec![Mixed::Array(array)], b"")
+    // SAFETY: `pause` gives one holder of its value.
+    unsafe { fiber::pause(Mixed::Array(array)).take() }
 }
 
 fn suspend(paused: Vec<Mixed>) -> Words {
@@ -562,7 +569,7 @@ fn suspend(paused: Vec<Mixed>) -> Words {
         array.insert(Key::Word(at as i64), part);
     }
 
-    Words::new(names::invoke_static(b"Fiber", b"suspend", vec![Mixed::Array(array)], b""))
+    fiber::pause(Mixed::Array(array))
 }
 
 unsafe extern "C" fn run_method(context: *const c_void, arguments: *const Words, count: usize) -> Words {

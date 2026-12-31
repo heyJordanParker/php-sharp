@@ -4,6 +4,7 @@
 //! enforces, which are the declared ones and those of what is worked out from them. Every other value is one of any type,
 //! which PHP's own check guards where a type is declared.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use mago_allocator::LocalArena;
@@ -252,6 +253,7 @@ fn lower_reached(
     let mut classes = Vec::new();
     let mut names = Vec::new();
     let mut newlines = Vec::new();
+    let mut texts = Vec::new();
     let mut free = Vec::new();
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
@@ -283,8 +285,10 @@ fn lower_reached(
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
         constant::declared(Node::Program(program), &mut constants);
+        constant::literals(program.statements.as_slice(), b"", &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
+        texts.push(source);
         place += 1;
         if place == sources.len() + 1 {
             read.extend(extended::sources(&classes, sources).into_iter().map(|source| (BUILT_IN, source)));
@@ -316,6 +320,7 @@ fn lower_reached(
         by_name: named::Named::default(),
         names,
         newlines,
+        texts,
         used: Vec::new(),
         called: Vec::new(),
         bound: 0,
@@ -333,6 +338,8 @@ fn lower_reached(
         static_starts: Vec::new(),
         static_locals: HashMap::default(),
         scoped: false,
+        weighed: HashSet::default(),
+        bounded: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
         first,
@@ -345,6 +352,7 @@ fn lower_reached(
         clones_any: false,
         reflects: false,
         computed_names: false,
+        asked_constants: BTreeSet::new(),
         evals: outside.includes,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
@@ -476,6 +484,11 @@ struct Declared<'program> {
 impl Declared<'_> {
     fn is_class(&self) -> bool {
         self.class.is_some() || self.anonymous.is_some()
+    }
+
+    /// Whether it is a class or an enum, whose objects a program may hold, as no interface's or trait's are.
+    fn has_objects(&self) -> bool {
+        self.is_class() || self.enumeration.is_some()
     }
 }
 
@@ -719,6 +732,8 @@ struct Front<'program> {
     names: Vec<ResolvedNames<'program>>,
     /// Where each file's lines end.
     newlines: Vec<Vec<usize>>,
+    /// The text of each file.
+    texts: Vec<&'program [u8]>,
     used: Vec<Used<'program>>,
     /// The classes and methods the functions call, in the order their ids are taken.
     /// Each method written: the class that declares it, its name, and the class `static` names in it.
@@ -755,6 +770,11 @@ struct Front<'program> {
     /// The field of a class's statics that keeps each `static` variable, by the class, the file it is written in and
     /// where the variable stands.
     static_locals: HashMap<(usize, usize, u32), (mir::ClassId, usize)>,
+    /// The variables the method being written asks `is_int` or `is_float` of, whose sum, difference, product or
+    /// negation may be the `float` PHP makes of an `int` past its range.
+    weighed: HashSet<Vec<u8>>,
+    /// Whether the statement being written steps the counter its loop's condition bounds, which stays in an `int`.
+    bounded: bool,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -777,6 +797,8 @@ struct Front<'program> {
     reflects: bool,
     /// Whether a property is named by a value that is worked out while the program runs.
     computed_names: bool,
+    /// Each constant a program reads of a class a value names.
+    asked_constants: BTreeSet<Vec<u8>>,
     /// Whether the program runs text, which reads properties by their names.
     evals: bool,
     /// Whether the program gives an object's properties by their names, as `serialize` and `(array)` do.
@@ -1040,6 +1062,22 @@ fn ends(statements: &[mir::Statement]) -> bool {
     }
 }
 
+/// Visits what stands in the node and may hold code: an entry of an array that is a literal, under a literal key or none,
+/// holds none, and a data file has tens of thousands of them.
+fn visit_code<'ast, 'arena>(node: Node<'ast, 'arena>, visit: &mut impl FnMut(Node<'ast, 'arena>)) {
+    node.visit_children(&mut |child| {
+        let literal = |expression: &Expression<'_>| matches!(expression, Expression::Literal(_));
+        let constant = match child {
+            Node::ArrayElement(ArrayElement::Value(entry)) => literal(entry.value),
+            Node::ArrayElement(ArrayElement::KeyValue(entry)) => literal(entry.key) && literal(entry.value),
+            _ => false,
+        };
+        if !constant {
+            visit(child);
+        }
+    });
+}
+
 /// What a `TypeError` says of the value a function returns, with a zero byte where the given type goes.
 fn told_return(of: &[u8], hint: &Hint<'_>) -> Vec<u8> {
     [of, b"(): Return value must be of type ", &type_written(hint), b", \0 returned"].concat()
@@ -1220,6 +1258,122 @@ fn defined(local: mir::Local) -> mir::Expression {
 
 fn echoed(text: mir::Expression) -> mir::Statement {
     mir::Statement::Evaluate(mir::Expression::Given("sharp_echo", Type::Bool, vec![text]))
+}
+
+/// Whether the written type names a class that only the class the code is in tells.
+fn names_no_class(written: &[u8]) -> bool {
+    written.contains(&b'&')
+        || written
+            .split(|byte| *byte == b'|')
+            .any(|one| matches!(one.strip_prefix(b"?").unwrap_or(one), b"self" | b"static" | b"parent"))
+}
+
+/// Whether the statements within it may be left before they run, or as they run.
+fn may_not_run(statement: &Statement<'_>) -> bool {
+    matches!(
+        statement,
+        Statement::While(_)
+            | Statement::DoWhile(_)
+            | Statement::For(_)
+            | Statement::Foreach(_)
+            | Statement::Switch(_)
+            | Statement::Try(_)
+    )
+}
+
+/// Takes each property of `$this` the statements write out of those still unset.
+fn settle(body: &mut Body, written: &[mir::Statement]) {
+    for statement in written {
+        if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = statement
+            && matches!(**object, mir::Expression::Local(mir::Local(0)))
+        {
+            body.unset.remove(index);
+        }
+    }
+}
+
+/// The variables the node asks `is_int` or `is_float` of.
+fn weighed_variables(node: Node<'_, '_>, weighed: &mut HashSet<Vec<u8>>) {
+    if let Node::FunctionCall(call) = node
+        && let Expression::Identifier(name) = call.function
+        && let name = name.value().strip_prefix(b"\\").unwrap_or(name.value())
+        && (name.eq_ignore_ascii_case(b"is_int") || name.eq_ignore_ascii_case(b"is_float"))
+        && let Some(Argument::Positional(one)) = call.argument_list.arguments.first()
+        && let Expression::Variable(Variable::Direct(variable)) = one.value
+    {
+        weighed.insert(variable.name.to_vec());
+    }
+    visit_code(node, &mut |child| weighed_variables(child, weighed));
+}
+
+/// Whether two written numbers give a sum, difference or product in the range of an `int`.
+fn never_past(operator: mir::Binary, lhs: &mir::Expression, rhs: &mir::Expression) -> bool {
+    let (&mir::Expression::Int(one), &mir::Expression::Int(two)) = (lhs, rhs) else {
+        return false;
+    };
+
+    match operator {
+        mir::Binary::Add => one.checked_add(two).is_some(),
+        mir::Binary::Subtract => one.checked_sub(two).is_some(),
+        mir::Binary::Multiply => one.checked_mul(two).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a loop's step adds 1 to the variable its condition holds below another value, or takes 1 from one it holds
+/// above, which leaves it in the range of an `int`.
+fn bounds(condition: &Expression<'_>, step: &Expression<'_>) -> bool {
+    let (counter, up) = match step {
+        Expression::UnaryPostfix(unary) => {
+            (unary.operand, matches!(unary.operator, UnaryPostfixOperator::PostIncrement(_)))
+        }
+        Expression::UnaryPrefix(unary) => match unary.operator {
+            UnaryPrefixOperator::PreIncrement(_) => (unary.operand, true),
+            UnaryPrefixOperator::PreDecrement(_) => (unary.operand, false),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let (Expression::Variable(Variable::Direct(counter)), Expression::Binary(binary)) = (counter, condition) else {
+        return false;
+    };
+    let Expression::Variable(Variable::Direct(held)) = binary.lhs else {
+        return false;
+    };
+    let strict = match binary.operator {
+        BinaryOperator::LessThan(_) => up,
+        BinaryOperator::GreaterThan(_) => !up,
+        _ => false,
+    };
+
+    strict && held.name == counter.name
+}
+
+/// The sides and the runtime's operator of a `+`, `-`, `*` or negation, each of which may pass the range of an `int`.
+/// A negation has one side, which the operator multiplies by -1.
+fn past_range<'tree>(
+    expression: &'tree Expression<'tree>,
+) -> Option<(&'tree Expression<'tree>, Option<&'tree Expression<'tree>>, MixedOperator)> {
+    let binary = match expression {
+        Expression::UnaryPrefix(prefix) if matches!(prefix.operator, UnaryPrefixOperator::Negation(_)) => {
+            return Some((prefix.operand, None, MixedOperator::Multiply));
+        }
+        Expression::Binary(binary) => binary,
+        _ => return None,
+    };
+    let operator = match binary.operator {
+        BinaryOperator::Addition(_) => MixedOperator::Add,
+        BinaryOperator::Subtraction(_) => MixedOperator::Subtract,
+        BinaryOperator::Multiplication(_) => MixedOperator::Multiply,
+        _ => return None,
+    };
+
+    Some((binary.lhs, Some(binary.rhs), operator))
+}
+
+/// Whether the value is a literal `int` other than 0.
+fn never_zero(value: &mir::Expression) -> bool {
+    matches!(value, mir::Expression::Int(held) if *held != 0)
 }
 
 fn is_this(expression: &Expression<'_>) -> bool {
@@ -1594,13 +1748,16 @@ impl<'program> Front<'program> {
                     _ => None,
                 };
                 let hint = parameter.hint.as_ref();
-                // A call by name passes each value as it is, so none passes a parameter by reference, and none checks the
-                // class of what it gathers into a variadic one.
-                if parameter.ampersand.is_some()
-                    || parameter.ellipsis.is_some() && hint.and_then(mask).is_some_and(|mask| mask & OBJECT != 0)
-                {
+                // The runtime checks the class of each object a variadic parameter gathers by the names it writes.
+                let written = match hint {
+                    Some(hint) if parameter.ellipsis.is_some() => self.property_type_written(hint),
+                    hint => hint.map_or_else(Vec::new, type_written),
+                };
+                // A call by name passes each value as it is, so none passes a parameter by reference. None gathers into
+                // a variadic one whose class no name tells.
+                let unnamed = parameter.ellipsis.is_some() && names_no_class(&written);
+                if parameter.ampersand.is_some() || unnamed {
                     let name = parameter.variable.name.to_vec();
-                    let written = hint.map_or_else(Vec::new, type_written);
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None, convert: None });
                 }
                 let mut name = parameter.variable.name.to_vec();
@@ -1615,14 +1772,7 @@ impl<'program> Front<'program> {
                     None => None,
                 };
 
-                Ok(mir::Taken {
-                    name,
-                    written: hint.map_or_else(Vec::new, type_written),
-                    mask: hint.and_then(mask),
-                    default,
-                    object,
-                    convert: None,
-                })
+                Ok(mir::Taken { name, written, mask: hint.and_then(mask), default, object, convert: None })
             })
             .collect()
     }
@@ -1699,12 +1849,14 @@ impl<'program> Front<'program> {
         // Text may name any method of a class the program only calls statically, so that class holds them too.
         if self.runs_text {
             let called = self.called.iter().map(|(class, ..)| *class);
-            // A function outside a class is written in no class.
-            let called: Vec<usize> = called.filter(|class| !self.classes[*class].name.is_empty()).collect();
+            // A function outside a class is written in no class, and an interface has no objects to hold its constant.
+            let called = called.filter(|class| !self.classes[*class].name.is_empty());
+            let called: Vec<usize> = called.filter(|class| self.classes[*class].has_objects()).collect();
             for class in called {
                 self.use_class(class)?;
             }
         }
+        self.use_constant_holders()?;
         // A check of a `private` or `protected` method follows each class's parent, so the table needs every one.
         let mut place = 0;
         while let Some(used) = self.used.get(place) {
@@ -1749,6 +1901,7 @@ impl<'program> Front<'program> {
                     }
                 }
             }
+            self.reach_constants(place);
             for name in names {
                 let Some((held, method)) = self.method_of(declared, name) else {
                     continue;
@@ -1893,8 +2046,11 @@ impl<'program> Front<'program> {
 
     /// The check of a declared type that a value of any type runs, none where the type takes any value.
     fn check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
+        // A class a file declares is the one its name means, also where a built-in one has that name.
         let hint = hint.filter(|hint| match hint {
-            Hint::Identifier(name) if self.class_at(name).is_none_or(|class| self.unloadable(class).is_some()) => true,
+            Hint::Identifier(name) => {
+                is_closure(name.value()) || self.class_at(name).is_none_or(|class| self.unloadable(class).is_some())
+            }
             _ => is_checked(hint),
         })?;
 
@@ -2523,12 +2679,12 @@ impl<'program> Front<'program> {
             .into_iter()
             .enumerate()
             .map(|(index, word)| {
-                let case = boxed(Type::Object, mir::Expression::Case(id, index));
-                let this = boxed(Type::Object, mir::Expression::Local(this));
-                let same = mir::Expression::Mixed(MixedOperator::Identical, Box::new(this), Box::new(case));
+                let case = mir::Expression::Case(id, index);
+                let this = mir::Expression::Local(this);
+                let same = mir::Expression::Binary(mir::Binary::Equal, Type::Object, Box::new(this), Box::new(case));
 
                 mir::Statement::If {
-                    condition: mir::Expression::Cast(Type::Bool, Box::new(same)),
+                    condition: same,
                     then: vec![mir::Statement::Return(Some(word))],
                     otherwise: Vec::new(),
                 }
@@ -2939,6 +3095,54 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// `assert`, which throws an `AssertionError` that says what it was given, or the text of what it asserts.
+    fn asserted(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        arguments: &[&Expression<'_>],
+    ) -> Result<Value, Unsupported> {
+        let holds = self.truth(body, arguments[0])?;
+        let message = match arguments.get(1) {
+            Some(told) => self.text_of(body, told)?,
+            None => {
+                let unit = self.classes[self.text].unit;
+                let span = arguments[0].span();
+                let text = self
+                    .texts
+                    .get(unit)
+                    .and_then(|text| text.get(span.start.offset as usize..span.end.offset as usize));
+                mir::Expression::Text([b"assert(", text.unwrap_or_default(), b")"].concat())
+            }
+        };
+        let line = self.line_of(expression);
+        let error = self.error_made(b"AssertionError", line, message)?;
+        let failed = mir::Expression::Throw(Box::new(error), Type::Bool);
+        let held = mir::Expression::Bool(true);
+
+        Ok((mir::Expression::Conditional(Box::new(holds), Box::new(held), Box::new(failed)), Type::Bool))
+    }
+
+    /// An object of PHP's error class of the name, made on the line of this file, which a `catch` of a package takes.
+    fn error_made(
+        &mut self,
+        class: &[u8],
+        line: u32,
+        message: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some(error) = self.class_named(class) else {
+            return Err(self.unsupported("A class that no file declares"));
+        };
+        self.made.insert(error);
+        let made = self.use_class(error)?;
+        let site = format!("{line} {}", self.file);
+        let maker = self.function_of(error, &[NEW, b" ", site.as_bytes()].concat());
+        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
+        let at = mir::Site { file: self.file.to_owned(), line };
+
+        Ok(mir::Expression::At(at, Box::new(mir::Expression::New(made, maker, arguments))))
+    }
+
     /// The method as a function that throws where it runs, for what this program does not compile yet. What makes an
     /// object is no such function, since a program needs the object it asks for.
     fn refused_function(
@@ -2976,8 +3180,8 @@ impl<'program> Front<'program> {
             b".",
         ]
         .concat();
-        let message = Box::new(mir::Expression::Text(message));
-        let thrown = mir::Expression::Exception(mir::Exception::Error, message);
+        let line = self.line_of(method);
+        let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
         let parameters = body.locals.len();
 
         Ok(self.written(class, name, parameters, body, returns, vec![mir::Statement::Throw(thrown)]))
@@ -3006,6 +3210,9 @@ impl<'program> Front<'program> {
         }
         if name.starts_with(scope::STATIC_PROPERTY) {
             return self.static_property_function(class, name);
+        }
+        if name.first() == Some(&mir::CONSTANT) {
+            return self.constant_function(class, name);
         }
         if name.starts_with(b"$") {
             return self.hook_function(class, name);
@@ -3051,6 +3258,7 @@ impl<'program> Front<'program> {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             Self::referenced_parameter(&mut body, parameter, local);
             taken.push(local);
+            self.left_out(&mut body, parameter, local, position, *kind, &mut statements)?;
             if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -3100,6 +3308,8 @@ impl<'program> Front<'program> {
             body.named = method.name.value.to_vec();
         }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
+        self.weighed.clear();
+        weighed_variables(Node::Method(method), &mut self.weighed);
         self.unsettle_listed(Node::Method(method))?;
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
@@ -3124,13 +3334,7 @@ impl<'program> Front<'program> {
         for statement in rest {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
-            for written in &statements[before..] {
-                if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = written
-                    && matches!(**object, mir::Expression::Local(mir::Local(0)))
-                {
-                    body.unset.remove(index);
-                }
-            }
+            settle(&mut body, &statements[before..]);
         }
         if generator && !ends(&statements) {
             statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
@@ -3377,7 +3581,14 @@ impl<'program> Front<'program> {
     ) -> Result<Vec<mir::Statement>, Unsupported> {
         let mut written = Vec::new();
         for statement in statements {
+            let before = written.len();
+            // What a loop, a `switch` or a `try` sets may not run.
+            let unset = may_not_run(statement).then(|| body.unset.clone());
             self.statement(body, statement, &mut written)?;
+            match unset {
+                Some(unset) => body.unset = unset,
+                None => settle(body, &written[before..]),
+            }
         }
 
         Ok(written)
@@ -3407,11 +3618,27 @@ impl<'program> Front<'program> {
             self.array_place(body, access.array)?
         };
         let key = self.value_of(body, access.index, Type::Mixed)?;
-        self.offsets(&[b"offsetunset"]);
-        let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
-        written.push(mir::Statement::Evaluate(unset));
+        written.push(self.entry_removed(body, place, key));
 
         Ok(())
+    }
+
+    /// `unset` of the entry of the key in what the place holds. A place of an `array` holds no value of any type, so it
+    /// is removed from as the array it is.
+    fn entry_removed(&mut self, body: &Body, place: mir::Place, key: mir::Expression) -> mir::Statement {
+        let held = match &place {
+            mir::Place::Local(local) => body.locals.get(local.0).copied(),
+            mir::Place::Field(_, class, index) => Some(self.used[class.0].properties[*index].kind.0),
+            _ => None,
+        };
+        let symbol = if held == Some(Type::Array) {
+            "sharp_array_unset"
+        } else {
+            self.offsets(&[b"offsetunset"]);
+            "sharp_offset_unset"
+        };
+
+        mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), vec![key], None))
     }
 
     /// `$text[$at] = $byte`, which gives the variable another `string`. None where the variable holds no `string`.
@@ -3594,21 +3821,33 @@ impl<'program> Front<'program> {
                 };
                 let condition = self.truth(body, r#if.condition)?;
                 let before = body.set.clone();
+                let unset = body.unset.clone();
                 let then = self.statements(body, std::slice::from_ref(branches.statement))?;
+                // What a branch that goes on leaves unset is unset after the `if`.
+                let mut left = if ends(&then) { HashSet::default() } else { body.unset.clone() };
                 let mut after = std::mem::replace(&mut body.set, before.clone());
                 let mut chain = Vec::new();
                 for clause in branches.else_if_clauses.iter() {
                     body.set = before.clone();
                     let condition = self.truth(body, clause.condition)?;
+                    body.unset.clone_from(&unset);
                     let then = self.statements(body, std::slice::from_ref(clause.statement))?;
+                    if !ends(&then) {
+                        left.extend(body.unset.iter().copied());
+                    }
                     after.retain(|name| body.set.contains(name));
                     chain.push((condition, then));
                 }
                 body.set = before;
+                body.unset = unset;
                 let mut otherwise = match &branches.else_clause {
                     Some(clause) => self.statements(body, std::slice::from_ref(clause.statement))?,
                     None => Vec::new(),
                 };
+                if !ends(&otherwise) {
+                    left.extend(body.unset.iter().copied());
+                }
+                body.unset = left;
                 after.retain(|name| body.set.contains(name));
                 body.set = after;
                 for (condition, then) in chain.into_iter().rev() {
@@ -3641,8 +3880,12 @@ impl<'program> Front<'program> {
                 let before = body.set.clone();
                 let turn = self.statements(body, r#for.body.statements())?;
                 let mut step = Vec::new();
+                let conditions = r#for.conditions.iter().next();
                 for increment in r#for.increments.iter() {
-                    step.push(self.effect(body, increment)?);
+                    self.bounded = conditions.is_some_and(|condition| bounds(condition, increment));
+                    let written = self.effect(body, increment);
+                    self.bounded = false;
+                    step.push(written?);
                 }
                 body.set = before;
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
@@ -3979,7 +4222,7 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        if parameters::spreads(list.arguments.as_slice()) {
+        if self.ordered_by_name(list.arguments.as_slice()) {
             let name = match selector {
                 ClassLikeMemberSelector::Identifier(name) => {
                     self.named.insert(name.value.to_ascii_lowercase());
@@ -4002,6 +4245,13 @@ impl<'program> Front<'program> {
             return Ok((called, Some((Type::Mixed, None))));
         }
         let arguments = self.arguments(list.arguments.as_slice())?;
+        if !self.script
+            && let ClassLikeMemberSelector::Identifier(name) = selector
+            && name.value.eq_ignore_ascii_case(b"getOffset")
+            && let [date, local, raw @ Expression::Variable(_), saving @ Expression::Variable(_)] = arguments[..]
+        {
+            return self.zone_offsets(body, object, [date, local, raw, saving]);
+        }
         let runs = |argument: &&Expression<'_>| !matches!(argument, Expression::Literal(_) | Expression::Variable(_));
         let object = match selector {
             // What is no object stops the call before an argument that runs code does.
@@ -4017,6 +4267,57 @@ impl<'program> Front<'program> {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
         Ok((self.called_on(body, selector, passed)?, Some((Type::Mixed, None))))
+    }
+
+    /// `$zone->getOffset($date, $local, $rawOffset, $dstOffset)`, which an `IntlTimeZone` writes its offsets into the
+    /// last two of. A call by name passes each value as it is, so the runtime gives back what the two hold after it.
+    fn zone_offsets(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        [date, local, raw, saving]: [&Expression<'_>; 4],
+    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        self.named.insert(b"getoffset".to_vec());
+        self.raises = true;
+        let mut before = Vec::new();
+        let mut held = Vec::new();
+        let target = body.temporary((Type::Mixed, None));
+        before.push(mir::Statement::Set(target, object));
+        held.push(target);
+        for value in [date, local] {
+            let temporary = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(temporary, self.value_of(body, value, Type::Mixed)?));
+            held.push(temporary);
+        }
+        // What the call writes may hold nothing yet.
+        for written in [raw, saving] {
+            let value = match written {
+                Expression::Variable(Variable::Direct(variable)) if !body.set.contains(variable.name) => {
+                    mir::Expression::Null(Type::Mixed)
+                }
+                _ => self.value_of(body, written, Type::Mixed)?,
+            };
+            let temporary = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(temporary, value));
+            held.push(temporary);
+        }
+        let passed = held.iter().map(|&local| mir::Expression::Local(local)).collect();
+        let left = body.temporary((Type::Mixed, None));
+        before.push(mir::Statement::Set(left, mir::Expression::Runtime("sharp_zone_offsets", Type::Mixed, passed)));
+        let entry = |at: i64| {
+            let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));
+            let at = mir::Expression::Int(at);
+
+            mir::Expression::ArrayGet(Box::new(array), Box::new(boxed(Type::Int, at)))
+        };
+        let mut after = Vec::new();
+        self.written_to(body, raw, entry(1), &mut after)?;
+        self.written_to(body, saving, entry(2), &mut after)?;
+        for local in held.into_iter().chain([left]) {
+            after.push(mir::Statement::Set(local, mir::Expression::Null(Type::Mixed)));
+        }
+
+        Ok((mir::Expression::Around(before, Box::new(entry(0)), after), Some((Type::Mixed, None))))
     }
 
     /// The class of the object an expression gives.
@@ -4155,7 +4456,8 @@ impl<'program> Front<'program> {
         }
     }
 
-    /// The value of the expression whose entry is read, where the program knows no type of it, so it may be an object.
+    /// The value of the expression whose entry is read, where it may be an object, whose `offsetGet` answers, or a text,
+    /// whose entry is a byte of it.
     fn untyped(&mut self, body: &mut Body, held: &Expression<'_>) -> Result<Option<mir::Expression>, Unsupported> {
         if !self.asks_entries() {
             return Ok(None);
@@ -4163,7 +4465,7 @@ impl<'program> Front<'program> {
         let (value, kind) = self.value(body, held)?;
         let value = match kind {
             Type::Mixed => value,
-            Type::Object => boxed(kind, value),
+            Type::Object | Type::Text => boxed(kind, value),
             _ => return Ok(None),
         };
         self.offsets(&[b"offsetget", b"offsetexists"]);
@@ -4625,6 +4927,29 @@ impl<'program> Front<'program> {
             {
                 return self.referenced_entry(body, expression, assignment.lhs, prefix.operand);
             }
+            // The runtime's operator makes the `float` that the method asks for.
+            Expression::Assignment(assignment)
+                if !self.script
+                    && assignment.operator.is_assign()
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && self.weighed.contains(one.name)
+                    && let Some((one, two, operator)) = past_range(assignment.rhs) =>
+            {
+                let lhs = self.value(body, one)?;
+                let rhs = match two {
+                    Some(two) => self.value(body, two)?,
+                    None => (mir::Expression::Int(-1), Type::Int),
+                };
+                let (value, _) = self.mixed(assignment.rhs, operator, lhs, rhs)?;
+                let mut ran = Vec::new();
+                self.written_to(body, assignment.lhs, value, &mut ran)?;
+
+                return Ok(mir::Statement::If {
+                    condition: mir::Expression::Bool(true),
+                    then: ran,
+                    otherwise: Vec::new(),
+                });
+            }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
@@ -4897,7 +5222,7 @@ impl<'program> Front<'program> {
     }
 
     /// `+`, `-`, `*` and `%`. An `int` result past its range throws here, where PHP makes a `float`, unless either side
-    /// is a value of any type.
+    /// is a value of any type, or the method asks the result's type.
     fn arithmetic(
         &self,
         node: &impl HasSpan,
@@ -4919,7 +5244,13 @@ impl<'program> Front<'program> {
         }
         let number = |kind| matches!(kind, Type::Int | Type::Float);
         let both = number(lhs.1) && number(rhs.1);
-        if both && !(operator == mir::Binary::Remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
+        // The runtime throws the `DivisionByZeroError` a package catches, so a `%` that may divide by zero is its.
+        let remainder = operator == mir::Binary::Remainder;
+        let checked = remainder && !self.script && !never_zero(&rhs.0);
+        // An `int` past its range is a `float`, so a sum of two is of any type unless it is known to be in range.
+        let past = lhs.1 == Type::Int && rhs.1 == Type::Int && !remainder && !self.bounded;
+        let past = past && !never_past(operator, &lhs.0, &rhs.0);
+        if both && !past && !checked && !(remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
             let (lhs, rhs, kind) = self.alike(node, lhs, rhs)?;
 
             return Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), kind));
@@ -4932,7 +5263,13 @@ impl<'program> Front<'program> {
             _ => return self.refuse(node, "This operator"),
         };
 
-        self.mixed(node, mixed, lhs, rhs)
+        let ints = checked && lhs.1 == Type::Int && rhs.1 == Type::Int;
+        let (result, kind) = self.mixed(node, mixed, lhs, rhs)?;
+        if ints {
+            return Ok((mir::Expression::Cast(Type::Int, Box::new(result)), Type::Int));
+        }
+
+        Ok((result, kind))
     }
 
     /// An operator on two values of any type.
@@ -5124,7 +5461,9 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::Negation(_) => {
                     let (value, kind) = self.value(body, unary.operand)?;
                     let operator = match kind {
-                        Type::Int => mir::Unary::NegateInt,
+                        Type::Int if matches!(value, mir::Expression::Int(held) if held != i64::MIN) => {
+                            mir::Unary::NegateInt
+                        }
                         Type::Float => mir::Unary::NegateFloat,
                         // PHP multiplies a value of any type by -1.
                         _ => {
@@ -5214,6 +5553,11 @@ impl<'program> Front<'program> {
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access)) if computed::asks_class_of_value(access) => {
                 self.class_of_value(body, expression, access.class)
+            }
+            Expression::Access(Access::ClassConstant(access))
+                if !self.script && computed::held_by_value(access.class) =>
+            {
+                self.constant_of_value(body, expression, access)
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
@@ -5814,7 +6158,15 @@ impl<'program> Front<'program> {
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
         let written = call.argument_list.arguments.as_slice();
-        if parameters::spreads(written) {
+        // A text's own function, or one a value names, takes named arguments by name. PHP's own take them by their row.
+        let declared = |name: &[u8]| self.functions.iter().any(|one| one.name.value.eq_ignore_ascii_case(name));
+        let named = self.script
+            && parameters::names_one(written)
+            && match call.function {
+                Expression::Identifier(name) => declared(name.value().strip_prefix(b"\\").unwrap_or(name.value())),
+                _ => true,
+            };
+        if parameters::spreads(written) || named {
             let callee = match call.function {
                 Expression::Identifier(name) => {
                     let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_vec();
@@ -5836,8 +6188,7 @@ impl<'program> Front<'program> {
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         // `call_user_func` hands names and spreads on, as the call of the value itself does.
-        if !self.script
-            && name == b"call_user_func"
+        if name == b"call_user_func"
             && let Some((Argument::Positional(callee), rest)) = written.split_first()
             && rest.iter().any(|argument| !classes::is_plain(argument))
         {
@@ -5847,7 +6198,15 @@ impl<'program> Front<'program> {
         if let Some(called) = self.named_library_call(body, expression, &name, written)? {
             return Ok(called);
         }
-        let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        let arguments = match written {
+            // `assert` is no function of the library's, so what it names its second argument stands here.
+            [Argument::Positional(holds), Argument::Named(told)]
+                if name == b"assert" && holds.ellipsis.is_none() && told.name.value == b"description" =>
+            {
+                vec![holds.value, told.value]
+            }
+            _ => self.arguments(call.argument_list.arguments.as_slice())?,
+        };
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
         }
@@ -5894,7 +6253,11 @@ impl<'program> Front<'program> {
                 let value = self.value_of(body, argument, Type::Float)?;
                 return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));
             }
-            (b"intdiv", [lhs, rhs]) => {
+            // A divisor that may be zero goes to the runtime's, which throws what a package catches.
+            (b"intdiv", [lhs, rhs])
+                if self.script
+                    || matches!(rhs, Expression::Literal(Literal::Integer(divisor)) if divisor.value != Some(0)) =>
+            {
                 let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
                 let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
                 return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
@@ -5939,6 +6302,9 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given("sharp_is_type", Type::Bool, arguments), Type::Bool));
         }
         if name == b"assert" && matches!(arguments.len(), 1 | 2) {
+            if !self.script {
+                return self.asserted(body, expression, &arguments);
+            }
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
