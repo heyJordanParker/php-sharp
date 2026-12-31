@@ -22,6 +22,9 @@ fn call(value: &Mixed, method: &[u8]) -> Mixed {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
     let mut walked = Mixed::clone(&borrowed(value));
+    if let Some(elements) = elements(&walked) {
+        walked = elements;
+    }
     while let Mixed::Object(object) = &walked
         && object.properties().is_none()
         && array_object::array_of(object).is_none()
