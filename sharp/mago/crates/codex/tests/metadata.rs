@@ -367,7 +367,9 @@ mod import_cycle_tests {
     fn cycle(codebase: &CodebaseMetadata, import: &str) -> Option<Vec<String>> {
         let own = codebase.namespace_imports.iter().find(|own| own.name.as_bytes() == import.as_bytes())?;
 
-        Some(codebase.import_cycle(own.span)?.iter().map(|import| import.name.to_string()).collect())
+        let chain = codebase.import_cycles().find(|chain| chain.first().is_some_and(|first| first.span == own.span))?;
+
+        Some(chain.iter().map(|import| import.name.to_string()).collect())
     }
 
     /// Each import of a cycle names the shortest chain back, and an import into the cycle from outside it, or out of

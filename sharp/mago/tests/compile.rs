@@ -7080,6 +7080,80 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     }
 }
 
+/// Spec section 23: a namespace import cycle is a fact of the whole project, so the error ends in each file of the
+/// cycle when one import is removed, and returns in each when it is written again, with `.sharp/` kept between builds.
+#[test]
+fn a_rebuild_reports_the_import_cycles_the_project_holds_now() {
+    let ways_out = "Move the code, or declare an interface in one namespace that the other implements.";
+    let member = "namespace App.Shop.Loyalty;\n\npublic class Member\n{\n}\n";
+    let service = "namespace App.Tenant.Store;\n\nimport App.Shop.Loyalty.Member;\n\npublic class StoreService\n{\n    public Member member() => new Member();\n}\n";
+    let points = "namespace App.Shop.Loyalty;\n\nimport App.Tenant.Store.StoreService;\n\npublic class Points\n{\n    public StoreService service() => new StoreService();\n}\n";
+    let apart = "namespace App.Shop.Loyalty;\n\npublic class Points\n{\n}\n";
+    let directory = lawful_project(&[
+        ("app/Shop/Loyalty/Member.sharp", member),
+        ("app/Shop/Loyalty/Points.sharp", points),
+        ("app/Tenant/Store/StoreService.sharp", service),
+    ]);
+    let root = directory.path();
+    let cycle = vec![
+        format!(
+            "app/Shop/Loyalty/Points.sharp:3:8:error - import-cycle: `App.Shop.Loyalty` and `App.Tenant.Store` import each other (StoreService.sharp imports Member). {ways_out}"
+        ),
+        format!(
+            "app/Tenant/Store/StoreService.sharp:3:8:error - import-cycle: `App.Tenant.Store` and `App.Shop.Loyalty` import each other (Points.sharp imports StoreService). {ways_out}"
+        ),
+    ];
+
+    let first = compile_lines(root);
+    assert_eq!(issue_lines(&first), cycle, "{}", printed(&first));
+
+    std::fs::write(root.join("app/Shop/Loyalty/Points.sharp"), apart).unwrap();
+    let removed = compile_lines(root);
+    assert_eq!(issue_lines(&removed), Vec::<String>::new(), "{}", printed(&removed));
+    assert!(removed.status.success(), "{}", printed(&removed));
+
+    std::fs::write(root.join("app/Shop/Loyalty/Points.sharp"), points).unwrap();
+    let again = compile_lines(root);
+    assert_eq!(issue_lines(&again), cycle, "{}", printed(&again));
+}
+
+/// Spec section 23: a test file's imports are no edges of the namespace graph. So `tests/A/ThingTest.sharp`, which
+/// declares `App.A` to test it, imports `App.B.User` while `App.B` imports `App.A`, and neither file is refused. The
+/// same import in a production file of `App.A` still closes the cycle.
+#[test]
+fn a_test_file_s_imports_close_no_import_cycle() {
+    let account = "namespace App.A;\n\npublic class Account\n{\n}\n";
+    let user = "namespace App.B;\n\nimport App.A.Account;\n\npublic class User\n{\n    public static int of(Account account) => 1;\n}\n";
+    let thing_test = "namespace App.A;\n\nimport App.B.User;\n\npublic class ThingTest\n{\n    public int testIt() => User.of(new Account());\n}\n";
+    let thing = "namespace App.A;\n\nimport App.B.User;\n\npublic class Thing\n{\n    public int run() => User.of(new Account());\n}\n";
+    let ways_out = "Move the code, or declare an interface in one namespace that the other implements.";
+
+    let with_test = lawful_project(&[
+        ("app/A/Account.sharp", account),
+        ("app/B/User.sharp", user),
+        ("tests/A/ThingTest.sharp", thing_test),
+    ]);
+    let output = compile_lines(with_test.path());
+    assert_eq!(issue_lines(&output), Vec::<String>::new(), "{}", printed(&output));
+
+    let with_thing =
+        lawful_project(&[("app/A/Account.sharp", account), ("app/B/User.sharp", user), ("app/A/Thing.sharp", thing)]);
+    let output = compile_lines(with_thing.path());
+    assert_eq!(
+        issue_lines(&output),
+        [
+            format!(
+                "app/A/Thing.sharp:3:8:error - import-cycle: `App.A` and `App.B` import each other (User.sharp imports Account). {ways_out}"
+            ),
+            format!(
+                "app/B/User.sharp:3:8:error - import-cycle: `App.B` and `App.A` import each other (Thing.sharp imports User). {ways_out}"
+            ),
+        ],
+        "{}",
+        printed(&output)
+    );
+}
+
 /// Spec section 32: a class in PHP's root namespace, as `PDOException` or `TypeError`, is imported with no entry, so a
 /// module whose `imports` line lists only `App.Shop` imports both and builds clean in a project with the standard
 /// library installed, which states their `extern` lines.

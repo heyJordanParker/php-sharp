@@ -28196,35 +28196,6 @@ fn a_nested_list_entry_outside_its_parent_s_list_is_refused() {
     );
 }
 
-/// Spec section 23: a test file's imports are no edges of the namespace graph. So `tests/A/ThingTest.sharp`, which
-/// declares `App.A` to test it, imports `App.B.User` while `App.B` imports `App.A`, and neither file is refused. The
-/// same import in a production file of `App.A` still closes the cycle.
-#[test]
-fn a_test_file_s_imports_close_no_import_cycle() {
-    let account = ("app/A/Account.sharp", "namespace App.A;\n\npublic class Account\n{\n}\n");
-    let user = (
-        "app/B/User.sharp",
-        "namespace App.B;\n\nimport App.A.Account;\n\npublic class User\n{\n    public static int of(Account account) => 1;\n}\n",
-    );
-    let thing_test = (
-        "tests/A/ThingTest.sharp",
-        "namespace App.A;\n\nimport App.B.User;\n\npublic class ThingTest\n{\n    public int testIt() => User.of(new Account());\n}\n",
-    );
-    assert_eq!(compile_errors(thing_test, &[account, user]), Vec::<String>::new());
-    assert_eq!(compile_errors(user, &[account, thing_test]), Vec::<String>::new());
-
-    let thing = (
-        "app/A/Thing.sharp",
-        "namespace App.A;\n\nimport App.B.User;\n\npublic class Thing\n{\n    public int run() => User.of(new Account());\n}\n",
-    );
-    assert_eq!(
-        compile_errors(user, &[account, thing]),
-        [
-            "`App.B` and `App.A` import each other (Thing.sharp imports User). Move the code, or declare an interface in one namespace that the other implements."
-        ]
-    );
-}
-
 /// Spec section 32: a module's `imports` line limits its namespaces' production files, so a test file that declares
 /// `App.Shared.Entitlements` imports `Tests.Lib.TenantTestCase`, which the namespace's list leaves out.
 #[test]

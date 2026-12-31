@@ -1201,33 +1201,37 @@ pub(crate) fn analyze_imports(context: &mut Context<'_, '_>, metadata: &ModuleMe
     }
 }
 
-/// Spec section 23: reports the import at `span` when its namespace leads back to the importing file's, directly or
-/// through other namespaces, a parent and its child among them, as Go refuses every import cycle between packages. The
-/// edges are the project's imports, and the namespace is the unit. The codebase's population finds each cycle once,
-/// [`CodebaseMetadata::import_cycle`], and the error names the namespaces of the cycle, the other file's import that
-/// closes it, and the two ways out.
-pub(crate) fn check_import_cycle(context: &mut Context<'_, '_>, span: Span) {
-    let Some(cycle) = context.codebase.import_cycle(span) else {
-        return;
-    };
-    let Some(closing) = cycle.last() else {
-        return;
-    };
-    let through: Vec<Word> = cycle.iter().map(|import| word(dotted(import.namespace.as_bytes()))).collect();
+/// Spec section 23: the error of each import that closes a cycle between namespaces.
+///
+/// An import closes a cycle when its namespace leads back to the importing file's, directly or through other
+/// namespaces, a parent and its child among them, as Go refuses every import cycle between packages. The edges are the
+/// project's imports, and the namespace is the unit. The codebase's population finds each cycle once,
+/// [`CodebaseMetadata::import_cycles`], and each error names the namespaces of the cycle, the other file's import that
+/// closes it, and the two ways out. A cycle is a fact of the whole project, so the caller makes these errors afresh
+/// with each report, and no file's analysis holds one.
+#[must_use]
+pub fn import_cycle_issues(codebase: &CodebaseMetadata) -> Vec<Issue> {
+    codebase
+        .import_cycles()
+        .filter_map(|cycle| {
+            let (import, closing) = (cycle.first()?, cycle.last()?);
+            let through: Vec<Word> = cycle.iter().map(|import| word(dotted(import.namespace.as_bytes()))).collect();
+            let file = closing.file.as_bytes().rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+            let name = closing.name.as_bytes().rsplit(|byte| *byte == b'\\').next().unwrap_or_default();
 
-    let file = closing.file.as_bytes().rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-    let name = closing.name.as_bytes().rsplit(|byte| *byte == b'\\').next().unwrap_or_default();
-    context.collector.report_with_code(
-        IssueCode::ImportCycle,
-        Issue::error(format!(
-            "{} import each other ({} imports {}). Move the code, or declare an interface in one namespace that the other implements.",
-            and_list(&through),
-            String::from_utf8_lossy(file),
-            String::from_utf8_lossy(name)
-        ))
-        .with_annotation(Annotation::primary(span).with_message("Imported here."))
-        .with_annotation(Annotation::secondary(closing.span).with_message("Imported back here.")),
-    );
+            Some(
+                Issue::error(format!(
+                    "{} import each other ({} imports {}). Move the code, or declare an interface in one namespace that the other implements.",
+                    and_list(&through),
+                    String::from_utf8_lossy(file),
+                    String::from_utf8_lossy(name)
+                ))
+                .with_code(IssueCode::ImportCycle)
+                .with_annotation(Annotation::primary(import.span).with_message("Imported here."))
+                .with_annotation(Annotation::secondary(closing.span).with_message("Imported back here.")),
+            )
+        })
+        .collect()
 }
 
 /// Spec section 32: refuses `call`, a plain PHP call in PHP# code, at `span` when a value of a class a module binds

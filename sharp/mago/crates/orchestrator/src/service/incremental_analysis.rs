@@ -2901,18 +2901,53 @@ impl IncrementalAnalysisService {
         issues.extend(codebase_issues.unwrap_or(&self.codebase_issues).iter().cloned());
         issues.extend(lifecycle_issues.unwrap_or(&self.lifecycle_issues).iter().cloned());
         issues.extend(before_issues.unwrap_or(&self.before_issues).iter().cloned());
+        let mut cycles = self.import_cycle_issues();
         for (file_id, state) in states {
             let file = hosted.and_then(|hosted| hosted.files.get(&file_id));
             let analysis = file.and_then(|file| file.analysis_issues.as_ref());
             let codebase = file.and_then(|file| file.codebase_issues.as_ref());
 
             let analysis = analysis.unwrap_or(&state.analysis_issues);
-            issues.extend(Effects::beside(analysis, &state.project_issues).cloned());
-            issues.extend(state.project_issues.iter().cloned());
-            issues.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
+            let mut own: Vec<Issue> = Effects::beside(analysis, &state.project_issues).cloned().collect();
+            own.extend(state.project_issues.iter().cloned());
+            own.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
+            let primary_span = |issue: &Issue| {
+                issue
+                    .annotations
+                    .iter()
+                    .find(|annotation| annotation.kind.is_primary())
+                    .map(|annotation| annotation.span)
+            };
+            if let Some(cycles) = cycles.remove(&file_id) {
+                // An import another error of the file already refuses is that error's alone, as one error names a cause
+                // once.
+                let refused: HashSet<_> = own.iter().filter_map(&primary_span).collect();
+                own.extend(
+                    cycles.into_iter().filter(|cycle| primary_span(cycle).is_some_and(|span| !refused.contains(&span))),
+                );
+            }
+            issues.extend(own);
         }
 
         self.refused_in_sharp(issues)
+    }
+
+    /// The error of each import that closes a cycle in the import graph the codebase holds now, by its file, which no
+    /// file's cached analysis holds, so none is stale. A file the analysis does not hold, a package's, reports none.
+    fn import_cycle_issues(&self) -> HashMap<FileId, Vec<Issue>> {
+        let mut by_file: HashMap<FileId, Vec<Issue>> = HashMap::default();
+        for cycle in mago_analyzer::import_cycle_issues(&self.codebase) {
+            let file_id = cycle
+                .annotations
+                .iter()
+                .find(|annotation| annotation.kind.is_primary())
+                .map(|annotation| annotation.span.file_id);
+            if let Some(file_id) = file_id.filter(|file_id| self.file_states.contains_key(file_id)) {
+                by_file.entry(file_id).or_default().push(cycle);
+            }
+        }
+
+        by_file
     }
 
     fn refused_in_sharp(&self, issues: IssueCollection) -> IssueCollection {
