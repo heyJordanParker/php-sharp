@@ -47,6 +47,10 @@ const LASTING: u32 = 1 << 28;
 /// The count compiled code gives an object that is never freed, as far as can be from where the bit would go.
 const HELD_FOR_GOOD: u32 = LASTING | (LASTING >> 1);
 
+/// The count of a text that lies in the room of a compiled function, as far as can be from another one's: what keeps
+/// the text takes a copy.
+const IN_ROOM: u32 = LASTING | (LASTING >> 2) | (LASTING >> 4) | (LASTING >> 5);
+
 /// The bit of the count that says the collector holds the object as a root, so it is not kept twice. It counts no
 /// holder. Compiled code leaves it out as it asks whether an object lost its last one.
 const BUFFERED: u32 = 1 << 29;
@@ -1523,7 +1527,7 @@ impl Text {
     /// copy too, so the loop that grew it has its room for the next one.
     pub(crate) fn part(&self, part: &[u8]) -> Self {
         if part.len() == self.len() {
-            return self.clone();
+            return self.kept_alive();
         }
         let from = (part.as_ptr() as usize).wrapping_sub(self.as_ptr() as usize);
         let inside = from.checked_add(part.len()).is_some_and(|end| end <= self.len());
@@ -1531,11 +1535,25 @@ impl Text {
             return Self::of_byte(*byte);
         }
         let grew = self.len() <= COPIED && std::ptr::eq(self.0.header().table.get(), &raw const GROWN);
-        if inside && !grew && part.len() >= self.len() / 2 {
+        if inside && !grew && part.len() >= self.len() / 2 && !self.is_in_room() {
             self.view(from..from + part.len())
         } else {
             Self::copied(part)
         }
+    }
+
+    /// Whether the text lies in the room of a compiled function, which writes another one there at any time.
+    #[inline]
+    fn is_in_room(&self) -> bool {
+        const NEAR: u32 = LASTING >> 4;
+
+        self.holders() / NEAR == IN_ROOM / NEAR
+    }
+
+    /// Another holder of the text, or a copy of one that lies in the room of a compiled function.
+    #[inline]
+    pub(crate) fn kept_alive(&self) -> Self {
+        if self.is_in_room() { Self::copied(self) } else { self.clone() }
     }
 
     /// The hash of the bytes as a key, worked out once for a text of more than two words.
@@ -2052,9 +2070,15 @@ fn lay_cut(
     let rest = unsafe { room.add(1) }.cast::<(u64, u64)>();
     // SAFETY: the room holds these two words after that.
     unsafe { rest.write(words) };
-    let header = Header { holders: Cell::new(LASTING), table: TableCell::new(table) };
+    let header = Header { holders: Cell::new(IN_ROOM), table: TableCell::new(table) };
     // SAFETY: the room is the caller's own, and nothing else names it.
     unsafe { room.write(Object { header, body: Bytes { start: start.unwrap_or(rest.cast()), length } }) };
+}
+
+/// A text that lives on, of one that may lie in the room of a compiled function.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_kept(text: ManuallyDrop<Text>) -> Text {
+    text.kept_alive()
 }
 
 /// `value` in decimal.

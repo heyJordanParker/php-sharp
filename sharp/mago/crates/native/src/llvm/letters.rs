@@ -723,7 +723,7 @@ fn reads_again(text: &Expression) -> bool {
 }
 
 /// Whether the function is `substring`, which gives the characters between two places, or up to the end of the text.
-fn is_substring(function: &Function) -> bool {
+pub(super) fn is_substring(function: &Function) -> bool {
     let local = |value: &Expression, place| *without_site(value) == Expression::Local(Local(place));
     let mut statements = function.body.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
     let (Some(Statement::Set(_, stop)), Some(Statement::If { then, .. }), Some(Statement::Return(Some(part))), None) =
@@ -1314,6 +1314,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if !self.lender.as_ref().is_some_and(|lender| lender.lends_beside(of, &beside, false)) {
             return self.lend_beside(text, after, false);
         }
+        // The release of the one in the room does nothing.
+        Ok((self.lay(text, [of, start, end])?, false))
+    }
+
+    /// The part of a text that a local holds for code that only reads its bytes.
+    pub(super) fn part_to_read(&mut self, part: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Expression::At(site, part) = part {
+            let outer = self.site.replace(site);
+            let value = self.part_to_read(part);
+            self.site = outer;
+
+            return value;
+        }
+
+        let (value, lent) = self.read_beside(part, &[])?;
+        if lent {
+            self.retain(value)?;
+        }
+
+        Ok(value)
+    }
+
+    /// The part of a text as one in the function's own room, or a text of its own where the runtime can't lay it there.
+    fn lay(
+        &mut self,
+        text: &'body Expression,
+        [of, start, end]: [&'body Expression; 3],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let of = self.borrowed(of)?;
         let start = self.value(start)?;
         let (stop, ends) = match without_site(end) {
@@ -1337,8 +1365,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let read = self.builder.build_phi(pointer, "")?;
         read.add_incoming(&[(&room, from), (&made, last)]);
 
-        // The release of the one in the room does nothing.
-        Ok((read.as_basic_value(), false))
+        Ok(read.as_basic_value())
     }
 
     /// Adds the text that the part gives at the end of the text in the slot, one of a single byte as a character.

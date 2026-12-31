@@ -107,6 +107,7 @@ mod moves;
 mod numbers;
 mod parse;
 mod parted;
+mod parts;
 mod patterned;
 mod ready;
 mod rooms;
@@ -845,6 +846,7 @@ fn emit<'context>(
         facts,
         coroutine: None,
         lender: None,
+        parts: Vec::new(),
         framed: false,
         name: &[],
         served: settings.is_some(),
@@ -857,9 +859,11 @@ fn emit<'context>(
     };
     writer(exception.make).write_exception_maker()?;
     let last = if closes || settings.is_some() { None } else { ending::last(program) };
+    let reads = parts::Reads::of(program);
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender =
             Some(borrow::Lender::new(program, id, constructors.contains(&id), Some(&frees), &written_fields[id]));
+        let parts = lender.as_ref().map(|lender| reads.parts(program, id, lender)).unwrap_or_default();
         // LLVM puts no call of a function in place of itself, so a small one that calls itself is written a few times,
         // each calling the next, and the first then holds the code of all of them.
         let turns: Vec<FunctionValue<'context>> = if borrow::is_small(function) && borrow::calls_itself(function, id) {
@@ -879,6 +883,7 @@ fn emit<'context>(
             let lender = lender.clone();
             let written = Writer {
                 lender,
+                parts: parts.clone(),
                 again: Some((id, *next)),
                 ends: last == Some(id),
                 makes: settled.makes[id],
@@ -891,6 +896,7 @@ fn emit<'context>(
         if let Some(second) = wide[id] {
             let written = Writer {
                 lender,
+                parts,
                 is_wide: true,
                 again: None,
                 ends: last == Some(id),
@@ -1147,7 +1153,9 @@ fn emit<'context>(
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
             let lender = Some(borrow::Lender::new(program, id, constructors.contains(&id), None, &written_fields[id]));
-            let writer = Writer { shared: true, lender, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            let parts = lender.as_ref().map(|lender| reads.parts(program, id, lender)).unwrap_or_default();
+            let writer =
+                Writer { shared: true, lender, parts, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
             writer.write(function)?;
         }
         let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
@@ -2331,6 +2339,8 @@ struct Writer<'context, 'program, 'body> {
     coroutine: Option<coroutine::Frame<'context>>,
     /// What the function lends, in a function of the program's.
     lender: Option<borrow::Lender<'body>>,
+    /// The locals that hold a part of another text for code that only reads it.
+    parts: Vec<Local>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
     /// Whether a release can run a `finally`, whose throw the next statement takes on.
@@ -4897,7 +4907,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if self.append_text(local, value)? {
             return Ok(());
         }
-        let value = self.value(value)?;
+        let value = if self.parts.contains(&local) { self.part_to_read(value)? } else { self.value(value)? };
 
         self.store(self.locals[local.0], value)
     }
@@ -5135,6 +5145,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::IntToText(value) => {
                 let value = self.value(value)?;
                 self.called(self.runtime.int_to_text, &[value.into()])?
+            }
+            // What keeps the text takes a copy of one that lies in the function's room.
+            Expression::Local(local) if self.parts.contains(local) => {
+                let text = self.load(local.0)?;
+                let kept = self.letter_function("sharp_text_kept", &[text], Some(Type::Text));
+
+                self.called(kept, &[text.into()])?
             }
             Expression::Local(local) => {
                 let value = self.load(local.0)?;
