@@ -3946,8 +3946,12 @@ impl Checker<'_> {
         }
         // What the receiver's type gives is fixed, so no argument of the call widens it.
         let open = self.written_arguments.len();
-        let received = given.iter().filter(|one| one.1 != NEVER).map(|one| one.0);
-        self.written_arguments.extend(received);
+        for &(parameter, to) in &given {
+            // A receiver that names no argument, or names another parameter, leaves this one to the call.
+            if to != NEVER && !self.types.is_any(to) && self.types.shape(to) != Shape::Parameter {
+                self.written_arguments.push(parameter);
+            }
+        }
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
                 let argument = self.hint(hint, self.class, self.member);
