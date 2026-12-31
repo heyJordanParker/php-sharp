@@ -33,13 +33,13 @@ mod ranges;
 mod readonly;
 mod routes;
 mod shape;
+mod spelled;
 mod stored;
 mod test_rules;
 mod uses;
 mod values;
 mod variance;
 mod wide;
-mod written;
 mod written;
 
 use mago_hash::HashMap;

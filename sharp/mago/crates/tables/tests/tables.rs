@@ -194,7 +194,7 @@ fn each_type_is_written_as_the_engine_reads_it() {
             let text = text.replace("App.", "");
             let start = source.find(&format!("{text} v{number} ")).unwrap() as u32;
             let row = rows[&(NodeKind::Hint, start, start + text.len() as u32)] as usize;
-            read.push(classes.written(answers.types[row]));
+            read.push(classes.spelled(answers.types[row]));
         }
     });
 
