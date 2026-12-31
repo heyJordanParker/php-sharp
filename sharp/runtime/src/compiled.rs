@@ -736,6 +736,12 @@ pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     read_as(value, mask)
 }
 
+/// Whether an `int` holds the `float` as it is.
+fn whole(float: f64) -> bool {
+    // 2^63 is the first `float` past `i64::MAX`.
+    float.fract() == 0.0 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float)
+}
+
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
 ///
 /// # Errors
@@ -764,10 +770,10 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
             Some(Number::Int(int)) if takes(INT) => Some(Mixed::Int(int)),
             Some(Number::Int(int)) => Some(Mixed::Float(int as f64)),
             Some(Number::Float(float)) if takes(FLOAT) => Some(Mixed::Float(float)),
-            Some(Number::Float(float)) if float.fract() == 0.0 => Some(Mixed::Int(float as i64)),
+            Some(Number::Float(float)) if whole(float) => Some(Mixed::Int(float as i64)),
             _ => None,
         },
-        Mixed::Float(float) if weak && takes(INT) && float.fract() == 0.0 => Some(Mixed::Int(*float as i64)),
+        Mixed::Float(float) if weak && takes(INT) && whole(*float) => Some(Mixed::Int(*float as i64)),
         Mixed::Bool(bool) if weak && takes(INT) => Some(Mixed::Int(i64::from(*bool))),
         Mixed::Int(_) | Mixed::Float(_) | Mixed::Bool(_) if weak && takes(STRING) => {
             Some(Mixed::String(Text::new(text_of(&value, &mut |_| {}))))
