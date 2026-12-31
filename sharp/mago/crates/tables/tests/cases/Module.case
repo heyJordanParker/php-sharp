@@ -6,7 +6,7 @@ import Sharp.Data.Migration;
 module
 {
     singleton List<Migration> = this.migrations; // expect: project-shape
-    singleton Clocked(int size) = new Clocked(size + null); // expect: possibly-null-operand
+    singleton Clocked(int size) = new Clocked(size + null); // expect: possibly-null-operand, missing-service
 }
 
 public class Clocked

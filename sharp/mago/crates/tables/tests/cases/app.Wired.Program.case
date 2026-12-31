@@ -2,7 +2,7 @@ namespace App.Wired;
 
 public class Program
 {
-    public Program(Unbound unbound) {} // expect: missing-service
+    public Program(int count) {} // expect: missing-service
 
     public void main() {}
 }

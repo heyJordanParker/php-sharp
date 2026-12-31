@@ -421,7 +421,7 @@ impl Checker<'_> {
             requester.and_then(|one| of(Some(one))).or_else(|| of(None)).map(|one| (number, one))
         };
         let tested = overrides.iter().copied().filter(|&one| self.modules.all[one].kind == Kind::Test);
-        if let Some(node) = tested.filter_map(found).next() {
+        if let Some(node) = tested.find_map(found) {
             return Some(node);
         }
         let reached = |number: &usize| self.modules.all[*number].kind == Kind::Base;
@@ -433,7 +433,7 @@ impl Checker<'_> {
                 .filter(|one| !reached(one))
                 .chain((0..self.modules.all.len()).filter(reached))
                 .filter(|&one| self.modules.all[one].kind != Kind::Test && self.modules.all[one].space == at);
-            if let Some(node) = near.filter_map(found).next() {
+            if let Some(node) = near.find_map(found) {
                 return Some(node);
             }
             if at.is_empty() {
@@ -442,7 +442,7 @@ impl Checker<'_> {
             at = &at[..at.iter().rposition(|&byte| byte == b'\\').unwrap_or(0)];
         }
 
-        (0..self.modules.all.len()).filter(|&one| self.modules.all[one].at.is_none()).filter_map(found).next()
+        (0..self.modules.all.len()).filter(|&one| self.modules.all[one].at.is_none()).find_map(found)
     }
 
     fn built_by(&mut self, node: Node, overrides: &[usize]) -> std::rc::Rc<[Built]> {

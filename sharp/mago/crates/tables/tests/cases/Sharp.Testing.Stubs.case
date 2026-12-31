@@ -1,0 +1,4 @@
+namespace Sharp.Testing;
+
+[Attribute]
+public class Test {}

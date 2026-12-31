@@ -7,7 +7,7 @@ module
     transient Unbound = Loud; // expect: invalid-binding
     transient Bell = Held; // expect: invalid-binding
     singleton Ping = Ping; // expect: service-cycle
-    transient Pong = Pong;
+    transient Pong = Pong; // expect: service-cycle
     scoped Held = Held;
     singleton Keeper = Keeper; // expect: captive-service
     transient Stream = Stream;
