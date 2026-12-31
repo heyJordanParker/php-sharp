@@ -1,0 +1,18 @@
+namespace App.Loose;
+
+public class Forked // expect: unused-class
+{
+    public void go(bool a, bool b, int n) // expect: too-wide-member
+    {
+        if (a || b) {
+            if (!a && !b) { this.keep("x"); } // expect: paradoxical-condition, impossible-condition
+        }
+        if ((n == 1 || b) && !(n == 1) && !b) { this.keep("y"); } // expect: impossible-condition
+        if (a || n == 2) {
+            a = false;
+            if (!a) { this.keep("z"); }
+        }
+    }
+
+    private void keep(string v) {}
+}

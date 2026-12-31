@@ -226,6 +226,8 @@ struct Checker<'tables> {
     either: Vec<Vec<usize>>,
     /// What every condition above the current row is known to say.
     known: Vec<Atom>,
+    /// The `||` conditions above, of each of which one side holds. `known` marks where each was learned.
+    disjunctions: Vec<Vec<Atom>>,
     breaks: Vec<Option<Locals>>,
     class: u32,
     member: u32,
@@ -303,6 +305,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         compound: false,
         either: Vec::new(),
         known: Vec::new(),
+        disjunctions: Vec::new(),
         breaks: Vec::new(),
         class: 0,
         member: 0,
@@ -1264,6 +1267,7 @@ impl Checker<'_> {
         self.waits = false;
         self.now.dead = false;
         self.known.clear();
+        self.disjunctions.clear();
         self.breaks.clear();
         self.lambda = None;
         self.effects.made.clear();
@@ -2498,6 +2502,7 @@ impl Checker<'_> {
 
             return;
         }
+        self.dead_end(condition, &atoms);
     }
 
     fn assume(&mut self, condition: At, yes: bool) {
@@ -2531,13 +2536,93 @@ impl Checker<'_> {
             }
         }
         self.known.extend(atoms);
+        let mut found = Vec::new();
+        self.sides(condition, yes, &mut found);
+        for sides in found {
+            // No local is numbered this, so the mark is no fact about one.
+            self.known.push(Atom { local: u32::MAX, test: self.disjunctions.len() as u64, holds: true });
+            self.disjunctions.push(sides);
+        }
         self.last_one();
         self.narrow(condition, yes);
     }
 
+    /// The disjunctions `condition` says hold when it is `yes`, each as one fact of each of its sides.
+    fn sides(&mut self, condition: At, yes: bool, out: &mut Vec<Vec<Atom>>) {
+        let parts = self.parts(condition);
+        match self.kind(condition) {
+            NodeKind::Parenthesized => {
+                if let Some(&inner) = parts.first() {
+                    self.sides(inner, yes, out);
+                }
+            }
+            NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"!" => {
+                self.sides(parts[1], !yes, out);
+            }
+            NodeKind::Binary if parts.len() == 3 && matches!(self.text(self.name(parts[1])), b"&&" | b"||") => {
+                if (self.text(self.name(parts[1])) == b"&&") == yes {
+                    self.sides(parts[0], yes, out);
+                    self.sides(parts[2], yes, out);
+                } else {
+                    let mut either = Vec::new();
+                    if self.side(parts[0], yes, &mut either) && self.side(parts[2], yes, &mut either) {
+                        out.push(either);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds to `either` what one side of a disjunction says, and answers whether it says anything.
+    fn side(&mut self, at: At, yes: bool, either: &mut Vec<Atom>) -> bool {
+        let mut inner = Vec::new();
+        self.sides(at, yes, &mut inner);
+        let mut atoms = Vec::new();
+        self.atoms(at, yes, &mut atoms);
+        match (atoms.len(), inner.len()) {
+            (1, _) => either.append(&mut atoms),
+            (0, 1) => either.append(&mut inner[0]),
+            _ => return false,
+        }
+
+        true
+    }
+
+    /// Whether `facts` rule out every side of a disjunction.
+    fn ruled_out(&self, sides: &[Atom], facts: &[Atom]) -> bool {
+        sides.iter().all(|side| {
+            facts.iter().any(|fact| {
+                side.local == fact.local && side.test == fact.test && side.holds != fact.holds
+                    || self.contradicts(side, fact)
+            })
+        })
+    }
+
+    /// Says when `condition` and the conditions above it leave a disjunction no side.
+    fn dead_end(&mut self, condition: At, atoms: &[Atom]) {
+        let mut facts = self.known.clone();
+        facts.extend_from_slice(atoms);
+        let above = self.known.iter().filter(|mark| mark.local == u32::MAX);
+        let paradox = above.into_iter().any(|mark| self.ruled_out(&self.disjunctions[mark.test as usize], &facts));
+        let mut own = Vec::new();
+        self.sides(condition, true, &mut own);
+        if paradox {
+            self.found("paradoxical-condition", condition);
+        }
+        if paradox || own.iter().any(|sides| self.ruled_out(sides, &facts)) {
+            self.found("impossible-condition", condition);
+        }
+    }
+
     /// Forgets what was known of a local once it is assigned.
     fn assigned(&mut self, local: usize) {
-        self.known.retain(|atom| atom.local as usize != local);
+        // A disjunction that names the local says nothing now.
+        let disjunctions = &self.disjunctions;
+        self.known.retain(|atom| match atom.local {
+            u32::MAX => disjunctions[atom.test as usize].iter().all(|side| side.local as usize != local),
+            of => of as usize != local,
+        });
         self.now.ranges[local] = ranges::ALL;
     }
 
@@ -3691,7 +3776,14 @@ impl Checker<'_> {
         if into_static && self.holds_effect_object(got) {
             self.found("effect-object-in-static", value);
         }
-        let code = if self.kind(target) == NodeKind::PropertyAccess {
+        // An element written into a property changes the property's value.
+        let mut base = target;
+        while self.kind(base) == NodeKind::ArrayAccess
+            && let Some(&holder) = self.parts(base).first()
+        {
+            base = holder;
+        }
+        let code = if self.kind(base) == NodeKind::PropertyAccess {
             "invalid-property-assignment-value"
         } else {
             "invalid-local-assignment-value"
