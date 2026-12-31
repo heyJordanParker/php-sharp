@@ -179,7 +179,7 @@ struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
     answers: HashMap<u32, Answers>,
-    handed: HashMap<u32, Vec<TypeId>>,
+    handed: HashSet<u32>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -350,7 +350,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
-        handed: HashMap::default(),
+        handed: HashSet::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -378,7 +378,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.declared_values();
     checker.extern_lines();
     checker.readonly_declarations();
-    checker.late_after("walk");
     // A file's answers are held until its last class is checked.
     let mut last = HashMap::default();
     for class in 1..declared {
@@ -402,51 +401,32 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
             checker.hand(file, compile);
         }
     }
-    checker.late_after("walked");
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.reserved_namespaces();
-    checker.late_after("reserved_namespaces");
     checker.route_paths();
-    checker.late_after("route_paths");
     checker.mcp_tools();
-    checker.late_after("mcp_tools");
     checker.extern_properties();
-    checker.late_after("extern_properties");
     checker.written_type_arguments();
-    checker.late_after("written_type_arguments");
     checker.inheritance();
-    checker.late_after("inheritance");
     checker.use_rules();
-    checker.late_after("use_rules");
     checker.modules();
-    checker.late_after("modules");
     checker.imports();
-    checker.late_after("imports");
     checker.effect_declarations();
-    checker.late_after("effect_declarations");
     checker.unused_members();
-    checker.late_after("unused_members");
     checker.uninitialized_properties();
-    checker.late_after("uninitialized_properties");
     checker.variances();
-    checker.late_after("variances");
     checker.behaviors();
-    checker.late_after("behaviors");
     checker.machines();
-    checker.late_after("machines");
     checker.check_runs_app();
-    checker.late_after("check_runs_app");
     checker.written_declarations();
-    checker.late_after("written_declarations");
     checker.refuse_effects();
-    checker.late_after("refuse_effects");
     // A name a pattern compares with is no type it fails to find.
     let compared = std::mem::take(&mut checker.compared_names);
     checker
         .report
         .found
         .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
-    // What the passes after the walk read, such as a default, is handed once more.
+    // The files with no class, which only the passes after the walk check.
     let late: Vec<u32> = checker.answers.keys().copied().collect();
     for file in late {
         checker.hand(file, compile);
@@ -3339,19 +3319,12 @@ impl Checker<'_> {
         value
     }
 
-    fn late_after(&mut self, pass: &str) {
-        if !self.answers.is_empty() {
-            let kept: usize = self.answers.values().filter(|one| !one.types.is_empty()).count();
-            eprintln!("late {pass} files={} typed={kept}", self.answers.len());
-        }
-    }
-
     /// Gives the answers of `file` to `compile`, and keeps none.
     fn hand(&mut self, file: u32, compile: &mut dyn FnMut(u32, Answers)) {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
-        self.handed.insert(file, answers.types.clone());
+        self.handed.insert(file);
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
@@ -3360,20 +3333,8 @@ impl Checker<'_> {
 
     /// Keeps the type of the expression at `at`.
     fn answer(&mut self, at: At, value: TypeId) {
-        // Another file's walk may type a default or a constant of a file already handed over.
-        if let Some(kept) = self.handed.get(&at.file) {
-            if kept.get(at.row as usize).copied().unwrap_or(NEVER) == NEVER && value != NEVER {
-                let parent =
-                    (0..at.row).rev().find(|&row| self.tables.files[at.file as usize][row as usize].end > at.row);
-                let parent = parent.map(|row| self.kind(At { file: at.file, row }));
-                eprintln!(
-                    "lost {:?} in {parent:?} own={} {}:{}",
-                    self.kind(at),
-                    at.file == self.declarations.classes[self.class as usize].at.file,
-                    String::from_utf8_lossy(&self.tables.paths[at.file as usize]),
-                    at.row
-                );
-            }
+        // A file handed over holds its answers already, which another file's walk may type again.
+        if self.handed.contains(&at.file) {
             return;
         }
         let rows = self.tables.files[at.file as usize].len();
@@ -3386,7 +3347,9 @@ impl Checker<'_> {
 
     /// Keeps the member the call or access at `at` runs, read from a value of `of`.
     fn runs(&mut self, at: At, member: u32, of: TypeId) {
-        self.answers.entry(at.file).or_default().targets.push(Target { row: at.row, member, of });
+        if !self.handed.contains(&at.file) {
+            self.answers.entry(at.file).or_default().targets.push(Target { row: at.row, member, of });
+        }
     }
 
     fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
@@ -4688,7 +4651,7 @@ impl Checker<'_> {
                 self.bounded(parameter, argument, given, at);
             }
         }
-        if count > 0 {
+        if count > 0 && !self.handed.contains(&at.file) {
             let taken = (0..count)
                 .map(|number| {
                     let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
