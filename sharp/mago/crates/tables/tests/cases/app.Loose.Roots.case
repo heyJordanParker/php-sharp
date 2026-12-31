@@ -9,7 +9,7 @@ public class Roots // expect: too-wide-member, unused-class
         this.use(held);
     }
 
-    private Result<int, IOException> tries() => Result.ok(1);
+    private Result<int, int> tries() => this.tries();
 
     private void use(Any? ...all) {}
 }
