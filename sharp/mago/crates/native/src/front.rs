@@ -2208,6 +2208,7 @@ impl Tables {
                 let function = mir::FunctionId(next);
                 next += 1;
                 layout.inherited.push((b"getIterator".to_vec(), function));
+                layout.signatures.push((function, Vec::new()));
                 info.iterator = Some(function);
             }
             if !shared.is_empty() {
