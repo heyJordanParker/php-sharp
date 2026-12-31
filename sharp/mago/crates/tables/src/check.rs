@@ -4593,20 +4593,20 @@ impl Checker<'_> {
 
             return ANY;
         }
-        let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
-            // A class value reflects, and reads no static.
-            if !named
-                && self.types.shape(of) == Shape::Class
-                && Some(self.types.all[of as usize].key) == self.prelude(b"Sharp\\Class")
-                && let Some(&held) = self.types.all[of as usize].arguments.first()
-                && let Some((member, _)) = self.find(held, called)
-                && (self.declarations.members[member as usize].is_static
-                    || self.declarations.members[member as usize].sort == Sort::Constant)
-            {
-                self.found("invalid-class-string-expression", at);
+        // A class value reflects, and reads no static.
+        if !named
+            && self.types.shape(of) == Shape::Class
+            && Some(self.types.all[of as usize].key) == self.prelude(b"Sharp\\Class")
+            && let Some(&held) = self.types.all[of as usize].arguments.first()
+            && let Some((member, _)) = self.find(held, called)
+            && (self.declarations.members[member as usize].is_static
+                || self.declarations.members[member as usize].sort == Sort::Constant)
+        {
+            self.found("invalid-class-string-expression", at);
 
-                return ANY;
-            }
+            return ANY;
+        }
+        let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             let of = match self.types.shape(of) {
                 // A type parameter bound to `Object` has no more members than one.
                 Shape::Parameter if self.bound_of(of) == Some(OBJECT) => OBJECT,
