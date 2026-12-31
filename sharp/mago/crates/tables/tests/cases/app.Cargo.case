@@ -1,0 +1,7 @@
+namespace App;
+
+public enum Cargo // expect: too-wide-member
+{
+    case Full(int kg);
+    case Empty;
+}

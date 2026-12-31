@@ -1,0 +1,19 @@
+namespace App;
+
+public class Hauls // expect: too-wide-member, unused-class
+{
+    public int all(Cargo cargo) => match (cargo) { // expect: too-wide-member
+        Cargo.Full(int kg) => kg,
+        Cargo.Empty => 0,
+    };
+
+    public int missing(Cargo cargo) => match (cargo) { // expect: match-not-exhaustive, too-wide-member
+        Cargo.Full(int kg) => kg,
+    };
+
+    public int again(Cargo cargo) => match (cargo) { // expect: too-wide-member
+        Cargo.Full(int kg) => kg,
+        Cargo.Full(int other) => other,
+        Cargo.Empty => 0,
+    };
+}
