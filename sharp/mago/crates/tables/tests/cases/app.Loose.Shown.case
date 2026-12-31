@@ -1,5 +1,21 @@
 namespace App.Loose;
 
-public class Shown // expect: too-wide-member
+public class Shown // expect: too-wide-member, unused-class
 {
+    public string told(int? maybe, Any? one, int count) // expect: too-wide-member
+    {
+        const a = `${count}`;
+        const b = `${maybe}`; // expect: invalid-operand
+        const c = `${one}`; // expect: invalid-operand
+
+        return a + b + c;
+    }
+
+    public int walked(List<int>|int either, string text) // expect: too-wide-member
+    {
+        let total = 0;
+        for (const one of either) { total += one; } // expect: possibly-invalid-iterator
+        for (const letter of text) { total++; } // expect: invalid-iterator
+        return total;
+    }
 }

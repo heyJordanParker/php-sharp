@@ -1417,6 +1417,16 @@ impl Checker<'_> {
     }
 
     /// Whether `held` is an object with no text: its class declares no `toString()`.
+    /// Whether a template shows a value of `held`: `int`, `float`, `string`, `bool` or one with a `toString()`.
+    fn shown(&mut self, held: TypeId) -> bool {
+        match self.types.shape(held) {
+            Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Null => false,
+            Shape::Union => self.types.all[held as usize].arguments.clone().into_iter().all(|one| self.shown(one)),
+            // A value of a type the check doesn't know is left as it is, unlike one declared to be anything.
+            _ => held != MIXED && held != OBJECT && !self.textless(held),
+        }
+    }
+
     fn textless(&mut self, held: TypeId) -> bool {
         if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
             return false;
@@ -2892,7 +2902,17 @@ impl Checker<'_> {
             }
             // Either of two lists is iterated, so an element is either's.
             Shape::Union => {
-                let all = self.types.all[over as usize].arguments.clone();
+                let mut all = self.types.all[over as usize].arguments.to_vec();
+                let held = all.len();
+                all.retain(|&one| !self.uniterable(one));
+                if all.is_empty() {
+                    self.found("invalid-iterator", at);
+
+                    return ANY;
+                }
+                if all.len() < held {
+                    self.found("possibly-invalid-iterator", at);
+                }
 
                 all.iter().fold(NEVER, |sum, &one| {
                     let one = self.element(one, at);
@@ -2904,12 +2924,27 @@ impl Checker<'_> {
 
                 ANY
             }
-            Shape::Int | Shape::Float | Shape::Bool | Shape::Null => {
+            Shape::Int | Shape::Float | Shape::Bool | Shape::Null | Shape::Text => {
                 self.found("invalid-iterator", at);
 
                 ANY
             }
             _ => self.unknown("an element of another type"),
+        }
+    }
+
+    /// Whether a value of `over` is surely nothing a loop runs over.
+    fn uniterable(&mut self, over: TypeId) -> bool {
+        match self.types.shape(over) {
+            Shape::Int | Shape::Float | Shape::Bool | Shape::Null | Shape::Text => true,
+            Shape::Class => {
+                self.sharp(self.types.all[over as usize].key)
+                    && !self
+                        .above(over)
+                        .iter()
+                        .any(|&above| matches!(self.types.shape(above), Shape::Iterable | Shape::Class))
+            }
+            _ => false,
         }
     }
 
@@ -2964,9 +2999,7 @@ impl Checker<'_> {
                     if self.kind(one) == NodeKind::BracedExpressionStringPart {
                         for inner in self.parts(one) {
                             let held = self.value(inner, ANY);
-                            if matches!(self.types.shape(held), Shape::List | Shape::Map | Shape::Set | Shape::Tuple)
-                                || self.textless(held)
-                            {
+                            if !self.shown(held) {
                                 self.found("invalid-operand", inner);
                             }
                         }
