@@ -19,6 +19,7 @@ use super::after;
 use super::builtin;
 use super::full_name;
 use super::kept;
+use super::library::is_library;
 use super::reference;
 use super::scope;
 use super::told_argument;
@@ -108,7 +109,8 @@ impl<'program> Front<'program> {
         let place = found(resolved).or_else(|| global.and_then(found))?;
         // A global declaration never replaces PHP's own function, which its file guards it against.
         let full = self.free[place].full;
-        let replaces = !full.contains(&b'\\') && builtin(full, call.argument_list.arguments.len()).is_some();
+        let replaces =
+            !full.contains(&b'\\') && (builtin(full, call.argument_list.arguments.len()).is_some() || is_library(full));
 
         (!replaces).then_some(place)
     }
