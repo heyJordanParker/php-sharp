@@ -3302,7 +3302,8 @@ impl Checker<'_> {
                         number.map_or(ANY, |number| self.types.argument(of, number))
                     }
                     Shape::Tuple => {
-                        self.value(parts[1], INT);
+                        let index = self.value(parts[1], INT);
+                        self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
                         let all = self.types.all[of as usize].arguments.clone();
 
                         all.iter().fold(NEVER, |sum, &one| self.types.unite(sum, one))
