@@ -63,11 +63,11 @@ impl Checker<'_> {
     }
 
     /// The cases a value of `of` may be.
-    fn held(&self, of: TypeId, graph: &Graph, held: &mut Vec<u32>) {
+    fn cases_held(&self, of: TypeId, graph: &Graph, held: &mut Vec<u32>) {
         match self.types.shape(of) {
             Shape::Union => {
                 for &one in &self.types.all[of as usize].arguments {
-                    self.held(one, graph, held);
+                    self.cases_held(one, graph, held);
                 }
             }
             Shape::Class => {
@@ -112,7 +112,7 @@ impl Checker<'_> {
             let returned = self.value_of(member);
             let mut to = Vec::new();
             if self.machine_of(returned) == Some(machine) {
-                self.held(returned, &graph, &mut to);
+                self.cases_held(returned, &graph, &mut to);
             }
             if to.is_empty() {
                 continue;
@@ -316,7 +316,7 @@ impl Checker<'_> {
                 .collect()
         };
         let mut held = Vec::new();
-        self.held(of, &graph, &mut held);
+        self.cases_held(of, &graph, &mut held);
 
         !from.is_empty() && held.iter().any(|case| !from.contains(case))
     }
