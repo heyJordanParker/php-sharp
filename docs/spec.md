@@ -10838,7 +10838,7 @@ public class Sales
 }
 ```
 
-**A transaction is serializable, or `ReadCommitted` when asked,** as `database.transaction(body, isolation: IsolationLevel.ReadCommitted)`, where each statement sees what is committed when it starts. A `transaction` inside another runs in the open one, and one that names another isolation than the open one throws `InvalidOperationException`. SQLite runs each level as serializable.
+**A transaction is serializable, or `ReadCommitted` when asked,** as `database.transaction(body, isolation: IsolationLevel.ReadCommitted)`, where each statement sees what is committed when it starts. A `transaction` inside another runs in the open one, at a savepoint: when it throws, what it wrote is rolled back and its events are dropped, and the open transaction goes on, on PostgreSQL too. What it wrote and emitted otherwise waits for the outermost commit, only the outermost transaction runs again after a conflict, and two started side by side run one after another. One that names another isolation than the open one throws `InvalidOperationException`. SQLite runs each level as serializable.
 
 **`database.readTransaction(body)` reads one moment.** Each statement inside sees what was committed when it began, as `REPEATABLE READ, READ ONLY` of PostgreSQL and MySQL. Its body runs once and may have any effect, and `execute`, `saveChanges` and `transaction` inside it throw `InvalidOperationException`. Inside a serializable transaction it runs in that one, inside a `ReadCommitted` one it throws, and inside another `readTransaction` it goes on in the same moment.
 
