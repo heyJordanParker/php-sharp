@@ -1,0 +1,9 @@
+namespace App.Props;
+
+public class Drawer : Shelf // expect: too-wide-member, unused-class
+{
+    public override int size { get; } = 2; // expect: incompatible-property-access, incompatible-readonly-modifier, too-wide-member
+    public override int only { get; set; } = 2; // expect: incompatible-readonly-modifier, too-wide-member
+    public override int shut { get; set; } = 2; // expect: override-final-property, too-wide-member
+    public override int held { get => 2; } // expect: too-wide-member
+}

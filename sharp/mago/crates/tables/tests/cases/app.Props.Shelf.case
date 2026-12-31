@@ -1,0 +1,9 @@
+namespace App.Props;
+
+public class Shelf
+{
+    public virtual int size { get; set; } = 1; // expect: too-wide-member
+    public virtual int only { get; } = 1; // expect: too-wide-member
+    public virtual final int shut { get; set; } = 1; // expect: too-wide-member
+    public virtual int held { get => 1; } // expect: too-wide-member
+}
