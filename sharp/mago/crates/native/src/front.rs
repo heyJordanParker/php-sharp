@@ -6491,7 +6491,11 @@ impl<'program, 'check> Front<'program, 'check> {
                     for member in &extension.members {
                         match self.declared_extension(extension, member, &type_parameters) {
                             Ok(declared) => methods.push(declared),
-                            Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                            Err(why) if self.key(class).starts_with(b"sharp\\") => {
+                                if self.key(class).ends_with(b"iterablemembers") {
+                                    eprintln!("DEBUGLIB {} {}", why.construct, why.offset);
+                                }
+                            }
                             Err(unsupported) => return Err(unsupported),
                         }
                     }
@@ -13787,6 +13791,7 @@ impl<'program, 'check> Front<'program, 'check> {
             self.method_of(tables, &instance, name.value, if generic { types } else { Vec::new() })
         });
         let Some(signature) = signature else {
+            eprintln!("DEBUGCALL target={:?} name={}", target.as_ref().map(|class| String::from_utf8_lossy(class).to_string()), String::from_utf8_lossy(name.value));
             if let Some(called) = self.plain_call(body, expression, object, receiver, name.value, arguments)? {
                 return Ok(called);
             }
