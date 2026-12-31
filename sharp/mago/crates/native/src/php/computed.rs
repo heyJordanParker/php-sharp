@@ -142,7 +142,7 @@ impl Front<'_> {
                     };
                     constant.items.iter().find(|item| item.name.value == name.as_slice())?;
 
-                    Some((held, super::visibility_of(&constant.modifiers).unwrap_or(0)))
+                    Some((held, super::visibility_of(constant.modifiers.as_slice()).unwrap_or(0)))
                 })
             });
             let Some((held, shape)) = found else {
