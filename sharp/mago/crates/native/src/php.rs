@@ -2754,6 +2754,7 @@ impl<'program> Front<'program> {
             return Ok(Vec::new());
         }
         if !self.classes[declared].is_class() {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
             return Err(self.unsupported("An object of an interface"));
         }
         let public = |modifiers: &[Modifier<'_>]| {
