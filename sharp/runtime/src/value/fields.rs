@@ -34,6 +34,9 @@ struct Fields {
 /// The most words of elements that a list keeps in its own object.
 const BEHIND: usize = 16;
 
+/// The most of them that a list which grows out of its object takes a larger object for.
+const GROWN_BEHIND: usize = 40;
+
 /// What each element is: its words, and a bit for each of them that is a counted reference or null.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -252,10 +255,32 @@ impl Fields {
         given
     }
 
+    /// Has the elements stand at the start of their room, where enough were taken out before them to make room for `more`.
+    fn shift(&mut self, more: usize) -> bool {
+        let (skipped, size) = (self.around.skipped(), self.shape.size());
+        // As many places are won as elements move, or half as many.
+        if skipped < more || skipped * 2 < self.length {
+            return false;
+        }
+        let (room, words) = self.room();
+        // SAFETY: the elements move to the start of the list's own room.
+        unsafe {
+            std::ptr::copy(self.start.as_ptr(), room, self.length * size);
+            self.start = NonNull::new_unchecked(room);
+        }
+        self.capacity = places(words / size);
+        self.around = self.around.past(0);
+
+        true
+    }
+
     /// Makes room for `more` elements: just so much, or where the list `doubles`, at least twice what it had.
     fn reserve(&mut self, more: usize, doubles: bool) {
         let capacity = self.capacity as usize;
         if capacity - self.length >= more {
+            return;
+        }
+        if self.is_behind() && self.shift(more) {
             return;
         }
         let more = wanted(self.length, self.around.skipped(), more);
@@ -351,6 +376,28 @@ impl FieldList {
         shape.hold(words);
 
         Self::copied(words, room, shape, self.leads())
+    }
+
+    /// The list, which nobody else holds, with room for `more` elements, as [`Fields::reserve`] makes it: in a larger
+    /// object where they are few.
+    fn roomier(mut self, more: usize, doubles: bool) -> Self {
+        let leads = self.leads();
+        let fields = self.own();
+        if fields.capacity as usize - fields.length >= more {
+            return self;
+        }
+        let room = (fields.length + more).max(fields.length * 2);
+        if room * fields.shape.size() > GROWN_BEHIND || !fields.is_behind() || fields.shift(more) {
+            fields.reserve(more, doubles);
+            return self;
+        }
+        let mut larger = Self::first(fields.shape, room, leads);
+        let to = larger.own();
+        // SAFETY: there is room for the elements, which are the old object's no more.
+        unsafe { to.start.copy_from_nonoverlapping(fields.start, fields.length * fields.shape.size()) };
+        to.length = std::mem::take(&mut fields.length);
+
+        larger
     }
 
     fn leads(&self) -> bool {
@@ -501,7 +548,7 @@ pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
+pub extern "C" fn sharp_list_grow_fields(list: FieldList) -> FieldList {
     if list.0.holders() > 1 {
         let count = list.count();
         if count == 0 && list.few() * list.size() <= BEHIND {
@@ -510,25 +557,21 @@ pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
 
         return list.with_copies(list.fields().words(), count + count.max(list.few()));
     }
-    list.own().reserve(1, true);
 
-    list
+    list.roomier(1, true)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>, more: i64) -> bool {
-    let Some(mut list) = ManuallyDrop::into_inner(list).map(ManuallyDrop::new) else {
-        return false;
-    };
+pub extern "C" fn sharp_list_expect_fields(list: Option<FieldList>, more: i64) -> Option<FieldList> {
+    let list = list?;
     let size = list.size() * size_of::<u64>();
     let more = usize::try_from(more).unwrap_or(0);
     if more == 0 || more > List::<u64>::MOST / size || list.0.holders() > 1 {
-        return false;
+        return Some(list);
     }
     let doubles = list.fields().capacity > 0;
-    list.own().reserve(more, doubles);
 
-    list.fields().capacity as usize - list.fields().length >= more
+    Some(list.roomier(more, doubles))
 }
 
 /// A list of no elements with room for as many as the caller is about to add, unless they take too much.

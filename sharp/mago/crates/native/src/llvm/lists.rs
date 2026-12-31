@@ -463,24 +463,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_conditional_branch(begins, new, old)?;
             self.builder.position_at_end(new);
             let roomy = self.roomy_list(element, count)?;
-            let slot = self.builder.build_struct_gep(layouts::list(self.context), roomy, CAPACITY, "")?;
-            let capacity = self.builder.build_load(self.context.i32_type(), slot, "")?;
-            let capacity = Memory::Capacity.read(self.context, capacity)?.into_int_value();
-            let capacity = self.builder.build_int_z_extend(capacity, integer, "")?;
-            let is_enough = self.builder.build_int_compare(IntPredicate::UGE, capacity, count, "")?;
+            let is_enough = self.has_room(roomy, integer.const_zero(), count)?;
             let from_new = self.current()?;
             self.builder.build_unconditional_branch(after)?;
             self.builder.position_at_end(old);
-            let signature = self.context.bool_type().fn_type(&[pointer.into(), integer.into()], false);
-            let function = self.runtime_function(&format!("sharp_list_expect_{}", name_of(element)), signature);
-            let made = self.called(function, &[held.into(), count.into()])?;
+            let is_ready = self.is_ready(held, empty, count)?;
             let from_old = self.current()?;
+            let asks = self.block("asks");
+            self.builder.build_conditional_branch(is_ready, after, asks)?;
+            self.builder.position_at_end(asks);
+            let signature = pointer.fn_type(&[pointer.into(), integer.into()], false);
+            let function = self.runtime_function(&format!("sharp_list_expect_{}", name_of(element)), signature);
+            let made = self.called(function, &[held.into(), count.into()])?.into_pointer_value();
+            let is_made = self.is_ready(made, empty, count)?;
+            let from_asked = self.current()?;
             self.builder.build_unconditional_branch(after)?;
             self.builder.position_at_end(after);
             let own = self.builder.build_phi(pointer, "")?;
-            own.add_incoming(&[(&roomy, from_new), (&held, from_old)]);
+            own.add_incoming(&[(&roomy, from_new), (&held, from_old), (&made, from_asked)]);
             let has_room = self.builder.build_phi(self.context.bool_type(), "")?;
-            has_room.add_incoming(&[(&is_enough, from_new), (&made, from_old)]);
+            has_room.add_incoming(&[(&is_enough, from_new), (&is_ready, from_old), (&is_made, from_asked)]);
             let has_room = has_room.as_basic_value().into_int_value();
             self.builder.build_store(self.locals[list.0], own.as_basic_value())?;
             if alone(list) {
@@ -489,6 +491,39 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
+    }
+
+    /// Whether the list has one holder and room for `count` more elements. A local that was given nothing yet holds none,
+    /// which `empty` stands for.
+    fn is_ready(
+        &self,
+        list: PointerValue<'context>,
+        empty: PointerValue<'context>,
+        count: IntValue<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
+        let is_none = self.builder.build_is_null(list, "")?;
+        let list = self.builder.build_select(is_none, empty, list, "")?.into_pointer_value();
+        let is_alone = self.is_alone(self.holders(list)?)?;
+        let length = self.part(list, LENGTH, Memory::Length)?;
+        let has_room = self.has_room(list, length, count)?;
+
+        Ok(self.builder.build_and(is_alone, has_room, "")?)
+    }
+
+    /// Whether the list of `length` elements has room for `count` more.
+    fn has_room(
+        &self,
+        list: PointerValue<'context>,
+        length: IntValue<'context>,
+        count: IntValue<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
+        let slot = self.builder.build_struct_gep(layouts::list(self.context), list, CAPACITY, "")?;
+        let capacity = self.builder.build_load(self.context.i32_type(), slot, "")?;
+        let capacity = Memory::Capacity.read(self.context, capacity)?.into_int_value();
+        let capacity = self.builder.build_int_z_extend(capacity, count.get_type(), "")?;
+        let room = self.builder.build_int_nuw_sub(capacity, length, "")?;
+
+        Ok(self.builder.build_int_compare(IntPredicate::UGE, room, count, "")?)
     }
 
     /// A list of the program's own with no elements and room for `count` of them.
@@ -511,6 +546,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
 
         Ok(list.into_pointer_value())
+    }
+
+    /// The first word of an object, which says how many hold it.
+    fn holders(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let holders = self.builder.build_load(self.context.i64_type(), object, "")?.into_int_value();
+        if let Some(load) = holders.as_instruction_value() {
+            Memory::Holders.tag(self.context, load)?;
+            if self.shared {
+                load.set_atomic_ordering(AtomicOrdering::Monotonic)
+                    .map_err(|_| Failure::new("a load takes no ordering"))?;
+            }
+        }
+
+        Ok(holders)
     }
 
     /// Whether the first word of an object says that it has one holder.
@@ -561,21 +610,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         room: bool,
         owned: bool,
     ) -> Result<PointerValue<'context>, Failure> {
-        let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let list = self.builder.build_load(pointer, slot, "")?;
         let list = Memory::Held.read(self.context, list)?.into_pointer_value();
         let mut fits = Vec::new();
         if !owned {
-            let holders = self.builder.build_load(integer, list, "")?.into_int_value();
-            if let Some(load) = holders.as_instruction_value() {
-                Memory::Holders.tag(self.context, load)?;
-                if self.shared {
-                    load.set_atomic_ordering(AtomicOrdering::Monotonic)
-                        .map_err(|_| Failure::new("a load takes no ordering"))?;
-                }
-            }
-            fits.push(self.is_alone(holders)?);
+            fits.push(self.is_alone(self.holders(list)?)?);
         }
         if room {
             let length = self.part(list, LENGTH, Memory::Length)?;

@@ -981,9 +981,31 @@ impl<T> Elements<T> {
         self.reserve(1);
     }
 
+    /// Has the elements stand at the start of their room, where enough were taken out before them to make room for `more`.
+    fn shift(&mut self, more: usize) -> bool {
+        let skipped = self.around.skipped();
+        // As many places are won as elements move, or half as many.
+        if skipped < more || skipped * 2 < self.length {
+            return false;
+        }
+        let (room, capacity) = self.room();
+        // SAFETY: the elements move to the start of the list's own room.
+        unsafe {
+            std::ptr::copy(self.start.as_ptr(), room, self.length);
+            self.start = NonNull::new_unchecked(room);
+        }
+        self.capacity = places(capacity);
+        self.around = self.around.past(0);
+
+        true
+    }
+
     /// Makes room for as many more elements, and at least for twice as many as there was room for.
     fn reserve(&mut self, more: usize) {
         if self.is_behind() {
+            if self.shift(more) {
+                return;
+            }
             return self.move_out((self.length + more).max(self.length * 2));
         }
         let more = wanted(self.length, self.around.skipped(), more);
@@ -1073,6 +1095,9 @@ impl<T> Drop for Elements<T> {
 /// The most words of elements that a list keeps in its own object.
 const BEHIND: usize = 8;
 
+/// The most of them that a list which grows out of its object takes a larger object for. One with more grows on alone.
+const GROWN_BEHIND: usize = 32;
+
 /// The most words of elements that a list keeps in its own object where the source writes them. LLVM knows where the
 /// elements of a list are that has them apart, and one the source writes with more is seldom one of many.
 const WRITTEN: usize = 4;
@@ -1129,14 +1154,19 @@ impl<T: 'static> List<T> {
         if self.holders() > 1 {
             *self = Self::with_copies(self, self.len().max(Self::FEW));
         }
+
+        self.alone()
+    }
+
+    /// What the object holds, of which this is the one holder.
+    #[inline(always)]
+    fn alone(&mut self) -> &mut Elements<T> {
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
     }
 
-    /// A list of no elements with room for a few in its own object.
-    fn first() -> Self {
-        let words = (Self::FEW * size_of::<T>()).div_ceil(size_of::<u64>());
-
+    /// A list of no elements with so many words of room in its own object.
+    fn empty_with(words: usize) -> Self {
         Self(Reference::with_room(words, |start| Elements::<T>::behind(start, words)), PhantomData)
     }
 
@@ -1166,25 +1196,42 @@ impl<T: 'static> List<T> {
         Self(Reference::with_room(words, held), PhantomData)
     }
 
-    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list, and says whether
-    /// it did.
-    fn expect(&mut self, more: i64) -> bool {
+    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
+    fn expect(self, more: i64) -> Self {
         let more = usize::try_from(more).unwrap_or(0);
         if more == 0 || more > Self::MOST / size_of::<T>().max(1) || self.holders() > 1 {
-            return false;
+            return self;
         }
-        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
-        let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
-        if elements.capacity() - elements.length < more {
-            // One that has elements may be added to again and again, so it at least doubles.
-            if elements.capacity() == 0 {
-                elements.change(|held| held.reserve_exact(more));
-            } else {
-                elements.reserve(more);
-            }
+        let mut list = self;
+        let elements = list.alone();
+        // One that has elements may be added to again and again, so it at least doubles.
+        if elements.capacity() == 0 {
+            elements.change(|held| held.reserve_exact(more));
+            return list;
         }
 
-        elements.capacity() - elements.length >= more
+        list.roomier(more)
+    }
+
+    /// The list, which nobody else holds, with room for `more` elements: in a larger object where they are few.
+    fn roomier(mut self, more: usize) -> Self {
+        let elements = self.alone();
+        if elements.capacity() - elements.length >= more {
+            return self;
+        }
+        let capacity = (elements.length + more).max(elements.length * 2);
+        let words = (capacity * size_of::<T>()).div_ceil(size_of::<u64>());
+        if words > GROWN_BEHIND || !elements.is_behind() || elements.shift(more) {
+            elements.reserve(more);
+            return self;
+        }
+        let mut larger = Self::empty_with(words);
+        let to = larger.alone();
+        // SAFETY: there is room for the elements, which are the old object's no more.
+        unsafe { std::ptr::copy_nonoverlapping(elements.start.as_ptr(), to.start.as_ptr(), elements.length) };
+        to.length = std::mem::take(&mut elements.length);
+
+        larger
     }
 
     /// A list of no elements with room for as many as the caller is about to add, unless they take too much. The room is
@@ -1247,19 +1294,18 @@ impl<T: 'static> List<T> {
     }
 
     /// The list with one holder and room for one more element: a copy of one with other holders.
-    fn with_room(mut self) -> Self
+    fn with_room(self) -> Self
     where
         T: Clone,
     {
         if self.holders() > 1 {
             if self.is_empty() {
-                return Self::first();
+                return Self::empty_with((Self::FEW * size_of::<T>()).div_ceil(size_of::<u64>()));
             }
             return Self::with_copies(&self, self.len() + self.len().max(Self::FEW));
         }
-        self.own().grow();
 
-        self
+        self.roomier(1)
     }
 
     /// The elements by `order`, which says where each stood.
@@ -1501,8 +1547,8 @@ macro_rules! changes {
     ($($element:ty: $own:ident $grow:ident $expect:ident $roomy:ident,)*) => {
         $(
             #[unsafe(no_mangle)]
-            pub extern "C" fn $expect(list: ManuallyDrop<Option<List<$element>>>, more: i64) -> bool {
-                ManuallyDrop::into_inner(list).is_some_and(|list| ManuallyDrop::new(list).expect(more))
+            pub extern "C" fn $expect(list: Option<List<$element>>, more: i64) -> Option<List<$element>> {
+                list.map(|list| list.expect(more))
             }
 
             #[unsafe(no_mangle)]
@@ -3172,7 +3218,10 @@ mod tests {
                         assert!(other.iter().eq(deque.iter().copied()));
                         deque.push_back(one);
                     }
-                    8 => assert!(list.is_empty() || list.expect(seed as i64 % 9 + 1)),
+                    8 => {
+                        let more = seed as i64 % 9 + 1;
+                        list = if seed.is_multiple_of(2) { list.expect(more) } else { list.with_room() };
+                    }
                     _ if seed.is_multiple_of(5) => {
                         list.clear();
                         deque.clear();
