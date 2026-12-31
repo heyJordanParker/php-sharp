@@ -3328,6 +3328,20 @@ impl Checker<'_> {
             let variable = self.types.make(Shape::Variable, (member << 8) | slot as u32, &[]);
             given.push((variable, written));
             self.learn(parameter, got, given);
+            if std::env::var_os("TABLES_TRACE").is_some() {
+                let mut shown = String::new();
+                for one in [parameter, got] {
+                    let mut now = one;
+                    for _ in 0..4 {
+                        let made = &self.types.all[now as usize];
+                        shown += &format!("{:?}({now}) ", made.shape);
+                        let Some(&first) = made.arguments.first() else { break };
+                        now = first;
+                    }
+                    shown += "| ";
+                }
+                eprintln!("row {} learn {shown} given {given:?}", value.row);
+            }
             // A method's own type parameter is writable unless `readonly` is written before it.
             let declared = &self.types.all[parameter as usize];
             let ours = (self.declarations.members[member as usize].at.file as usize) < self.tables.files.len();
