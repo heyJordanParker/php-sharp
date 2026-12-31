@@ -1,0 +1,20 @@
+namespace App.Loose;
+
+public enum Turned // expect: too-wide-member, unused-class
+{
+    case Left;
+    case Right;
+
+    public int twice(int n, Turned other) // expect: too-wide-member
+    {
+        if (n == 1 && n == 2) { // expect: impossible-condition, impossible-condition, redundant-comparison, redundant-logical-operation
+            return 0;
+        }
+        if (other == Turned.Left) {
+            if (other == Turned.Right) { // expect: impossible-condition, redundant-comparison
+                return 1;
+            }
+        }
+        return 2;
+    }
+}

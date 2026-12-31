@@ -2080,14 +2080,17 @@ impl Checker<'_> {
                     b"==" | b"!=" => {
                         let same = (operator == b"==") == yes;
                         // The literal may stand on either side.
-                        let (tested, literal) = if self.kind(parts[0]) == NodeKind::Literal {
-                            (parts[2], parts[0])
-                        } else {
-                            (parts[0], parts[2])
-                        };
+                        let written =
+                            |of: &Self, at| matches!(of.kind(at), NodeKind::Literal | NodeKind::LiteralString);
+                        let (tested, literal) =
+                            if written(self, parts[0]) { (parts[2], parts[0]) } else { (parts[0], parts[2]) };
                         if let Some(local) = self.read(tested) {
-                            if self.kind(literal) == NodeKind::Literal {
-                                let test = u64::from(self.name(literal));
+                            let test = if written(self, literal) {
+                                Some(u64::from(self.name(literal)))
+                            } else {
+                                self.case_named(literal).map(|case| (2 << 32) | u64::from(case))
+                            };
+                            if let Some(test) = test {
                                 out.push(Atom { local: local as u32, test, holds: same });
                             }
                         }
@@ -2337,6 +2340,29 @@ impl Checker<'_> {
         }
     }
 
+    /// The name of the case `at` writes as `Name.case`.
+    fn case_named(&mut self, at: At) -> Option<Name> {
+        if self.kind(at) != NodeKind::PropertyAccess {
+            return None;
+        }
+        let (_, member) = self.named_member(at)?;
+        let declared = &self.declarations.members[member as usize];
+
+        (declared.sort == Sort::Case).then_some(declared.name)
+    }
+
+    /// Whether `atom` says a local is one value where `known` says it is another.
+    fn contradicts(&self, atom: &Atom, known: &Atom) -> bool {
+        let value = |test: u64| test >> 32 == 2 || test >> 32 == 0 && self.text(test as u32) != b"null";
+
+        atom.holds
+            && known.holds
+            && atom.local == known.local
+            && atom.test != known.test
+            && value(atom.test)
+            && value(known.test)
+    }
+
     /// Says when `condition` contradicts, or only repeats, what the conditions above it say.
     fn paradox(&mut self, condition: At) {
         if self.decided(condition) {
@@ -2347,8 +2373,10 @@ impl Checker<'_> {
         for atom in &atoms {
             let null = atom.test < 1 << 32 && self.text(atom.test as u32) == b"null";
             let repeated = self.known.iter().find(|known| known.local == atom.local && known.test == atom.test);
+            let contradicted = self.known.iter().any(|known| self.contradicts(atom, known));
             let always = match repeated {
                 Some(known) => known.holds == atom.holds,
+                None if contradicted => false,
                 None => {
                     let current = self.now.types[atom.local as usize];
                     if !null || self.types.is_any(current) || self.types.holds(current, NULL) {
@@ -3574,6 +3602,9 @@ impl Checker<'_> {
                 // An operand whose result is known, by itself or by the one before it, leaves the operator nothing
                 // to do.
                 let after = self.report.found.split_off(reported);
+                // What the second operand can only give, the whole gives.
+                let gives = if operator == b"&&" { "impossible-condition" } else { "redundant-condition" };
+                let settled = after.iter().any(|one| one.row == second.row && one.code == gives);
                 let mut useless = decided || right == TRUE || right == FALSE || self.constant(second).is_some();
                 for one in after {
                     if one.row == second.row && matches!(one.code, "redundant-condition" | "impossible-condition") {
@@ -3588,7 +3619,11 @@ impl Checker<'_> {
                 self.restore(&before);
                 self.known.truncate(known);
 
-                BOOL
+                match settled {
+                    true if operator == b"&&" => FALSE,
+                    true => TRUE,
+                    false => BOOL,
+                }
             }
             b"==" | b"!=" => {
                 let left = self.value(first, ANY);

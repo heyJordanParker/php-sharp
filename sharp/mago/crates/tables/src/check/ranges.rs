@@ -55,6 +55,9 @@ impl Checker<'_> {
             (b">=", true) | (b"<", false) => (value, i64::MAX),
             (b"<", true) | (b">=", false) => (i64::MIN, value.saturating_sub(1)),
             (b"<=", true) | (b">", false) => (i64::MIN, value),
+            (b"==", true) | (b"!=", false) => (value, value),
+            // What is left of a range without one of its numbers is no range.
+            (b"==", false) | (b"!=", true) => ALL,
             _ => return None,
         };
 
