@@ -4,7 +4,8 @@
 //! to. What is read from such a value stays held too while nothing changes it: a field that neither the function nor
 //! anything it calls writes, and an element of a `List` held that way. The same holds for a local that is written once,
 //! ahead of every read of it, as a `const` is: it keeps its value for as long as code that reads it runs. A local that
-//! only ever holds what another holder keeps counts nothing either. Every other value is counted, as is a lent one once
+//! only ever holds what another holder keeps counts nothing either, and so does one that takes what a local leads to
+//! while no code that reads the one writes the other, as a loop over a list does. Every other value is counted, as is a lent one once
 //! it is kept.
 //!
 //! An operand is also lent for as long as its operator reads it, from any local that the operands after it do not write.
@@ -35,7 +36,8 @@ pub(super) struct Lender<'program> {
     locals: Vec<bool>,
     /// Whether each local keeps the value it is given for as long as code that reads it runs.
     fixed: Vec<bool>,
-    /// Which of them walk what the parameters lead to beside writes of it, as [`flows`](super::flows) finds.
+    /// Which of them walk what the parameters lead to beside writes of it, as [`flows`](super::flows) finds, or rest on
+    /// what another local leads to.
     flows: Vec<bool>,
     written: &'program Written,
     constructs: bool,
@@ -80,6 +82,13 @@ impl<'program> Lender<'program> {
         {
             lender.flows = flows::walks(program, frees, function, &lender);
         }
+        if !function.asynchronous && !uses.jumps {
+            let mut rests = Vec::new();
+            lender.rests(&function.body, &mut rests);
+            for local in rests {
+                lender.flows[local.0] |= local.0 >= function.parameters;
+            }
+        }
         let lends = |local: usize| {
             if local < function.parameters {
                 !function.asynchronous
@@ -100,6 +109,60 @@ impl<'program> Lender<'program> {
                 return lender;
             }
         }
+    }
+
+    /// Adds each local that is written once with what another local leads to, where no code writes that one up to the
+    /// last statement that names the first. Its list or object then has its holder all that time.
+    fn rests(&self, statements: &[Statement], found: &mut Vec<Local>) {
+        for (at, statement) in statements.iter().enumerate() {
+            match statement {
+                Statement::Set(local, value)
+                    if self.fixed[local.0] && self.rests_on(value, &statements[at + 1..], *local) =>
+                {
+                    found.push(*local);
+                }
+                Statement::If { then, otherwise, .. } => {
+                    self.rests(then, found);
+                    self.rests(otherwise, found);
+                }
+                Statement::Loop { body, step, .. } => {
+                    self.rests(body, found);
+                    self.rests(step, found);
+                }
+                Statement::ForEach { body, .. } => self.rests(body, found),
+                Statement::Try { body, catches, finally } => {
+                    self.rests(body, found);
+                    for catch in catches {
+                        self.rests(&catch.body, found);
+                    }
+                    self.rests(finally, found);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the value stays held while the statements `after` name the local that takes it.
+    fn rests_on(&self, value: &Expression, after: &[Statement], local: Local) -> bool {
+        let mut root = value;
+        while let Expression::Field(holder, ..) | Expression::Index(holder, ..) | Expression::At(_, holder) = root {
+            root = &**holder;
+        }
+        let Expression::Local(root) = root else {
+            return false;
+        };
+        if !self.keeps(value, &|held| held == *root) {
+            return false;
+        }
+        let (mut last, mut writes) = (0, after.len());
+        for (at, statement) in after.iter().enumerate() {
+            each_statement(statement, &mut |node| {
+                each_named(node, &mut |named| last = if named == local { at + 1 } else { last });
+                each_written(node, &mut |written| writes = if written == *root { writes.min(at) } else { writes });
+            });
+        }
+
+        last <= writes
     }
 
     /// Which locals only ever hold what a parameter leads to, as one that walks a tree does. The caller holds the
