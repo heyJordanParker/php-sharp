@@ -2239,7 +2239,7 @@ impl Checker<'_> {
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
-            let awaited = self.child(at, NodeKind::Keyword).is_some_and(|word| self.text(self.name(word)) == b"await");
+            let awaited = self.text(self.name(at)) == b"await";
             if !awaited {
                 self.found("async-not-awaited", at);
             } else if !self.waits {

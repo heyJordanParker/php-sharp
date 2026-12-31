@@ -226,6 +226,8 @@ impl<'arena> Reader<'_, 'arena> {
             },
             Node::LocalIdentifier(identifier) => self.source(identifier),
             Node::DirectVariable(variable) => self.source(variable),
+            // Whether an emit is awaited, which its keyword alone says.
+            Node::Emit(emit) if emit.r#await.is_some() => self.tables.names.intern(b"await"),
             // What these say is in their text alone, since their keyword rows are left out.
             // Whether an argument or a parameter is spread.
             Node::PositionalArgument(argument) if argument.ellipsis.is_some() => self.tables.names.intern(b"..."),

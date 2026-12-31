@@ -1,0 +1,10 @@
+namespace App.Loose;
+
+public class Paid // expect: too-wide-member, unused-class
+{
+    public async void send() // expect: too-wide-member
+    {
+        await emit this;
+        emit this; // expect: async-not-awaited
+    }
+}
