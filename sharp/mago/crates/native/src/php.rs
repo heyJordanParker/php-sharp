@@ -350,6 +350,7 @@ fn lower_reached(
         clones_any: false,
         reflects: false,
         computed_names: false,
+        asked_constants: BTreeSet::new(),
         evals: outside.includes,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
@@ -787,6 +788,8 @@ struct Front<'program> {
     reflects: bool,
     /// Whether a property is named by a value that is worked out while the program runs.
     computed_names: bool,
+    /// Each constant a program reads of a class a value names.
+    asked_constants: BTreeSet<Vec<u8>>,
     /// Whether the program runs text, which reads properties by their names.
     evals: bool,
     /// Whether the program gives an object's properties by their names, as `serialize` and `(array)` do.
@@ -1820,6 +1823,7 @@ impl<'program> Front<'program> {
                     }
                 }
             }
+            self.reach_constants(place);
             for name in names {
                 let Some((held, method)) = self.method_of(declared, name) else {
                     continue;
@@ -3127,6 +3131,9 @@ impl<'program> Front<'program> {
         }
         if name.starts_with(scope::STATIC_PROPERTY) {
             return self.static_property_function(class, name);
+        }
+        if name.first() == Some(&mir::CONSTANT) {
+            return self.constant_function(class, name);
         }
         if name.starts_with(b"$") {
             return self.hook_function(class, name);
@@ -5457,6 +5464,11 @@ impl<'program> Front<'program> {
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access)) if computed::asks_class_of_value(access) => {
                 self.class_of_value(body, expression, access.class)
+            }
+            Expression::Access(Access::ClassConstant(access))
+                if !self.script && computed::held_by_value(access.class) =>
+            {
+                self.constant_of_value(body, expression, access)
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
