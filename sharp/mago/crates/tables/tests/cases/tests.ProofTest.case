@@ -1,6 +1,6 @@
 namespace Tests;
 
-import App.Printer;
+import Planted.Printer;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 
