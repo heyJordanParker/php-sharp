@@ -8751,7 +8751,8 @@ fn a_method_on_an_index_read_after_a_check_that_throws_compiles() {
     assert!(process::output(&mut new).unwrap().status.success());
     let root = directory.path().join("shop");
     let commands = "namespace App;\n\npublic class Commands\n{\n    public void main()\n    {\n        List<List<string>> found = [[], []];\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            throw new InvalidOperationException(\"Unsaved\");\n        }\n        const string none = \"\";\n\n        const bool empty = found[1].join(\"; \") == none;\n        if (!empty) {\n            throw new InvalidOperationException(\"Joined\");\n        }\n    }\n}\n";
-    write(&root, "app/Commands.sharp", commands);
+    write(&root, "app/Shop.sharp", &commands.replace("Commands", "Shop"));
+    std::fs::remove_file(root.join("app/Commands.sharp")).unwrap();
 
     compile_succeeds(&root);
 }
@@ -9421,7 +9422,8 @@ fn an_async_fits_no_type_that_cannot_await_it() {
             "{function}: {shown}"
         );
     }
-    let directory = lawful_project(&[("app/Commands.sharp", &commands("Function<Async<void>()>"))]);
+    let sender = commands("Function<Async<void>()>").replace("Commands", "Sender");
+    let directory = lawful_project(&[("app/Sender.sharp", &sender)]);
     let built = sharp_in(directory.path(), &["build"]);
     assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
 
