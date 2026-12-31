@@ -524,7 +524,12 @@ impl Checker<'_> {
                 Some((key, value)) => {
                     let both = [self.union(key, scope), self.union(value, scope)];
 
-                    self.types.make(Shape::Map, 0, &both)
+                    // PHP# reads a plain `array<int, T>` as a list of `T`.
+                    if both[0] == INT {
+                        self.types.make(Shape::List, 1, &both[1..])
+                    } else {
+                        self.types.make(Shape::Map, 0, &both)
+                    }
                 }
                 // An array shape that names its places in order is a tuple, and one that names keys is a map of them.
                 None => match &keyed.known_items {
