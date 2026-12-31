@@ -1486,19 +1486,27 @@ pub(crate) fn unchecked_property(class: &[u8]) -> Option<Vec<u8>> {
     held.fields.iter().find(|field| field.state == State::Unchecked).map(|field| field.name.clone())
 }
 
-/// PHP's `unserialize` of an object of the class, whose properties are `data`: it makes the object with no constructor
-/// run, then fills it, or hands the data to its `__unserialize`. None where the program compiled no such class.
-pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
+/// The object PHP's `unserialize` makes of the class before it reads the data, with no constructor run. None where
+/// the program compiled no such class.
+pub(crate) fn bare_of(class: &[u8]) -> Option<Mixed> {
     handlers::load_class(class);
-    let value = bare(class)?;
+
+    bare(class)
+}
+
+/// Fills the object with the properties `data`, or hands the data to its `__unserialize`. What the class refuses it
+/// throws.
+pub(crate) fn restore(value: &Mixed, data: &Array) {
     let Mixed::Object(object) = &value else {
-        return Some(value);
+        return;
     };
-    let (name, places) = places(object)?;
+    let Some((name, places)) = places(object) else {
+        return;
+    };
     if has_method(&name, b"__unserialize") {
         drop(invoke_method(b"__unserialize", vec![value.clone(), Mixed::Array(data.clone())], &name));
 
-        return Some(value);
+        return;
     }
     let shown = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let keys: Vec<[Vec<u8>; 2]> = places
@@ -1530,17 +1538,17 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
             );
             assert!(raise(b"error", &message), "{message}");
 
-            return Some(Mixed::Null);
+            return;
         };
         if !put(object, &name, &places[at], held, false) {
-            return Some(Mixed::Null);
+            return;
         }
         filled[at] = true;
     }
     if has_method(&name, b"__wakeup") {
         drop(invoke_method(b"__wakeup", vec![value.clone()], &name));
 
-        return Some(value);
+        return;
     }
     let missing = places.iter().zip(&filled).find(|(place, filled)| place.state != State::Held && !**filled);
     if let Some((place, _)) = missing {
@@ -1551,10 +1559,8 @@ pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Mixed> {
         );
         assert!(raise(b"error", &message), "{message}");
 
-        return Some(Mixed::Null);
+        return;
     }
-
-    Some(value)
 }
 
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
