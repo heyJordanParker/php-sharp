@@ -377,6 +377,20 @@ fn decoded(body: &mut Body<'_>, called: mir::Expression, failed: &'static str, e
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
 }
 
+/// What `called`, a call of `sharp_resolve`, gave. A host that gave no address throws an `IOException` that says why.
+fn resolved(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
+    let held = body.temporary(kind);
+    let why = mir::Expression::Runtime("sharp_resolve_error", Type::Text, Vec::new());
+    let thrown = mir::Expression::Exception(mir::Exception::Io, Box::new(why));
+    let read = mir::Expression::Conditional(
+        Box::new(mir::Expression::Runtime("sharp_resolve_failed", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Throw(Box::new(thrown), kind)),
+        Box::new(mir::Expression::Local(held)),
+    );
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
+}
+
 /// What `called`, a call of `sharp_json_encode` or `sharp_stored_value`, gave as a `kind`. A value JSON can't hold
 /// throws, as on the engine.
 fn json_written(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
@@ -12898,6 +12912,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(json_written(body, called, builtin.returns));
                 }
                 "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
+                "sharp_resolve" => return Ok(resolved(body, called, builtin.returns)),
                 "sharp_yaml_decode" | "sharp_toml_decode" => {
                     return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
                 }

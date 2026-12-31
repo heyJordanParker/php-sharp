@@ -219,6 +219,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
         b"silencedWarning" => {
             Some(Builtin { symbol: "sharp_silenced_warning", parameters: &[], returns: Type::Text, missing: false })
         }
+        b"resolve" => Some(Builtin {
+            symbol: "sharp_resolve",
+            parameters: &[Type::Text],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }
