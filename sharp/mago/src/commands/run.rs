@@ -339,6 +339,11 @@ fn native_run(
 
             return Ok(ExitCode::FAILURE);
         }
+        // The build checks the project and keeps its analysis, which the compile below starts from.
+        let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
         let program = Path::new(file).strip_prefix(&app.root).unwrap_or(Path::new(file));
         let compile = NativeCommand {
             executable: executable.clone(),
