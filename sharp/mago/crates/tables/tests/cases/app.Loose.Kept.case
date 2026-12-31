@@ -35,4 +35,9 @@ public class Kept // expect: too-wide-member, unused-class
             this.use(k);
         }
     }
+
+    public void missing() // expect: too-wide-member
+    {
+        this.use(new Kept.missing()); // expect: non-existent-method
+    }
 }

@@ -4630,6 +4630,10 @@ impl Checker<'_> {
                 self.ran(at, false, entry, start);
             }
             None => {
+                // A constructor written after the class's name has to be one the class declares.
+                if written.is_some() && self.sharp(class) && !self.open(class) {
+                    self.found("non-existent-method", at);
+                }
                 self.needs_class_line(class, at);
                 self.loose(arguments);
                 if let Some(externed) = externed {
