@@ -2122,13 +2122,11 @@ impl IncrementalAnalysisService {
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
-        let rest_blob = tree.get(REST).and_then(|(_, id)| objects.read_blob(id).ok());
-        let _ = std::fs::write("/tmp/th_ika7yk3twbiz/restdebug1.txt", format!("blob {:?} head {:?} key {:?}", rest_blob.as_ref().map(Vec::len), rest_blob.as_ref().map(|b| b.iter().take(8).copied().collect::<Vec<_>>()), key));
-        let decoded = rest_blob.as_deref().and_then(|bytes| bytes.strip_prefix(key)).map(decode_part::<CodebaseMetadata>);
-        if let Some(Err(error)) = &decoded {
-            let _ = std::fs::write("/tmp/th_ika7yk3twbiz/restdebug2.txt", format!("decode {error}"));
-        }
-        let Some(Ok(rest)) = decoded else {
+        let Some(Ok(rest)) = tree
+            .get(REST)
+            .and_then(|(_, id)| objects.read_blob(id).ok())
+            .and_then(|bytes| bytes.strip_prefix(key).map(decode_part::<CodebaseMetadata>))
+        else {
             return Ok(false);
         };
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
@@ -2169,6 +2167,7 @@ impl IncrementalAnalysisService {
             .filter(|(name, ..)| {
                 ![
                     STATE,
+                    REST,
                     REFERENCES,
                     HOSTED,
                     HOSTED_STALE,
