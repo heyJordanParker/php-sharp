@@ -396,6 +396,25 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Puts the entries of the spread value at the end of the array.
+    fn spread(&mut self, array: Register, values: &Expression) -> Result<(), String> {
+        // The walk replaces what it walks with its iterator, so it takes a register of its own.
+        let walked = self.take(File::Value)?;
+        self.write_to(values, Slot { file: File::Value, at: walked })?;
+        let spread = self.jump(Instruction::Spread { array, values: walked, done: 0 });
+        let position = self.take(File::Word)?;
+        self.instructions.push(Instruction::Constant { to: position, word: 0 });
+        let (key, value) = (self.take(File::Value)?, self.take(File::Value)?);
+        let top = self.here();
+        let next = Instruction::Next { array: walked, position, key, value, site: u32::MAX, to: 0 };
+        let done = self.jump(next);
+        self.instructions.push(Instruction::SpreadEntry { array, key, value });
+        self.instructions.push(Instruction::Jump { to: top });
+        self.land(&[spread, done], self.here());
+
+        Ok(())
+    }
+
     /// The register of the values file that holds a part of a call on a shared value.
     fn shared_part(&mut self, part: Option<&Expression>) -> Result<Register, String> {
         let at = self.take(File::Value)?;
@@ -664,7 +683,8 @@ impl Writer<'_> {
                 | Instruction::CatchIf { to, .. }
                 | Instruction::JumpUnlessIsset { to, .. }
                 | Instruction::IncrementSet { to, .. }
-                | Instruction::Next { to, .. },
+                | Instruction::Next { to, .. }
+                | Instruction::Spread { done: to, .. },
             ) = self.instructions.get_mut(jump)
             {
                 *to = place;
@@ -1739,7 +1759,10 @@ impl Writer<'_> {
                 for item in items {
                     let instruction = match item {
                         Item::Next(value) => Instruction::Push { array, value: self.operand(value)? },
-                        Item::Spread(values) => Instruction::Spread { array, values: self.operand(values)? },
+                        Item::Spread(values) => {
+                            self.spread(array, values)?;
+                            continue;
+                        }
                         Item::At(key, value) => {
                             let key = self.first_operand(key, value)?;
                             Instruction::Insert { array, key, value: self.operand(value)? }

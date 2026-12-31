@@ -14525,3 +14525,23 @@ echo joined(...$in_order), ';', joined(...[3, 4]);
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: `...` walks a `Traversable` into an array, and a write at an offset of a string changes it.
+#[test]
+fn a_text_spreads_a_generator_and_writes_an_offset_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function two() { yield 1; yield 'k' => 2; }
+echo json_encode([0, ...two()]), ';';
+$word = 'ab';
+$word[1] = 'z';
+echo $word;
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = r#"{"0":0,"1":1,"k":2};az"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
