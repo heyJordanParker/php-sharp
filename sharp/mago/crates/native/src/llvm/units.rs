@@ -86,7 +86,7 @@ fn shape(module: &Module<'_>, stage: &str) {
     let instructions: usize = sizes.iter().map(|size| size.1).sum();
     eprintln!("SHAPE {stage} total functions={} blocks={blocks} instructions={instructions}", sizes.len());
     sizes.sort_by_key(|size| std::cmp::Reverse(size.1));
-    for (blocks, instructions, name) in sizes.iter().take(12) {
+    for (blocks, instructions, name) in sizes.iter().take_while(|size| size.1 >= 500) {
         eprintln!("SHAPE {stage} fn blocks={blocks} instructions={instructions} {name}");
     }
 }
