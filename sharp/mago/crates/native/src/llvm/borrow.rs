@@ -590,6 +590,25 @@ fn local_of(place: &Place) -> Option<Local> {
     }
 }
 
+/// Which functions have so little code, or so few calls, that the program grows little where each call becomes the code.
+pub(super) fn grow_little(program: &Program) -> Vec<bool> {
+    let mut sizes = vec![0usize; program.functions.len()];
+    let mut calls = vec![0usize; program.functions.len()];
+    for (function, size) in program.functions.iter().zip(&mut sizes) {
+        each_in(&function.body, &mut |node| match node {
+            Node::Expression(Expression::At(..)) | Node::Begin | Node::End | Node::Statement(Statement::Line(_)) => {}
+            node => {
+                *size += 1;
+                if let Node::Expression(Expression::Call(called, _) | Expression::New(_, called, _)) = node {
+                    calls[called.0] += 1;
+                }
+            }
+        });
+    }
+
+    sizes.iter().zip(calls).map(|(size, calls)| calls > 1 && size * (calls - 1) <= 120).collect()
+}
+
 /// Whether the function has so little code that a call of it costs more than the code.
 pub(super) fn is_small(function: &Function) -> bool {
     let mut size = 0;

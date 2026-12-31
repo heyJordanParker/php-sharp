@@ -117,6 +117,7 @@ mod trace;
 mod turns;
 mod unused;
 mod web;
+mod wide;
 
 pub use layouts::Measured;
 pub use layouts::measured;
@@ -692,6 +693,11 @@ fn emit<'context>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program.functions.iter().map(|function| declare(context, module, function)).collect();
+    for (function, grows_little) in functions.iter().zip(borrow::grow_little(program)) {
+        if grows_little {
+            join_freely(context, *function);
+        }
+    }
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
     // part in no cycle, what `Json.encode` writes for it, or null, how it is compared as a key, or null, its class
     // value, or null, the function that frees it
@@ -757,8 +763,26 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
+    let wide: Vec<Option<FunctionValue<'context>>> = program
+        .functions
+        .iter()
+        .zip(&functions)
+        .zip(wide::gain(program))
+        .map(|((function, first), gains)| {
+            gains.then(|| {
+                let second = declare(context, module, function);
+                wide::keep(context, *first);
+                wide::mark(context, second);
+                traces.declare(context, second, function);
+
+                second
+            })
+        })
+        .collect();
     let writer = |value| Writer {
         copies: &copies,
+        wide: &wide,
+        is_wide: false,
         shared: false,
         context,
         module,
@@ -834,6 +858,11 @@ fn emit<'context>(
             let lender = lender.clone();
             let written = Writer { lender, again: Some((id, *next)), ends: last == Some(id), ..writer(*turn) };
             // Every call of a function with a subprogram says where it is, also those before its first line.
+            written.located(0);
+            written.write(function)?;
+        }
+        if let Some(second) = wide[id] {
+            let written = Writer { lender, is_wide: true, again: None, ends: last == Some(id), ..writer(second) };
             written.located(0);
             written.write(function)?;
         }
@@ -1548,13 +1577,18 @@ fn declare<'context>(
     if stops {
         coroutine::mark(context, declared);
     }
-    // The checks a small function makes on the way would keep LLVM from inlining what a language without them inlines.
     if borrow::is_small(function) {
-        let bound = context.create_string_attribute("function-inline-threshold", "600");
-        declared.add_attribute(AttributeLoc::Function, bound);
+        join_freely(context, declared);
     }
 
     declared
+}
+
+/// Lets LLVM put the function's code where it is called. The checks the function makes on the way would keep LLVM from
+/// inlining what a language without them inlines.
+fn join_freely<'context>(context: &'context Context, function: FunctionValue<'context>) {
+    let bound = context.create_string_attribute("function-inline-threshold", "600");
+    function.add_attribute(AttributeLoc::Function, bound);
 }
 
 /// The second copy of the code `parallel()` can reach, whose counts are atomic. A function is copied once code asks for
@@ -2187,6 +2221,10 @@ impl Memory {
 
 /// Writes one function's body.
 struct Writer<'context, 'program, 'body> {
+    /// The second copy of each function that wide registers run in fewer steps.
+    wide: &'body [Option<FunctionValue<'context>>],
+    /// Whether the code is that of such a copy.
+    is_wide: bool,
     context: &'context Context,
     debug: &'program DebugInfoBuilder<'context>,
     /// Whether the function being written keeps what it was called with, and its name.
@@ -2299,6 +2337,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        let second = self.functions.iter().position(|first| *first == self.function).and_then(|id| self.wide[id]);
+        if let Some(second) = second {
+            self.go_on_wide(second)?;
+        }
         self.types = &function.locals;
         self.with_room = loops::made_with_room(function);
         // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
@@ -5208,13 +5250,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         }
                         .into()
                     }
-                    Type::Int if self.spans.is_natural(expression) => {
-                        let (lhs, rhs) = (lhs.into_int_value(), rhs.into_int_value());
-                        match operator {
+                    Type::Int if let Some(is_half) = self.spans.natural(expression) => {
+                        let (integer, half) = (self.context.i64_type(), self.context.i32_type());
+                        let [mut lhs, mut rhs] = [lhs, rhs].map(BasicValueEnum::into_int_value);
+                        // A number of 32 bits is divided in fewer steps.
+                        if is_half {
+                            lhs = self.builder.build_int_truncate(lhs, half, "")?;
+                            rhs = self.builder.build_int_truncate(rhs, half, "")?;
+                        }
+                        let result = match operator {
                             Binary::Divide => self.builder.build_int_unsigned_div(lhs, rhs, "")?,
                             _ => self.builder.build_int_unsigned_rem(lhs, rhs, "")?,
-                        }
-                        .into()
+                        };
+
+                        self.builder.build_int_z_extend_or_bit_cast(result, integer, "")?.into()
                     }
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
@@ -6786,7 +6835,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The function of the program's that the code being written calls: its copy, in a copy.
     fn program_function(&self, id: usize) -> FunctionValue<'context> {
-        if self.shared { self.copies.function(FunctionId(id)) } else { self.functions[id] }
+        match self.wide[id] {
+            _ if self.shared => self.copies.function(FunctionId(id)),
+            Some(second) if self.is_wide => second,
+            _ => self.functions[id],
+        }
     }
 
     /// The object, the slot of its field, and the field's type, for an operator that works out the operands `after` it

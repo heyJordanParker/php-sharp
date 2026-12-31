@@ -211,6 +211,6 @@ fn is_read(expression: &Expression) -> bool {
 }
 
 /// Whether no code after the statement runs.
-fn leaves(statement: &Statement) -> bool {
+pub(super) fn leaves(statement: &Statement) -> bool {
     matches!(statement, Statement::Return(_) | Statement::Throw(_) | Statement::Break(_) | Statement::Continue(_))
 }

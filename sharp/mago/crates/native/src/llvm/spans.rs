@@ -18,6 +18,7 @@ use super::borrow::each_written;
 use super::borrow::without_site;
 use super::families;
 use super::letters;
+use super::turns::leaves;
 use super::unused::finds_by_name;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -133,16 +134,21 @@ impl Cell {
 pub(super) struct Spans {
     /// The operators whose result every `int` they can meet holds.
     exact: HashSet<*const Expression>,
-    /// The quotients and the remainders of a number that is not below 0 by one above it.
-    natural: HashSet<*const Expression>,
+    /// The quotients and the remainders of a number that is not below 0 by one above it, and whether half an `int` holds
+    /// both.
+    natural: HashMap<*const Expression, bool>,
     /// The fields that hold less than any `int`.
     fields: HashMap<(usize, usize), Span>,
 }
 
 impl Spans {
     pub(super) fn of(program: &Program) -> Self {
-        // PHP's code writes a field and calls a function by its name.
-        if finds_by_name(program) || program.classes.iter().any(|class| class.numbered) {
+        // PHP's code writes a field and calls a function by its name, and jumps into the middle of a body.
+        let mut jumps = false;
+        for function in &program.functions {
+            each_in(&function.body, &mut |node| jumps |= matches!(node, Node::Statement(Statement::Label(_))));
+        }
+        if jumps || finds_by_name(program) || program.classes.iter().any(|class| class.numbered) {
             return Self::default();
         }
         let mut found = Finds::of(program);
@@ -171,9 +177,9 @@ impl Spans {
         self.exact.contains(&std::ptr::from_ref(operator))
     }
 
-    /// Whether the operator divides a number that is not below 0 by one above it.
-    pub(super) fn is_natural(&self, operator: &Expression) -> bool {
-        self.natural.contains(&std::ptr::from_ref(operator))
+    /// Whether half an `int` holds the two numbers the operator divides, where neither is below 0, and the second is not 0.
+    pub(super) fn natural(&self, operator: &Expression) -> Option<bool> {
+        self.natural.get(&std::ptr::from_ref(operator)).copied()
     }
 
     /// Between which numbers the field of the family always is, where that is less than any `int`.
@@ -297,18 +303,30 @@ impl<'program> Finds<'program> {
     }
 
     fn statements(&mut self, statements: &'program [Statement]) {
-        for statement in statements {
+        let outside = self.held.len();
+        for (at, statement) in statements.iter().enumerate() {
             match statement {
                 Statement::If { condition, then, otherwise } => {
                     self.expression(condition);
-                    self.statements(then);
-                    self.statements(otherwise);
+                    let around = self.held.len();
+                    for (body, holds) in [(then, true), (otherwise, false)] {
+                        self.holds(condition, holds, body);
+                        self.statements(body);
+                        self.held.truncate(around);
+                    }
+                    // What runs after a branch that leaves is what the other one leads to.
+                    let rest = &statements[at + 1..];
+                    if then.last().is_some_and(leaves) {
+                        self.holds(condition, false, rest);
+                    } else if otherwise.last().is_some_and(leaves) {
+                        self.holds(condition, true, rest);
+                    }
                 }
                 Statement::Loop { condition, body, step, test_first } => {
                     self.expression(condition);
                     let around = self.held.len();
                     if *test_first {
-                        self.holds(condition, body);
+                        self.holds(condition, true, body);
                     }
                     self.statements(body);
                     self.step(step);
@@ -331,25 +349,51 @@ impl<'program> Finds<'program> {
                 }
             }
         }
+        self.held.truncate(outside);
     }
 
-    /// Keeps what the condition says of each local the body does not write.
-    fn holds(&mut self, condition: &'program Expression, body: &'program [Statement]) {
-        let Expression::Binary(operator, Type::Int, left, right) = without_site(condition) else {
-            if let Expression::And(first, second) = without_site(condition) {
-                self.holds(first, body);
-                self.holds(second, body);
+    /// Keeps what it says of each local that neither the condition nor the body writes that the condition is true, or
+    /// that it is not.
+    fn holds(&mut self, condition: &'program Expression, is_true: bool, body: &'program [Statement]) {
+        let mut written = Vec::new();
+        let mut found = |node: Node<'_>| each_written(node, &mut |local| written.push(local));
+        each(condition, &mut |node| found(node));
+        each_in(body, &mut |node| found(node));
+        self.says(condition, is_true, &written);
+    }
+
+    fn says(&mut self, condition: &Expression, is_true: bool, written: &[Local]) {
+        let (operator, left, right) = match without_site(condition) {
+            Expression::Binary(operator, Type::Int, left, right) => (*operator, left, right),
+            Expression::And(first, second) if is_true => {
+                self.says(first, true, written);
+                return self.says(second, true, written);
             }
-            return;
+            Expression::Or(first, second) if !is_true => {
+                self.says(first, false, written);
+                return self.says(second, false, written);
+            }
+            Expression::Unary(Unary::Not, condition) => return self.says(condition, !is_true, written),
+            _ => return,
+        };
+        let operator = match (operator, is_true) {
+            (Binary::Less, false) => Binary::GreaterOrEqual,
+            (Binary::LessOrEqual, false) => Binary::Greater,
+            (Binary::Greater, false) => Binary::LessOrEqual,
+            (Binary::GreaterOrEqual, false) => Binary::Less,
+            (Binary::NotEqual, false) => Binary::Equal,
+            (Binary::Equal, false) => return,
+            (operator, _) => operator,
         };
         let turned = match operator {
             Binary::Less => Binary::Greater,
             Binary::LessOrEqual => Binary::GreaterOrEqual,
             Binary::Greater => Binary::Less,
             Binary::GreaterOrEqual => Binary::LessOrEqual,
+            Binary::Equal => Binary::Equal,
             _ => return,
         };
-        for (side, operator, other) in [(left, *operator, right), (right, turned, left)] {
+        for (side, operator, other) in [(left, operator, right), (right, turned, left)] {
             let Expression::Local(local) = without_site(side) else {
                 continue;
             };
@@ -360,11 +404,10 @@ impl<'program> Finds<'program> {
                 Binary::Less => Span { low: LOWEST, high: other.high - 1 },
                 Binary::LessOrEqual => Span { low: LOWEST, high: other.high },
                 Binary::Greater => Span { low: other.low + 1, high: HIGHEST },
+                Binary::Equal => other,
                 _ => Span { low: other.low, high: HIGHEST },
             };
-            let mut writes = 0usize;
-            each_in(body, &mut |node| each_written(node, &mut |written| writes += usize::from(written == *local)));
-            if writes == 0 {
+            if !written.contains(local) {
                 self.held.push((*local, held));
             }
         }
@@ -562,7 +605,7 @@ impl<'program> Finds<'program> {
         }
         let (exact, natural) = match expression {
             Expression::Unary(Unary::NegateInt, value) => {
-                (self.span(value).is_some_and(|value| value.low > LOWEST), false)
+                (self.span(value).is_some_and(|value| value.low > LOWEST), None)
             }
             Expression::Binary(operator, Type::Int, first, second) => {
                 let (Some(first), Some(second)) = (self.span(first), self.span(second)) else {
@@ -570,9 +613,12 @@ impl<'program> Finds<'program> {
                 };
                 match operator {
                     Binary::Add | Binary::Subtract | Binary::Multiply => {
-                        (between(*operator, first, second).fits(), false)
+                        (between(*operator, first, second).fits(), None)
                     }
-                    Binary::Divide | Binary::Remainder => (false, first.low >= 0 && second.low > 0),
+                    Binary::Divide | Binary::Remainder => {
+                        let most = u32::MAX.into();
+                        (false, (first.low >= 0 && second.low > 0).then_some(first.high <= most && second.high <= most))
+                    }
                     _ => return,
                 }
             }
@@ -582,8 +628,8 @@ impl<'program> Finds<'program> {
             if exact {
                 marks.exact.insert(std::ptr::from_ref(expression));
             }
-            if natural {
-                marks.natural.insert(std::ptr::from_ref(expression));
+            if let Some(is_half) = natural {
+                marks.natural.insert(std::ptr::from_ref(expression), is_half);
             }
         }
     }
