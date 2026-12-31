@@ -149,19 +149,52 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let started = std::time::Instant::now();
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    eprintln!("TIMING emit {:.1}", started.elapsed().as_secs_f64());
+    let count = |module: &Module<'_>| {
+        let (mut functions, mut instructions) = (0, 0);
+        for function in module.get_functions() {
+            if function.count_basic_blocks() == 0 {
+                continue;
+            }
+            functions += 1;
+            for block in function.get_basic_blocks() {
+                let mut next = block.get_first_instruction();
+                while let Some(instruction) = next {
+                    instructions += 1;
+                    next = instruction.get_next_instruction();
+                }
+            }
+        }
+        (functions, instructions)
+    };
+    eprintln!("TIMING emitted {:?}", count(&module));
+    if std::env::var("SHARP_DCE").is_ok() {
+        let at = std::time::Instant::now();
+        module.run_passes("globaldce", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+        eprintln!("TIMING globaldce {:.1} reached {:?}", at.elapsed().as_secs_f64(), count(&module));
+    }
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
     let passes = PassBuilderOptions::create();
-    module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
+    let at = std::time::Instant::now();
+    let pipeline = std::env::var("SHARP_PASSES").unwrap_or_else(|_| "default<O2>".to_owned());
+    module.run_passes(&pipeline, &machine, passes).map_err(|message| message.to_string())?;
+    eprintln!("TIMING passes {pipeline} {:.1} left {:?}", at.elapsed().as_secs_f64(), count(&module));
+    let at = std::time::Instant::now();
     // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
     let written =
         machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
+    eprintln!("TIMING codegen to memory {:.1}", at.elapsed().as_secs_f64());
     traces.write(&context, &module, written.as_slice())?;
-    machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
+    let at = std::time::Instant::now();
+    let done = machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string());
+    eprintln!("TIMING codegen to file {:.1} total {:.1}", at.elapsed().as_secs_f64(), started.elapsed().as_secs_f64());
+    done
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
