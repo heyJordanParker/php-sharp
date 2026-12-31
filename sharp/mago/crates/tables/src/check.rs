@@ -1426,12 +1426,15 @@ impl Checker<'_> {
         for &one in parts {
             let inner = self.parts(one);
             match self.kind(one) {
-                NodeKind::YieldFrom => {
-                    let Some(&over) = inner.first() else {
+                NodeKind::YieldSpread | NodeKind::YieldFrom => {
+                    let Some(&over) = inner.last() else {
                         continue;
                     };
                     let over_type = self.value(over, ANY);
                     let (given, by) = self.iterated(over_type);
+                    if self.types.is_any(over_type) || self.scalar(over_type) {
+                        self.found("yield-from-non-iterable", over);
+                    }
                     if let (Some(element), Some(given)) = (element, given)
                         && !self.fits(given, element)
                     {
@@ -1441,9 +1444,6 @@ impl Checker<'_> {
                         && !self.fits(by, key)
                     {
                         self.found("yield-from-invalid-key-type", over);
-                    }
-                    if self.scalar(over_type) {
-                        self.found("yield-from-non-iterable", over);
                     }
                 }
                 _ => {
@@ -1464,13 +1464,14 @@ impl Checker<'_> {
         }
     }
 
-    /// The element and the key that iterating a value of `over` gives, where its type says.
-    fn iterated(&self, over: TypeId) -> (Option<TypeId>, Option<TypeId>) {
-        let all = &self.types.all[over as usize].arguments;
+    /// The element and the key that iterating a value of `over` gives, where its type says. A map's element is its
+    /// pair.
+    fn iterated(&mut self, over: TypeId) -> (Option<TypeId>, Option<TypeId>) {
+        let all = self.types.all[over as usize].arguments.clone();
         match self.types.shape(over) {
             Shape::List | Shape::Set => (all.first().copied(), None),
             Shape::Iterable => (all.first().copied(), all.get(1).copied()),
-            Shape::Map => (all.get(1).copied(), all.first().copied()),
+            Shape::Map => (Some(self.types.make(Shape::Tuple, 0, &all)), None),
             _ => (None, None),
         }
     }
