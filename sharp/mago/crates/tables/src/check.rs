@@ -2595,6 +2595,14 @@ impl Checker<'_> {
                     let over = self.unfalse(over, part, "possibly-false-iterator", "false-iterator");
                     let element = self.element(over, part);
                     if let Some(target) = self.child(at, NodeKind::ForOfTarget) {
+                        // `[k, v]` reads a map's keys, or unpacks each pair a list or a set holds.
+                        if self.child(target, NodeKind::ForOfUnpackTarget).is_some()
+                            && matches!(self.types.shape(over), Shape::List | Shape::Set)
+                            && self.types.shape(element) != Shape::Tuple
+                            && !self.types.is_any(element)
+                        {
+                            self.found("invalid-iterator", part);
+                        }
                         self.targets(target, element);
                     }
                 }
@@ -2966,7 +2974,7 @@ impl Checker<'_> {
                     b"-" | b"++" | b"--" => {
                         if self.untyped(value) {
                             self.found("mixed-operand", at);
-                        } else if value == TEXT {
+                        } else if value == TEXT || self.types.holds(value, TEXT) {
                             self.found("possibly-invalid-operand", at);
                         } else if !matches!(value, INT | FLOAT) && !self.types.is_any(value) {
                             self.found("invalid-operand", at);

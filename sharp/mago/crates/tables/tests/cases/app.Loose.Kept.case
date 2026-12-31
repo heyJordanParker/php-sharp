@@ -53,4 +53,12 @@ public class Kept // expect: too-wide-member, unused-class
     {
         this.use(any[0]); // expect: possibly-invalid-array-access
     }
+
+    public void negated(string? text, List<int> list) // expect: too-wide-member
+    {
+        this.use(-text); // expect: possibly-invalid-operand
+        for (const [key, value] of list) { // expect: invalid-iterator
+            this.use(key, value);
+        }
+    }
 }
