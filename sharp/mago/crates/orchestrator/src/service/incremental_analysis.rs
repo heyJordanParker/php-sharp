@@ -450,9 +450,9 @@ impl<'state> ReferenceGraphs<'state> {
 const STATE: &[u8] = b"state";
 
 /// The name of the blob of an analysis's tree that holds the codebase without the parts the tree's other blobs hold,
-/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's constants, after
-/// the key it was stored under. It is a blob of its own, so a run that changes only a file's state finds it held, and
-/// writes none of it.
+/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's constants. It
+/// holds no key, because the [`STATE`] blob of its tree does, so a run that changes only a file's state finds it held
+/// under its content's ID, and writes none of it.
 const REST: &[u8] = b"rest";
 
 /// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
@@ -1940,9 +1940,7 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
-        tracing::debug!("RESTHASH {:?}", rest.field_hashes());
-        let mut rest_bytes = key.to_vec();
-        rest_bytes.extend(encode_part(&rest)?);
+        let rest_bytes = encode_part(&rest)?;
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2126,7 +2124,7 @@ impl IncrementalAnalysisService {
         let Some(Ok(rest)) = tree
             .get(REST)
             .and_then(|(_, id)| objects.read_blob(id).ok())
-            .and_then(|bytes| bytes.strip_prefix(key).map(decode_part::<CodebaseMetadata>))
+            .map(|bytes| decode_part::<CodebaseMetadata>(&bytes))
         else {
             return Ok(false);
         };
