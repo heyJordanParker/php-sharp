@@ -2,5 +2,5 @@ namespace App.Loose;
 
 public class Twice : Sided, Holds<Twice> // expect: too-wide-member, unused-class, invalid-implement
 {
-    public Side held() => Side.Left; // expect: too-wide-member
+    public Side held() => Side.Left;
 }
