@@ -198,7 +198,7 @@ unsafe fn method(
 }
 
 /// Runs the fiber's call on its own stack, then leaves the stack for good.
-unsafe extern "C" fn run(entered: Transfer) -> ! {
+pub(crate) unsafe extern "C" fn run(entered: Transfer) -> ! {
     // SAFETY: the first switch passes the fiber, which its place in `RUNNING` holds.
     let this = unsafe { &*entered.data.cast::<Fiber>() };
     this.context.set(entered.context);
