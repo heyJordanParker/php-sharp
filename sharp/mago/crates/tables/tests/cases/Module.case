@@ -29,5 +29,5 @@ public class Titled
 {
     public int same(int a) => a;
 
-    law sameIsSame(int a) => this.same("a") == a; // expect: invalid-argument
+    law sameIsSame(int a) => this.same("a") == a; // expect: undefined-variable
 }

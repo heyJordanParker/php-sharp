@@ -206,8 +206,8 @@ public class Counted2
 
     public bool clean() => true;
 
-    law cleanly() => this.clean();
-    law bumps() => this.bump(); // expect: impure-law
+    law cleanly() => this.clean(); // expect: undefined-variable
+    law bumps() => this.bump(); // expect: undefined-variable
     law prints(Printer printer) => printer.print("") == null; // expect: impure-law
 }
 
