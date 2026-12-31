@@ -401,7 +401,7 @@ impl Checker<'_> {
     }
 
     /// Whether no module gives what is taken: nothing that can be bound, or nothing bound.
-    fn missing(&mut self, space: &[u8], requester: Option<u32>, taken: Option<TypeId>, overrides: &[usize]) -> bool {
+    fn missing(&self, space: &[u8], requester: Option<u32>, taken: Option<TypeId>, overrides: &[usize]) -> bool {
         match taken {
             None => true,
             // A type nothing declares is refused where it is written.
@@ -822,7 +822,7 @@ impl Checker<'_> {
     }
 
     /// Whether a module's `imports` line leaves `name` out of what code of the file `file` imports.
-    pub(super) fn list_refuses(&mut self, file: u32, name: &[u8]) -> bool {
+    pub(super) fn list_refuses(&self, file: u32, name: &[u8]) -> bool {
         let within = |name: &[u8], space: &[u8]| {
             space.is_empty()
                 || (name.len() >= space.len()
