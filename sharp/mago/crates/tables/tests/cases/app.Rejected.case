@@ -2,11 +2,11 @@ namespace App;
 
 import Exception; // expect: php-exception-name
 
-public class Rejected
+public class Rejected // expect: too-wide-member, unused-class
 {
     private string? held = null; // expect: write-only-property
 
-    public string first(string? name) // expect: rejected-nullable-parameter
+    public string first(string? name) // expect: rejected-nullable-parameter, too-wide-member
     {
         if (name == null) {
             throw new Exception("x"); // expect: php-exception-name
@@ -15,9 +15,9 @@ public class Rejected
         return name;
     }
 
-    public string second(string? name) => name ?? throw new Exception("x"); // expect: rejected-nullable-parameter, php-exception-name
+    public string second(string? name) => name ?? throw new Exception("x"); // expect: rejected-nullable-parameter, php-exception-name, too-wide-member
 
-    public T third<T>(T? value) // expect: rejected-nullable-parameter
+    public T third<T>(T? value) // expect: rejected-nullable-parameter, too-wide-member
     {
         if (null == value) {
             throw new Exception("x"); // expect: php-exception-name
@@ -26,33 +26,33 @@ public class Rejected
         return value;
     }
 
-    public void fourth(string? name) // expect: rejected-nullable-parameter
+    public void fourth(string? name) // expect: rejected-nullable-parameter, too-wide-member
     {
         const kept = name ?? throw new Exception("x"); // expect: php-exception-name
     }
 
-    public string? read(string? name)
+    public string? read(string? name) // expect: too-wide-member
     {
         this.held = name;
 
         return name ?? throw new Exception("x"); // expect: php-exception-name
     }
 
-    public string assigned(string? name)
+    public string assigned(string? name) // expect: too-wide-member
     {
         name = name ?? throw new Exception("x"); // expect: parameter-change, php-exception-name
 
         return name;
     }
 
-    public void sometimes(string? name, bool flag)
+    public void sometimes(string? name, bool flag) // expect: too-wide-member
     {
         if (flag) {
             const kept = name ?? throw new Exception("x"); // expect: php-exception-name
         }
     }
 
-    public string otherwise(string? name)
+    public string otherwise(string? name) // expect: too-wide-member
     {
         if (name == null) {
             throw new Exception("x"); // expect: php-exception-name
@@ -61,7 +61,7 @@ public class Rejected
         }
     }
 
-    public string both(string? one, string? two) // expect: rejected-nullable-parameter, rejected-nullable-parameter
+    public string both(string? one, string? two) // expect: rejected-nullable-parameter, rejected-nullable-parameter, too-wide-member
     {
         if (one == null) {
             throw new Exception("x"); // expect: php-exception-name
@@ -71,7 +71,7 @@ public class Rejected
         return one;
     }
 
-    public string returns(string? name, bool flag) // expect: rejected-nullable-parameter
+    public string returns(string? name, bool flag) // expect: rejected-nullable-parameter, too-wide-member
     {
         if (name == null) {
             throw new Exception("x"); // expect: php-exception-name

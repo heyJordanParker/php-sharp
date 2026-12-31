@@ -2538,6 +2538,12 @@ impl Checker<'_> {
                 let left = self.types.without(left, NULL);
                 let right = self.value(second, if self.types.is_any(wanted) { left } else { wanted });
                 self.one_of(at);
+                // What never comes back leaves the left side only where it held a value.
+                if right == NEVER
+                    && let Some(local) = self.read(first)
+                {
+                    self.now.types[local] = self.types.without(self.now.types[local], NULL);
+                }
 
                 self.types.unite(left, right)
             }
