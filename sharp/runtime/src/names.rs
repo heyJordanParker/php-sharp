@@ -450,6 +450,9 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&dom::ELEMENT_CLASS);
     names.declare_built_in(&dom::TEXT_CLASS);
     names.declare_built_in(&dom::LIST_CLASS);
+    let above = [b"IteratorAggregate".as_slice(), b"Traversable", b"Countable"].map(<[u8]>::to_vec);
+    let above = names.listed(&above);
+    names.classes.entry(folded(dom::LIST_CLASS.name)).or_default().above = above;
     names.declare_built_in(&intl_date_formatter::CLASS);
     names.declare_built_in(&intl_calendar::GREGORIAN_CLASS);
     let calendar = names.classes.entry(folded(b"IntlCalendar")).or_default();
