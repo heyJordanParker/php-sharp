@@ -169,7 +169,7 @@ public class Built
         }
     }
 
-    public void note() => new Printer().print("");
+    public void note() => new Printer().print(""); // expect: effect-object-outside-module
 }
 
 public struct Stamp
