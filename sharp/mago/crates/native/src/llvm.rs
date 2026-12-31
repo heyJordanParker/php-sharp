@@ -2293,7 +2293,7 @@ struct Writer<'context, 'program, 'body> {
     /// The lists in locals that the function makes with room for what a loop adds.
     with_room: Vec<Local>,
     /// The texts in locals that the loop around the code only adds to, with what says whether each has room of its own.
-    growing: Vec<(Local, PointerValue<'context>)>,
+    growing: Vec<letters::Growing<'context>>,
     /// The locals that hold in each turn of the loops around the code what another one does.
     aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.
@@ -4537,11 +4537,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Adds the text at the end of the one in the slot.
     fn append_text_at(&self, slot: PointerValue<'context>, text: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let written = self.write_at_end(slot, "sharp_text_write", &[text])?;
         let moved = self.give_slot(slot)?;
         let append = self.letter_function("sharp_text_append_one", &[moved.into(), text], None);
         self.builder.build_call(append, &[moved.into(), text.into()], "")?;
+        self.take_slot(slot, moved)?;
 
-        self.take_slot(slot, moved)
+        self.goes_on_at(written)
     }
 
     /// As [`Self::append_text`], for a text that a field holds. The object is one that a local holds.
@@ -6045,6 +6047,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The slot a runtime function changes in place of `slot`. A local whose own slot no function is given stays in a
     /// register, so what it holds is moved to one of the call's own.
     fn give_slot(&self, slot: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        if let Some(growing) = self.growing_in(slot) {
+            self.grew(growing)?;
+        }
         let Some(local) = self.locals.iter().position(|local| *local == slot).filter(|_| self.coroutine.is_none())
         else {
             return Ok(slot);
@@ -6061,8 +6066,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let held = self.builder.build_load(self.kinds[local], given, "")?;
             self.builder.build_store(slot, held)?;
         }
-        if let Some((_, grows)) = self.growing.iter().find(|(local, _)| self.locals[local.0] == slot) {
-            self.grows_again(slot, *grows)?;
+        if let Some(growing) = self.growing_in(slot) {
+            self.grows_again(growing)?;
         }
 
         Ok(())

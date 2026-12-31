@@ -8,6 +8,7 @@ use mago_hash::HashMap;
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::basic_block::BasicBlock;
 use inkwell::types::BasicType;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FunctionValue;
@@ -46,7 +47,10 @@ const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
 const APPEND_CUT: &str = "sharp_text_append_cut";
+const WRITE_CUT: &str = "sharp_text_write_cut";
 const CUT: &str = "sharp_text_cut";
+/// How many bytes a character is written with at most.
+const WORD: u64 = 8;
 /// How many words sharp/runtime's `CutRoom` has.
 const CUT_WORDS: u32 = 5;
 /// The byte of a text of one byte below 128, and below 0 for any other text.
@@ -738,6 +742,16 @@ fn is_substring(function: &Function) -> bool {
             if matches!(given.as_slice(), [text, start, ..] if local(text, 0) && local(start, 1)))
 }
 
+/// A text that a loop only adds to, whose end is in a register until the loop is done or a call reads the text.
+#[derive(Clone, Copy)]
+pub(super) struct Growing<'context> {
+    pub local: Local,
+    /// The slot of the place that the next byte goes to.
+    end: PointerValue<'context>,
+    /// The slot of the last such place with room for a word, or null where the text has no room of its own.
+    last: PointerValue<'context>,
+}
+
 /// The most parts of a text that go to its end one by one.
 const MOST_APART: usize = 4;
 
@@ -934,69 +948,133 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_and(has_room, self.held_alone(text)?, "")?)
     }
 
-    /// A slot that says whether the text in the slot is one that [`Self::is_growing`], while a loop only adds to it. The
-    /// text forgets what its bytes are then, so nothing has to say so at each of them.
-    pub(super) fn grows_from_here(&self, slot: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
-        let grows = self.room(self.context.bool_type().into())?;
-        self.grows_again(slot, grows)?;
+    /// Has the loop ahead, which only adds to the text of the local, know where the next byte goes. The text forgets what
+    /// its bytes are, so nothing has to say so at each of them.
+    pub(super) fn grows_from_here(&self, local: Local) -> Result<Growing<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let growing = Growing { local, end: self.room(pointer.into())?, last: self.room(pointer.into())? };
+        self.grows_again(growing)?;
 
-        Ok(grows)
+        Ok(growing)
     }
 
-    /// Asks again whether the text [`Self::is_growing`], after a call changed it.
-    pub(super) fn grows_again(
-        &self,
-        slot: PointerValue<'context>,
-        grows: PointerValue<'context>,
-    ) -> Result<(), Failure> {
+    /// Works out again where the next byte goes, after a call changed the text.
+    pub(super) fn grows_again(&self, growing: Growing<'context>) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let layout = layouts::grown_string(self.context);
+        let text = self.builder.build_load(pointer, self.locals[growing.local.0], "")?.into_pointer_value();
+        let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
         let is_growing = self.is_growing(text)?;
-        self.builder.build_store(grows, is_growing)?;
-        let (forgets, after) = (self.block("forgets"), self.block("after"));
+        let (from, forgets, after) = (self.current()?, self.block("forgets"), self.block("after"));
         self.builder.build_conditional_branch(is_growing, forgets, after)?;
         self.builder.position_at_end(forgets);
-        let kept = self.builder.build_struct_gep(layouts::grown_string(self.context), text, 4, "")?;
-        self.builder.build_store(kept, self.context.i64_type().const_zero())?;
+        self.builder.build_store(field(4)?, integer.const_zero())?;
+        let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
+        let length = self.builder.build_load(integer, field(3)?, "")?.into_int_value();
+        let room = self.builder.build_load(integer, field(5)?, "")?.into_int_value();
+        let whole = self.builder.build_int_sub(room, integer.const_int(WORD, false), "")?;
+        let byte = self.context.i8_type();
+        // SAFETY: the text has the room.
+        let end = unsafe { self.builder.build_in_bounds_gep(byte, start, &[length], "")? };
+        // SAFETY: only an address, which nothing reads or writes where the room is less than a word.
+        let last = unsafe { self.builder.build_gep(byte, start, &[whole], "")? };
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        // Any other text has its end past its last place, so each byte is the runtime's to add.
+        let past = integer.const_all_ones().const_to_pointer(pointer);
+        let ends = self.builder.build_phi(pointer, "")?;
+        ends.add_incoming(&[(&past, from), (&end, forgets)]);
+        let lasts = self.builder.build_phi(pointer, "")?;
+        lasts.add_incoming(&[(&pointer.const_null(), from), (&last, forgets)]);
+        self.builder.build_store(growing.end, ends.as_basic_value())?;
+        self.builder.build_store(growing.last, lasts.as_basic_value())?;
+
+        Ok(())
+    }
+
+    /// Has the text say its length again, which only the loop knew.
+    pub(super) fn grew(&self, growing: Growing<'context>) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = layouts::grown_string(self.context);
+        let last = self.builder.build_load(pointer, growing.last, "")?.into_pointer_value();
+        let grew = self.builder.build_is_not_null(last, "")?;
+        let (says, after) = (self.block("says"), self.block("after"));
+        self.builder.build_conditional_branch(grew, says, after)?;
+        self.builder.position_at_end(says);
+        let text = self.builder.build_load(pointer, self.locals[growing.local.0], "")?.into_pointer_value();
+        let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
+        let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
+        let end = self.builder.build_load(pointer, growing.end, "")?.into_pointer_value();
+        let length = self.builder.build_int_sub(
+            self.builder.build_ptr_to_int(end, integer, "")?,
+            self.builder.build_ptr_to_int(start, integer, "")?,
+            "",
+        )?;
+        self.builder.build_store(field(3)?, length)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
 
         Ok(())
     }
 
-    /// Adds the character that is one number at the end of the text in the slot, where it lies when it has the room.
-    fn append_letter(&mut self, slot: PointerValue<'context>, letter: IntValue<'context>) -> Result<(), Failure> {
-        let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = layouts::grown_string(self.context);
-        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
-        let known = self.growing.iter().find(|(local, _)| self.locals[local.0] == slot).map(|(_, grows)| *grows);
-        let is_growing = match known {
-            Some(grows) => self.builder.build_load(self.context.bool_type(), grows, "")?.into_int_value(),
-            None => self.is_growing(text)?,
-        };
-        let (asks, writes) = (self.block("asks"), self.block("writes"));
-        let (calls, after) = (self.block("calls"), self.block("after"));
-        self.expect(is_growing, asks, calls)?;
+    /// The text of the slot, where a loop only adds to it.
+    pub(super) fn growing_in(&self, slot: PointerValue<'context>) -> Option<Growing<'context>> {
+        self.growing.iter().find(|growing| self.locals[growing.local.0] == slot).copied()
+    }
 
-        self.builder.position_at_end(asks);
-        let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
-        let length = self.builder.build_load(integer, field(3)?, "")?.into_int_value();
-        let room = self.builder.build_load(integer, field(5)?, "")?.into_int_value();
-        let left = self.builder.build_int_sub(room, length, "")?;
-        let fits = self.builder.build_int_compare(IntPredicate::UGE, left, integer.const_int(8, false), "")?;
-        self.expect(fits, writes, calls)?;
-
-        self.builder.position_at_end(writes);
-        let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
-        // SAFETY: the room goes on for a word past the last byte.
-        let end = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), start, &[length], "")? };
+    /// Writes the bytes of the character at the place, which has room for a word, and gives how many they are.
+    fn write_letter(
+        &self,
+        end: PointerValue<'context>,
+        letter: IntValue<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
         let bytes = self.builder.build_int_truncate(letter, self.context.i32_type(), "")?;
         let written = self.builder.build_store(end, bytes)?;
         written.set_alignment(1).map_err(|_| Failure::new("LLVM refuses an alignment of 1"))?;
-        let more = self.builder.build_right_shift(letter, integer.const_int(LENGTH, false), false, "")?;
-        self.builder.build_store(field(3)?, self.builder.build_int_add(length, more, "")?)?;
-        if known.is_none() {
+        let length = self.context.i64_type().const_int(LENGTH, false);
+
+        Ok(self.builder.build_right_shift(letter, length, false, "")?)
+    }
+
+    /// Adds the character that is one number at the end of the text in the slot, where it lies when it has the room.
+    fn append_letter(&mut self, slot: PointerValue<'context>, letter: IntValue<'context>) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let byte = self.context.i8_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let (writes, calls, after) = (self.block("writes"), self.block("calls"), self.block("after"));
+        if let Some(growing) = self.growing_in(slot) {
+            let end = self.builder.build_load(pointer, growing.end, "")?.into_pointer_value();
+            let last = self.builder.build_load(pointer, growing.last, "")?.into_pointer_value();
+            let fits = self.builder.build_int_compare(IntPredicate::ULE, end, last, "")?;
+            self.expect(fits, writes, calls)?;
+            self.builder.position_at_end(writes);
+            let more = self.write_letter(end, letter)?;
+            // SAFETY: the room goes on for a word past the last byte.
+            let end = unsafe { self.builder.build_in_bounds_gep(byte, end, &[more], "")? };
+            self.builder.build_store(growing.end, end)?;
+        } else {
+            let layout = layouts::grown_string(self.context);
+            let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
+            let asks = self.block("asks");
+            self.expect(self.is_growing(text)?, asks, calls)?;
+
+            self.builder.position_at_end(asks);
+            let length = self.builder.build_load(integer, field(3)?, "")?.into_int_value();
+            let room = self.builder.build_load(integer, field(5)?, "")?.into_int_value();
+            let left = self.builder.build_int_sub(room, length, "")?;
+            let word = integer.const_int(WORD, false);
+            let fits = self.builder.build_int_compare(IntPredicate::UGE, left, word, "")?;
+            self.expect(fits, writes, calls)?;
+
+            self.builder.position_at_end(writes);
+            let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
+            // SAFETY: the room goes on for a word past the last byte.
+            let end = unsafe { self.builder.build_in_bounds_gep(byte, start, &[length], "")? };
+            let more = self.write_letter(end, letter)?;
+            self.builder.build_store(field(3)?, self.builder.build_int_add(length, more, "")?)?;
             let kept = self.builder.build_load(integer, field(4)?, "")?.into_int_value();
             // An ASCII text stays one with an ASCII character more, whose number is one byte below 128.
             let point = self.builder.build_xor(letter, integer.const_int(1 << LENGTH, false), "")?;
@@ -1157,6 +1235,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             _ => (self.context.i64_type().const_zero().into(), false),
         };
         let ends = self.context.bool_type().const_int(ends.into(), false);
+        let written = self.write_at_end(slot, WRITE_CUT, &[text, start, stop, ends.into()])?;
         let moved = self.give_slot(slot)?;
         let passed = [moved.into(), text, start, stop, ends.into()];
         let function = self.letter_function(APPEND_CUT, &passed, Some(Type::Bool));
@@ -1168,8 +1247,52 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.append_part(slot, part)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
+        self.goes_on_at(written)?;
 
         self.let_go(text, lent)
+    }
+
+    /// Has the runtime write bytes where the text of the slot ends, which a loop knows. Code goes on where it can't, and
+    /// gives the block for after it did, which [`Self::goes_on_at`] takes.
+    pub(super) fn write_at_end(
+        &self,
+        slot: PointerValue<'context>,
+        symbol: &str,
+        values: &[BasicValueEnum<'context>],
+    ) -> Result<Option<BasicBlock<'context>>, Failure> {
+        let Some(growing) = self.growing_in(slot) else {
+            return Ok(None);
+        };
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let end = self.builder.build_load(pointer, growing.end, "")?;
+        let last = self.builder.build_load(pointer, growing.last, "")?;
+        let (writes, wrote) = (self.block("writes"), self.block("wrote"));
+        let (calls, after) = (self.block("calls"), self.block("after"));
+        let (from, past) = (end.into_pointer_value(), last.into_pointer_value());
+        let fits = self.builder.build_int_compare(IntPredicate::ULE, from, past, "")?;
+        self.expect(fits, writes, calls)?;
+        self.builder.position_at_end(writes);
+        let passed: Vec<_> = [end, last].into_iter().chain(values.iter().copied()).collect();
+        let function = self.letter_function(symbol, &passed, Some(Type::Text));
+        let passed: Vec<_> = passed.into_iter().map(Into::into).collect();
+        let next = self.called(function, &passed)?.into_pointer_value();
+        let is_written = self.builder.build_is_not_null(next, "")?;
+        self.expect(is_written, wrote, calls)?;
+        self.builder.position_at_end(wrote);
+        self.builder.build_store(growing.end, next)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(calls);
+
+        Ok(Some(after))
+    }
+
+    pub(super) fn goes_on_at(&self, after: Option<BasicBlock<'context>>) -> Result<(), Failure> {
+        if let Some(after) = after {
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(after);
+        }
+
+        Ok(())
     }
 
     /// As [`Self::lend_beside`], for an operator that only reads the bytes of a text while it runs, and keeps it nowhere.

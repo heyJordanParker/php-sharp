@@ -33,6 +33,8 @@ use crate::mir::Type;
 const TWICE: usize = 200;
 /// The turns of a loop that is short.
 const SHORT: i64 = 16;
+/// How many expressions a condition has at most that is written twice.
+const TESTED_APART: usize = 60;
 
 /// The parts of a loop, as [`Statement::Loop`] holds them.
 #[derive(Clone, Copy)]
@@ -200,7 +202,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let lender = self.lender.as_ref().filter(|lender| !lender.jumps());
         // The collector reads and writes the locals of a paused body.
         let plain = lender.is_some() && self.coroutine.is_none();
-        if !plain || (turns.test_first && !borrow::is_quiet(turns.condition)) {
+        if !plain || (turns.test_first && !tests_apart(turns.condition)) {
             self.run(turns, turns.test_first, after)?;
             self.builder.position_at_end(after);
             return Ok(());
@@ -227,9 +229,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.alone.extend(self.own_lists(turns));
         let growing = self.growing.len();
         for local in self.texts_to_grow(turns) {
-            let grows = self.grows_from_here(self.locals[local.0])?;
-            self.growing.push((local, grows));
+            self.growing.push(self.grows_from_here(local)?);
         }
+        // The texts say their lengths once the loop is done.
+        let (after, done) = if self.growing.len() > growing { (self.block("done"), after) } else { (after, after) };
         let changes = self.changes(turns, fields);
         for list in self.steady_lists(turns, &changes) {
             let header = self.header(list)?;
@@ -265,12 +268,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.position_at_end(checked);
         }
         self.run(turns, false, after)?;
+        if after != done {
+            self.builder.position_at_end(after);
+            for grown in self.growing.split_off(growing) {
+                self.grew(grown)?;
+            }
+            self.builder.build_unconditional_branch(done)?;
+        }
         self.alone.truncate(alone);
         self.headers.truncate(headers);
         self.targets.truncate(targets);
         self.aliases.truncate(aliases);
-        self.growing.truncate(growing);
-        self.builder.position_at_end(after);
+        self.builder.position_at_end(done);
 
         Ok(())
     }
@@ -430,6 +439,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The texts the loop only adds to, one text at a time, which mostly is a character.
     fn texts_to_grow(&self, turns: Turns<'body>) -> Vec<Local> {
+        // Code that goes on elsewhere after what the loop throws, or after a jump out of a loop around it, would read a
+        // length that only the loop knew.
+        if self.lender.as_ref().is_none_or(borrow::Lender::catches) || jumps_far(turns) {
+            return Vec::new();
+        }
         let (mut named, mut added, mut grown): (Vec<Local>, Vec<Local>, Vec<Local>) = Default::default();
         turns.each(&mut |node| {
             if let Node::Expression(Expression::Local(local)) = node {
@@ -461,7 +475,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let times = |among: &[Local], text: Local| among.iter().filter(|local| **local == text).count();
         grown.retain(|text| {
             times(&named, *text) == times(&added, *text)
-                && self.growing.iter().all(|(other, _)| other != text)
+                && self.growing.iter().all(|other| other.local != *text)
                 && self.lender.as_ref().is_some_and(|lender| !lender.local(*text))
         });
 
@@ -1151,6 +1165,28 @@ fn step_of(node: Node<'_>, local: Local) -> Vec<Option<(&Expression, i64)>> {
     }
 
     written
+}
+
+/// Whether the condition is short enough to be written twice, for the first turn and for the others, and does not leave
+/// the loop itself.
+fn tests_apart(condition: &Expression) -> bool {
+    let (mut size, mut leaves) = (0, false);
+    borrow::each(condition, &mut |node| {
+        size += usize::from(!matches!(node, Node::Expression(Expression::At(..))));
+        leaves |= matches!(node, Node::Expression(Expression::Leave(..)));
+    });
+
+    !leaves && size <= TESTED_APART
+}
+
+/// Whether code of the loop leaves another loop than the one right around it.
+fn jumps_far(turns: Turns<'_>) -> bool {
+    let mut jumps = false;
+    turns.each(&mut |node| {
+        jumps |= matches!(node, Node::Statement(Statement::Break(1..) | Statement::Continue(1..)));
+    });
+
+    jumps
 }
 
 /// Whether the loop runs a few turns at most and may leave before the last of them, so what is done ahead of the first

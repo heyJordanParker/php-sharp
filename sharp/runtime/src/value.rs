@@ -1135,6 +1135,41 @@ impl Text {
         unsafe { Self::inline(bytes.len(), write) }
     }
 
+    /// The text with each letter in upper or lower case, where it is ASCII. One of at most two words is changed a word at
+    /// a time.
+    pub(crate) fn cased(&self, upper: bool) -> Option<Self> {
+        const EACH: u64 = HIGH >> 7;
+        if !self.is_ascii() {
+            return None;
+        }
+        let first = if upper { b'a' } else { b'A' };
+        if !(1..=UNKEPT).contains(&self.len()) {
+            return Some(Self::changed(self, |byte| byte ^ (u8::from(byte.wrapping_sub(first) < 26) << 5)));
+        }
+        let change = |word: u64| {
+            // No byte is above 127, so none of these sums reaches the next one. The high bit says each letter.
+            let from = word + EACH * u64::from(0x80 - first);
+            let past = word + EACH * u64::from(0x80 - first - 26);
+
+            word ^ (((from & !past) & HIGH) >> 2)
+        };
+        let (one, two) = self.words();
+        let write = |room: *mut u8| {
+            let room = room.cast::<[u8; WORD]>();
+            // SAFETY: the room goes on to the end of the last word.
+            unsafe { room.write(word_bytes(change(one))) };
+            if self.len() > WORD {
+                // SAFETY: as above.
+                let next = unsafe { room.add(1) };
+                // SAFETY: as above.
+                unsafe { next.write(word_bytes(change(two))) };
+            }
+        };
+
+        // SAFETY: the words hold each of the bytes.
+        Some(unsafe { Self::inline(self.len(), write) })
+    }
+
     /// A text of the parts, one after another.
     #[must_use]
     pub fn of_parts<'part>(parts: impl Iterator<Item = &'part [u8]> + Clone) -> Self {
@@ -1531,7 +1566,7 @@ impl Text {
     }
 
     /// Whether each byte is ASCII, which a text of more than two words is searched for once.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn is_ascii(&self) -> bool {
         let Some(kept) = self.kept() else {
             let (first, last) = self.words();
@@ -1829,6 +1864,63 @@ pub extern "C" fn sharp_text_append_one(text: &mut Text, part: ManuallyDrop<Text
     if !text.add_short(&part) {
         append_longer(text, part);
     }
+}
+
+/// How many bytes go from `end` on, where `last` is the last place with room for a word.
+#[inline]
+fn room_from(end: *mut u8, last: *const u8) -> usize {
+    (last.addr() + WORD).saturating_sub(end.addr())
+}
+
+/// Writes the text at the end of one that a loop adds to, and gives where the next byte goes, or null where the text has
+/// no room for it.
+///
+/// # Safety
+///
+/// The memory from `end` on is the text's own, up to a word past `last`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_write(end: *mut u8, last: *const u8, part: ManuallyDrop<Text>) -> *mut u8 {
+    let room = room_from(end, last);
+    if part.len() <= UNKEPT && room >= UNKEPT {
+        let (first, next) = part.words();
+        // SAFETY: the room takes two words.
+        unsafe { end.cast::<[[u8; WORD]; 2]>().write([word_bytes(first), word_bytes(next)]) };
+    } else if part.len() <= room {
+        // SAFETY: the room takes the bytes.
+        unsafe { copy_to(end, &part) };
+    } else {
+        return std::ptr::null_mut();
+    }
+
+    // SAFETY: the bytes end inside the room.
+    unsafe { end.add(part.len()) }
+}
+
+/// Writes a part of a text as [`sharp_text_write`] does. Gives null too where a place is outside the text, or no byte of
+/// it.
+///
+/// # Safety
+///
+/// As for [`sharp_text_write`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_write_cut(
+    end: *mut u8,
+    last: *const u8,
+    of: ManuallyDrop<Text>,
+    start: i64,
+    stop: i64,
+    ends: bool,
+) -> *mut u8 {
+    let stop = if ends { usize::try_from(stop).ok() } else { Some(of.len()) };
+    let part = usize::try_from(start).ok().zip(stop).and_then(|(start, stop)| of.get(start..stop));
+    let Some(part) = part.filter(|part| part.len() <= room_from(end, last) && of.is_ascii()) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the room takes the bytes.
+    unsafe { copy_to(end, part) };
+
+    // SAFETY: the bytes end inside the room.
+    unsafe { end.add(part.len()) }
 }
 
 #[inline(never)]

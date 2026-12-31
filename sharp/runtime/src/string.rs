@@ -149,6 +149,36 @@ fn find_in_short(text: &[u8], needle: &[u8]) -> Option<usize> {
     None
 }
 
+/// Where the byte first is in the text, which mostly is near its start.
+#[inline]
+pub(crate) fn find_near(text: &[u8], byte: u8) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if let Some((first, rest)) = text.split_first_chunk::<16>() {
+        use std::arch::x86_64::_mm_cmpeq_epi8;
+        use std::arch::x86_64::_mm_movemask_epi8;
+        use std::arch::x86_64::_mm_set_epi64x;
+        use std::arch::x86_64::_mm_set1_epi8;
+
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        fn places(words: (u64, u64), byte: u8) -> i32 {
+            let held = _mm_set_epi64x(words.1.cast_signed(), words.0.cast_signed());
+
+            _mm_movemask_epi8(_mm_cmpeq_epi8(held, _mm_set1_epi8(byte.cast_signed())))
+        }
+
+        // SAFETY: every x86-64 processor has SSE2.
+        let places = unsafe { places((crate::value::word_of(first, 0), crate::value::word_of(first, 8)), byte) };
+        if places != 0 {
+            return Some(places.trailing_zeros() as usize);
+        }
+
+        return memchr(byte, rest).map(|at| at + first.len());
+    }
+
+    memchr(byte, text)
+}
+
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
 pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {

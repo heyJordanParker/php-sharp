@@ -672,7 +672,10 @@ mod text {
         if let Ok(from) = usize::try_from(offset)
             && is_plain(&text, &encoding)
         {
-            let found = text.get(from..).and_then(|rest| string::find(rest, &needle));
+            let found = text.get(from..).and_then(|rest| match &**needle {
+                [byte] => string::find_near(rest, *byte),
+                needle => string::find(rest, needle),
+            });
 
             return found.map_or(-1, |at| (from + at) as i64);
         }
@@ -730,20 +733,16 @@ mod text {
     }
 
     /// The change of each byte of an ASCII text, or none for another text.
-    fn cased_bytes(text: &[u8], encoding: &[u8], change: impl Fn(&u8) -> u8) -> Option<Text> {
-        (text.is_ascii() && encoding.eq_ignore_ascii_case(b"UTF-8")).then(|| Text::changed(text, change))
-    }
-
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strtolower(text: Taken, encoding: Taken) -> Text {
-        cased_bytes(&text, &encoding, u8::to_ascii_lowercase).unwrap_or_else(|| {
+        (encoding.eq_ignore_ascii_case(b"UTF-8").then(|| text.cased(false)).flatten()).unwrap_or_else(|| {
             Text::new(quietly(|warn| mbstring::mb_strtolower(&text[..], Some(&encoding), warn)).unwrap_or_default())
         })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strtoupper(text: Taken, encoding: Taken) -> Text {
-        cased_bytes(&text, &encoding, u8::to_ascii_uppercase).unwrap_or_else(|| {
+        (encoding.eq_ignore_ascii_case(b"UTF-8").then(|| text.cased(true)).flatten()).unwrap_or_else(|| {
             Text::new(quietly(|warn| mbstring::mb_strtoupper(&text[..], Some(&encoding), warn)).unwrap_or_default())
         })
     }
