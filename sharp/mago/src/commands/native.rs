@@ -69,44 +69,18 @@ pub struct NativeCommand {
     pub tests: bool,
 }
 
-fn mark(label: &str) {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-    eprintln!(
-        "STEP {label} wall {:.3} user {:.3} sys {:.3}",
-        now % 1000.0,
-        usage.ru_utime.tv_sec as f64 + usage.ru_utime.tv_usec as f64 / 1e6,
-        usage.ru_stime.tv_sec as f64 + usage.ru_stime.tv_usec as f64 / 1e6
-    );
-}
-
 impl NativeCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        mark("start");
         // The tests are sources of the test program alone, as they are of `sharp test` alone.
         if self.tests {
             let tests = std::mem::take(&mut configuration.test_paths);
             configuration.source.paths.extend(tests);
         }
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
-        mark("orchestrator");
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
         let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
-        mark("loaded");
         compile_library(server.database_mut(), self.tests);
         let database = server.database();
-        mark("library");
-        {
-            let (count, bytes) = database
-                .files()
-                .filter(|file| is_compiled(file, self.tests))
-                .fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
-            let (all, total) = database
-                .files()
-                .fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
-            eprintln!("STEP files compiled {count} bytes {bytes} all {all} bytes {total}");
-        }
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
@@ -120,9 +94,7 @@ impl NativeCommand {
             })
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
-        mark("server");
         server.analyze_changed()?;
-        mark("analyzed");
         let sources =
             |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
@@ -264,18 +236,15 @@ impl NativeCommand {
         } else {
             System::Musl { libraries: self.system }
         };
-        mark("lowered");
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
-        mark("object");
         let linked = written
             .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
 
-        mark("linked");
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
 }
