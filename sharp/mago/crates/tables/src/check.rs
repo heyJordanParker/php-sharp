@@ -1814,6 +1814,9 @@ impl Checker<'_> {
                 for one in parts {
                     self.alone = Some(one);
                     let held = self.value(one, ANY);
+                    if self.read(one).is_some() {
+                        self.found("unused-statement", one);
+                    }
                     if self.run(held) != held {
                         self.found("async-not-awaited", one);
                     }
@@ -2167,6 +2170,11 @@ impl Checker<'_> {
                     self.types.unite(sum, one)
                 })
             }
+            _ if over == OBJECT => {
+                self.found("invalid-iterator", at);
+
+                ANY
+            }
             Shape::Int | Shape::Float | Shape::Bool | Shape::Null => {
                 self.found("invalid-iterator", at);
 
@@ -2310,7 +2318,7 @@ impl Checker<'_> {
                         if quiet {
                             return self.types.unite(held, NULL);
                         }
-                        if !fixed && self.writing != Some(at) {
+                        if !fixed && !falsable && self.writing != Some(at) {
                             self.found("possibly-undefined-array-index", at);
                         }
 
@@ -2392,7 +2400,10 @@ impl Checker<'_> {
                         done
                     }
                     b"(string)" => {
-                        if matches!(self.types.shape(value), Shape::List | Shape::Map | Shape::Set | Shape::Tuple) {
+                        if matches!(
+                            self.types.shape(value),
+                            Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Class
+                        ) {
                             self.found("invalid-operand", parts[1]);
                         }
 
@@ -2734,7 +2745,8 @@ impl Checker<'_> {
                 if compares && first_class {
                     self.compared(at, left, b"<=>");
                 }
-                if compares && first_class != second_class {
+                let failed = |of| of == FALSE || self.falsable(of);
+                if compares && (failed(left) || failed(right) || first_class != second_class) {
                     self.found("invalid-operand", at);
 
                     return ANY;
@@ -3192,6 +3204,12 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
+            if !named && (of == OBJECT || of == ANY) {
+                let code = if of == OBJECT { "ambiguous-object-property-access" } else { "mixed-property-access" };
+                self.found(code, at);
+
+                return ANY;
+            }
             if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
                 self.found("non-existent-property", at);
 
@@ -3527,6 +3545,13 @@ impl Checker<'_> {
 
             if matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set) {
                 self.found("non-existent-method", at);
+
+                return ANY;
+            }
+
+            if !named && (of == OBJECT || of == ANY) {
+                let code = if of == OBJECT { "ambiguous-object-method-access" } else { "mixed-method-access" };
+                self.found(code, at);
 
                 return ANY;
             }
