@@ -1,5 +1,6 @@
 namespace Tests.Command;
 
+import Sharp.InvalidOperationException;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
@@ -244,7 +245,9 @@ public class Commands
         const result = await project.sharp(["run"]);
 
         const table = result.errorOutput.split("\n").filter(line => line.contains("  "));
-        Expect.that(result.exitCode == 0);
+        if (result.exitCode != 0) {
+            throw new InvalidOperationException(`sharp run ended with ${result.exitCode}:\n${result.errorOutput}`);
+        }
         Expect.that(table[0].contains("all cores   slowest core   waits    time"));
         Expect.that(table[1].startsWith("sharp run, on 4 cores ") && table[1].endsWith("3.0s    5.0s"));
         Expect.that(table[2].startsWith("  restore, 2 times ") && table[2].endsWith("2.0s    2.0s"));
@@ -299,7 +302,9 @@ public class Commands
         const result = await project.sharp(["run"]);
 
         const table = result.errorOutput.split("\n").filter(line => line.contains("  "));
-        Expect.that(result.exitCode == 0);
+        if (result.exitCode != 0) {
+            throw new InvalidOperationException(`sharp run ended with ${result.exitCode}:\n${result.errorOutput}`);
+        }
         Expect.that(table.filter(line => line.contains("all cores")).count() == 1);
         // The step holds the second each program added, and the little its own programs took to start.
         Expect.that(table[2].startsWith("  restore ") && table[2].contains(" 2."));
