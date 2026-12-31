@@ -3622,6 +3622,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.classes[class.0].late.iter().any(|unset| unset.field == *index && unset.flag.is_some());
                 let written = match value {
                     BasicValueEnum::PointerValue(pointer) if !flagged => self.builder.build_is_not_null(pointer, "")?,
+                    // A value of any type that holds nothing yet is zero in both words, which no value is.
+                    BasicValueEnum::StructValue(held) if !flagged => {
+                        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+                        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+                        let both = self.builder.build_or(word, tag, "")?;
+                        self.builder.build_int_compare(IntPredicate::NE, both, both.get_type().const_zero(), "")?
+                    }
                     _ => self.written_flag(object, *class, *index)?,
                 };
                 self.let_go(object, lent)?;
