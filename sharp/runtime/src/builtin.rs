@@ -975,6 +975,13 @@ mod text {
     /// Adds a character that is one number at the end of the text.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_letter_append(text: &mut Text, character: i64) {
+        if character >> 32 != 1 || !text.takes_byte(character as u8) {
+            append_letter(text, character);
+        }
+    }
+
+    #[inline(never)]
+    extern "C" fn append_letter(text: &mut Text, character: i64) {
         let (bytes, length) = letter(character);
         text.push_word(value::word(bytes), length);
     }

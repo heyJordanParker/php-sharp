@@ -1253,6 +1253,25 @@ impl Text {
         true
     }
 
+    /// Adds bytes that are ASCII and that another text holds.
+    #[inline]
+    fn add_ascii(&mut self, part: &[u8]) {
+        if let Some(grown) = self.with_room(part.len()) {
+            let bytes = &mut grown.held.bytes;
+            // SAFETY: the buffer has room for the part past the last byte.
+            let end = unsafe { bytes.start.add(bytes.length) };
+            // SAFETY: as above.
+            unsafe { copy_to(end.as_ptr(), part) };
+            bytes.length += part.len();
+            grown.held.hash = AtomicU64::new(Self::of_longer(&grown.held.hash));
+            return;
+        }
+        // SAFETY: the room takes the bytes.
+        let write = |room: *mut u8| unsafe { copy_to(room, part) };
+        // SAFETY: the copy writes each of the bytes.
+        unsafe { self.append_where_none(part.len(), write) };
+    }
+
     /// What the text holds, where it grew, has room for `more` bytes, and no other holder.
     #[inline]
     fn with_room(&mut self, more: usize) -> Option<&mut Grown> {
@@ -1302,6 +1321,28 @@ impl Text {
         }
     }
 
+    /// Adds the byte to a short text of no other holder whose last word has room for it, and gives whether it did.
+    #[inline]
+    pub(crate) fn takes_byte(&mut self, byte: u8) -> bool {
+        let length = self.len();
+        if length.is_multiple_of(WORD)
+            || length >= UNKEPT
+            || self.holders() != 1
+            || !std::ptr::eq(self.0.header().table.get(), &raw const INLINE)
+        {
+            return false;
+        }
+        // SAFETY: the text has its own bytes, and no other holder.
+        let bytes = unsafe { &mut self.0.0.cast::<Object<Bytes>>().as_mut().body };
+        // SAFETY: the last word is in the text's memory, and its bytes past the end are 0.
+        let end = unsafe { bytes.start.add(length) };
+        // SAFETY: as above.
+        unsafe { end.write(byte) };
+        bytes.length = length + 1;
+
+        true
+    }
+
     /// Whether a short text of no other holder takes the same memory with this many bytes.
     #[inline]
     fn has_room_to(&self, length: usize) -> bool {
@@ -1316,7 +1357,30 @@ impl Text {
     /// # Safety
     ///
     /// `write` writes each of the bytes from the pointer it gets.
+    #[inline]
     unsafe fn append(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
+        let Some(grown) = self.with_room(more) else {
+            // SAFETY: the caller's contract above.
+            return unsafe { self.append_where_none(more, write) };
+        };
+        let bytes = &mut grown.held.bytes;
+        // SAFETY: the buffer has room for `more` bytes past the last one.
+        let end = unsafe { bytes.start.add(bytes.length) }.as_ptr();
+        write(end);
+        bytes.length += more;
+        // SAFETY: `write` wrote each of the bytes.
+        let is_ascii =
+            Self::of_longer(&grown.held.hash) == ASCII && unsafe { std::slice::from_raw_parts(end, more) }.is_ascii();
+        grown.held.hash = AtomicU64::new(if is_ascii { ASCII } else { 0 });
+    }
+
+    /// As [`Self::append`], for a text that has another holder, or no room for the bytes.
+    ///
+    /// # Safety
+    ///
+    /// As there.
+    #[inline(never)]
+    unsafe fn append_where_none(&mut self, more: usize, write: impl FnOnce(*mut u8)) {
         let length = self.len() + more;
         let known = self.kept().map_or(0, Self::of_longer);
         if !std::ptr::eq(self.0.header().table.get(), &raw const GROWN) || self.holders() != 1 {
@@ -1816,12 +1880,7 @@ pub extern "C" fn sharp_text_append_cut(
     let Some(part) = part.filter(|_| !of.0.same(&text.0) && of.is_ascii()) else {
         return false;
     };
-    if part.len() > WORD || !text.add_word(|| word_of(part, 0), part.len()) {
-        // SAFETY: the room takes the bytes, which another text holds.
-        let write = |room: *mut u8| unsafe { copy_to(room, part) };
-        // SAFETY: the copy writes each of the bytes.
-        unsafe { text.append(part.len(), write) };
-    }
+    text.add_ascii(part);
 
     true
 }

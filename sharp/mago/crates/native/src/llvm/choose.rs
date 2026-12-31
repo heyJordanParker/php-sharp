@@ -153,15 +153,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (Some(Case { holds, .. }), Some((value, times, more))) = (self.in_case, line_of(expression)) else {
             return self.halved(expression);
         };
+        let is_natural = more >= 0 && self.spans.is_not_below_zero(value);
         let value = self.value(value)?.into_int_value();
         let integer = value.get_type();
         let number = |number: i64| integer.const_int(number.cast_unsigned(), true);
-        let least = (i64::MIN - more.min(0)) / times;
+        let least = if is_natural { 0 } else { (i64::MIN - more.min(0)) / times };
         let most = (i64::MAX - more.max(0)) / times;
-        let above = self.builder.build_int_sub(value, number(least), "")?;
+        let above = if is_natural { value } else { self.builder.build_int_sub(value, number(least), "")? };
         let width = number(most.wrapping_sub(least));
         let past = self.builder.build_int_compare(IntPredicate::UGT, above, width, "")?;
-        self.throw_if(self.only_where(holds, past)?, OVERFLOW)?;
+        // Nearly no number is past, so only for one that is it is asked whether the sum counts.
+        let (asks, goes_on) = (self.block("asks"), self.block("goes_on"));
+        self.expect_not(past, asks, goes_on)?;
+        self.builder.position_at_end(asks);
+        self.throw_if(holds, OVERFLOW)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
         let product = self.builder.build_int_nsw_mul(value, number(times), "")?;
 
         Ok(Some(self.builder.build_int_nsw_add(product, number(more), "")?.into()))

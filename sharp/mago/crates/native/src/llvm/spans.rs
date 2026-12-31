@@ -13,6 +13,7 @@ use mago_hash::HashSet;
 use super::borrow::Node;
 use super::borrow::each;
 use super::borrow::each_in;
+use super::borrow::each_named;
 use super::borrow::each_statement;
 use super::borrow::each_written;
 use super::borrow::without_site;
@@ -23,6 +24,7 @@ use super::unused::finds_by_name;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Expression;
+use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Place;
@@ -137,6 +139,8 @@ pub(super) struct Spans {
     /// The quotients and the remainders of a number that is not below 0 by one above it, and whether half an `int` holds
     /// both.
     natural: HashMap<*const Expression, bool>,
+    /// The factors that are never below 0.
+    positive: HashSet<*const Expression>,
     /// The fields that hold less than any `int`.
     fields: HashMap<(usize, usize), Span>,
 }
@@ -180,6 +184,11 @@ impl Spans {
     /// Whether half an `int` holds the two numbers the operator divides, where neither is below 0, and the second is not 0.
     pub(super) fn natural(&self, operator: &Expression) -> Option<bool> {
         self.natural.get(&std::ptr::from_ref(operator)).copied()
+    }
+
+    /// Whether the value, which an operator multiplies, is never below 0.
+    pub(super) fn is_not_below_zero(&self, value: &Expression) -> bool {
+        self.positive.contains(&std::ptr::from_ref(without_site(value)))
     }
 
     /// Between which numbers the field of the family always is, where that is less than any `int`.
@@ -276,8 +285,11 @@ impl<'program> Finds<'program> {
         };
         let open = found.called_from_elsewhere();
         for (id, function) in program.functions.iter().enumerate() {
+            let set_first = set_first(function);
             for (local, kind) in function.locals.iter().enumerate().filter(|(_, kind)| is_known(**kind)) {
-                let first = if local >= function.parameters {
+                let first = if set_first[local] {
+                    None
+                } else if local >= function.parameters {
                     // A local holds 0 before its first write.
                     matches!(kind, Type::Int | Type::Numbers(_)).then_some(Span::one(0))
                 } else if open[id] {
@@ -694,10 +706,14 @@ impl<'program> Finds<'program> {
             Expression::Unary(Unary::NegateInt, value) => {
                 (self.span(value).is_some_and(|value| value.low > LOWEST), None)
             }
-            Expression::Binary(operator, Type::Int, first, second) => {
-                let (Some(first), Some(second)) = (self.span(first), self.span(second)) else {
+            Expression::Binary(operator, Type::Int, one, two) => {
+                let (Some(first), Some(second)) = (self.span(one), self.span(two)) else {
                     return;
                 };
+                if let (Binary::Multiply, Some(marks)) = (operator, &mut self.marks) {
+                    let factors = [(one, first), (two, second)].into_iter().filter(|(_, span)| span.low >= 0);
+                    marks.positive.extend(factors.map(|(factor, _)| std::ptr::from_ref(without_site(factor))));
+                }
                 match operator {
                     Binary::Add | Binary::Subtract | Binary::Multiply => {
                         (between(*operator, first, second).fits(), None)
@@ -720,6 +736,37 @@ impl<'program> Finds<'program> {
             }
         }
     }
+}
+
+/// Which locals nothing names before the statement that first sets them, nor outside of the block it stands in.
+fn set_first(function: &Function) -> Vec<bool> {
+    let mut place = 0usize;
+    // Where each local is first and last named, and where the block that sets it there ends.
+    let mut named: Vec<Option<(usize, usize)>> = vec![None; function.locals.len()];
+    let mut ends: Vec<Option<usize>> = vec![None; function.locals.len()];
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    each_in(&function.body, &mut |node| {
+        place += 1;
+        match node {
+            Node::Begin => blocks.push(Vec::new()),
+            Node::End => blocks.pop().into_iter().flatten().for_each(|local| ends[local] = Some(place)),
+            Node::Statement(Statement::Set(local, value)) if named[local.0].is_none() => {
+                let mut reads = false;
+                each(value, &mut |node| each_named(node, &mut |read| reads |= read == *local));
+                if let Some(block) = blocks.last_mut().filter(|_| !reads) {
+                    block.push(local.0);
+                }
+            }
+            _ => {}
+        }
+        each_named(node, &mut |local| {
+            named[local.0] = Some((named[local.0].map_or(place, |(first, _)| first), place));
+        });
+    });
+
+    let is_inside = |local: usize| ends[local].zip(named[local]).is_some_and(|(end, (_, last))| last <= end);
+
+    (0..function.locals.len()).map(|local| local >= function.parameters && is_inside(local)).collect()
 }
 
 fn joined(first: Option<Span>, second: Option<Span>) -> Option<Span> {

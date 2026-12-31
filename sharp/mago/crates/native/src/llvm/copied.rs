@@ -3,7 +3,7 @@
 //! `let next = board; next[at] = player;` in a loop makes a copy of `board` in every turn, and lets go of the one of the
 //! turn before. Where no other code holds that one, the elements go into it, and no memory is asked for or given back.
 //! The runtime looks whether it can, so nothing rests on it here. The write that follows makes a copy in any case,
-//! because `board` goes on to the next turn. The parts a loop cuts a text into go the same way, and a text that is empty
+//! because `board` goes on to the next turn, and so does a write of `board` later in the turn. The parts a loop cuts a text into go the same way, and a text that is empty
 //! again before a loop adds to it keeps its room.
 
 use mago_hash::HashSet;
@@ -36,7 +36,8 @@ pub(super) fn with_copied(mut program: Program) -> Program {
 fn in_statements(statements: &mut [Statement], kinds: &[Type], written: Option<&HashSet<Local>>) {
     if let Some(written) = written {
         for at in 1..statements.len() {
-            let [.., Statement::Set(copy, value), next] = &mut statements[..=at] else {
+            let (before, after) = statements.split_at_mut(at);
+            let (Some(Statement::Set(copy, value)), [next, ..]) = (before.last_mut(), &*after) else {
                 continue;
             };
             let Expression::Local(list) = without_site(value) else {
@@ -48,7 +49,9 @@ fn in_statements(statements: &mut [Statement], kinds: &[Type], written: Option<&
                 _ => continue,
             };
             let changes = written_alone(&Expression::Int(0), std::slice::from_ref(next), &[]);
-            if copy == list || written.contains(list) || !changes.contains(copy) {
+            // Of two lists that are one, whichever is written first becomes a copy.
+            let is_copied = if written.contains(list) { surely_writes(after, *list) } else { changes.contains(copy) };
+            if copy == list || !is_copied {
                 continue;
             }
             let given = vec![Expression::Local(*list), Expression::Local(*copy)];
@@ -89,6 +92,30 @@ fn in_statements(statements: &mut [Statement], kinds: &[Type], written: Option<&
             _ => {}
         }
     }
+}
+
+/// Whether each turn of a loop that runs the statements, and that goes on after them, writes the list's elements.
+fn surely_writes(statements: &[Statement], list: Local) -> bool {
+    for statement in statements {
+        let writes = match statement {
+            Statement::If { then, otherwise, .. } => surely_writes(then, list) && surely_writes(otherwise, list),
+            Statement::Loop { condition, body, test_first, .. } => {
+                (!test_first || *without_site(condition) == Expression::Bool(true)) && surely_writes(body, list)
+            }
+            Statement::Try { .. } => false,
+            statement => written_alone(&Expression::Int(0), std::slice::from_ref(statement), &[]).contains(&list),
+        };
+        if writes {
+            return true;
+        }
+        let mut goes_on = false;
+        each_statement(statement, &mut |node| goes_on |= matches!(node, Node::Statement(Statement::Continue(_))));
+        if goes_on || matches!(statement, Statement::Break(_) | Statement::Return(_) | Statement::Throw(_)) {
+            return false;
+        }
+    }
+
+    false
 }
 
 /// Gives the cut that a turn starts with the part of the turn before, unless the turn hands its part on.
