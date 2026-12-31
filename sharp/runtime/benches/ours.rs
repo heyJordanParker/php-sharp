@@ -903,6 +903,9 @@ fn converters() {
     case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
 }
 
+/// What compiled PHP calls a `ctype_` function of a `string` by.
+type Test = extern "C" fn(Text) -> bool;
+
 /// The functions compiled PHP calls directly, each given a holder of its own of the value, as compiled code gives it.
 fn direct_cases() {
     let text = |bytes: &'static [u8]| Text::new(bytes.to_vec());
@@ -914,6 +917,16 @@ fn direct_cases() {
     let packed = text(b"\xc0\xa8\x0a\x01");
     case("inet_ntop", "short", None, || network::inet_ntop(black_box(&packed)).map(Text::new));
     case("ob_get_level", "short", None, || functions::sharp_ob_get_level());
+    let classes: [(&str, Test, &[u8]); 4] = [
+        ("ctype_alpha", functions::sharp_php_ctype_alpha, b"Sharp"),
+        ("ctype_upper", functions::sharp_php_ctype_upper, b"SHARP"),
+        ("ctype_xdigit", functions::sharp_php_ctype_xdigit, b"c0ffee"),
+        ("ctype_space", functions::sharp_php_ctype_space, b" \t\n"),
+    ];
+    for (name, test, given) in classes {
+        let given = Text::new(given.to_vec());
+        case(name, "short", None, || test(black_box(&given).clone()));
+    }
 }
 
 /// The most called functions that no other row times, each called by its row, as compiled code that names it does.
@@ -922,7 +935,7 @@ fn named_cases() {
     names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"", &[]);
     names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase", &[]);
     names::declare_interfaces(b"BenchChild", &[b"BenchShape".to_vec()]);
-    let rows: [(&str, Vec<Mixed>); 15] = [
+    let rows: [(&str, Vec<Mixed>); 11] = [
         ("filter_var", vec![Mixed::text(b"user@example.com"), Mixed::Int(274)]),
         ("microtime", vec![Mixed::Bool(true)]),
         ("is_a", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase"), Mixed::Bool(true)]),
@@ -932,10 +945,6 @@ fn named_cases() {
         ("is_iterable", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
         ("count_chars", vec![Mixed::text(b"Hello, PHP# world!"), Mixed::Int(3)]),
         ("strtotime", vec![Mixed::text(b"2027-01-01 00:00:00")]),
-        ("ctype_alpha", vec![Mixed::text(b"Sharp")]),
-        ("ctype_upper", vec![Mixed::text(b"SHARP")]),
-        ("ctype_xdigit", vec![Mixed::text(b"c0ffee")]),
-        ("ctype_space", vec![Mixed::text(b" \t\n")]),
         ("posix_geteuid", vec![]),
         ("array_first", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
     ];

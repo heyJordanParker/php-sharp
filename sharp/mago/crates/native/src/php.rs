@@ -1181,6 +1181,24 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
+/// The function that answers PHP's `ctype_` function of the name for a `string`.
+fn of_a_string(name: &[u8]) -> Option<&'static str> {
+    Some(match name {
+        b"ctype_alnum" => "sharp_php_ctype_alnum",
+        b"ctype_alpha" => "sharp_php_ctype_alpha",
+        b"ctype_cntrl" => "sharp_php_ctype_cntrl",
+        b"ctype_digit" => "sharp_php_ctype_digit",
+        b"ctype_lower" => "sharp_php_ctype_lower",
+        b"ctype_graph" => "sharp_php_ctype_graph",
+        b"ctype_print" => "sharp_php_ctype_print",
+        b"ctype_punct" => "sharp_php_ctype_punct",
+        b"ctype_space" => "sharp_php_ctype_space",
+        b"ctype_upper" => "sharp_php_ctype_upper",
+        b"ctype_xdigit" => "sharp_php_ctype_xdigit",
+        _ => return None,
+    })
+}
+
 /// The value of a call that gives none, which is null once it has run.
 fn nothing(call: mir::Expression) -> mir::Expression {
     let ran = vec![mir::Statement::Evaluate(call)];
@@ -5877,6 +5895,13 @@ impl<'program> Front<'program> {
                 let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
                 let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
                 return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
+            }
+            // A `ctype_` function of a `string` needs no value of any type.
+            (_, [text]) if of_a_string(&name).is_some() => {
+                let (value, found) = self.value(body, text)?;
+                if let (Type::Text, Some(symbol)) = (found, of_a_string(&name)) {
+                    return Ok((mir::Expression::Given(symbol, Type::Bool, vec![value]), Type::Bool));
+                }
             }
             (b"strlen", [text]) => {
                 let text = Box::new(self.value_of(body, text, Type::Text)?);

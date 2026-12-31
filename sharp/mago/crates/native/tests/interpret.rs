@@ -469,7 +469,13 @@ class Direct
     {
         echo lcfirst("Ab"), " ", stripcslashes('a\tb'), " ", inet_ntop("\x7f\0\0\1"), PHP_EOL;
         var_dump(ip2long("192.168.10.1"), ip2long("Ab"), inet_ntop("abc"));
+        self::classes("Ab", $n + 48);
         return 0;
+    }
+
+    private static function classes(string $word, int $code): void
+    {
+        var_dump(ctype_alpha($word), ctype_upper($word), ctype_alnum(""), ctype_alpha($code), ctype_digit($code));
     }
 }
 "#;
@@ -481,7 +487,7 @@ class Direct
 
     assert_eq!(
         compiled(&program)?,
-        "ab a\tb 127.0.0.1\nint(3232238081)\nbool(false)\nbool(false)\n0\n"
+        "ab a\tb 127.0.0.1\nint(3232238081)\nbool(false)\nbool(false)\nbool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(true)\n0\n"
     );
 
     Ok(())
