@@ -166,6 +166,10 @@ pub unsafe extern "C" fn sharp_shared_of(value: *const Words) -> Words {
 /// # Safety
 ///
 /// `object` points at the words of a value, and `name` is a property's name.
+///
+/// # Panics
+///
+/// Panics where the value is no object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_property_share(object: *const Words, name: ManuallyDrop<value::Text>) -> Shared {
     // SAFETY: the caller's contract above.
