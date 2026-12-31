@@ -21253,8 +21253,14 @@ ZEND_FUNCTION(Sharp_Internal_seal)
 	add_property_str_ex(return_value, "encrypted", sizeof("encrypted") - 1, stored);
 }
 
-/* `\Sharp\Internal\hashValue($value)`: the Argon2id hash, as a PHC string, of the stored text of `value`, which a new
- * `Hashed` holds. */
+/* The text a Hashed hashes: a string as it is, as other systems hash a password, and any other value's stored text. */
+static zend_string *sharp_hashed_text(zval *value)
+{
+	return Z_TYPE_P(value) == IS_STRING ? zend_string_copy(Z_STR_P(value)) : sharp_stored_text(value);
+}
+
+/* `\Sharp\Internal\hashValue($value)`: the Argon2id hash, as a PHC string, of `value`'s text, which a new `Hashed`
+ * holds. */
 ZEND_FUNCTION(Sharp_Internal_hashValue)
 {
 	zval *value;
@@ -21263,7 +21269,7 @@ ZEND_FUNCTION(Sharp_Internal_hashValue)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_string *text = sharp_stored_text(value);
+	zend_string *text = sharp_hashed_text(value);
 	if (!text) {
 		RETURN_THROWS();
 	}
@@ -21275,8 +21281,7 @@ ZEND_FUNCTION(Sharp_Internal_hashValue)
 	zval_ptr_dtor(&arguments[1]);
 }
 
-/* `\Sharp\Internal\verifyHash($hash, $value)`: whether `hash`, a Hashed's PHC string, is that of the stored text of
- * `value`. */
+/* `\Sharp\Internal\verifyHash($hash, $value)`: whether `hash`, a Hashed's PHC string, is that of `value`'s text. */
 ZEND_FUNCTION(Sharp_Internal_verifyHash)
 {
 	zend_string *hash;
@@ -21287,7 +21292,7 @@ ZEND_FUNCTION(Sharp_Internal_verifyHash)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_string *text = sharp_stored_text(value);
+	zend_string *text = sharp_hashed_text(value);
 	if (!text) {
 		RETURN_THROWS();
 	}

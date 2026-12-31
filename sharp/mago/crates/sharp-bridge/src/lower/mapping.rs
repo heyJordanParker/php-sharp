@@ -52,7 +52,8 @@ const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
 const TAG: &str = "Sharp\\Tag";
 /// The structs a column holds as one value.
-const ONE_COLUMN: [&str; 3] = ["Sharp\\Time\\Instant", "Sharp\\Time\\Date", "Sharp\\Decimal"];
+const ONE_COLUMN: [&str; 4] =
+    ["Sharp\\Time\\Instant", "Sharp\\Time\\Date", "Sharp\\Decimal", "Sharp\\Security\\Hashed"];
 
 /// A column of a struct's field: the column, the class that declares the property, the property and its type.
 type Field<'lowering> = (Vec<u8>, &'lowering [u8], Vec<u8>, &'lowering TUnion);

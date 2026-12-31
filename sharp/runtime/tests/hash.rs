@@ -62,3 +62,15 @@ fn password_verify_reads_the_engine_s_argon2id_hashes() {
     assert!(own.starts_with("$argon2id$v=19$m=65536,t=4,p=1$"), "{own}");
     assert!(password_verify(b"4821", own.as_bytes()));
 }
+
+/// `secret` as Laravel 13's `BcryptHasher` and `Argon2IdHasher` hash it.
+#[test]
+fn password_verify_takes_a_bcrypt_and_an_argon2id_hash() {
+    for hash in [
+        "$2y$12$gOK8uHIDKx8HssUGqufvyOzY.r3NU4c76.eMxpYIJ5rKVYOFVYvJu",
+        "$argon2id$v=19$m=1024,t=2,p=2$QVdqQmZjczg1L1BiVGlxLw$KmbqqjoM6W39f8XTc7jf0pc68Om2rfQptpv/pBK8DBw",
+    ] {
+        assert!(password_verify(b"secret", hash.as_bytes()), "{hash}");
+        assert!(!password_verify(b"wrong", hash.as_bytes()), "{hash}");
+    }
+}
