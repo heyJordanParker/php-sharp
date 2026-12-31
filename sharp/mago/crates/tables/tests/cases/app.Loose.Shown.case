@@ -1,8 +1,8 @@
 namespace App.Loose;
 
-public class Shown // expect: too-wide-member, unused-class
+public class Shown // expect: too-wide-member
 {
-    public string told(int? maybe, Any? one, int count) // expect: too-wide-member
+    public string told(int? maybe, Any? one, int count) // expect: too-wide-member, imprecise-type
     {
         const a = `${count}`;
         const b = `${maybe}`; // expect: invalid-operand
