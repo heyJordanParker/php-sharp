@@ -350,6 +350,10 @@ impl Checker<'_> {
 
     /// Reports what reads `of` though it may hold `null`, or holds nothing else.
     fn nullable(&mut self, of: TypeId, at: At, possibly: &'static str, always: &'static str) {
+        // What reads an `Any?` is refused as what reads an `Any` is.
+        if self.untyped(of) {
+            return;
+        }
         if of == NULL {
             self.found(always, at);
         } else if self.types.holds(of, NULL) {

@@ -15,6 +15,9 @@ final class Falls
     /** @return array<int, string> */
     public static function names() { return []; }
 
+    /** @return mixed */
+    public static function anything() { return 1; }
+
     /** @return never */
     public static function stop() { exit(1); }
 }

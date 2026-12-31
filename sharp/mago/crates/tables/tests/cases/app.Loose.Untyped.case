@@ -1,0 +1,38 @@
+namespace App.Loose;
+
+import Vendor.Falls;
+
+public class Untyped // expect: too-wide-member, unused-class
+{
+    public void all(Any any, List<int> list, Map<string, int> map, int n) // expect: imprecise-type, too-wide-member
+    {
+        this.take(any); // expect: mixed-argument
+        this.take(null); // expect: null-argument
+        const a = any + 1; // expect: mixed-operand
+        const b = any < 1; // expect: mixed-operand
+        const c = "x" + any; // expect: invalid-operand
+        const d = -any; // expect: mixed-operand
+        const f = any ?? 1; // expect: redundant-null-coalesce
+        const g = !any; // expect: invalid-operand
+        const h = (string) any; // expect: invalid-operand
+        const i = any[0]; // expect: mixed-array-access
+        const j = list[any]; // expect: mismatched-array-index
+        any[0] = 1; // expect: mixed-array-assignment
+        for (const one of any) {} // expect: invalid-iterator
+        if (any) {} // expect: invalid-operand
+        any(); // expect: invalid-callable
+        this.text = any; // expect: mixed-property-type-coercion
+        const t = null + 1; // expect: null-operand
+        const p = Falls.anything(); // expect: missing-extern
+        p.run(); // expect: mixed-method-access
+        this.use(a, b, c, d, f, g, h, i, j, t);
+    }
+
+    public int back(Any any) => any; // expect: imprecise-type, mixed-return-statement, too-wide-member
+
+    private string text = ""; // expect: write-only-property
+
+    private void take(string one) {}
+
+    private void use(Any? ...all) {} // expect: imprecise-type
+}
