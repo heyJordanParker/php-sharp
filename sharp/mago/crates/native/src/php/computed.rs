@@ -133,6 +133,12 @@ impl Front<'_> {
 
     /// Has each class that has a constant a value may name, so a text that names the class finds it.
     pub(super) fn use_constant_holders(&mut self) -> Result<(), Unsupported> {
+        // `unserialize` finds an enum's case by its name, as `constant` does.
+        if self.unserializes {
+            let cases = (0..self.classes.len()).flat_map(|declared| self.cases_of(declared));
+            let cases: Vec<_> = cases.map(|case| case.item.name().value.to_vec()).collect();
+            self.asked_constants.extend(cases);
+        }
         if self.asked_constants.is_empty() {
             return Ok(());
         }
