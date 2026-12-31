@@ -1,0 +1,34 @@
+namespace App;
+
+internal class Logic // expect: unused-class
+{
+    private const string NAME = "name";
+
+    internal void join(bool a, bool b, int n)
+    {
+        const c = a && true; // expect: redundant-logical-operation
+        const d = false || b; // expect: redundant-logical-operation
+        const e = a || true; // expect: redundant-logical-operation
+        const f = false && b; // expect: redundant-logical-operation
+        const g = a || a; // expect: redundant-logical-operation
+        const h = a && a; // expect: redundant-logical-operation
+        const i = a && !a; // expect: redundant-logical-operation
+        const j = a || !a; // expect: redundant-logical-operation
+        let yes = true;
+        const k = a && yes;
+        const l = n > 1 && n > 1; // expect: redundant-comparison, redundant-logical-operation
+        const m = a && b;
+        if (a && true) {} // expect: redundant-logical-operation
+        if (a || a) {} // expect: redundant-logical-operation
+    }
+
+    internal void keys(Map<string, int> map, string key)
+    {
+        const a = map[Logic.NAME]; // expect: invalid-array-index
+        const named = "name";
+        const b = map[named]; // expect: invalid-array-index
+        const c = map["na" + "me"]; // expect: invalid-array-index
+        const d = map[key]; // expect: possibly-undefined-array-index
+        const e = map["n" + key]; // expect: possibly-undefined-array-index
+    }
+}

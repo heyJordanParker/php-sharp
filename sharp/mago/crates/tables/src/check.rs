@@ -1649,12 +1649,14 @@ impl Checker<'_> {
         self.now.ranges[local] = ranges::ALL;
     }
 
-    fn condition(&mut self, at: At) {
+    fn condition(&mut self, at: At) -> TypeId {
         let value = self.value(at, BOOL);
         if !self.fits(value, BOOL) {
             self.found("invalid-operand", at);
         }
         self.paradox(at);
+
+        value
     }
 
     /// The condition of an `if` or a loop. One that is true or false from what is written is refused as that, and a
@@ -2174,9 +2176,7 @@ impl Checker<'_> {
                         self.types.argument(of, 0)
                     }
                     Shape::Map => {
-                        if self.kind(parts[1]) == NodeKind::LiteralString && !self.library(at.file) {
-                            self.found("invalid-array-index", parts[1]);
-                        }
+                        self.fixed_key(parts[1]);
                         let key = self.types.argument(of, 0);
                         let index = self.value(parts[1], key);
                         self.take(index, key, parts[1], "mismatched-array-index", "mismatched-array-index");
@@ -2512,11 +2512,26 @@ impl Checker<'_> {
         let operator = self.text(self.name(operator)).to_vec();
         match operator.as_slice() {
             b"&&" | b"||" => {
-                self.condition(first);
+                let left = self.condition(first);
                 let before = self.now.clone();
                 let known = self.known.len();
                 self.assume(first, operator == b"&&");
-                self.condition(second);
+                let reported = self.report.found.len();
+                let right = self.condition(second);
+                // An operand whose result is known, by itself or by the one before it, leaves the operator nothing
+                // to do.
+                let after = self.report.found.split_off(reported);
+                let mut useless = [left, right].iter().any(|&one| one == TRUE || one == FALSE);
+                for one in after {
+                    if one.row == second.row && matches!(one.code, "redundant-condition" | "impossible-condition") {
+                        useless = true;
+                    } else {
+                        self.report.found.push(one);
+                    }
+                }
+                if useless {
+                    self.found_once("redundant-logical-operation", at);
+                }
                 self.restore(&before);
                 self.known.truncate(known);
 

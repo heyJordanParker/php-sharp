@@ -61,6 +61,13 @@ impl Checker<'_> {
             return;
         };
         let of = self.types.without(of, NULL);
+        if self.types.shape(of) == Shape::Map
+            && let Some((member, _)) = self.extension(of, called)
+            && let Some(first) = self.declarations.members[member as usize].parameters.first()
+            && self.text(first.name) == b"key"
+        {
+            self.fixed_key(value);
+        }
         let method = self.text(called);
         if of == TEXT && method == b"equals" {
             self.selects(at, (receiver, TEXT), (value, TEXT));
@@ -88,7 +95,19 @@ impl Checker<'_> {
         if callees.is_empty() {
             self.found_once("invalid-operand", at);
         } else {
-            self.effects.fixed.push((callees, at));
+            self.effects.fixed.push((callees, at, "invalid-operand"));
+        }
+    }
+
+    /// Refuses the key at `at` of a `Map` when the code fixes it, since such a key names a field of a fixed shape.
+    pub(super) fn fixed_key(&mut self, at: At) {
+        if self.library(at.file) {
+            return;
+        }
+        match self.fixed(at) {
+            Some(callees) if callees.is_empty() => self.found_once("invalid-array-index", at),
+            Some(callees) => self.effects.fixed.push((callees, at, "invalid-array-index")),
+            None => {}
         }
     }
 
