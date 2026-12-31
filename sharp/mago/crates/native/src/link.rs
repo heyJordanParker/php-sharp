@@ -119,9 +119,6 @@ pub fn link(
             .chain([text(&musl.join("crtn.o"))])
             .collect(),
     };
-    let drop = std::env::var("LLD_DROP").unwrap_or_default();
-    let mut arguments: Vec<String> = arguments.into_iter().filter(|argument| *argument != drop).collect();
-    arguments.extend(std::env::var("LLD_EXTRA").unwrap_or_default().split_whitespace().map(str::to_owned));
     let arguments = arguments
         .into_iter()
         .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))
