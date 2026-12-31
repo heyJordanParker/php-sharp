@@ -2084,7 +2084,7 @@ impl Tables {
                             equality_functions.push((function, written));
                         }
                     }
-                    let exits = matches!(&method.returns, Some(Written::Class(class, _)) if class == EXIT_CODE);
+                    let exits = gives_exit_code(method.returns.as_ref());
                     if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && (taken.parameters.is_empty() || entry == web::ENTRY)
@@ -2474,25 +2474,13 @@ impl Tables {
                     receiver.push(mir::Expression::Local(mir::Local(container.locals.len() - 1)));
                 }
                 let asked = receiver.last().cloned();
-                let mut call = mir::Expression::Call(main, receiver);
-                let mut returns = returns;
-                // An `ExitCode` is the status its `code` holds.
-                if exits {
-                    let exit = Instance { class: EXIT_CODE.to_vec(), arguments: Vec::new() };
-                    let Some((info, (index, _))) = classes
-                        .get(&exit)
-                        .and_then(|info| info.fields.get(b"code".as_slice()).map(|held| (info, *held)))
-                    else {
-                        return Err(format!("{entry} gives an `ExitCode` that the program never makes."));
-                    };
-                    call = mir::Expression::Field(Box::new(call), info.id, index);
-                    returns = Some(Type::Int);
-                }
+                let call = mir::Expression::Call(main, receiver);
                 let mut start = match gives {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                     None => start_of(call, returns),
                 };
-                if gives.unwrap_or(returns) == Some(Type::Object) {
+                // An `ExitCode` is the status its `code` holds.
+                if exits {
                     exit_with_code(&mut start, &classes)?;
                 }
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
@@ -2681,6 +2669,7 @@ impl Tables {
                 methods: vec![None; slots.len()],
                 cases: vec![Vec::new()],
                 exception: None,
+                case_of: None,
                 cyclic: false,
                 shared: false,
                 destructs: false,
@@ -4380,9 +4369,7 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     Ok(start)
 }
 
-/// The class whose `code` a program ends with, when its `main` gives one.
-const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
-
+/// Whether a `main` that returns this gives an `ExitCode`, at once or when awaited.
 fn gives_exit_code(returns: Option<&Written>) -> bool {
     let exits = |concrete: &Concrete| matches!(concrete, Concrete::Object(held) if held.class == EXIT_CODE);
 
@@ -4397,7 +4384,7 @@ fn gives_exit_code(returns: Option<&Written>) -> bool {
 fn exit_with_code(start: &mut mir::Function, classes: &HashMap<Instance, Arc<ClassInfo>>) -> Result<(), String> {
     let instance = Instance { class: EXIT_CODE.to_vec(), arguments: Vec::new() };
     let class = classes.get(&instance).and_then(|class| Some((class.id, class.fields.get(b"code".as_slice())?.0)));
-    let (class, code) = class.ok_or_else(|| "The standard library has no `ExitCode`.".to_owned())?;
+    let (class, code) = class.ok_or_else(|| "The program gives an `ExitCode` that it never makes.".to_owned())?;
     for statement in &mut start.body {
         if let mir::Statement::Return(Some(given)) = statement {
             let made = std::mem::replace(given, mir::Expression::Int(0));

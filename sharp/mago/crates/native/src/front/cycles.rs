@@ -6,17 +6,14 @@
 //! out. A tree whose nodes take their children as they are made is counted alone, and so is one whose nodes are given new
 //! ones later, as [`super::fresh`] finds.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use super::Concrete;
 use super::Instance;
 use super::fresh::Harmless;
 use crate::mir::Class;
-use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
-use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Statement;
