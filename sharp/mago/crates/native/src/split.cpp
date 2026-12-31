@@ -98,6 +98,22 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
         }
       }
     }
+    {
+      std::map<std::string, std::pair<uint64_t, uint64_t>> blocks;
+      for (const Function &function : module) {
+        for (const BasicBlock &block : function) {
+          std::string name = block.getName().str();
+          while (!name.empty() && (isdigit(name.back()) || name.back() == '.')) name.pop_back();
+          auto &entry = blocks[name];
+          entry.first++;
+          entry.second += block.size();
+        }
+      }
+      std::vector<std::pair<uint64_t, std::string>> by;
+      for (auto &[name, entry] : blocks) by.push_back({entry.second, name + " blocks " + std::to_string(entry.first)});
+      std::sort(by.rbegin(), by.rend());
+      for (size_t k = 0; k < by.size() && k < 25; k++) fprintf(stderr, "STATS block %s instr %llu\n", by[k].second.c_str(), (unsigned long long)by[k].first);
+    }
     std::vector<std::pair<uint64_t, std::string>> sorted;
     for (auto &[name, count] : ops) sorted.push_back({count, name});
     std::sort(sorted.rbegin(), sorted.rend());
