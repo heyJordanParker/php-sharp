@@ -119,7 +119,7 @@ impl<'context> Traces<'context> {
 
 /// A function of an object as its debug information says: its name, its length, and the lines of its code.
 pub(super) struct Sampled {
-    name: String,
+    pub(super) name: String,
     length: u64,
     rows: Rows,
 }

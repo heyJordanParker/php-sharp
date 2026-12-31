@@ -87,7 +87,11 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
         }
     }
     let object = machine.write_to_memory_buffer(&module, FileType::Object).map_err(|message| message.to_string())?;
-    let functions = trace::read(object.as_slice())?;
+    // The object's own labels, such as the one that starts its code, are no function of the module.
+    let held = |function: &trace::Sampled| {
+        module.get_function(&function.name).is_some_and(|held| held.count_basic_blocks() > 0)
+    };
+    let functions = trace::read(object.as_slice())?.into_iter().filter(held).collect();
 
     Ok(Written { object: object.as_slice().to_vec(), functions })
 }
