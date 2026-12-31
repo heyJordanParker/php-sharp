@@ -12045,10 +12045,21 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Option<(mir::FunctionId, Vec<Type>, Option<Type>)> {
         let target = self.checked.types().call_target(expression)?;
         let class = target.class.as_bytes();
-        let instance = operands
+        let named = operands
             .iter()
             .filter_map(|operand| self.class_of(body, operand))
-            .find(|instance| instance.class.eq_ignore_ascii_case(class))?;
+            .find(|instance| instance.class.eq_ignore_ascii_case(class));
+        // An operator an interface gives is one function for every object whose class implements the interface.
+        let given = || {
+            let key = class.to_ascii_lowercase();
+            let declared = body.tables.interfaces.get(&key)?;
+            let every = declared.type_parameters.is_empty()
+                && declared.defaults.iter().any(|held| held == target.name.as_bytes())
+                && operands.iter().all(|operand| self.class_of(body, operand).is_some());
+
+            every.then_some(Instance { class: key, arguments: Vec::new() })
+        };
+        let instance = named.or_else(given)?;
         let signature = self.method_of(body.tables, &instance, target.name.as_bytes(), Vec::new())?;
 
         Some((signature.id, signature.parameters.clone(), signature.returns))
