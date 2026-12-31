@@ -183,6 +183,23 @@ struct Mover<'body> {
     down: bool,
 }
 
+/// How a number moves with a counted local.
+#[derive(Clone, Copy, PartialEq)]
+enum Follows {
+    /// It is the same in every turn.
+    Stays,
+    /// It goes by as many times as much.
+    Evenly,
+    /// It never turns back, as a part of the local does.
+    OneWay,
+}
+
+/// A local that the condition says is below a number that stays, and that the loop gives any other in a turn.
+struct Capped<'body> {
+    local: Local,
+    end: &'body Expression,
+}
+
 /// A loop that counts a local, or two towards one another.
 struct Counted<'body> {
     movers: Vec<Mover<'body>>,
@@ -194,6 +211,9 @@ struct Counted<'body> {
     filled: Vec<Local>,
     /// The indexes that are never above a number, whatever the turn, with the list each reads.
     ranged: Vec<(Held, &'body Expression, u64)>,
+    /// The indexes that are never above a local the condition was just asked of, with the list each reads and the number
+    /// that the condition says the local is below.
+    capped: Vec<(Held, &'body Expression, &'body Expression)>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -272,7 +292,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.position_at_end(unchecked);
             self.alone.extend(rows.iter().filter(|row| row.is_written).map(|row| row.held));
             let ranged = counted.ranged.iter().map(|(_, index, _)| std::ptr::from_ref(*index));
-            let inside = counted.indexes.iter().map(|(_, index, _)| std::ptr::from_ref(*index)).chain(ranged).collect();
+            let capped = counted.capped.iter().map(|(_, index, _)| std::ptr::from_ref(*index));
+            let followed = counted.indexes.iter().map(|(_, index, _)| std::ptr::from_ref(*index));
+            let inside = followed.chain(ranged).chain(capped).collect();
             let outer = std::mem::replace(&mut self.proven, Proven { inside, exact, roomy: counted.filled });
             self.run(turns, false, after)?;
             self.proven = outer;
@@ -902,11 +924,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             (!movers.is_empty()).then_some((place, movers))
         });
         let (place, movers) = movers.unwrap_or_default();
+        let caps: Vec<(usize, Capped<'body>)> = parts
+            .iter()
+            .enumerate()
+            .filter(|_| turns.test_first)
+            .filter_map(|(place, part)| Some((place, self.capped(changes, part)?)))
+            .collect();
 
         let mut steps = Vec::new();
-        let (mut indexes, mut ranged) = (Vec::new(), Vec::new());
+        let (mut indexes, mut ranged, mut capped) = (Vec::new(), Vec::new(), Vec::new());
         let mut size = 0;
-        let mut find = |node: Node<'body>, moved: &[bool]| {
+        let mut find = |node: Node<'body>, moved: &[bool], written: &[Local], asked: usize| {
             size += 1;
             let (list, index) = match node {
                 Node::Expression(Expression::Index(list, index, _)) => (self.stands_at(list), index),
@@ -929,21 +957,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 .position(|(mover, moved)| !moved && self.follows(index, mover.local, changes, 0).is_some());
             if let Some(mover) = followed {
                 indexes.push((list, index.as_ref(), mover));
+            } else if let Some((_, cap)) = caps
+                .iter()
+                .find(|(place, cap)| *place < asked && !written.contains(&cap.local) && is_up_to(index, cap.local))
+                && self.spans.is_not_below_zero(index)
+            {
+                capped.push((list, index.as_ref(), cap.end));
             } else if let Some(most) = self.spans.most(index) {
                 ranged.push((list, index.as_ref(), most));
             }
         };
         let mut moved = vec![false; movers.len()];
-        for part in &parts[place + 1..] {
-            borrow::each(part, &mut |node| find(node, &moved));
+        let mut written = Vec::new();
+        for (at, part) in parts.iter().enumerate().skip(1) {
+            let moved = if at > place { moved.clone() } else { vec![true; movers.len()] };
+            borrow::each(part, &mut |node| find(node, &moved, &written, at));
         }
         for statement in turns.body {
+            borrow::each_statement(statement, &mut |node| {
+                borrow::each_written(node, &mut |local| written.push(local));
+            });
             for (mover, moved) in movers.iter().zip(&mut moved) {
                 borrow::each_statement(statement, &mut |node| {
                     borrow::each_written(node, &mut |local| *moved |= local == mover.local);
                 });
             }
-            borrow::each_statement(statement, &mut |node| find(node, &moved));
+            borrow::each_statement(statement, &mut |node| find(node, &moved, &written, parts.len()));
         }
         for mover in movers.iter().filter(|mover| !mover.reaches) {
             let mut written = Vec::new();
@@ -957,9 +996,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // Of a short loop only what one comparison says is worth asking ahead of it.
         let (movers, indexes, steps) = if changes.is_short { Default::default() } else { (movers, indexes, steps) };
         let filled = if movers.is_empty() { Vec::new() } else { self.filled(turns) };
-        let takes = !(indexes.is_empty() && filled.is_empty() && ranged.is_empty());
+        let takes = !(indexes.is_empty() && filled.is_empty() && ranged.is_empty() && capped.is_empty());
 
-        (size <= TWICE && takes).then_some(Counted { movers, indexes, steps, filled, ranged })
+        (size <= TWICE && takes).then_some(Counted { movers, indexes, steps, filled, ranged, capped })
+    }
+
+    /// The local that the condition says is below a number which is the same in every turn.
+    fn capped(&self, changes: &Changes<'body>, condition: &'body Expression) -> Option<Capped<'body>> {
+        let (local, end) = match borrow::without_site(condition) {
+            Expression::Binary(Binary::Less, Type::Int, local, end)
+            | Expression::Binary(Binary::Greater, Type::Int, end, local) => (local, end.as_ref()),
+            _ => return None,
+        };
+        let Expression::Local(local) = *borrow::without_site(local) else {
+            return None;
+        };
+
+        (self.follows(end, local, changes, 0) == Some(Follows::Stays)).then_some(Capped { local, end })
     }
 
     /// The lists made with room for what a loop adds, which each turn of this one adds at most one element to.
@@ -1004,13 +1057,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             (!written.is_empty() && written.iter().all(towards)).then_some(*local)
         };
+        // The local a side is, where each write of it is a part of what it was, and the other side is not below 0.
+        let halves = |side: &Expression, other: &Expression, down: bool| {
+            let (Expression::Local(local), Expression::Int(0..), true) =
+                (borrow::without_site(side), borrow::without_site(other), down)
+            else {
+                return None;
+            };
+            let (mut written, mut parts) = (0, 0);
+            turns.each(&mut |node| {
+                borrow::each_written(node, &mut |held| written += usize::from(held == *local));
+                parts += usize::from(is_part_of(node, *local, changes));
+            });
+
+            (written > 0 && written == parts).then_some(*local)
+        };
         let sides = [(left, right, falls), (right, left, !falls)];
         let mut movers = Vec::new();
         for (side, other, down) in sides {
-            let Some(local) = steps(side, down) else {
+            let Some(local) = steps(side, down).or_else(|| halves(side, other, down)) else {
                 continue;
             };
-            if steps(other, !down).is_some() || self.follows(other, local, changes, 0) == Some(false) {
+            if steps(other, !down).is_some() || self.follows(other, local, changes, 0) == Some(Follows::Stays) {
                 movers.push(Mover { local, other, reaches, down });
             }
         }
@@ -1018,37 +1086,51 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         movers
     }
 
-    /// Whether the number moves evenly with the counted local, or stays the same in every turn. None for any other.
-    fn follows(&self, number: &Expression, counted: Local, changes: &Changes<'body>, depth: usize) -> Option<bool> {
+    /// How the number moves with the counted local. None for one that may turn back.
+    fn follows(&self, number: &Expression, counted: Local, changes: &Changes<'body>, depth: usize) -> Option<Follows> {
         if depth > 8 {
             return None;
         }
         let follows = |number| self.follows(number, counted, changes, depth + 1);
         match number {
             Expression::At(_, value) | Expression::Assign(_, value) => follows(value),
-            Expression::Int(_) => Some(false),
-            Expression::Local(local) if *local == counted => Some(true),
+            Expression::Int(_) => Some(Follows::Stays),
+            Expression::Local(local) if *local == counted => Some(Follows::Evenly),
             Expression::Local(local) => match changes.named.iter().find(|(named, _)| named == local) {
                 Some((_, value)) => follows(value),
-                None => (self.types[local.0] == Type::Int && !changes.written.contains(local)).then_some(false),
+                None => {
+                    (self.types[local.0] == Type::Int && !changes.written.contains(local)).then_some(Follows::Stays)
+                }
             },
             Expression::Field(..) => {
                 let held = self.stands_at(number)?;
 
-                (self.type_at(held) == Type::Int && self.is_steady(held, number, changes)).then_some(false)
+                (self.type_at(held) == Type::Int && self.is_steady(held, number, changes)).then_some(Follows::Stays)
             }
             Expression::Count(list) => {
                 let is_row = self.stands_at(list).is_some_and(|list| self.rows.contains(&list));
 
-                (is_row || self.steady(list).is_some()).then_some(false)
+                (is_row || self.steady(list).is_some()).then_some(Follows::Stays)
             }
             Expression::Binary(Binary::Add | Binary::Subtract, Type::Int, one, two) => {
-                Some(follows(one)? | follows(two)?)
+                match (follows(one)?, follows(two)?) {
+                    (Follows::Stays, other) | (other, Follows::Stays) => Some(other),
+                    (Follows::Evenly, Follows::Evenly) => Some(Follows::Evenly),
+                    _ => None,
+                }
             }
             Expression::Binary(Binary::Multiply, Type::Int, one, two) => match (follows(one)?, follows(two)?) {
-                (true, true) => None,
-                (one, two) => Some(one | two),
+                (Follows::Stays, other) | (other, Follows::Stays) => Some(other),
+                _ => None,
             },
+            Expression::Binary(Binary::Divide, Type::Int, one, by)
+                if matches!(borrow::without_site(by), Expression::Int(2..)) =>
+            {
+                Some(match follows(one)? {
+                    Follows::Stays => Follows::Stays,
+                    _ => Follows::OneWay,
+                })
+            }
             _ => None,
         }
     }
@@ -1113,6 +1195,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let inside = self.builder.build_int_compare(IntPredicate::ULT, most, header.length, "")?;
             holds = self.builder.build_and(holds, inside, "")?;
         }
+        for (list, _, end) in &counted.capped {
+            let Some(header) = self.headers.iter().find(|header| header.list == *list) else {
+                continue;
+            };
+            // The end stays, so it names no local that the loop counts.
+            let nowhere = (Local(usize::MAX), one);
+            let end = self.number_at(end, nowhere, changes, &mut holds, &mut Vec::new())?;
+            let inside = self.builder.build_int_compare(IntPredicate::SLE, end, header.length, "")?;
+            holds = self.builder.build_and(holds, inside, "")?;
+        }
 
         Ok(holds)
     }
@@ -1143,6 +1235,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Binary(operator, _, one, two) => {
                 let one = self.number_at(one, at, changes, holds, exact)?;
                 let two = self.number_at(two, at, changes, holds, exact)?;
+                if *operator == Binary::Divide {
+                    return Ok(self.builder.build_int_signed_div(one, two, "")?);
+                }
                 let intrinsic = match operator {
                     Binary::Add => "llvm.sadd.with.overflow",
                     Binary::Subtract => "llvm.ssub.with.overflow",
@@ -1207,6 +1302,38 @@ fn conjuncts<'body>(condition: &'body Expression, parts: &mut Vec<&'body Express
         }
         _ => parts.push(condition),
     }
+}
+
+/// Whether the index is the local, or less than it by a number the source writes.
+fn is_up_to(index: &Expression, local: Local) -> bool {
+    match borrow::without_site(index) {
+        Expression::Local(held) => *held == local,
+        Expression::Binary(Binary::Subtract, Type::Int, from, by) => {
+            *borrow::without_site(from) == Expression::Local(local)
+                && matches!(borrow::without_site(by), Expression::Int(0..))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the node gives the local a part of what it was, or of a little less: a half of it is no farther from 0.
+fn is_part_of(node: Node<'_>, local: Local, changes: &Changes<'_>) -> bool {
+    let (held, next) = match node {
+        Node::Expression(Expression::Assign(held, next) | Expression::Replace(held, next)) => (held, next.as_ref()),
+        Node::Statement(Statement::Set(held, next)) => (held, next),
+        _ => return false,
+    };
+    let mut next = borrow::without_site(next);
+    if let Expression::Local(named) = next
+        && let Some((_, value)) = changes.named.iter().find(|(other, _)| other == named)
+    {
+        next = borrow::without_site(value);
+    }
+    let Expression::Binary(Binary::Divide, Type::Int, from, by) = next else {
+        return false;
+    };
+
+    *held == local && matches!(borrow::without_site(by), Expression::Int(2..)) && is_up_to(from, local)
 }
 
 /// Where the node writes the local: the number it adds to the local's own, with the operator that does, or none for a

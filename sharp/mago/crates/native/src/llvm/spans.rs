@@ -142,7 +142,7 @@ pub(super) struct Spans {
     /// The quotients and the remainders of a number that is not below 0 by one above it, and whether half an `int` holds
     /// both.
     natural: HashMap<*const Expression, bool>,
-    /// The factors that are never below 0.
+    /// The factors and the indexes that are never below 0.
     positive: HashSet<*const Expression>,
     /// The highest that each index is which is never below 0 and never above [`NEAR`].
     near: HashMap<*const Expression, u64>,
@@ -191,7 +191,7 @@ impl Spans {
         self.natural.get(&std::ptr::from_ref(operator)).copied()
     }
 
-    /// Whether the value, which an operator multiplies, is never below 0.
+    /// Whether the value, which an operator multiplies or is an index, is never below 0.
     pub(super) fn is_not_below_zero(&self, value: &Expression) -> bool {
         self.positive.contains(&std::ptr::from_ref(without_site(value)))
     }
@@ -459,10 +459,13 @@ impl<'program> Finds<'program> {
         }
         if let Node::Expression(Expression::Index(_, index, _) | Expression::SetElement(_, index, _)) = node
             && self.marks.is_some()
-            && let Some(span) = self.span(index).filter(|span| span.low >= 0 && span.high <= NEAR)
-            && let (Some(marks), Ok(most)) = (&mut self.marks, u64::try_from(span.high))
+            && let Some(span) = self.span(index).filter(|span| span.low >= 0)
+            && let Some(marks) = &mut self.marks
         {
-            marks.near.insert(std::ptr::from_ref(index), most);
+            marks.positive.insert(std::ptr::from_ref(without_site(index)));
+            if let Some(most) = u64::try_from(span.high).ok().filter(|_| span.high <= NEAR) {
+                marks.near.insert(std::ptr::from_ref(index), most);
+            }
         }
         match node {
             Node::Expression(Expression::Assign(local, value) | Expression::Replace(local, value)) => {
