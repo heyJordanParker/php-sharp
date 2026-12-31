@@ -1725,7 +1725,6 @@ impl IncrementalAnalysisService {
         let mut owners: Vec<(&FileId, &Shared<FileState>)> =
             plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
         owners.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let began = std::time::Instant::now();
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
         let parts = codebase.parts(&keys);
@@ -1941,9 +1940,7 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
-        tracing::debug!("TIMING before rest {:?}", began.elapsed());
         let rest_bytes = encode_part(&rest)?;
-        tracing::debug!("TIMING rest encoded {:?}", began.elapsed());
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2022,10 +2019,8 @@ impl IncrementalAnalysisService {
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
         }
-        tracing::debug!("TIMING before tree {:?}", began.elapsed());
         let root = batch.write_tree(&tree).map_err(not_stored)?;
         batch.finish().map_err(not_stored)?;
-        tracing::debug!("TIMING batch finished {:?}", began.elapsed());
         self.count(|work| {
             work.encoded_parts = stored
                 .iter()
