@@ -109,6 +109,6 @@ public class Kept // expect: too-wide-member, unused-class
         this.use(one < other); // expect: invalid-operand
         this.use(one + other); // expect: invalid-operand
         this.use(text < n); // expect: invalid-operand
-        this.use(n % 0); // expect: invalid-operand
+        this.use(n % 0); // expect: invalid-operand, no-value
     }
 }
