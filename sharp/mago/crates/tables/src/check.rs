@@ -1506,9 +1506,9 @@ impl Checker<'_> {
                 }
             };
             let catches = held.is_some_and(|held| self.throwable(held) || self.interface(held));
-            if catches {
-                valid = true;
-            } else {
+            // A type parameter is caught as a `Throwable` whatever its bound.
+            valid |= catches || self.types.shape(one) == Shape::Parameter;
+            if !catches {
                 self.found("catch-type-not-throwable", at);
             }
         }
