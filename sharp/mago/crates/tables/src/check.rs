@@ -92,6 +92,9 @@ pub struct Report {
     pub expressions: usize,
     pub unknown: usize,
     pub types: usize,
+    /// The type of each expression a body writes, by file and row, which compiling and law proving read. A file
+    /// with no body has no rows here.
+    pub answers: Vec<Vec<TypeId>>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
     /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
@@ -331,6 +334,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
             expressions: 0,
             unknown: 0,
             types: 0,
+            answers: Vec::new(),
             found: Vec::new(),
             why: BTreeMap::new(),
             repeats: Vec::new(),
@@ -3227,11 +3231,25 @@ impl Checker<'_> {
 
     fn value(&mut self, at: At, wanted: TypeId) -> TypeId {
         let value = self.value_at(at, wanted);
+        self.answer(at, value);
         if self.is_routes(value) {
             self.routes.push(at.row);
         }
 
         value
+    }
+
+    /// Keeps the type of the expression at `at`.
+    fn answer(&mut self, at: At, value: TypeId) {
+        let file = at.file as usize;
+        if self.report.answers.len() <= file {
+            self.report.answers.resize_with(file + 1, Vec::new);
+        }
+        let rows = &mut self.report.answers[file];
+        if rows.is_empty() {
+            rows.resize(self.tables.files[file].len(), NEVER);
+        }
+        rows[at.row as usize] = value;
     }
 
     fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
