@@ -605,7 +605,6 @@ impl Text {
     /// `write` writes each of the `length` bytes from the place it is given, and may write zeros up to the end of the
     /// last word.
     #[inline]
-    #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
     pub(crate) unsafe fn written(length: usize, write: impl FnOnce(*mut u8)) -> Self {
         if length > WHOLE_MOST {
             let mut bytes = Vec::with_capacity(length);
@@ -615,15 +614,30 @@ impl Text {
 
             return Self::buffered(bytes);
         }
-        let object = sharp_allocate(size_of::<Object<Bytes>>() + length).cast::<Object<Bytes>>();
-        // SAFETY: the object has room for its header and `length` bytes after it.
+        // SAFETY: the caller's contract above.
         unsafe {
-            let start = object.add(1).cast::<u8>();
-            // Memory comes in words, and what is left of the last one is zeros.
+            let text = Self::unwritten(length);
+            write(text.0.0.cast::<Object<Bytes>>().add(1).cast().as_ptr());
+
+            text
+        }
+    }
+
+    /// A text of `length` bytes, [`WHOLE_MOST`] at most, which are yet to be written, with zeros up to the end of the last
+    /// word.
+    ///
+    /// # Safety
+    ///
+    /// The caller writes each of the bytes, which start behind the object, before it reads one.
+    #[inline(always)]
+    #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
+    unsafe fn unwritten(length: usize) -> Self {
+        let object = sharp_allocate(size_of::<Object<Bytes>>() + length).cast::<Object<Bytes>>();
+        // SAFETY: the object has room for its header and `length` bytes after it, which come in words.
+        unsafe {
             if !length.is_multiple_of(8) {
-                start.add(length & !7).cast::<u64>().write(0);
+                object.add(1).cast::<u8>().add(length & !7).cast::<u64>().write(0);
             }
-            write(start);
             let header = Header::of(&WHOLE);
             object.write(Object { header, body: Bytes::new(length) });
 
@@ -1347,14 +1361,27 @@ unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
         let length = length_of(part);
         // SAFETY: the caller's contract above.
         unsafe {
-            if part[1] == INT {
-                write_int(part[0].cast_signed(), length, to);
-            } else if part[1] >= INT - PADDED {
-                write_padded(part[0].cast_signed(), length, to);
-            } else {
-                copy(part[0] as *const u8, to, length);
-            }
+            write_part(part, length, to);
             to = to.add(length);
+        }
+    }
+}
+
+/// Writes the part in `length` bytes from `to`.
+///
+/// # Safety
+///
+/// `length` is what [`length_of`] gives, and there is room for as many bytes, which none of the part's is one of.
+#[inline(always)]
+unsafe fn write_part([word, kind]: Part, length: usize, to: *mut u8) {
+    // SAFETY: the caller's contract above.
+    unsafe {
+        if kind == INT {
+            write_int(word.cast_signed(), length, to);
+        } else if kind >= INT - PADDED {
+            write_padded(word.cast_signed(), length, to);
+        } else {
+            copy(word as *const u8, to, length);
         }
     }
 }
@@ -1431,6 +1458,35 @@ unsafe fn write_digits(value: u64, end: *mut u8) {
             end.sub(1).write(b'0' + left as u8);
         }
     }
+}
+
+/// How many bytes a part of the two words takes. A program writes a function of its own for each kind of text that it
+/// joins, of this and the next two.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_length_of_part(word: u64, kind: u64) -> usize {
+    length_of([word, kind])
+}
+
+/// A `string` of `length` bytes, 1000 at most, which the caller writes. `known` says what is known of them.
+///
+/// # Safety
+///
+/// The caller writes each of the bytes, which start behind the object, before it reads one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_unwritten(length: usize, known: u64) -> Text {
+    // SAFETY: the caller's contract above.
+    unsafe { Text::unwritten(length) }.knowing(known)
+}
+
+/// Writes the part of the two words in `length` bytes from `to`.
+///
+/// # Safety
+///
+/// `length` is what [`sharp_text_length_of_part`] gives, and there is room for as many bytes, which none of the part's is one of.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_write_part(word: u64, kind: u64, length: usize, to: *mut u8) {
+    // SAFETY: the caller's contract above.
+    unsafe { write_part([word, kind], length, to) };
 }
 
 /// The `string` that holds each of `count` parts at `parts` one after another.

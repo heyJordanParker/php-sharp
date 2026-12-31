@@ -97,7 +97,8 @@ fn block(statements: &mut Vec<Statement>, uses: &mut Uses, parameters: usize, lo
     }
 }
 
-/// Has the local that a list ends up in take it at once, where another only holds it until then.
+/// Has the local that a list ends up in take it at once, where another only holds it until then. A method that waits runs
+/// its `finally` once it is let go of, so the local of an object holds it as long as it is there.
 fn hand_on(statements: &mut Vec<Statement>, uses: &Uses, parameters: usize, locals: &[Type]) {
     let mut at = 0;
     while at < statements.len() {
@@ -105,6 +106,7 @@ fn hand_on(statements: &mut Vec<Statement>, uses: &Uses, parameters: usize, loca
             && let Expression::Local(from) = *bare(value)
             && from.0 >= parameters
             && locals[from.0] == locals[to.0]
+            && matches!(locals[from.0], Type::Text | Type::List(_) | Type::Table { .. })
             && (uses.reads[from.0], uses.writes[from.0]) == (1, 1)
             && let to = *to
             && uses.are_all_in(to, &statements[at..])
