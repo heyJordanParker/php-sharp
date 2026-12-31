@@ -313,6 +313,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.field_attributes();
+    checker.reserved_namespaces();
     checker.route_paths();
     checker.mcp_tools();
     checker.project_shape();
@@ -1140,6 +1141,7 @@ impl Checker<'_> {
         for part in self.parts(at) {
             match self.kind(part) {
                 NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
+                    self.declares_method(class, part);
                     self.judged(false, |checker| checker.method(class, part));
                 }
                 NodeKind::Property | NodeKind::ClassLikeConstant => {
@@ -1279,6 +1281,73 @@ impl Checker<'_> {
             }
             self.returns = if sets { VOID } else { held };
             self.body(inner, at);
+        }
+    }
+
+    /// Refuses a `.sharp` file outside the standard library that declares a namespace of the library's.
+    fn reserved_namespaces(&mut self) {
+        for file in 0..self.tables.files.len() as u32 {
+            if self.library(file) {
+                continue;
+            }
+            for row in 0..self.tables.files[file as usize].len() as u32 {
+                let at = At { file, row };
+                if self.kind(at) != NodeKind::Namespace {
+                    continue;
+                }
+                let Some(&named) = self.parts(at).iter().find(|&&one| self.name(one) != 0) else {
+                    continue;
+                };
+                let written = self.text(self.name(named));
+                if written == b"Sharp" || written.starts_with(b"Sharp\\") {
+                    self.found("reserved-name-outside-library", named);
+                }
+            }
+        }
+    }
+
+    /// Refuses what a method of `class` declares that the class can't.
+    fn declares_method(&mut self, class: u32, at: At) {
+        if self.kind(at) != NodeKind::Method {
+            return;
+        }
+        let Some(named) = self.child(at, NodeKind::LocalIdentifier) else {
+            return;
+        };
+        let called = self.declarations.classes[class as usize].name;
+        let sharp = self.text(called).starts_with(b"Sharp\\");
+        if self.modified(at, b"extern") && !(sharp && self.library(at.file)) {
+            self.found("native-body-outside-library", named);
+        }
+        if sharp || self.text(self.name(named)) != b"parse" || !self.modified(at, b"static") {
+            return;
+        }
+        let Some(&member) = self.declarations.by_row.get(&(at.file, at.row)) else {
+            return;
+        };
+        // The engine reads each field of the type through this method, and takes its failure as a value.
+        let returned = self.value_of(member);
+        let own = self.instance(class);
+        let reads = self.types.shape(returned) == Shape::Class
+            && self.text(self.declarations.classes[self.types.all[returned as usize].key as usize].name)
+                == b"Sharp\\Result"
+            && self.types.all[returned as usize].arguments.first() == Some(&own);
+        let taken = self.declarations.members[member as usize].parameters.len() == 1 && {
+            let hint = self.declarations.members[member as usize].parameters[0].hint;
+            let any = self.types.unite(MIXED, NULL);
+
+            hint.is_some_and(|hint| self.hint(hint, class, member) == any)
+        };
+        if !reads || !taken {
+            self.found("invalid-parse", named);
+        }
+    }
+
+    /// Refuses the constructor `member` that `at` names as a value: `new` alone calls it.
+    fn constructor_value(&mut self, member: u32, at: At) {
+        let declared = self.declarations.members[member as usize].at;
+        if (declared.file as usize) < self.tables.files.len() && self.kind(declared) == NodeKind::NamedConstructor {
+            self.found("named-constructor-without-new", at);
         }
     }
 
@@ -3684,6 +3753,9 @@ impl Checker<'_> {
 
             return self.unknown("a property of another type");
         };
+        if named {
+            self.constructor_value(member, at);
+        }
         let sort = self.declarations.members[member as usize].sort;
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
@@ -4067,6 +4139,9 @@ impl Checker<'_> {
         self.route_call(of, called, arguments);
         if !named && self.readonly_object(of) && self.frozen_refuses(member) {
             self.found("missing-readonly-marker", at);
+        }
+        if named {
+            self.constructor_value(member, at);
         }
         let owner = &self.declarations.members[member as usize];
         let sort = owner.sort;
