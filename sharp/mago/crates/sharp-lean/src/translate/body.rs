@@ -3397,7 +3397,17 @@ mod tests {
         let (codebase, forms) = (CodebaseMetadata::new(), InlineForms::default());
         let effects = Effects::solve(&codebase, &[]);
         let names = NameResolver::new(&arena).resolve(program);
-        let Ok(checked) = check(&file, program, names, &input, &codebase, &effects, &forms, &[]) else {
+        let Ok(checked) = check(
+            &file,
+            program,
+            names,
+            &input,
+            &codebase,
+            &effects,
+            &forms,
+            &mago_sharp_bridge::RuntimeTests::default(),
+            &[],
+        ) else {
             panic!("a program that parses with no issue is accepted");
         };
 

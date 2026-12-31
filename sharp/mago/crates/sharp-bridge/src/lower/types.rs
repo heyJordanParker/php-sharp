@@ -66,6 +66,7 @@ use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
 use mago_database::file::File;
+use mago_hash::HashMap;
 use mago_names::IMPORT;
 use mago_names::LEAN_FUNCTION;
 use mago_names::ResolvedNames;
@@ -115,7 +116,12 @@ pub struct Types<'analysis> {
     /// The effects of every PHP# body, which a function's type lists.
     effects: &'analysis Effects,
     inline_forms: &'analysis InlineForms,
+    /// The type each runtime test of the file reads.
+    tests: &'analysis RuntimeTests,
 }
+
+/// The type each runtime test of one file reads, as compiling writes it, by where the test writes its type.
+pub type RuntimeTests = HashMap<(u32, u32), String>;
 
 /// The declaration a class or member name resolves to, as the checker found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,8 +233,9 @@ impl<'analysis> Types<'analysis> {
         codebase: &'analysis CodebaseMetadata,
         effects: &'analysis Effects,
         inline_forms: &'analysis InlineForms,
+        tests: &'analysis RuntimeTests,
     ) -> Self {
-        Self { file, names, artifacts, codebase, effects, inline_forms }
+        Self { file, names, artifacts, codebase, effects, inline_forms, tests }
     }
 
     /// These types, with `inline_forms` as the forms the lowering may inline.
@@ -243,6 +250,7 @@ impl<'analysis> Types<'analysis> {
             codebase: self.codebase,
             effects: self.effects,
             inline_forms,
+            tests: self.tests,
         }
     }
 
@@ -723,9 +731,9 @@ impl<'analysis> Types<'analysis> {
     /// class with type arguments, as the analysis records it for the type the code writes, written as
     /// [`Self::type_arguments`] writes a type. None for a class without type arguments.
     pub fn tested_type(&self, name: &impl HasSpan) -> Option<String> {
-        let tested = self.artifacts.get_tested_type(name)?;
+        let span = name.span();
 
-        Some(text(tested, self.codebase, Parameter::Index))
+        self.tests.get(&(span.start.offset, span.end.offset)).cloned()
     }
 
     /// The PHP# text of the type the declaration's type `hint` of this file writes, as [`Self::tested_type`] writes

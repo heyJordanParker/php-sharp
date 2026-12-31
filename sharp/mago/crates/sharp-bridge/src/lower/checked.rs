@@ -9,6 +9,7 @@ use mago_syntax::cst::Program;
 use mago_syntax::error::ParseError;
 
 use super::inline::InlineForms;
+use super::types::RuntimeTests;
 use super::types::Types;
 
 /// A program the checker accepted, with its resolved names and the types the analysis gave it.
@@ -35,8 +36,9 @@ impl<'program> CheckedProgram<'program> {
         codebase: &'program CodebaseMetadata,
         effects: &'program Effects,
         inline_forms: &'program InlineForms,
+        tests: &'program RuntimeTests,
     ) -> Self {
-        Self { file, program, types: Types::new(file, names, input, codebase, effects, inline_forms) }
+        Self { file, program, types: Types::new(file, names, input, codebase, effects, inline_forms, tests) }
     }
 
     #[must_use]
@@ -91,6 +93,7 @@ pub fn check<'program>(
     codebase: &'program CodebaseMetadata,
     effects: &'program Effects,
     inline_forms: &'program InlineForms,
+    tests: &'program RuntimeTests,
     issues: &[Issue],
 ) -> Result<CheckedProgram<'program>, Refusal<'program>> {
     let errors: Vec<Issue> = issues.iter().filter(|issue| issue.level == Level::Error).cloned().collect();
@@ -105,11 +108,12 @@ pub fn check<'program>(
         return Err(Refusal::Compile(errors));
     }
 
-    Ok(CheckedProgram { file, program, types: Types::new(file, names, input, codebase, effects, inline_forms) })
+    Ok(CheckedProgram { file, program, types: Types::new(file, names, input, codebase, effects, inline_forms, tests) })
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::RuntimeTests;
     use std::borrow::Cow;
 
     use mago_allocator::LocalArena;
@@ -133,7 +137,7 @@ mod tests {
         let (input, codebase, forms) = (LoweringInput::default(), CodebaseMetadata::new(), InlineForms::default());
         let effects = Effects::solve(&codebase, &[]);
 
-        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &[]);
+        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &RuntimeTests::default(), &[]);
 
         assert!(matches!(refusal, Err(Refusal::Parse(errors)) if errors.len() == 1));
     }
@@ -148,7 +152,8 @@ mod tests {
         let issues = [Issue::warning("a warning"), Issue::error("an error"), Issue::help("a help")];
         let effects = Effects::solve(&codebase, &[]);
 
-        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &issues);
+        let refusal =
+            check(&file, program, names, &input, &codebase, &effects, &forms, &RuntimeTests::default(), &issues);
 
         assert!(
             matches!(&refusal, Err(Refusal::Compile(errors)) if errors.len() == 1 && errors[0].message == "an error")
@@ -175,10 +180,20 @@ mod tests {
             &codebase,
             &effects,
             &forms,
+            &RuntimeTests::default(),
             &issues,
         );
-        let unreported =
-            check(&file, program, NameResolver::new(&arena).resolve(program), &input, &codebase, &effects, &forms, &[]);
+        let unreported = check(
+            &file,
+            program,
+            NameResolver::new(&arena).resolve(program),
+            &input,
+            &codebase,
+            &effects,
+            &forms,
+            &RuntimeTests::default(),
+            &[],
+        );
 
         assert!(matches!(&reported, Err(Refusal::Compile(errors)) if errors.len() == 2));
         assert!(matches!(unreported, Err(Refusal::Parse(errors)) if errors.len() == 1));

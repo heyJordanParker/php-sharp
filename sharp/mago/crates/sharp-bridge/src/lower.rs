@@ -285,6 +285,7 @@ pub(crate) mod checked;
 mod condition;
 pub(crate) mod inline;
 mod mapping;
+pub mod runtime_tests;
 pub(crate) mod types;
 
 use inline::InlineReceiver;
@@ -11955,6 +11956,7 @@ mod tests {
         let program = parse_file_with_dialect(&arena, &file, Dialect::Sharp, ParserSettings::default());
         let (input, codebase, forms) = (LoweringInput::default(), CodebaseMetadata::new(), InlineForms::default());
         let effects = Effects::solve(&codebase, &[]);
+        let tests = crate::RuntimeTests::default();
         let checked = CheckedProgram::unchecked(
             &file,
             program,
@@ -11963,6 +11965,7 @@ mod tests {
             &codebase,
             &effects,
             &forms,
+            &tests,
         );
 
         let _ = lower(&checked);

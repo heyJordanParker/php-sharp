@@ -1332,6 +1332,8 @@ pub struct IncrementalAnalysisService {
     library_summaries: OnceLock<ObjectId>,
     /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
     work: Option<Mutex<Work>>,
+    /// The type each runtime test of each PHP# file reads, which the first compile of the database's files works out.
+    runtime_tests: OnceLock<HashMap<FileId, mago_sharp_bridge::RuntimeTests>>,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1518,6 +1520,7 @@ impl IncrementalAnalysisService {
             hosted: None,
             plain: None,
             last_change: None,
+            runtime_tests: OnceLock::new(),
             hosted_alone: None,
             kept_hosted: Mutex::default(),
             stale_hosted: HashSet::default(),
@@ -2624,6 +2627,7 @@ impl IncrementalAnalysisService {
     pub fn update_database(&mut self, database: ReadDatabase) {
         self.database = database;
         self.database.extend(self.autoloaded.iter().cloned());
+        self.runtime_tests = OnceLock::new();
     }
 
     /// Runs the external node-analysis hooks only in `files` from the next analysis on, or in every

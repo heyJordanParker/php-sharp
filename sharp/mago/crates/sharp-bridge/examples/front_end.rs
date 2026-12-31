@@ -80,8 +80,18 @@ fn main() {
         let forms = InlineForms::default();
         let effects = Effects::solve(&metadata, &artifacts.effect_summaries.iter().collect::<Vec<_>>());
         let input = artifacts.into_lowering_input();
-        let checked = check(&file, program, names, &input, &metadata, &effects, &forms, &issues)
-            .unwrap_or_else(|refusal| panic!("{path} is accepted: {refusal:?}"));
+        let checked = check(
+            &file,
+            program,
+            names,
+            &input,
+            &metadata,
+            &effects,
+            &forms,
+            &mago_sharp_bridge::RuntimeTests::default(),
+            &issues,
+        )
+        .unwrap_or_else(|refusal| panic!("{path} is accepted: {refusal:?}"));
         println!("{path}: {} nodes", lower(&checked).nodes().len());
     }
 }

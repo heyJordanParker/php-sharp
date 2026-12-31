@@ -43,6 +43,7 @@ use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::Refusal;
 use mago_sharp_bridge::check;
 use mago_sharp_bridge::inline_forms;
+use mago_sharp_bridge::runtime_tests;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Program;
@@ -485,7 +486,14 @@ fn checked_file_with_effects<R>(
     // The library is scanned, not analyzed, so only the file's own bodies have effects.
     let effects = Effects::solve(&metadata, &artifacts.effect_summaries.iter().collect::<Vec<_>>());
     let input = artifacts.into_lowering_input();
-    match check(file, program, names, &input, &metadata, &effects, forms, &issues) {
+    let library_files: Vec<File> = effect_classes::EFFECT_CLASSES
+        .iter()
+        .filter(|(path, _)| held.iter().any(|held| held.path == *path))
+        .map(|(path, code)| fixture_file(path, code))
+        .collect();
+    let project = library_files.iter().chain(given.iter().map(|(given, _)| *given)).chain([file]);
+    let tests = runtime_tests(project).remove(&file.id).unwrap_or_default();
+    match check(file, program, names, &input, &metadata, &effects, forms, &tests, &issues) {
         Ok(checked) => Ok(then(&checked, &metadata, &effects)),
         Err(Refusal::Parse(errors)) => {
             Err(errors.iter().map(|error| diagnostic(&code, Some(error.span()), "parse", &error.to_string())).collect())

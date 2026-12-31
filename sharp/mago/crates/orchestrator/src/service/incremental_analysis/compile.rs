@@ -64,11 +64,13 @@ use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::LibraryForms;
 use mago_sharp_bridge::Refusal;
+use mago_sharp_bridge::RuntimeTests;
 use mago_sharp_bridge::Unit;
 use mago_sharp_bridge::check;
 use mago_sharp_bridge::function_type_fingerprint;
 use mago_sharp_bridge::inline_forms;
 use mago_sharp_bridge::lower;
+use mago_sharp_bridge::runtime_tests;
 use mago_sharp_bridge::type_text;
 use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::Construction;
@@ -1513,6 +1515,7 @@ impl IncrementalAnalysisService {
     where
         Written: Send,
     {
+        self.runtime_tests = OnceLock::new();
         self.compile_checking(folder, stamp, Some(check), standard_library, refusing)
     }
 
@@ -3558,9 +3561,12 @@ impl IncrementalAnalysisService {
     where
         T: Send,
     {
+        let tests = self.runtime_tests.get_or_init(|| runtime_tests(self.database.files().map(AsRef::as_ref)));
+        let none = RuntimeTests::default();
         files
             .par_iter()
             .map(|file| {
+                let tests = tests.get(&file.id).unwrap_or(&none);
                 let issues: Vec<Issue> =
                     errors.get(&file.id).map(|issues| issues.iter().cloned().collect()).unwrap_or_default();
                 let arena = LocalArena::new();
@@ -3602,7 +3608,7 @@ impl IncrementalAnalysisService {
                     }
                 };
 
-                Ok(match check(file, program, names, input, &self.codebase, effects, forms, &issues) {
+                Ok(match check(file, program, names, input, &self.codebase, effects, forms, tests, &issues) {
                     Ok(checked) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         output(&checked, namespace_classes, reaches_extension)
                     }))

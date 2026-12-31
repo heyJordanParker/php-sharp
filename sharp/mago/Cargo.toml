@@ -177,6 +177,7 @@ mago-syntax = { path = "crates/syntax" }
 mago-phpdoc-syntax = { path = "crates/phpdoc-syntax" }
 mago-casing = { path = "crates/casing" }
 mago-composer = { path = "crates/composer" }
+mago-tables = { path = "crates/tables" }
 mago-text-edit = { path = "crates/text-edit" }
 mago-formatter = { path = "crates/formatter" }
 mago-fingerprint = { path = "crates/fingerprint" }

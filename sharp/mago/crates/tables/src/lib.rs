@@ -152,6 +152,19 @@ impl Tables {
         one.offsets[row as usize].0 as usize
     }
 
+    /// Where each row of the file `name` holding `contents` stands, read again, as what a test reads is kept by it. A
+    /// list pattern's test stands on its `[` alone.
+    pub fn spans(arena: &LocalArena, name: &[u8], contents: &[u8]) -> Vec<(u32, u32)> {
+        let mut one = Self::default();
+        one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
+        let kinds = one.files.first().into_iter().flatten().map(|row| row.kind);
+
+        kinds
+            .zip(&one.offsets)
+            .map(|(kind, &(start, end))| (start, if kind == NodeKind::ListPattern { start + 1 } else { end }))
+            .collect()
+    }
+
     /// The row of each node of the file `name` holding `contents`, by its kind and where it starts and ends, which
     /// is how compiling and law proving find a node's answers.
     pub fn rows_by_node(arena: &LocalArena, name: &[u8], contents: &[u8]) -> HashMap<(NodeKind, u32, u32), u32> {
