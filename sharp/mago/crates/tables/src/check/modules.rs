@@ -9,7 +9,6 @@ use crate::declarations::At;
 use crate::types::{ANY, Shape, TypeId};
 
 use super::Checker;
-use super::php::{OUTSIDE, Scope};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Kind {
@@ -19,8 +18,7 @@ enum Kind {
 }
 
 struct Module {
-    /// Its row, or none for one of the standard library's.
-    at: Option<At>,
+    at: At,
     kind: Kind,
     /// The namespace it serves, in lowercase.
     space: Vec<u8>,
@@ -84,7 +82,7 @@ impl Checker<'_> {
     pub(super) fn modules(&mut self) {
         self.read_modules();
         for number in 0..self.modules.all.len() {
-            if self.modules.all[number].at.is_some() {
+            if !self.library(self.modules.all[number].at.file) {
                 self.module(number);
             }
         }
@@ -108,39 +106,6 @@ impl Checker<'_> {
                 }
             }
         }
-        // The standard library's own modules, which serve what no module of the project binds.
-        let given: Vec<_> = self
-            .prelude
-            .modules
-            .iter()
-            .flat_map(|module| &module.bindings)
-            .map(|binding| (binding.service.type_union.clone(), binding.value.clone(), binding.lifetime))
-            .collect();
-        let mut bindings = Vec::new();
-        for (service, value, lifetime) in given {
-            let service = self.union(&service, Scope { class: 0, member: u32::MAX });
-            let classed = |name: mago_word::Word, at: &mut Self| {
-                let called = at.tables.names.intern(name.as_bytes());
-
-                at.class_named(called, OUTSIDE)
-            };
-            let value = match value {
-                mago_codex::metadata::module::BindingValueMetadata::Class(name, _) => {
-                    Value::Class(classed(name, self), OUTSIDE)
-                }
-                mago_codex::metadata::module::BindingValueMetadata::Classes(names) => {
-                    Value::Classes(names.iter().map(|(name, _)| (classed(*name, self), OUTSIDE)).collect())
-                }
-                mago_codex::metadata::module::BindingValueMetadata::Expression(_) => Value::Expression,
-            };
-            let lifetime = match lifetime.as_str() {
-                "singleton" => Lifetime::Singleton,
-                "scoped" => Lifetime::Scoped,
-                _ => Lifetime::Transient,
-            };
-            bindings.push(Binding { at: OUTSIDE, lifetime, service: Some(service), target: None, value });
-        }
-        self.modules.all.push(Module { at: None, kind: Kind::Base, space: b"sharp".to_vec(), bindings });
     }
 
     fn read_module(&mut self, at: At, environment: Option<&[u8]>) -> Option<Module> {
@@ -165,7 +130,7 @@ impl Checker<'_> {
             }
         }
 
-        Some(Module { at: Some(at), kind, space, bindings })
+        Some(Module { at, kind, space, bindings })
     }
 
     fn read_binding(&mut self, at: At) -> Binding {
@@ -228,9 +193,7 @@ impl Checker<'_> {
     }
 
     fn module(&mut self, number: usize) {
-        let Some(at) = self.modules.all[number].at else {
-            return;
-        };
+        let at = self.modules.all[number].at;
         let kind = self.modules.all[number].kind.clone();
         if kind == Kind::Test && !self.holds_test(at.file) {
             self.found("invalid-binding", at);
@@ -425,24 +388,20 @@ impl Checker<'_> {
             return Some(node);
         }
         let reached = |number: &usize| self.modules.all[*number].kind == Kind::Base;
-        let mut at = space;
-        loop {
+        // The namespace and each above it, and last the standard library's.
+        let namespaces = std::iter::successors(Some(space), |one| {
+            (!one.is_empty()).then(|| &one[..one.iter().rposition(|&byte| byte == b'\\').unwrap_or(0)])
+        });
+        namespaces.chain([b"sharp".as_slice()]).find_map(|at| {
             let mut near = overrides
                 .iter()
                 .copied()
                 .filter(|one| !reached(one))
                 .chain((0..self.modules.all.len()).filter(reached))
                 .filter(|&one| self.modules.all[one].kind != Kind::Test && self.modules.all[one].space == at);
-            if let Some(node) = near.find_map(found) {
-                return Some(node);
-            }
-            if at.is_empty() {
-                break;
-            }
-            at = &at[..at.iter().rposition(|&byte| byte == b'\\').unwrap_or(0)];
-        }
 
-        (0..self.modules.all.len()).filter(|&one| self.modules.all[one].at.is_none()).find_map(found)
+            near.find_map(found)
+        })
     }
 
     fn built_by(&mut self, node: Node, overrides: &[usize]) -> std::rc::Rc<[Built]> {
@@ -459,13 +418,13 @@ impl Checker<'_> {
         let lambda = matches!(module.bindings[node.1].value, Value::Expression);
         let binding = module.bindings[node.1].at;
         let mut built = Vec::new();
-        if lambda && at.is_some() {
+        if lambda {
             let taken = self.lambda_takes(binding);
             let served = self.served(&space, None, &taken, overrides);
             built.push(Built { class: None, served });
         }
         for class in classes.into_iter().flatten() {
-            let listed = at.is_some_and(|at| self.library_class(class, at));
+            let listed = self.library_class(class, at);
             let from = if listed { space.clone() } else { self.class_space(class) };
             let taken = self.constructor_takes(class);
             let served = self.served(&from, Some(class), &taken, overrides);
@@ -529,9 +488,7 @@ impl Checker<'_> {
                 {
                     reported.push((code, node));
                     let at = self.modules.all[node.0].bindings[node.1].at;
-                    if at != OUTSIDE {
-                        self.found(code, at);
-                    }
+                    self.found(code, at);
                 }
             }
         }
@@ -650,7 +607,7 @@ impl Checker<'_> {
             let overrides: Vec<usize> = (0..self.modules.all.len())
                 .filter(|&one| {
                     let module = &self.modules.all[one];
-                    module.kind == Kind::Test && module.at.is_some_and(|module| module.file == at.file)
+                    module.kind == Kind::Test && module.at.file == at.file
                 })
                 .collect();
             self.takes_of_built(class, &overrides);
@@ -696,7 +653,7 @@ impl Checker<'_> {
         let module = &self.modules.all[number];
         let twice = module.kind != Kind::Test
             && self.modules.all.iter().any(|other| {
-                other.at.is_some_and(|other| other.file != at.file)
+                other.at.file != at.file
                     && other.space == module.space
                     && other.kind == module.kind
                     && other.bindings.iter().any(|one| one.service == Some(key.0) && one.target == key.1)
@@ -707,10 +664,9 @@ impl Checker<'_> {
     }
 
     fn project_module(&self, module: &Module) -> bool {
-        module.at.is_some_and(|at| {
-            self.tables.places.get(at.file as usize).is_some_and(|&place| place != Place::Outside)
-                && !self.library(at.file)
-        })
+        let at = module.at;
+
+        self.tables.places[at.file as usize] != Place::Outside && !self.library(at.file)
     }
 
     /// Refuses a binding of the dispatcher outside the app's top module.
@@ -838,7 +794,7 @@ impl Checker<'_> {
             .all
             .iter()
             .filter(|module| module.kind == Kind::Base && within(&own, &module.space))
-            .filter_map(|module| module.at.map(|at| (module.space.clone(), self.import_line(at))))
+            .map(|module| (module.space.clone(), self.import_line(module.at)))
             .filter(|(_, listed)| !listed.is_empty())
             .collect();
 
