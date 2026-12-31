@@ -762,7 +762,7 @@ pub(crate) fn are_same(one: &[u8], two: &[u8]) -> bool {
 ///
 /// `room` takes the bytes, and is none of them.
 #[inline]
-unsafe fn copy_to(room: *mut u8, bytes: &[u8]) {
+pub(crate) unsafe fn copy_to(room: *mut u8, bytes: &[u8]) {
     if bytes.len() > 32 {
         // SAFETY: the caller's contract above.
         unsafe { room.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
@@ -1210,16 +1210,36 @@ impl Text {
         Self(Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast()))
     }
 
-    /// Adds a text of at most two words where this one has room for two words more and no other holder, and gives whether
-    /// it did.
-    #[inline]
+    /// Adds a text of at most four words where this one has room for two words or for four and no other holder, and
+    /// gives whether it did.
+    #[inline(always)]
     fn add_short(&mut self, part: &Self) -> bool {
-        if part.len() > UNKEPT {
-            return false;
-        }
-        let Some(grown) = self.with_room(UNKEPT) else {
+        const FOUR: usize = 4 * WORD;
+        let Some(grown) = self.with_room(part.len().max(1).next_multiple_of(UNKEPT)) else {
             return false;
         };
+        if part.len() > UNKEPT {
+            let bytes = &mut grown.held.bytes;
+            let (Some(first), Some(last)) = (part.first_chunk::<UNKEPT>(), part.last_chunk::<UNKEPT>()) else {
+                return false;
+            };
+            if part.len() > FOUR || std::ptr::eq(bytes.start.as_ptr(), part.as_ptr()) {
+                return false;
+            }
+            // SAFETY: the buffer has room for four words past the last byte, which is more than the part has.
+            let end = unsafe { bytes.start.add(bytes.length) };
+            // SAFETY: as above.
+            unsafe { end.cast::<[u8; UNKEPT]>().write(*first) };
+            // SAFETY: as above. The last bytes may lie over the first ones, which are the same there.
+            let place = unsafe { end.add(part.len() - UNKEPT) };
+            // SAFETY: as above.
+            unsafe { place.cast::<[u8; UNKEPT]>().write(*last) };
+            bytes.length += part.len();
+            let is_ascii = first.iter().chain(last).all(u8::is_ascii);
+            grown.held.hash = AtomicU64::new(if is_ascii { Self::of_longer(&grown.held.hash) } else { 0 });
+
+            return true;
+        }
         let bytes = &mut grown.held.bytes;
         // SAFETY: the buffer has room for two words past the last byte.
         let end = unsafe { bytes.start.add(bytes.length) };
@@ -1400,7 +1420,8 @@ impl Text {
     }
 
     /// The text of `part`, some of this one's bytes: this text itself where it is all of them, its own bytes where it
-    /// is most of them, and a copy where it would keep many more alive than it is.
+    /// is most of them, and a copy where it would keep many more alive than it is. A part of a short text that grew is a
+    /// copy too, so the loop that grew it has its room for the next one.
     pub(crate) fn part(&self, part: &[u8]) -> Self {
         if part.len() == self.len() {
             return self.clone();
@@ -1410,7 +1431,12 @@ impl Text {
         if let [byte] = part {
             return Self::of_byte(*byte);
         }
-        if inside && part.len() >= self.len() / 2 { self.view(from..from + part.len()) } else { Self::copied(part) }
+        let grew = self.len() <= COPIED && std::ptr::eq(self.0.header().table.get(), &raw const GROWN);
+        if inside && !grew && part.len() >= self.len() / 2 {
+            self.view(from..from + part.len())
+        } else {
+            Self::copied(part)
+        }
     }
 
     /// The hash of the bytes as a key, worked out once for a text of more than two words.
@@ -1520,11 +1546,21 @@ impl Text {
         if !std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
             return self.words() == (first, last);
         }
+        if self.is_empty() {
+            return true;
+        }
         let start = self.bytes().start.cast::<u64>();
-
         // SAFETY: an inline text of a byte or more starts where a word does, and its memory goes on to the end of its
         // last word.
-        self.is_empty() || unsafe { start.read() == first && (self.len() <= WORD || start.add(1).read() == last) }
+        let is_first = unsafe { start.read() } == first;
+        if !is_first || self.len() <= WORD {
+            return is_first;
+        }
+        // SAFETY: as above, for a text of two words.
+        let next = unsafe { start.add(1) };
+
+        // SAFETY: as above.
+        unsafe { next.read() == last }
     }
 
     /// The first word of the text with 0 for each byte past its end, whose number says how it is ordered.
@@ -1632,7 +1668,7 @@ impl Parts<'_> {
 
 /// How many bytes `value` takes in decimal.
 #[inline]
-fn decimal_length(value: i64) -> usize {
+pub(crate) fn decimal_length(value: i64) -> usize {
     let digits = value.unsigned_abs().checked_ilog10().map_or(1, |power| power as usize + 1);
 
     digits + usize::from(value < 0)
@@ -1644,7 +1680,7 @@ fn decimal_length(value: i64) -> usize {
 ///
 /// `room` takes `length` bytes, which [`decimal_length`] gave.
 #[inline]
-unsafe fn write_decimal(value: i64, room: *mut u8, length: usize) {
+pub(crate) unsafe fn write_decimal(value: i64, room: *mut u8, length: usize) {
     const PAIRS: [[u8; 2]; 100] = {
         let mut pairs = [[0; 2]; 100];
         let mut number = 0u8;
@@ -1711,14 +1747,6 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const u64, count: usize, ints: 
 pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, count: usize, ints: u64) {
     // SAFETY: the caller's contract above.
     let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
-    // Most calls add one short text to one that has room for it.
-    if let ([word], 0) = (parts.words, ints) {
-        // SAFETY: the word is a text's, which is one pointer that is never null.
-        let part = unsafe { &*std::ptr::from_ref(word).cast::<Text>() };
-        if text.add_short(part) {
-            return;
-        }
-    }
     let mut itself = false;
     parts.each(|part| itself |= part.is_ok_and(|part| part.0.same(&text.0)));
     // A second holder has the text copied, so the part stays as it is.
@@ -1727,6 +1755,26 @@ pub unsafe extern "C" fn sharp_text_append(text: &mut Text, parts: *const u64, c
     let write = |room: *mut u8| unsafe { parts.write(room) };
     // SAFETY: as above.
     unsafe { text.append(parts.length(), write) };
+    drop(held);
+}
+
+/// Adds one text at the end of the text the slot holds, as [`sharp_text_append`] does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_append_one(text: &mut Text, part: ManuallyDrop<Text>) {
+    // Most calls add a short text to one that has room for it.
+    if !text.add_short(&part) {
+        append_longer(text, part);
+    }
+}
+
+#[inline(never)]
+extern "C" fn append_longer(text: &mut Text, part: ManuallyDrop<Text>) {
+    // A second holder has the text copied, so a part that is the text itself stays as it is.
+    let held = part.0.same(&text.0).then(|| text.clone());
+    // SAFETY: the room takes the part's bytes.
+    let write = |room: *mut u8| unsafe { copy_to(room, &part) };
+    // SAFETY: the copy writes each of the bytes.
+    unsafe { text.append(part.len(), write) };
     drop(held);
 }
 
@@ -3400,7 +3448,9 @@ impl Entries {
         while place != END {
             debug_assert!((place as usize) < self.listed.length, "a chain leads from entry to entry");
             // SAFETY: a chain holds places below the length alone, whose entries were written, and the table is held.
-            let entry = unsafe { first.add((place as usize) << shift).cast::<Entry>().as_ref() };
+            let entry = unsafe { first.add((place as usize) << shift) };
+            // SAFETY: as above.
+            let entry = unsafe { entry.cast::<Entry>().as_ref() };
             if is(entry) {
                 return (Some(place as usize), steps);
             }

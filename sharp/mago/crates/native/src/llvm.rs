@@ -313,10 +313,7 @@ const COUNTED_TAG: u64 = 4;
 /// The functions of sharp/runtime a program calls.
 #[derive(Clone, Copy)]
 struct Runtime<'context> {
-    write: FunctionValue<'context>,
-    write_int: FunctionValue<'context>,
-    begin_line: FunctionValue<'context>,
-    end_line: FunctionValue<'context>,
+    write_line: FunctionValue<'context>,
     /// Keeps an object the collector has to look at, and forgets one that is freed, where the program has any.
     cycles: Option<[FunctionValue<'context>; 2]>,
     uncaught: FunctionValue<'context>,
@@ -627,10 +624,11 @@ fn emit<'context>(
             None,
         ),
         undefined_key: module.add_function("sharp_text_undefined_key", pointer.fn_type(&[integer.into()], false), None),
-        write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
-        write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
-        begin_line: module.add_function("sharp_console_begin_line", nothing.fn_type(&[], false), None),
-        end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
+        write_line: module.add_function(
+            "sharp_console_write_line",
+            nothing.fn_type(&[pointer.into(), integer.into()], false),
+            None,
+        ),
         cycles: collects.then(|| {
             ["sharp_cycle_root", "sharp_cycle_forget"]
                 .map(|name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None))
@@ -2580,12 +2578,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::End(local) => self.end(*local)?,
             Statement::Evaluate(expression) => self.evaluate(expression)?,
             Statement::WriteLine(parts) | Statement::Respond(parts) => {
-                let line = matches!(statement, Statement::WriteLine(_));
-                let (write, write_int) = if line {
-                    (self.runtime.write, self.runtime.write_int)
-                } else {
-                    web::response_writers(self.context, self.module)
-                };
+                let responds = matches!(statement, Statement::Respond(_));
                 // Each value is worked out before the line starts, so a throw writes no half line.
                 let mark = self.kept.len();
                 let values = parts
@@ -2600,28 +2593,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     })
                     .collect::<Result<Vec<_>, Failure>>()?;
                 self.kept.truncate(mark);
-                if line {
-                    self.builder.build_call(self.runtime.begin_line, &[], "")?;
-                }
-                for (value, text) in values {
-                    match value {
-                        Some(BasicValueEnum::PointerValue(object)) => {
-                            let [bytes, length] = self.held_text(object)?;
-                            self.builder.build_call(write, &[bytes, length], "")?;
-                            self.release(object.into())?;
-                        }
-                        Some(value) => {
-                            self.builder.build_call(write_int, &[value.into()], "")?;
-                        }
-                        None => {}
-                    }
-                    if let Some(text) = text {
-                        let arguments = self.text(text);
-                        self.builder.build_call(write, &arguments, "")?;
-                    }
-                }
-                if line {
-                    self.builder.build_call(self.runtime.end_line, &[], "")?;
+                if responds {
+                    self.respond(&values)?;
+                } else {
+                    self.write_line(&values)?;
                 }
             }
             Statement::If { condition, then, otherwise } => {
@@ -4453,6 +4428,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Adds the parts at the end of the text in the slot, once each is worked out.
     fn append_together(&mut self, slot: PointerValue<'context>, parts: &[&'body Expression]) -> Result<(), Failure> {
+        if let [part] = parts
+            && !matches!(borrow::without_site(part), Expression::IntToText(_))
+        {
+            let (text, lent) = self.lend_beside(part, &[], false)?;
+            self.append_text_at(slot, text)?;
+
+            return self.let_go(text, lent);
+        }
         let mark = self.kept.len();
         let [words, count, ints] = self.parts(parts)?;
         let owned = self.kept.split_off(mark);
@@ -4465,6 +4448,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
+    }
+
+    /// Adds the text at the end of the one in the slot.
+    fn append_text_at(&self, slot: PointerValue<'context>, text: BasicValueEnum<'context>) -> Result<(), Failure> {
+        let moved = self.give_slot(slot)?;
+        let append = self.letter_function("sharp_text_append_one", &[moved.into(), text], None);
+        self.builder.build_call(append, &[moved.into(), text.into()], "")?;
+
+        self.take_slot(slot, moved)
     }
 
     /// As [`Self::append_text`], for a text that a field holds. The object is one that a local holds.
@@ -4734,6 +4726,60 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The pointer and length of `text`, as a constant of the object.
     fn text(&self, text: &[u8]) -> [BasicMetadataValueEnum<'context>; 2] {
         constant_text(self.context, self.module, text)
+    }
+
+    /// Adds each part to the response, a value or a text of the source.
+    fn respond(&self, parts: &[(Option<BasicValueEnum<'context>>, Option<&Vec<u8>>)]) -> Result<(), Failure> {
+        let (write, write_int) = web::response_writers(self.context, self.module);
+        for (value, text) in parts {
+            match value {
+                Some(BasicValueEnum::PointerValue(object)) => {
+                    let [bytes, length] = self.held_text(*object)?;
+                    self.builder.build_call(write, &[bytes, length], "")?;
+                    self.release((*object).into())?;
+                }
+                Some(value) => {
+                    self.builder.build_call(write_int, &[(*value).into()], "")?;
+                }
+                None => {}
+            }
+            if let Some(text) = text {
+                let arguments = self.text(text);
+                self.builder.build_call(write, &arguments, "")?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Writes the parts and a newline to standard output, which sharp/runtime takes as two words each: where a text's
+    /// bytes are and how many, or an `int` and -1.
+    fn write_line(&self, parts: &[(Option<BasicValueEnum<'context>>, Option<&Vec<u8>>)]) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let mut words: Vec<BasicValueEnum<'context>> = Vec::new();
+        for (value, text) in parts {
+            let [start, length] = match (value, text) {
+                (Some(BasicValueEnum::PointerValue(object)), _) => self.held_text(*object)?,
+                (Some(value), _) => {
+                    words.extend([*value, integer.const_all_ones().into()]);
+                    continue;
+                }
+                (None, Some(text)) => self.text(text),
+                (None, None) => continue,
+            };
+            let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
+            words.extend::<[BasicValueEnum<'context>; 2]>([start.into(), length.into_int_value().into()]);
+        }
+        let count = integer.const_int(words.len() as u64 / 2, false);
+        let words = self.array(integer.into(), &words)?;
+        self.builder.build_call(self.runtime.write_line, &[words.into(), count.into()], "")?;
+        for (value, _) in parts {
+            if let Some(BasicValueEnum::PointerValue(object)) = value {
+                self.release((*object).into())?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Throws the exception `of` names when `fails` holds.

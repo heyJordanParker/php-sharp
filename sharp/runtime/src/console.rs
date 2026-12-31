@@ -1,34 +1,75 @@
 //! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::io::BufRead;
-use std::io::StdoutLock;
 use std::io::Write;
 use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 
 use crate::Warn;
 use crate::process::posix_isatty;
 use crate::value::Text;
+use crate::value::copy_to;
+use crate::value::decimal_length;
+use crate::value::write_decimal;
 
-/// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
-/// an uncaught exception.
+/// The most bytes of a line that are put together on the stack.
+const LINE: usize = 1024;
+
+/// Writes a line and a newline to standard output at once, so no other thread writes into it, and sends it on.
+///
+/// A part of the line is two words: where a text's bytes are and how many, or an `int` and -1. A closed standard output ends
+/// the process with the exit code of an uncaught exception.
 ///
 /// # Safety
 ///
-/// `text` points at `length` bytes that stay unchanged during the call.
+/// `parts` points at `count` parts, and the bytes of each text stay unchanged during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
+pub unsafe extern "C" fn sharp_console_write_line(parts: *const [u64; 2], count: usize) {
     // SAFETY: the caller's contract above.
-    let text = unsafe { std::slice::from_raw_parts(text, length) };
-    log(|output| output.write_all(&styled(1, text)));
-}
-
-/// Writes `value` to standard output in decimal.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_console_write_int(value: i64) {
-    log(|output| write!(output, "{value}"));
+    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
+    let length = |[word, length]: [u64; 2]| match length {
+        u64::MAX => decimal_length(word.cast_signed()),
+        length => length as usize,
+    };
+    let whole = parts.iter().map(|part| length(*part)).sum::<usize>() + 1;
+    let mut short = [MaybeUninit::<u8>::uninit(); LINE];
+    let mut long = Vec::new();
+    let room = if whole <= LINE {
+        short.as_mut_ptr().cast::<u8>()
+    } else {
+        long.reserve_exact(whole);
+        long.as_mut_ptr()
+    };
+    let mut at = room;
+    for part in parts {
+        let [word, kind] = *part;
+        let length = length(*part);
+        if kind == u64::MAX {
+            // SAFETY: the room takes the length of every part.
+            unsafe { write_decimal(word.cast_signed(), at, length) };
+        } else {
+            let start = std::ptr::with_exposed_provenance(word as usize);
+            // SAFETY: the caller's contract above.
+            let text = unsafe { std::slice::from_raw_parts(start, length) };
+            let text = styled(1, text);
+            // SAFETY: as above. A text without its styles is no longer than with them.
+            unsafe { copy_to(at, &text) };
+            // SAFETY: as above.
+            at = unsafe { at.add(text.len()) };
+            continue;
+        }
+        // SAFETY: as above.
+        at = unsafe { at.add(length) };
+    }
+    // SAFETY: the room takes the newline too.
+    unsafe { at.write(b'\n') };
+    // SAFETY: both are in the room.
+    let written = unsafe { at.offset_from_unsigned(room) } + 1;
+    // SAFETY: each byte up to the newline was written.
+    let line = unsafe { std::slice::from_raw_parts(room, written) };
+    log(|output| output.write_all(line).and_then(|()| output.flush()));
 }
 
 /// Writes `text` to standard output, and sends it on: `Console.write`.
@@ -111,24 +152,6 @@ pub extern "C" fn sharp_console_output_is_redirected() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_error_is_redirected() -> bool {
     !posix_isatty(2)
-}
-
-thread_local! {
-    /// The hold on standard output while this thread writes a line in parts.
-    static LINE: Cell<Option<StdoutLock<'static>>> = const { Cell::new(None) };
-}
-
-/// Starts a line, so that no other thread writes into it until `sharp_console_end_line`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_console_begin_line() {
-    LINE.set(Some(std::io::stdout().lock()));
-}
-
-/// Writes a newline, and sends the line on.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_console_end_line() {
-    log(|output| output.write_all(b"\n").and_then(|()| output.flush()));
-    LINE.take();
 }
 
 thread_local! {

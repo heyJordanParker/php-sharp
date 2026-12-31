@@ -1211,12 +1211,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_unconditional_branch(after)?;
 
         self.builder.position_at_end(longer);
-        let word = self.builder.build_ptr_to_int(added.into_pointer_value(), integer, "")?;
-        let words = self.array(integer.into(), &[word.into()])?;
-        let moved = self.give_slot(slot)?;
-        let append = self.runtime.append;
-        self.builder.build_call(append, &[moved.into(), words.into(), one.into(), integer.const_zero().into()], "")?;
-        self.take_slot(slot, moved)?;
+        self.append_text_at(slot, added)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
 
