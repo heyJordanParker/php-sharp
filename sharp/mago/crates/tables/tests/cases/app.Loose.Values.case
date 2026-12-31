@@ -1,0 +1,47 @@
+namespace App.Loose;
+
+import Vendor.Falls;
+
+public class Values // expect: too-wide-member, unused-class
+{
+    public int falsable() // expect: too-wide-member
+    {
+        return Falls.number(); // expect: falsable-return-statement, invalid-return-statement, missing-extern
+    }
+
+    public void reads(int n, Object thing, Any other) // expect: too-wide-member
+    {
+        this.take(Falls.text()); // expect: missing-extern, possibly-false-argument
+        const a = Falls.number() + 1; // expect: missing-extern, possibly-false-operand
+        const b = Falls.number() < 2; // expect: invalid-operand, missing-extern
+        this.take(Falls.all()[0]); // expect: missing-extern, possibly-false-array-access, possibly-null-argument
+        for (const one of Falls.all()) { // expect: missing-extern, possibly-false-iterator
+            this.take(one);
+        }
+        for (const two of Falls.names()) { // expect: missing-extern
+            this.take(two);
+        }
+        const c = (string) this; // expect: invalid-operand
+        thing.run(); // expect: ambiguous-object-method-access
+        const d = thing.name; // expect: ambiguous-object-property-access
+        other.run(); // expect: mixed-method-access
+        const e = other.name; // expect: mixed-property-access
+        for (const three of thing) {} // expect: invalid-iterator
+        n; // expect: unused-statement
+        this; // expect: unused-statement
+        "x"; // expect: unused-statement
+    }
+
+    public void stops() // expect: too-wide-member
+    {
+        const a = Falls.stop(); // expect: impossible-assignment, missing-extern
+        this.take(a); // expect: unevaluated-code
+    }
+
+    public void thrown() // expect: too-wide-member
+    {
+        this.take(throw new IOException("x")); // expect: no-value
+    }
+
+    private void take(string one) {}
+}
