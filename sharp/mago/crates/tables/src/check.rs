@@ -1381,8 +1381,8 @@ impl Checker<'_> {
         let effect = all.into_iter().any(|one| {
             let declared = self.declarations.classes[one as usize].at;
 
-            self.is_effect_class(one)
-                && (declared.file as usize) < self.tables.files.len()
+            (declared.file as usize) < self.tables.files.len()
+                && self.modified(declared, b"effect")
                 && !self.modified(declared, b"abstract")
         });
         let bound = effect
