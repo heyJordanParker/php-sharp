@@ -291,6 +291,22 @@ impl Lives {
 
                 return self.expression(first, live);
             }
+            Expression::Conditional(condition, then, otherwise) => {
+                let mut other = live.clone();
+                self.expression(otherwise, &mut other);
+                self.expression(then, live);
+                live.join(&other);
+
+                return self.expression(condition, live);
+            }
+            Expression::And(first, second) | Expression::Or(first, second) => {
+                let mut both = live.clone();
+                self.expression(second, &mut both);
+                live.join(&both);
+
+                return self.expression(first, live);
+            }
+            Expression::IsNull(value) | Expression::Unary(_, value) => return self.expression(value, live),
             Expression::Assign(local, value) => {
                 if !self.held.has(local.0) {
                     live.remove(local.0);

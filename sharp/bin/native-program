@@ -7655,7 +7655,7 @@ echo "A native build changes what a method is given where its caller is done wit
 }
 
 changed_fields() {
-# What a field holds that code reads, changes and writes back, in a native build.
+# What a field or a local that may be null holds, that code reads, changes and writes back, in a native build.
 cd "$project"
 "$sharp" new console changed-fields-app
 cd changed-fields-app
@@ -7670,8 +7670,28 @@ public class Commands
         private Console console,
     ) {}
 
+    private string gathered(int count)
+    {
+        List<int>? numbers = null;
+        List<int>? first = null;
+        for (let at = 0; at < count; at++) {
+            let own = numbers ?? [-1];
+            own.add(at);
+            numbers = own;
+            if (at == 2) {
+                first = numbers;
+            }
+            if (at % 4 == 3 && (first ?? own).count() > 3) {
+                own.add(-at);
+            }
+        }
+
+        return `${(numbers ?? []).count()} ${(first ?? []).count()} ${(numbers ?? []).last()}`;
+    }
+
     public void main()
     {
+        this.console.writeLine(`${this.gathered(3)}, ${this.gathered(9)}`);
         const journal = new Journal();
         journal.add("one");
         const lines = journal.lines;
@@ -7802,6 +7822,7 @@ SHARP
 "$sharp" debug native "$project/changed-fields" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/changed-fields" > changed-fields.out
 diff - changed-fields.out <<'OUTPUT'
+4 4 2, 10 4 8
 1 1 one two one | one2 two1 | onetwoone
 one two one ones twos ones | one2 two1 ones2 twos1 | onetwooneonestwosones
 8
