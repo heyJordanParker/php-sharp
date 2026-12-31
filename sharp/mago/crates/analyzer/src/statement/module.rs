@@ -986,7 +986,7 @@ fn report_binding_of_another_file(
     binding: &BindingMetadata,
     key: (Word, Option<Word>),
 ) {
-    if module.kind == ModuleKind::Test {
+    if module.kind == ModuleKind::Test || context.source_file.is_standard_library {
         return;
     }
     let codebase = context.codebase;
