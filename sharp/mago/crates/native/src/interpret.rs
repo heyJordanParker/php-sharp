@@ -14,6 +14,7 @@ mod write;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
@@ -730,6 +731,11 @@ enum Instruction {
     SharedOf {
         to: Register,
         from: Register,
+    },
+    /// The holder every function shares of the superglobal of the name.
+    Superglobal {
+        to: Register,
+        name: u32,
     },
     SharedRead {
         to: Register,
@@ -2080,6 +2086,10 @@ fn turns(
                 Instruction::SharedOf { to, from } => {
                     let held = value!(from).clone();
                     value!(to) = Shared::of_value(&held).unwrap_or_else(|| Shared::new(held)).into_value();
+                }
+                Instruction::Superglobal { to, name } => {
+                    let name = written.texts.get(name as usize).ok_or(Fault::Form)?;
+                    value!(to) = statics::sharp_superglobal(ManuallyDrop::new(name.clone())).into_value();
                 }
                 Instruction::SharedRead { to, from } => {
                     let shared = Shared::of_value(&value!(from));

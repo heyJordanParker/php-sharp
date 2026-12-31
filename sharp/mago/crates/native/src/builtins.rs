@@ -208,9 +208,20 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
 }
 
 pub(crate) const INCLUDE_GLOBAL: &str = "sharp_include_global";
+pub(crate) const WRITE_ELEMENT: &str = "sharp_write_global_element";
 
 /// The function of `Internal.name`.
-pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
+pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
+    let global: Option<(&str, &[Type], Type)> = match (name, arguments) {
+        (b"readGlobal", 1) => Some(("sharp_read_global", &[Type::Text], Type::Mixed)),
+        (b"readGlobal", 2) => Some(("sharp_read_global_element", &[Type::Text, Type::Text], Type::Mixed)),
+        (b"writeGlobal", 2) => Some(("sharp_write_global", &[Type::Text, Type::Mixed], Type::Text)),
+        (b"writeGlobal", 3) => Some((WRITE_ELEMENT, &[Type::Text, Type::Mixed, Type::Text], Type::Text)),
+        _ => None,
+    };
+    if let Some((symbol, parameters, returns)) = global {
+        return Some(Builtin { symbol, parameters, returns, missing: false });
+    }
     match name {
         b"includeGlobal" => {
             Some(Builtin { symbol: INCLUDE_GLOBAL, parameters: &[Type::Text], returns: Type::Text, missing: false })

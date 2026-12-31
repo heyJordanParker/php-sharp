@@ -394,20 +394,19 @@ fn resolved(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Ex
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
 }
 
-/// What `called`, a call of `sharp_include_global`, gave: why the file cannot be read, which throws an `IOException`,
-/// or nothing.
-fn included_global(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+/// What `called` gave: why it failed, which throws the exception, or nothing.
+fn refused(body: &mut Body<'_>, called: mir::Expression, exception: mir::Exception) -> mir::Expression {
     let held = body.temporary(Type::Text);
-    let included = mir::Expression::Binary(
+    let done = mir::Expression::Binary(
         mir::Binary::Equal,
         Type::Text,
         Box::new(mir::Expression::Assign(held, Box::new(called))),
         Box::new(mir::Expression::Text(Vec::new())),
     );
-    let thrown = mir::Expression::Exception(mir::Exception::Io, Box::new(mir::Expression::Local(held)));
+    let thrown = mir::Expression::Exception(exception, Box::new(mir::Expression::Local(held)));
 
     mir::Expression::Conditional(
-        Box::new(included),
+        Box::new(done),
         Box::new(mir::Expression::Local(held)),
         Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
     )
@@ -13196,7 +13195,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())
             } else {
-                builtins::internal(name.value)
+                builtins::internal(name.value, arguments.arguments.len())
             };
             let Some(mut builtin) = builtin else {
                 if names_global(object)
@@ -13343,7 +13342,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
                 "sharp_resolve" => return Ok(resolved(body, called, builtin.returns)),
-                builtins::INCLUDE_GLOBAL => return Ok(included_global(body, called)),
+                builtins::INCLUDE_GLOBAL => return Ok(refused(body, called, mir::Exception::Io)),
+                builtins::WRITE_ELEMENT => return Ok(refused(body, called, mir::Exception::Argument)),
                 "sharp_yaml_decode" | "sharp_toml_decode" => {
                     return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
                 }
