@@ -16,9 +16,9 @@ pub(crate) enum Node<'body> {
     Left,
 }
 
+#[cfg(feature = "llvm")]
 impl<'body> Node<'body> {
     /// The place that the statement or the expression changes.
-    #[cfg(feature = "llvm")]
     pub(crate) fn changes(self) -> Option<&'body Place> {
         match self {
             Node::Statement(
