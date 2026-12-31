@@ -14,6 +14,8 @@ public static class ListMembers
     extension<T>(List<T> items)
     {
         public ParallelList<T> parallel() => new ParallelList<T>(items);
+
+        public bool contains(T value) => true;
     }
 
     extension<T>(ref List<T> list)
