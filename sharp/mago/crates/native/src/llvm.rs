@@ -43,6 +43,7 @@ use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
+use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use crate::link::MACOS;
@@ -3622,13 +3623,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.classes[class.0].late.iter().any(|unset| unset.field == *index && unset.flag.is_some());
                 let written = match value {
                     BasicValueEnum::PointerValue(pointer) if !flagged => self.builder.build_is_not_null(pointer, "")?,
-                    // A value of any type that holds nothing yet is zero in both words, which no value is.
-                    BasicValueEnum::StructValue(held) if !flagged => {
-                        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
-                        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
-                        let both = self.builder.build_or(word, tag, "")?;
-                        self.builder.build_int_compare(IntPredicate::NE, both, both.get_type().const_zero(), "")?
-                    }
+                    BasicValueEnum::StructValue(held) if !flagged => self.holds_something(held)?,
                     _ => self.written_flag(object, *class, *index)?,
                 };
                 self.let_go(object, lent)?;
@@ -5033,12 +5028,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let unset = match (flag, value) {
             (Some(flag), _) => self.flag_is_clear(object, class, *flag)?,
             (None, BasicValueEnum::PointerValue(pointer)) => self.builder.build_is_null(pointer, "")?,
+            (None, BasicValueEnum::StructValue(held)) => {
+                let written = self.holds_something(held)?;
+                self.builder.build_not(written, "")?
+            }
             (None, _) => {
                 let flag = self.written_flag(object, class, index)?;
                 self.builder.build_not(flag, "")?
             }
         };
         self.throw_unset(unset, object, lent, *exception, message)
+    }
+
+    /// Whether a value of any type that a field holds is one a write left there: a field nobody wrote is zero in both
+    /// words.
+    fn holds_something(&self, held: StructValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+        let both = self.builder.build_or(word, tag, "")?;
+
+        Ok(self.builder.build_int_compare(IntPredicate::NE, both, both.get_type().const_zero(), "")?)
     }
 
     /// Whether the `Bool` field `flag` of `object` is false.
