@@ -299,9 +299,9 @@ unsafe extern "C" fn get(_: *const c_void, arguments: *const Words, count: usize
         let name = string(rest.first());
         let held = tree.borrow();
         let first = |element: bool| {
-            let found = held.0[at].children.iter().copied();
+            let mut found = held.0[at].children.iter().copied();
 
-            found.filter(|&child| !element || matches!(held.0[child].kind, Kind::Element(..))).next()
+            found.find(|&child| !element || matches!(held.0[child].kind, Kind::Element(..)))
         };
         match name.as_slice() {
             b"documentElement" if at == 0 => first(true).map_or_else(null, |found| node(&tree, found)),
