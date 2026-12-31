@@ -229,17 +229,6 @@ impl Checker<'_> {
         Some(self.short_name(self.name(named)))
     }
 
-    fn unwrapped(&self, mut at: At) -> At {
-        while self.kind(at) == NodeKind::Parenthesized {
-            let Some(&inner) = self.parts(at).first() else {
-                break;
-            };
-            at = inner;
-        }
-
-        at
-    }
-
     fn law_int(&mut self, walk: &Walk, at: At) -> Option<usize> {
         self.law_parameter(walk, at).filter(|&place| self.now.types[place] == INT)
     }
