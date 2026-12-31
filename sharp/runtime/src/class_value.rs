@@ -416,14 +416,14 @@ pub extern "C" fn sharp_class_kind(value: ManuallyDrop<Text>) -> Text {
 /// The class values the type is made of.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_parts(value: ManuallyDrop<Text>) -> List<Text> {
-    List::new(parts(&value).into_iter().map(Text::copied).collect())
+    List::new(parts(&value).into_iter().map(Text::of).collect())
 }
 
 /// The parts of the type from the one at `from`, where it is of the kind, and none otherwise.
 fn parts_of(value: &[u8], wanted: &str, from: usize) -> List<Text> {
     let found = if kind(value) == wanted { parts(value) } else { Vec::new() };
 
-    List::new(found.into_iter().skip(from).map(Text::copied).collect())
+    List::new(found.into_iter().skip(from).map(Text::of).collect())
 }
 
 /// The class values of a function type's parameters.
@@ -465,7 +465,7 @@ pub extern "C" fn sharp_class_tuple_name(value: ManuallyDrop<Text>, index: usize
     let elements = tuple(without_null(&value));
     let name = elements.get(index).and_then(|(_, name)| *name);
 
-    name.map(Text::copied)
+    name.map(Text::of)
 }
 
 /// Whether the type takes null.
@@ -483,13 +483,13 @@ pub extern "C" fn sharp_class_non_nullable(value: ManuallyDrop<Text>) -> Text {
         value => without_null(value),
     };
 
-    Text::copied(bare)
+    Text::of(bare)
 }
 
 /// The class values of the type's arguments.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_arguments(value: ManuallyDrop<Text>) -> List<Text> {
-    List::new(arguments(&value).into_iter().map(Text::copied).collect())
+    List::new(arguments(&value).into_iter().map(Text::of).collect())
 }
 
 /// The class value of the generic type without its type arguments, or none for a type that declares no type parameter.
@@ -511,7 +511,7 @@ pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: 
     let found = unsafe { find(records, bare) };
     let generic = built_in.contains(&bare) || found.is_some_and(|facts| facts.flags & GENERIC != 0);
 
-    generic.then(|| Text::copied(bare))
+    generic.then(|| Text::of(bare))
 }
 
 /// The name of the class value, which compiled code still owns.

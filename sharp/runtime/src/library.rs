@@ -1189,7 +1189,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }
         let mut told = Array::new();
         for (name, part) in parts {
-            told.insert(Key::Text(Text::copied(name)), Mixed::text(part));
+            told.insert(Key::Text(Text::of(name)), Mixed::text(part));
         }
 
         Ok(Mixed::Array(told))
@@ -1960,7 +1960,7 @@ fn is_bcrypt(algo: &Mixed) -> bool {
 fn option(options: Option<&Mixed>, name: &[u8]) -> Result<Option<Mixed>, (&'static [u8], String)> {
     let options = options.map(array_of).transpose()?;
 
-    Ok(options.and_then(|options| options.get(&Key::Text(Text::copied(name)))))
+    Ok(options.and_then(|options| options.get(&Key::Text(Text::of(name)))))
 }
 
 /// The `cost` among `password_hash`'s options, or bcrypt's own.
@@ -2040,7 +2040,7 @@ fn stat_told(path: &[u8], link: bool) -> Mixed {
 fn stat_array(entries: &[(&'static [u8], i64)]) -> Mixed {
     let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
     for &(name, number) in entries {
-        told.insert(Key::Text(Text::copied(name)), Mixed::Int(number));
+        told.insert(Key::Text(Text::of(name)), Mixed::Int(number));
     }
 
     Mixed::Array(told)

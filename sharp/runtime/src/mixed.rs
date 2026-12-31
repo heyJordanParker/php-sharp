@@ -160,7 +160,7 @@ pub fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
 impl Mixed {
     #[must_use]
     pub fn text(bytes: &[u8]) -> Self {
-        Mixed::String(Text::copied(bytes))
+        Mixed::String(Text::of(bytes))
     }
 
     /// The slot that holds this value, and becomes its holder.

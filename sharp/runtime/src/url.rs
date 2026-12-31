@@ -570,7 +570,7 @@ pub fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let mut at = opening;
     loop {
         if path.len() == DEEPEST {
-            variables.remove(&key_of(&Text::copied(&name[..length])));
+            variables.remove(&key_of(&Text::of(&name[..length])));
             return;
         }
         at += 1;
@@ -613,7 +613,7 @@ fn put(table: &mut Array, key: Option<&[u8]>, given: &[u8], value: Mixed) {
     match key {
         None => table.push(value),
         Some(key) if forbidden(key, given) => {}
-        Some(key) => table.insert(key_of(&Text::copied(key)), value),
+        Some(key) => table.insert(key_of(&Text::of(key)), value),
     }
 }
 
@@ -632,7 +632,7 @@ fn descend(table: &mut Array, key: Option<&[u8]>, path: &[Option<&[u8]>], given:
     if forbidden(key, given) {
         return;
     }
-    let key = key_of(&Text::copied(key));
+    let key = key_of(&Text::of(key));
     let mut child = match table.get(&key) {
         Some(Mixed::Array(child)) => {
             // The table lets go of the array, so it changes in place.
