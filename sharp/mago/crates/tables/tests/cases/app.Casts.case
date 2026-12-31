@@ -1,0 +1,19 @@
+namespace App;
+
+public class Casts // expect: too-wide-member, unused-class
+{
+    public void casts(Sprig sprig, Shoot shoot, Sprig? maybe) // expect: too-wide-member
+    {
+        const a = sprig as Shoot;
+        const b = a.knots; // expect: possibly-null-property-access
+        const c = (sprig as Shoot).knots; // expect: possibly-null-property-access
+        const d = shoot as Sprig; // expect: redundant-type-comparison
+        const e = d.size;
+        const f = shoot as Sprig ?? sprig; // expect: redundant-null-coalesce, redundant-type-comparison
+        const g = maybe as Sprig;
+        const h = g.size; // expect: possibly-null-property-access
+        this.takes(sprig as Shoot); // expect: possibly-null-argument
+    }
+
+    public void takes(Shoot shoot) {} // expect: too-wide-member
+}

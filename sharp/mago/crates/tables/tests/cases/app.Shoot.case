@@ -1,0 +1,6 @@
+namespace App;
+
+public class Shoot : Sprig // expect: too-wide-member
+{
+    public int knots { get; set; } = 0; // expect: too-wide-member
+}

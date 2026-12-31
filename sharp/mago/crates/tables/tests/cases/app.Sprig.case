@@ -1,0 +1,6 @@
+namespace App;
+
+public class Sprig // expect: too-wide-member
+{
+    public int size { get; set; } = 0; // expect: too-wide-member
+}
