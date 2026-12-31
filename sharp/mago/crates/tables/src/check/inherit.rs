@@ -6,6 +6,7 @@ use super::Checker;
 use super::Given;
 use crate::Name;
 use crate::declarations::Access;
+use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::Shape;
 use crate::types::TypeId;
@@ -18,15 +19,31 @@ impl Checker<'_> {
             if outer != class || at.file as usize >= self.tables.files.len() || self.library(at.file) {
                 continue;
             }
+            let kind = self.declarations.classes[class as usize].kind;
             for hint in above {
                 let above = self.hint(hint, class, u32::MAX);
                 if self.types.shape(above) != Shape::Class {
                     continue;
                 }
                 let above = self.types.all[above as usize].key;
-                if self.sharp(above) && self.modified(self.declarations.classes[above as usize].at, b"final") {
+                let [fixed, frozen, listed] = self.outside_declared(above);
+                let above_kind = self.declarations.classes[above as usize].kind;
+                // An enum is no class to stand on, and an enum stands on no class.
+                if listed || kind == NodeKind::Enum && above_kind == NodeKind::Class {
+                    self.found("invalid-implement", hint);
+                } else if fixed
+                    || self.sharp(above) && self.modified(self.declarations.classes[above as usize].at, b"final")
+                {
                     self.found("extend-final-class", hint);
+                } else if frozen {
+                    self.found("invalid-extend", hint);
                 }
+            }
+            if kind == NodeKind::Enum {
+                self.case_values(at);
+            }
+            if kind == NodeKind::Class {
+                self.calls_super(class);
             }
             let mut members: Vec<u32> = self.declarations.classes[class as usize].members.values().copied().collect();
             members.sort_unstable();
@@ -166,6 +183,10 @@ impl Checker<'_> {
         if sort != Sort::Constant && !overrides && !implements && !unfixable {
             self.found("missing-override-attribute", at);
         }
+        let [mine, theirs] = [member, replaced].map(|one| self.declarations.members[one as usize].is_static);
+        if sort != Sort::Constant && mine != theirs {
+            return self.found("incompatible-static-modifier", at);
+        }
         match sort {
             Sort::Method => self.replaces_method(member, replaced, closed, &mut given),
             Sort::Property => {
@@ -231,6 +252,16 @@ impl Checker<'_> {
         if mine < theirs || needed > wanted {
             return self.found("incompatible-parameter-count", at);
         }
+        // A named argument goes to the same parameter through every class.
+        let renamed = (0..theirs).any(|number| {
+            let [mine, theirs] =
+                [member, replaced].map(|one| self.declarations.members[one as usize].parameters[number].name);
+
+            mine != theirs
+        });
+        if renamed {
+            self.found("incompatible-parameter-name", at);
+        }
         for number in 0..theirs {
             let taken = self.parameter_of(member, number);
             let passed = self.parameter_of(replaced, number);
@@ -243,6 +274,108 @@ impl Checker<'_> {
         let [mine, theirs] = self.both(member, replaced, given);
         if !self.fits(mine, theirs) {
             self.found("incompatible-return-type", at);
+        }
+    }
+
+    /// Refuses a class whose parent has a constructor it has to call and doesn't.
+    fn calls_super(&mut self, class: u32) {
+        let declared = &self.declarations.classes[class as usize];
+        let (at, called) = (declared.at, declared.name);
+        if self.in_tests(at.file) {
+            return;
+        }
+        let own = self.instance(class);
+        let Some((base, taken)) = self.base_constructor(own) else {
+            return;
+        };
+        let short = self.short_name(called);
+        let mine = self.declarations.classes[class as usize].members.get(&short).copied();
+        match mine.map(|member| self.declarations.members[member as usize].at) {
+            Some(constructor) if constructor != at => {
+                if self.child(constructor, NodeKind::ConstructorInitializer).is_none() {
+                    self.found("missing-super-call", constructor);
+                }
+            }
+            _ => {
+                let end = self.tables.files[at.file as usize][at.row as usize].end;
+                let runs = self.declarations.classes[class as usize].members.values().any(|&member| {
+                    let one = &self.declarations.members[member as usize];
+
+                    one.sort == Sort::Property
+                        && !one.is_static
+                        && (at.row + 1..end).contains(&one.at.row)
+                        && self.member_rows(one.at, NodeKind::PropertyConcreteItem).next().is_some()
+                });
+                if runs && !self.declarations.members[base as usize].parameters.is_empty() && taken {
+                    self.found("missing-super-call", at);
+                }
+            }
+        }
+    }
+
+    /// The constructor of the nearest class above `own`.
+    fn base_constructor(&mut self, own: TypeId) -> Option<(u32, bool)> {
+        for parent in self.above(own) {
+            if self.types.shape(parent) != Shape::Class {
+                continue;
+            }
+            let class = self.types.all[parent as usize].key;
+            let declared = &self.declarations.classes[class as usize];
+            if declared.kind != NodeKind::Class {
+                continue;
+            }
+            let called = declared.name;
+            let named =
+                if self.sharp(class) { self.short_name(called) } else { self.tables.names.intern(b"__construct") };
+            return match self.declarations.classes[class as usize].members.get(&named) {
+                Some(&member) => Some((member, true)),
+                None => {
+                    self.find(parent, named).map(|(member, _)| (member, true)).or_else(|| self.base_constructor(parent))
+                }
+            };
+        }
+
+        None
+    }
+
+    /// Refuses each case of the enum at `at` whose value is another kind than its enum's, or another case's.
+    fn case_values(&mut self, at: At) {
+        let Some(backing) = self.child(at, NodeKind::EnumBackingTypeHint) else {
+            return;
+        };
+        let Some(hint) = self.child(backing, NodeKind::Hint) else {
+            return;
+        };
+        let wanted =
+            if self.text(self.name(hint)) == b"int" { NodeKind::LiteralInteger } else { NodeKind::LiteralString };
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for row in at.row + 1..end {
+            let item = At { file: at.file, row };
+            if self.kind(item) != NodeKind::EnumCaseBackedItem {
+                continue;
+            }
+            let Some(&value) = self.parts(item).get(1) else {
+                continue;
+            };
+            let value = match self.kind(value) {
+                NodeKind::Literal => self.parts(value).first().copied().unwrap_or(value),
+                _ => value,
+            };
+            let kind = self.kind(value);
+            if !matches!(kind, NodeKind::LiteralInteger | NodeKind::LiteralString) {
+                continue;
+            }
+            if kind != wanted {
+                self.found("invalid-enum-case-value", value);
+                continue;
+            }
+            let written = self.text(self.name(value)).to_vec();
+            if seen.contains(&written) {
+                self.found("duplicate-enum-case-value", value);
+            } else {
+                seen.push(written);
+            }
         }
     }
 

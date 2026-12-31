@@ -119,6 +119,20 @@ impl Checker<'_> {
             .is_some_and(|one| one.flags.is_abstract())
     }
 
+    /// Whether the prelude's class `class` is written `final`, is `readonly`, or is an `enum`.
+    pub(super) fn outside_declared(&self, class: u32) -> [bool; 3] {
+        let found = self.outside.get(&class).and_then(|&one| self.prelude.get_class_like(one));
+
+        found.map_or([false; 3], |one| [one.flags.is_final(), one.flags.is_readonly(), one.kind.is_enum()])
+    }
+
+    /// Whether the prelude's class `class` is a trait.
+    pub(super) fn outside_trait(&self, class: u32) -> bool {
+        let found = self.outside.get(&class).and_then(|&one| self.prelude.get_class_like(one));
+
+        found.is_some_and(|one| one.kind.is_trait())
+    }
+
     /// Whether the prelude's class can be looped over.
     pub(super) fn outside_iterates(&self, class: u32) -> bool {
         self.outside

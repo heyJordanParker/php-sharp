@@ -1012,10 +1012,12 @@ impl Checker<'_> {
                     }
                     if let Some(&value) = self.parts(one).get(1) {
                         let got = self.value(value, held);
-                        if self.kind(one) == NodeKind::PropertyConcreteItem {
-                            let code = "invalid-property-default-value";
-                            self.take(got, held, value, code, code);
-                        }
+                        let code = if self.kind(one) == NodeKind::PropertyConcreteItem {
+                            "invalid-property-default-value"
+                        } else {
+                            "invalid-constant-value"
+                        };
+                        self.take(got, held, value, code, code);
                     }
                 }
                 NodeKind::PropertyHook => {
@@ -2111,7 +2113,10 @@ impl Checker<'_> {
                     let one = At { file: at.file, row };
                     if self.kind(one) == NodeKind::BracedExpressionStringPart {
                         for inner in self.parts(one) {
-                            self.value(inner, ANY);
+                            let held = self.value(inner, ANY);
+                            if matches!(self.types.shape(held), Shape::List | Shape::Map | Shape::Set | Shape::Tuple) {
+                                self.found("invalid-operand", inner);
+                            }
                         }
                         row = self.tables.files[at.file as usize][row as usize].end;
                     } else {
@@ -2249,7 +2254,13 @@ impl Checker<'_> {
                         Some(promise) => self.awaited(value, promise),
                         None => value,
                     },
-                    b"(string)" => TEXT,
+                    b"(string)" => {
+                        if matches!(self.types.shape(value), Shape::List | Shape::Map | Shape::Set | Shape::Tuple) {
+                            self.found("invalid-operand", parts[1]);
+                        }
+
+                        TEXT
+                    }
                     b"(int)" => INT,
                     b"(float)" => FLOAT,
                     b"(bool)" => BOOL,
@@ -2334,7 +2345,10 @@ impl Checker<'_> {
             NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
             NodeKind::Throw => {
                 for one in parts {
-                    self.value(one, ANY);
+                    let thrown = self.value(one, ANY);
+                    if !self.throwable(thrown) {
+                        self.found("invalid-throw", one);
+                    }
                 }
 
                 NEVER
@@ -2649,6 +2663,9 @@ impl Checker<'_> {
         };
         let mut keyed = false;
         let mut elements = Vec::new();
+        // Each key the code writes, and the place a value without one takes.
+        let mut written_keys: Vec<Vec<u8>> = Vec::new();
+        let mut place = 0_i64;
         for &one in parts {
             let Some(&element) = self.parts(one).first() else {
                 continue;
@@ -2657,6 +2674,19 @@ impl Checker<'_> {
             match (self.kind(element), inner.as_slice()) {
                 (NodeKind::KeyValueArrayElement, &[key, value]) => {
                     keyed = true;
+                    let written = self.unwrapped(key);
+                    if matches!(self.kind(written), NodeKind::Literal | NodeKind::LiteralString) {
+                        let text = self.text(self.name(written));
+                        let text = text.strip_prefix(b"\"").and_then(|one| one.strip_suffix(b"\"")).unwrap_or(text);
+                        let text = text.to_vec();
+                        if written_keys.contains(&text) {
+                            self.found("duplicate-array-key", key);
+                        }
+                        if let Some(number) = self.integer(written) {
+                            place = place.max(number + 1);
+                        }
+                        written_keys.push(text);
+                    }
                     let key = self.value(key, asked_key);
                     let value = self.value(value, asked_value);
                     keys = self.types.unite(keys, key);
@@ -2675,6 +2705,8 @@ impl Checker<'_> {
                     values = self.types.unite(values, held);
                 }
                 (_, &[value]) => {
+                    written_keys.push(place.to_string().into_bytes());
+                    place += 1;
                     let value = self.value(value, asked_value);
                     elements.push(value);
                     values = self.types.unite(values, value);
@@ -2848,6 +2880,20 @@ impl Checker<'_> {
         self.found("redundant-type-comparison", at);
 
         wanted
+    }
+
+    /// Whether a value of `of` can be thrown.
+    fn throwable(&mut self, of: TypeId) -> bool {
+        match self.types.shape(of) {
+            Shape::Any | Shape::Never | Shape::Parameter => true,
+            Shape::Union => self.types.all[of as usize].arguments.clone().into_iter().all(|one| self.throwable(one)),
+            Shape::Class => {
+                let class = self.types.all[of as usize].key;
+
+                self.outside_throws(class) || self.ancestors(class).into_iter().any(|above| self.outside_throws(above))
+            }
+            _ => false,
+        }
     }
 
     /// Whether every value of `of`, which holds no null, is a `wanted`, where a running program can tell: a type
@@ -3583,6 +3629,7 @@ impl Checker<'_> {
                     self.found("abstract-instantiation", at);
                 }
             }
+            NodeKind::Class if self.outside_trait(class) => self.found("trait-instantiation", at),
             NodeKind::Class if self.outside_abstract(class) => self.found("abstract-instantiation", at),
             _ => {}
         }
