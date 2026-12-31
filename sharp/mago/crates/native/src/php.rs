@@ -4186,7 +4186,8 @@ impl<'program> Front<'program> {
         object: mir::Expression,
         [date, local, raw, saving]: [&Expression<'_>; 4],
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        (self.named.insert(b"getoffset".to_vec()), self.raises = true);
+        self.named.insert(b"getoffset".to_vec());
+        self.raises = true;
         let mut before = Vec::new();
         let mut held = Vec::new();
         let target = body.temporary((Type::Mixed, None));
