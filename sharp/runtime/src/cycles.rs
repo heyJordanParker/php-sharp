@@ -318,10 +318,10 @@ pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
         // SAFETY: the caller's contract, and a slot's object is live while the slot holds it.
         let header = unsafe { object.as_ref() };
         // What this thread listed it forgets first, which gives the object the table that visits it again.
-        if header.buffered() {
+        if header.buffered().is_some() {
             // SAFETY: as above.
             unsafe { sharp_cycle_forget(object) };
-            header.buffer(false);
+            header.buffer(None);
         }
         if let Some(seen) = value::unrecorded(header.table.get()) {
             header.table.set(seen);
