@@ -20,7 +20,7 @@ pub(super) struct Use {
 
 impl Checker<'_> {
     /// Whether the file of `at` is in the namespace of the class `class` or below it.
-    fn within(&self, class: u32, at: At) -> bool {
+    pub(super) fn within(&self, class: u32, at: At) -> bool {
         let full = self.text(self.declarations.classes[class as usize].name);
         let Some(end) = full.iter().rposition(|&byte| byte == b'\\') else {
             return true;
