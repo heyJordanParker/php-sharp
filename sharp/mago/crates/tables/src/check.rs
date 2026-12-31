@@ -587,7 +587,7 @@ impl Checker<'_> {
         match self.class_named(called, at) {
             Some(found) => self.types.make(Shape::Class, found, given),
             None => {
-                self.missing(at);
+                self.undeclared(at);
 
                 self.unknown("a class the sources do not declare")
             }
@@ -595,7 +595,7 @@ impl Checker<'_> {
     }
 
     /// Refuses the name at `at`, which the project's own code writes and no source declares.
-    fn missing(&mut self, at: At) {
+    fn undeclared(&mut self, at: At) {
         if (at.file as usize) < self.tables.files.len() && !self.library(at.file) {
             self.found_over("non-existent-class-like", at);
         }
@@ -2343,7 +2343,7 @@ impl Checker<'_> {
                     return self.unknown("a class as a value");
                 }
                 if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
-                    self.missing(at);
+                    self.undeclared(at);
 
                     return self.unknown("a class the sources do not declare");
                 }
