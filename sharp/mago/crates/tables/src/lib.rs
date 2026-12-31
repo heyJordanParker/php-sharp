@@ -228,6 +228,10 @@ impl<'arena> Reader<'_, 'arena> {
             Node::DirectVariable(variable) => self.source(variable),
             // Whether an emit is awaited, which its keyword alone says.
             Node::Emit(emit) if emit.r#await.is_some() => self.tables.names.intern(b"await"),
+            // Which way a type parameter goes, which its keyword alone says.
+            Node::TypeParameter(parameter) if parameter.variance.is_some() => {
+                parameter.variance.as_ref().map_or(0, |keyword| self.source(keyword))
+            }
             // What these say is in their text alone, since their keyword rows are left out.
             // Whether an argument or a parameter is spread.
             Node::PositionalArgument(argument) if argument.ellipsis.is_some() => self.tables.names.intern(b"..."),

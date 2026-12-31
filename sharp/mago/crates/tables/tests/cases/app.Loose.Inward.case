@@ -1,0 +1,10 @@
+namespace App.Loose;
+
+public class Inward<in T : Object> // expect: too-wide-member, unused-class
+{
+    private T? held = null;
+
+    public T? get() => this.held; // expect: invalid-template-parameter, too-wide-member
+
+    public void put(T value) => this.held = value; // expect: too-wide-member
+}

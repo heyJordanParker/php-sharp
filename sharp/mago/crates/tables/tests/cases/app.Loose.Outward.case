@@ -1,0 +1,8 @@
+namespace App.Loose;
+
+public interface Outward<out T : Object> // expect: too-wide-member
+{
+    T get();
+
+    void put(T value); // expect: invalid-template-parameter
+}

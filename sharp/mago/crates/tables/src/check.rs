@@ -32,6 +32,7 @@ mod stored;
 mod test_rules;
 mod uses;
 mod values;
+mod variance;
 mod wide;
 mod written;
 
@@ -335,6 +336,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.readonly_declarations();
     checker.unused_members();
     checker.uninitialized_properties();
+    checker.variances();
     checker.written_declarations();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();

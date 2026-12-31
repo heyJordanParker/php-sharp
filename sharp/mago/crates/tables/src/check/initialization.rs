@@ -68,7 +68,7 @@ impl Checker<'_> {
     }
 
     /// The row that names the property `written`.
-    fn named_property(&self, written: At) -> Option<At> {
+    pub(super) fn named_property(&self, written: At) -> Option<At> {
         if let Some(named) = self.child(written, NodeKind::DirectVariable) {
             return Some(named);
         }
