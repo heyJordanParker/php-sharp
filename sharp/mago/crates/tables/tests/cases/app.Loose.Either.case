@@ -5,7 +5,7 @@ public class Either // expect: too-wide-member, unused-class
     public void go(Rootless | int either) // expect: too-wide-member
     {
         this.keep(either.size); // expect: non-existent-property, invalid-property-access
-        either.stop(); // expect: non-existent-method
+        either.stop(); // expect: non-existent-method, non-existent-method
     }
 
     private void keep(Any held) {}

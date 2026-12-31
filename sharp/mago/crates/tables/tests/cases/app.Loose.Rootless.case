@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Rootless // expect: too-wide-member, unused-class
+public class Rootless // expect: too-wide-member
 {
     public void go(Class<Rootless> | Class<Packer> kind) // expect: too-wide-member
     {

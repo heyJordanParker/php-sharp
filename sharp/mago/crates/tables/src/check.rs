@@ -4056,7 +4056,7 @@ impl Checker<'_> {
             }
         }
         for &code in &codes {
-            self.found_once(code, at);
+            self.found(code, at);
         }
 
         !codes.is_empty()
