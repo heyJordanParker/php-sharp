@@ -46,7 +46,8 @@ build_library() {
   # The archive also holds the C and Rust's own builtins, which stay as they are.
   cp "$target/$triple/release/lib$crate.a" "$parts/rest.a"
   ar t "$parts/rest.a" | { grep "^$crate-.*rcgu\.o$" || true; } | sort -u | xargs -r ar d "$parts/rest.a"
-  cp "$parts/rest.a" "$parts/ending.a"
+  # Nothing walks the stack of a program that ends at a panic, so what says how to brings no code along.
+  objcopy --remove-section=.eh_frame "$parts/rest.a" "$parts/ending.a"
   ar rcs "$parts/rest.a" "$parts"/whole.*.o
   ar rcs "$parts/ending.a" "$parts"/ending.*.o
   mv "$parts/rest.a" "$libraries/lib$crate.a"

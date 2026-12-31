@@ -216,8 +216,8 @@ fn handle(exception: &dyn Fn() -> Mixed) {
         return;
     }
     sharp_shutdown();
-    #[expect(clippy::exit, reason = "PHP ends the program once the handler of an uncaught exception returns")]
-    std::process::exit(0);
+    // PHP ends the program once the handler of an uncaught exception returns.
+    crate::process::leave(0);
 }
 
 /// PHP's `spl_autoload_register`, which keeps one of each loader.
@@ -308,8 +308,7 @@ pub fn exit(status: &Mixed) {
         return;
     }
     sharp_shutdown();
-    #[expect(clippy::exit, reason = "PHP's `exit` ends the program")]
-    std::process::exit(i32::try_from(code).unwrap_or_default());
+    crate::process::leave(i32::try_from(code).unwrap_or_default());
 }
 
 /// PHP's `register_shutdown_function`.

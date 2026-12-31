@@ -146,6 +146,14 @@ bool endAllAtPanics(Module &module) {
     builder.CreateCall(module.getOrInsertFunction("abort", builder.getVoidTy()));
     builder.CreateUnreachable();
   });
+  // The runtime says what panicked without the hooks and the names of threads that Rust's own library asks for.
+  Function *says = module.getFunction("sharp_panicked"), *begins = ofRust(module, "17rust_begin_unwind");
+  if (!says || !begins)
+    return false;
+  rewrite(*begins, [&](IRBuilder<> &builder) {
+    builder.CreateCall(says, begins->getArg(0));
+    builder.CreateUnreachable();
+  });
   for (Function &function : module) {
     function.removeFnAttr(Attribute::UWTable);
     if (!function.isDeclaration())

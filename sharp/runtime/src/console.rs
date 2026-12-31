@@ -155,8 +155,7 @@ pub fn ob_end_flush(warn: &mut Warn<'_>) -> bool {
 pub(crate) fn end(message: &str) -> ! {
     // With standard error closed too, the exit code alone tells.
     let _ = writeln!(std::io::stderr(), "{message}");
-    #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
-    std::process::exit(101);
+    crate::process::leave(101)
 }
 
 /// PHP's `flush`, which sends on what was written and no buffer of the program holds.

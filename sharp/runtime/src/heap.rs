@@ -21,6 +21,8 @@ use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+#[cfg(any(target_env = "musl", test))]
+mod c;
 mod chunks;
 mod pages;
 
@@ -101,22 +103,36 @@ impl Bin {
 
 thread_local! {
     static BINS: [Bin; SIZES] = const { [const { Bin::new() }; SIZES] };
-
-    /// Hands the thread's pieces on as it ends.
-    static LEAVES: Leaves = const { Leaves };
 }
 
-struct Leaves;
+/// What each thread that took memory holds a value of, so that [`leave`] runs as it ends. Rust's own way to have that
+/// takes memory, which C asks this for.
+static LEAVES: OnceLock<libc::pthread_key_t> = OnceLock::new();
 
-impl Drop for Leaves {
-    fn drop(&mut self) {
-        BINS.with(|bins| {
-            for (index, bin) in bins.iter().enumerate() {
-                hand_on(bin, index);
-            }
-        });
-        pages::leave();
+/// Has [`leave`] run as the thread ends.
+fn leave_later(rounds: usize) {
+    let key = *LEAVES.get_or_init(|| {
+        let mut key = 0;
+        // SAFETY: the call writes the key, and `leave` takes the values of it.
+        unsafe { libc::pthread_key_create(&raw mut key, Some(leave)) };
+
+        key
+    });
+    // SAFETY: the key is one of the process.
+    unsafe { libc::pthread_setspecific(key, std::ptr::without_provenance(rounds)) };
+}
+
+/// Hands the thread's pieces on, in the second round of what runs as it ends: the first gives back what the thread held.
+unsafe extern "C" fn leave(rounds: *mut c_void) {
+    if rounds.addr() > 1 {
+        return leave_later(rounds.addr() - 1);
     }
+    BINS.with(|bins| {
+        for (index, bin) in bins.iter().enumerate() {
+            hand_on(bin, index);
+        }
+    });
+    pages::leave();
 }
 
 /// Lists that threads handed on, for each size.
@@ -292,8 +308,7 @@ fn start_run(index: usize) -> *mut u8 {
         if let Some(piece) = take_handed(bin, index) {
             return piece;
         }
-        // Registers what hands the pieces on. A thread past that has no later one, and its pieces stay unused.
-        let _ = LEAVES.try_with(|_| ());
+        leave_later(2);
         let size = size_of_bin(index);
         // A size few objects have takes little, so a small program stays small.
         let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };

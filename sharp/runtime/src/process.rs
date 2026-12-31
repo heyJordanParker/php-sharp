@@ -1,14 +1,44 @@
 //! What PHP's functions ask of the running process: its environment, its id and its signals.
 
+use core::panic::PanicInfo;
 use memchr::memchr;
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
 
 use crate::ValueError;
+
+/// Ends the process, once what it wrote to standard output is sent on. Nothing in it runs as it exits, so no code for that
+/// is part of a program.
+pub(crate) fn leave(status: i32) -> ! {
+    // With standard output closed, there is nothing to tell it.
+    drop(std::io::stdout().flush());
+    // SAFETY: the call ends the process and reads no memory of it.
+    unsafe { libc::_exit(status) }
+}
+
+/// Writes a panic to standard error and ends the process, in a program whose stack nothing walks.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_panicked(panic: &PanicInfo<'_>) -> ! {
+    struct Told;
+    impl std::fmt::Write for Told {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            // SAFETY: the text is there to read. With standard error closed, too, the exit code alone tells.
+            unsafe { libc::write(libc::STDERR_FILENO, text.as_ptr().cast(), text.len()) };
+
+            Ok(())
+        }
+    }
+    let place = panic.location().map_or(("", 0), |place| (place.file(), place.line()));
+    // `Told` takes all that is written.
+    let _ = write!(Told, "\nthe program panicked at {}:{}:\n{}\n", place.0, place.1, panic.message());
+    std::process::abort()
+}
 
 /// PHP's `getenv` of one name, or `None` where it returns false.
 #[must_use]
