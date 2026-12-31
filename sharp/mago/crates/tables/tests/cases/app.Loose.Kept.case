@@ -1,5 +1,7 @@
 namespace App.Loose;
 
+import Mago.Sdk.Type; // expect: renamed-sdk-name
+
 public class Kept // expect: too-wide-member, unused-class
 {
     public void all(int n) // expect: too-wide-member
@@ -110,5 +112,10 @@ public class Kept // expect: too-wide-member, unused-class
         this.use(one + other); // expect: invalid-operand
         this.use(text < n); // expect: invalid-operand
         this.use(n % 0); // expect: invalid-operand, no-value
+    }
+
+    public void old(Type one) // expect: too-wide-member
+    {
+        this.use(one);
     }
 }

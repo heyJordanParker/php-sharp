@@ -1360,6 +1360,32 @@ impl Checker<'_> {
         self.find(of, called).is_none()
     }
 
+    /// Whether `of` is a class of the analysis SDK that names what `called` did otherwise now: a `getX` method is
+    /// `x`, and three methods were renamed.
+    fn renamed_member(&mut self, of: TypeId, called: Name) -> bool {
+        let class = self.types.all[of as usize].key;
+        if !self.text(self.declarations.classes[class as usize].name).starts_with(b"Sharp\\Analysis\\") {
+            return false;
+        }
+        let new = match self.text(called) {
+            b"symbol" => b"fromSymbol".to_vec(),
+            b"file" => b"fromFile".to_vec(),
+            b"__toString" => b"toString".to_vec(),
+            old => match old.strip_prefix(b"get") {
+                Some([first, rest @ ..]) => [&[first.to_ascii_lowercase()], rest].concat(),
+                _ => return false,
+            },
+        };
+        // A getter of a literal, as `getLiteralString()`, is the property `literalStringValue`.
+        let valued = [new.as_slice(), b"Value"].concat();
+
+        [new, valued].into_iter().any(|name| {
+            let name = self.tables.names.intern(&name);
+
+            self.find(of, name).is_some()
+        })
+    }
+
     /// Whether `held` is an object with no text: its class declares no `toString()`.
     fn textless(&mut self, held: TypeId) -> bool {
         if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
@@ -4414,7 +4440,8 @@ impl Checker<'_> {
                 if self.open(class) {
                     return self.unknown("a member of a class above");
                 }
-                self.found("non-existent-method", at);
+                let renamed = self.renamed_member(of, called);
+                self.found(if renamed { "renamed-sdk-name" } else { "non-existent-method" }, at);
 
                 return ANY;
             }

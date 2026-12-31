@@ -35,6 +35,10 @@ impl Checker<'_> {
         if under(b"Sharp\\Internal") {
             return self.found("internal-outside-library", at);
         }
+        // The analysis SDK's plain PHP names are gone: it is `Sharp.Analysis`.
+        if under(b"Mago\\Sdk") {
+            return self.found("renamed-sdk-name", at);
+        }
         if under(b"PHPUnit") {
             return self.found("phpunit-import", at);
         }
