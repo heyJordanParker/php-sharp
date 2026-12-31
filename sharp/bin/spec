@@ -1608,8 +1608,8 @@ function native_claims(string $contents, array $claims): string
 }
 
 /**
- * The entry of an example whose run is a method of a class outside App, which stays where it is, and the `Commands`
- * class of a console program that calls it.
+ * The entry of an example whose run is a method of a class outside App, which stays where it is, the plain PHP class
+ * `Entry` that calls it, and the `Commands` class of a console program that calls that.
  *
  * @return list<array<string, mixed>>|null
  */
@@ -1624,12 +1624,15 @@ function native_entry_elsewhere(array $file, array $claims): ?array
         $contents = preg_replace('~^(namespace [^;]+;)~m', '$1 import App.Outcome;', $contents, 1);
     }
     $contents = native_claims($contents, $claims);
-    $namespace = str_replace('\\', '.', substr($file['entry'], 0, -strlen($class) - 1));
-    $commands = "namespace $namespace; import Sharp.IO.Console;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
+    // A plain PHP class in no namespace runs it, so the program's `Commands` in App and the example's namespace import
+    // nothing of each other.
+    $entry = "<?php\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n        (new \\{$file['entry']}())->run();\n    }\n}\n";
+    $commands = "namespace App; import Sharp.IO.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
 
     return [
         ['contents' => $contents, 'entry' => null] + $file,
-        ['path' => dirname($file['path']) . '/Commands.sharp', 'contents' => $commands, 'map' => [], 'names' => ['App\\Commands'], 'entry' => null],
+        ['path' => 'app/Entry.php', 'contents' => $entry, 'map' => [], 'names' => ['Entry'], 'entry' => null],
+        ['path' => 'app/Commands.sharp', 'contents' => $commands, 'map' => [], 'names' => ['App\\Commands'], 'entry' => null],
     ];
 }
 
@@ -1791,7 +1794,10 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         if ($entry === null) {
             continue;
         }
-        if ($script || array_is_list($entry)) {
+        if (is_array($entry) && array_is_list($entry)) {
+            $script = true;
+        }
+        if ($script) {
             unset($files[$entries[0]]);
             array_push($files, ...$entry);
         } else {
