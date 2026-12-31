@@ -458,6 +458,35 @@ class Made
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_direct_calls_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Direct
+{
+    public static function run(int $n): int
+    {
+        echo lcfirst("Ab"), " ", stripcslashes('a\tb'), " ", inet_ntop("\x7f\0\0\1"), PHP_EOL;
+        var_dump(ip2long("192.168.10.1"), ip2long("Ab"), inet_ntop("abc"));
+        return 0;
+    }
+}
+"#;
+
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Direct.php", source)], b"Direct", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "ab a\tb 127.0.0.1\nint(3232238081)\nbool(false)\nbool(false)\n0\n"
+    );
+
+    Ok(())
+}
+
 /// A program that links ICU answers its functions.
 #[cfg(all(feature = "llvm", target_os = "linux"))]
 #[test]

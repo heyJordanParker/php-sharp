@@ -23,6 +23,7 @@ use sharp_runtime::date;
 use sharp_runtime::file;
 use sharp_runtime::filter;
 use sharp_runtime::format;
+use sharp_runtime::functions;
 use sharp_runtime::hash;
 use sharp_runtime::html;
 use sharp_runtime::iconv;
@@ -672,6 +673,7 @@ fn main() {
     multibyte();
     converters();
     named_cases();
+    direct_cases();
     stored();
     classes();
 }
@@ -901,13 +903,26 @@ fn converters() {
     case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
 }
 
+/// The functions compiled PHP calls directly, each given a holder of its own of the value, as compiled code gives it.
+fn direct_cases() {
+    let text = |bytes: &'static [u8]| Text::new(bytes.to_vec());
+    let (hello, escaped) = (text(b"Hello"), text(b"a\\tb\\n"));
+    case("lcfirst", "short", None, || functions::sharp_php_lcfirst(black_box(&hello).clone()));
+    case("stripcslashes", "short", None, || functions::sharp_php_stripcslashes(black_box(&escaped).clone()));
+    let address = text(b"192.168.10.1");
+    case("ip2long", "short", None, || network::ip2long(black_box(&address)));
+    let packed = text(b"\xc0\xa8\x0a\x01");
+    case("inet_ntop", "short", None, || network::inet_ntop(black_box(&packed)).map(Text::new));
+    case("ob_get_level", "short", None, || functions::sharp_ob_get_level());
+}
+
 /// The most called functions that no other row times, each called by its row, as compiled code that names it does.
 fn named_cases() {
     names::declare_interface(b"BenchShape", &[]);
     names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"", &[]);
     names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase", &[]);
     names::declare_interfaces(b"BenchChild", &[b"BenchShape".to_vec()]);
-    let rows: [(&str, Vec<Mixed>); 20] = [
+    let rows: [(&str, Vec<Mixed>); 15] = [
         ("filter_var", vec![Mixed::text(b"user@example.com"), Mixed::Int(274)]),
         ("microtime", vec![Mixed::Bool(true)]),
         ("is_a", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase"), Mixed::Bool(true)]),
@@ -915,17 +930,12 @@ fn named_cases() {
         ("interface_exists", vec![Mixed::text(b"BenchShape")]),
         ("class_implements", vec![Mixed::text(b"BenchChild")]),
         ("is_iterable", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
-        ("ob_get_level", vec![]),
+        ("count_chars", vec![Mixed::text(b"Hello, PHP# world!"), Mixed::Int(3)]),
+        ("strtotime", vec![Mixed::text(b"2027-01-01 00:00:00")]),
         ("ctype_alpha", vec![Mixed::text(b"Sharp")]),
         ("ctype_upper", vec![Mixed::text(b"SHARP")]),
         ("ctype_xdigit", vec![Mixed::text(b"c0ffee")]),
         ("ctype_space", vec![Mixed::text(b" \t\n")]),
-        ("lcfirst", vec![Mixed::text(b"Hello")]),
-        ("stripcslashes", vec![Mixed::text(b"a\\tb\\n")]),
-        ("ip2long", vec![Mixed::text(b"192.168.10.1")]),
-        ("inet_ntop", vec![Mixed::text(b"\xc0\xa8\x0a\x01")]),
-        ("count_chars", vec![Mixed::text(b"Hello, PHP# world!"), Mixed::Int(3)]),
-        ("strtotime", vec![Mixed::text(b"2027-01-01 00:00:00")]),
         ("posix_geteuid", vec![]),
         ("array_first", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
     ];

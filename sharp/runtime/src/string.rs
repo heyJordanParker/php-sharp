@@ -889,6 +889,17 @@ pub fn ucfirst(text: &[u8]) -> Vec<u8> {
     raised
 }
 
+/// PHP's `lcfirst`.
+#[must_use]
+pub fn lcfirst(text: &[u8]) -> Vec<u8> {
+    let mut lowered = text.to_vec();
+    if let Some(first) = lowered.first_mut() {
+        first.make_ascii_lowercase();
+    }
+
+    lowered
+}
+
 /// PHP's `ucwords`: the first letter, and each that follows one of `separators`, raised.
 #[must_use]
 pub fn ucwords(text: &[u8], separators: Option<&[u8]>, warn: &mut Warn<'_>) -> Vec<u8> {

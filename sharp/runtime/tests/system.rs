@@ -51,6 +51,7 @@ fn inet_pton_packs_an_address() {
 #[test]
 fn an_address_of_bytes_is_written_as_text() {
     assert_eq!(inet_ntop(&[127, 0, 0, 1]), Some(b"127.0.0.1".to_vec()));
+    assert_eq!(inet_ntop(&[255, 0, 10, 199]), Some(b"255.0.10.199".to_vec()));
     assert_eq!(inet_ntop(b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"), Some(b"::1".to_vec()));
     assert_eq!(inet_ntop(b"abc"), None);
 }

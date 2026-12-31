@@ -16,6 +16,7 @@ use crate::memory;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
+use crate::network;
 use crate::number;
 use crate::pcre;
 use crate::string;
@@ -100,6 +101,26 @@ pub extern "C" fn sharp_php_strtoupper(subject: Text) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_php_ucfirst(subject: Text) -> Text {
     Text::new(string::ucfirst(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_lcfirst(subject: Text) -> Text {
+    Text::new(string::lcfirst(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_stripcslashes(subject: Text) -> Text {
+    Text::new(string::stripcslashes(&subject))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_ip2long(address: Text) -> Words {
+    words(network::ip2long(&address).map_or(Mixed::Bool(false), Mixed::Int))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_inet_ntop(address: Text) -> Words {
+    words(network::inet_ntop(&address).map_or(Mixed::Bool(false), |written| Mixed::text(&written)))
 }
 
 #[unsafe(no_mangle)]
