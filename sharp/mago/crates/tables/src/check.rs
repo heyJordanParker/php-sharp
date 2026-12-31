@@ -3359,9 +3359,11 @@ impl Checker<'_> {
                     (0..at.row).rev().find(|&row| self.tables.files[at.file as usize][row as usize].end > at.row);
                 let parent = parent.map(|row| self.kind(At { file: at.file, row }));
                 eprintln!(
-                    "lost {:?} in {parent:?} own={}",
+                    "lost {:?} in {parent:?} own={} {}:{}",
                     self.kind(at),
-                    at.file == self.declarations.classes[self.class as usize].at.file
+                    at.file == self.declarations.classes[self.class as usize].at.file,
+                    String::from_utf8_lossy(&self.tables.paths[at.file as usize]),
+                    at.row
                 );
             }
             return;
