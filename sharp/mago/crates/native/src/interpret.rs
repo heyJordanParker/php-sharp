@@ -1359,6 +1359,8 @@ fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
         0 => Mixed::Int(one.checked_add(two)?),
         1 => Mixed::Int(one.checked_sub(two)?),
         2 => Mixed::Int(one.checked_mul(two)?),
+        // None for a divisor of 0, which the operator throws for.
+        4 => Mixed::Int(one.checked_rem(two)?),
         5 | 7 => Mixed::Bool(one == two),
         6 | 8 => Mixed::Bool(one != two),
         9 => Mixed::Bool(one < two),
@@ -2311,13 +2313,20 @@ fn turns<const WINDOW: usize>(
                     }
                 }
                 Instruction::Operator { operator, to, left, right } => {
-                    // PHP refuses an array or an object before it looks for a zero.
-                    let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
-                    if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
-                        let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
-                        divided!(Err::<(), Fault>(fault));
+                    // Two `int`s whose answer is in range need none of what follows.
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
+                        && let Some(result) = of_ints(operator, one, two)
+                    {
+                        value!(to) = result;
+                    } else {
+                        // PHP refuses an array or an object before it looks for a zero.
+                        let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
+                        if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
+                            let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
+                            divided!(Err::<(), Fault>(fault));
+                        }
+                        value!(to) = called!(compiled::operator(u64::from(operator), &value!(left), &value!(right)));
                     }
-                    value!(to) = called!(compiled::operator(u64::from(operator), &value!(left), &value!(right)));
                 }
                 Instruction::Check { mask, to, from, told, classes } => {
                     let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;

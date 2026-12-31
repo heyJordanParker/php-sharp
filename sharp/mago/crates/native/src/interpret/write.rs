@@ -1293,6 +1293,8 @@ impl Writer<'_> {
                 [Expression::Local(local)] => self.local(*local).map(|slot| Some(slot.at)),
                 _ => Ok(None),
             },
+            // A function's variable that holds a value of any type, as one that a sum may pass the range of does.
+            Expression::Local(local) => self.local(*local).map(|slot| (slot.file == File::Value).then_some(slot.at)),
             _ => Ok(None),
         };
         let Some(left) = read(left)? else { return Ok(None) };
