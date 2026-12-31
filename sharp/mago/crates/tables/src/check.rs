@@ -3433,7 +3433,7 @@ impl Checker<'_> {
 
     /// Refuses a test of `value`, of `of`, for `null`, which it never is.
     fn never_null(&mut self, at: At, of: TypeId, code: &'static str) {
-        if self.condition_at == Some(at) || of == NEVER || self.types.is_any(of) || self.untyped(of) {
+        if self.condition_at == Some(at) || matches!(of, NEVER | VOID) || self.types.is_any(of) || self.untyped(of) {
             return;
         }
         if self.types.holds(of, NULL) {
