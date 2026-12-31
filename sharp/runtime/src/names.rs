@@ -1759,7 +1759,13 @@ impl Names {
             return Found::Method(own.callable);
         }
         let class = self.classes.get(key);
-        let found = class.and_then(|held| held.methods.get(&wanted));
+        // A trait the program declares gives a method to the plain class that uses it, which declares none itself.
+        let from_traits = || {
+            uses_of(key)
+                .iter()
+                .find_map(|used| self.classes.get(&folded(used)).and_then(|held| held.methods.get(&wanted)))
+        };
+        let found = class.and_then(|held| held.methods.get(&wanted)).or_else(from_traits);
         if let Some(found) = found {
             let declaring = folded(&found.declared_by);
             let reached = match found.visibility {
