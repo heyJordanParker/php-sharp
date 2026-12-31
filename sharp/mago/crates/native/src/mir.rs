@@ -206,11 +206,13 @@ pub struct Class {
 
 impl Class {
     /// Its name as `above` spells a class, with `\` between its parts, as plain PHP does.
+    #[must_use]
     pub fn spelled(&self) -> Vec<u8> {
         self.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect()
     }
 
     /// Whether `below` is under it: it extends or implements it, however far up.
+    #[must_use]
     pub fn is_above(&self, below: &Self) -> bool {
         let spells = |name: &Vec<u8>| {
             name.len() == self.name.len()
