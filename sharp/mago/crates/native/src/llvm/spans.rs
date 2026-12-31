@@ -52,6 +52,8 @@ const COUNTED: i128 = 1 << 56;
 const FEW: i128 = 256;
 /// More elements than any list, table or text has.
 const LENGTHS: i128 = 1 << 47;
+/// The highest index that a check ahead of a loop is worth asking for.
+const NEAR: i128 = 1 << 20;
 /// How often a bound moves by what it is given, before it goes on to the next of [`STOPS`].
 const MOVES: u8 = 3;
 const STOPS: [i128; 5] = [0, 1 << 31, LENGTHS, COUNTED, HIGHEST];
@@ -142,6 +144,8 @@ pub(super) struct Spans {
     natural: HashMap<*const Expression, bool>,
     /// The factors that are never below 0.
     positive: HashSet<*const Expression>,
+    /// The highest that each index is which is never below 0 and never above [`NEAR`].
+    near: HashMap<*const Expression, u64>,
     /// The fields that hold less than any `int`.
     fields: HashMap<(usize, usize), Span>,
 }
@@ -190,6 +194,11 @@ impl Spans {
     /// Whether the value, which an operator multiplies, is never below 0.
     pub(super) fn is_not_below_zero(&self, value: &Expression) -> bool {
         self.positive.contains(&std::ptr::from_ref(without_site(value)))
+    }
+
+    /// The highest that the index is, where that is known and near, and it is never below 0.
+    pub(super) fn most(&self, index: &Expression) -> Option<u64> {
+        self.near.get(&std::ptr::from_ref(index)).copied()
     }
 
     /// Between which numbers the field of the family always is, where that is less than any `int`.
@@ -447,6 +456,13 @@ impl<'program> Finds<'program> {
     fn node(&mut self, node: Node<'program>) {
         if let Node::Expression(expression) = node {
             self.mark(expression);
+        }
+        if let Node::Expression(Expression::Index(_, index, _) | Expression::SetElement(_, index, _)) = node
+            && self.marks.is_some()
+            && let Some(span) = self.span(index).filter(|span| span.low >= 0 && span.high <= NEAR)
+            && let (Some(marks), Ok(most)) = (&mut self.marks, u64::try_from(span.high))
+        {
+            marks.near.insert(std::ptr::from_ref(index), most);
         }
         match node {
             Node::Expression(Expression::Assign(local, value) | Expression::Replace(local, value)) => {

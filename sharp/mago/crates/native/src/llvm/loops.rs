@@ -192,6 +192,8 @@ struct Counted<'body> {
     steps: Vec<*const Expression>,
     /// The lists each turn adds at most one element to.
     filled: Vec<Local>,
+    /// The indexes that are never above a number, whatever the turn, with the list each reads.
+    ranged: Vec<(Held, &'body Expression, u64)>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -245,7 +247,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let rows = self.steady_rows(turns, &changes);
         self.rows = rows.iter().map(|row| row.held).collect();
-        let counted = self.counting_loop(turns, &changes).filter(|_| !changes.is_short);
+        let counted = self.counting_loop(turns, &changes);
         self.rows.clear();
         if let Some(counted) = counted {
             let (own, known) = (self.alone.len(), self.headers.len());
@@ -259,7 +261,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.expect(holds, unchecked, checked)?;
             self.builder.position_at_end(unchecked);
             self.alone.extend(rows.iter().filter(|row| row.is_written).map(|row| row.held));
-            let inside = counted.indexes.iter().map(|(_, index, _)| std::ptr::from_ref(*index)).collect();
+            let ranged = counted.ranged.iter().map(|(_, index, _)| std::ptr::from_ref(*index));
+            let inside = counted.indexes.iter().map(|(_, index, _)| std::ptr::from_ref(*index)).chain(ranged).collect();
             let outer = std::mem::replace(&mut self.proven, Proven { inside, exact, roomy: counted.filled });
             self.run(turns, false, after)?;
             self.proven = outer;
@@ -828,20 +831,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The loop as one that counts, where that takes a check from it.
     fn counting_loop(&self, turns: Turns<'body>, changes: &Changes<'body>) -> Option<Counted<'body>> {
-        if !turns.test_first {
-            return None;
-        }
         // Each part of an `&&` runs once the parts before it hold.
         let mut parts = Vec::new();
         conjuncts(turns.condition, &mut parts);
-        let (place, movers) = parts.iter().enumerate().find_map(|(place, part)| {
+        let movers = parts.iter().enumerate().filter(|_| turns.test_first).find_map(|(place, part)| {
             let movers = self.movers(turns, changes, part);
 
             (!movers.is_empty()).then_some((place, movers))
-        })?;
+        });
+        let (place, movers) = movers.unwrap_or_default();
 
         let mut steps = Vec::new();
-        let mut indexes = Vec::new();
+        let (mut indexes, mut ranged) = (Vec::new(), Vec::new());
         let mut size = 0;
         let mut find = |node: Node<'body>, moved: &[bool]| {
             size += 1;
@@ -866,6 +867,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 .position(|(mover, moved)| !moved && self.follows(index, mover.local, changes, 0).is_some());
             if let Some(mover) = followed {
                 indexes.push((list, index.as_ref(), mover));
+            } else if let Some(most) = self.spans.most(index) {
+                ranged.push((list, index.as_ref(), most));
             }
         };
         let mut moved = vec![false; movers.len()];
@@ -889,14 +892,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
         }
 
-        let filled = self.filled(turns);
+        // Of a short loop only what one comparison says is worth asking ahead of it.
+        let (movers, indexes, steps) = if changes.is_short { Default::default() } else { (movers, indexes, steps) };
+        let filled = if movers.is_empty() { Vec::new() } else { self.filled(turns) };
+        let takes = !(indexes.is_empty() && filled.is_empty() && ranged.is_empty());
 
-        (size <= TWICE && !(indexes.is_empty() && filled.is_empty())).then_some(Counted {
-            movers,
-            indexes,
-            steps,
-            filled,
-        })
+        (size <= TWICE && takes).then_some(Counted { movers, indexes, steps, filled, ranged })
     }
 
     /// The lists made with room for what a loop adds, which each turn of this one adds at most one element to.
@@ -1040,6 +1041,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let inside = self.builder.build_int_compare(IntPredicate::ULT, index, header.length, "")?;
                 holds = self.builder.build_and(holds, inside, "")?;
             }
+        }
+        for (list, _, most) in &counted.ranged {
+            let Some(header) = self.headers.iter().find(|header| header.list == *list) else {
+                continue;
+            };
+            let most = self.context.i64_type().const_int(*most, false);
+            let inside = self.builder.build_int_compare(IntPredicate::ULT, most, header.length, "")?;
+            holds = self.builder.build_and(holds, inside, "")?;
         }
 
         Ok(holds)
