@@ -600,6 +600,7 @@ impl Checker<'_> {
             return;
         }
         let written = self.text(self.name(at));
+        eprintln!("UNDECLARED {}", String::from_utf8_lossy(written));
         // The standard library's namespaces are reached by their own names.
         if !written.starts_with(b"Sharp\\") && written != b"Internal" {
             self.found_over("non-existent-class-like", at);
@@ -1703,8 +1704,13 @@ impl Checker<'_> {
             let Some(hint) = self.child(one, NodeKind::Hint) else {
                 continue;
             };
+            let bound = self.child(one, NodeKind::LocalIdentifier);
+            // A pattern with parts of its own names an enum's case, which is no type.
+            if bound.is_none() && self.parts(one).len() > 1 {
+                continue;
+            }
             let wanted = self.hint(hint, self.class, self.member);
-            let Some(bound) = self.child(one, NodeKind::LocalIdentifier) else {
+            let Some(bound) = bound else {
                 continue;
             };
             let called = self.name(bound);
