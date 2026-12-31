@@ -371,6 +371,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.stated_signatures();
     // The walk takes the classes the project declares: a pass may load more of the prelude's.
     let declared = checker.declarations.classes.len() as u32;
+    checker.field_attributes();
     // These type expressions of their own, so they run before the walk hands any file over.
     // A file's answers are held until its last class is checked.
     let mut last = HashMap::default();
@@ -409,7 +410,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         .report
         .found
         .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
-    checker.field_attributes();
     checker.project_shape();
     checker.family_keys();
     checker.declared_values();
