@@ -49,7 +49,6 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
-use crate::hook::Hook;
 use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -448,7 +447,6 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_names(declare: extern "C" fn()) {
     let _ = PROGRAM.set(declare);
-    FATAL.set(fatal);
 }
 
 /// Declares the names of the program's own code, at the first look at a name.
@@ -481,12 +479,14 @@ fn changing() -> RwLockWriteGuard<'static, Names> {
 /// PHP's own classes and functions, which a program links where it can ask for one by name.
 pub struct BuiltIns {
     classes: fn(&mut Names),
+    date: fn(&Reference) -> Option<Array>,
     functions: fn(),
 }
 
-/// What engine/built_ins.c gives.
+/// What engine/parts.c gives.
 #[unsafe(export_name = "sharp_every_built_in")]
-static EVERY_BUILT_IN: BuiltIns = BuiltIns { classes: declare_built_ins, functions: crate::library::declare_all };
+static EVERY_BUILT_IN: BuiltIns =
+    BuiltIns { classes: declare_built_ins, date: date_time::array, functions: crate::library::declare_all };
 
 unsafe extern "C" {
     safe fn sharp_built_ins() -> *const c_void;
@@ -497,6 +497,11 @@ fn built_ins() -> Option<&'static BuiltIns> {
     unsafe { sharp_built_ins().cast::<BuiltIns>().as_ref() }
 }
 
+/// The properties of a date of PHP's own classes, or none for any other object.
+pub(crate) fn date(object: &Reference) -> Option<Array> {
+    built_ins().and_then(|built_ins| (built_ins.date)(object))
+}
+
 /// Declares each of PHP's functions by its name, where the program links them.
 pub fn declare_library() {
     // The program's own names declare the library's too, so theirs come before the library's lock is held.
@@ -504,6 +509,46 @@ pub fn declare_library() {
     if let Some(built_ins) = built_ins() {
         (built_ins.functions)();
     }
+}
+
+/// What code that knows an object by nothing but its class's name asks of it. A program whose code names no class that
+/// way links none of it, and to each question the answer is that there is no such class.
+struct NamedClasses {
+    fatal: fn(&str, &Mixed) -> Option<String>,
+    raise: fn(&[u8], &str) -> bool,
+    is_a: fn(&Reference, &[u8]) -> bool,
+    class_of: fn(&Reference) -> Option<Vec<u8>>,
+    name_of: fn(&Reference) -> Option<Vec<u8>>,
+    slots: fn(&Reference) -> Option<Shape>,
+    reaches: fn(Visibility, &[u8], &[u8]) -> bool,
+    answer: fn(&[u8], &Mixed) -> Mixed,
+}
+
+/// What engine/parts.c gives.
+#[unsafe(export_name = "sharp_every_named_class")]
+static EVERY_NAMED_CLASS: NamedClasses = NamedClasses {
+    fatal,
+    raise: |class, message| made(class, message).is_some_and(throw),
+    is_a: is_one_of,
+    class_of: declared_class,
+    name_of: declared_name,
+    slots: declared_slots,
+    reaches: reaches_declared,
+    answer: |method, value| invoke_method(method, vec![value.clone()], &class_of(value, b"")),
+};
+
+unsafe extern "C" {
+    safe fn sharp_named_classes() -> *const c_void;
+}
+
+fn named_classes() -> Option<&'static NamedClasses> {
+    // SAFETY: it gives the static above, or none.
+    unsafe { sharp_named_classes().cast::<NamedClasses>().as_ref() }
+}
+
+/// What the method of the object gives, called with nothing from code of the object's own class.
+pub(crate) fn answer(method: &[u8], object: &Mixed) -> Mixed {
+    named_classes().map_or(Mixed::Null, |asked| (asked.answer)(method, object))
 }
 
 fn declare_built_ins(names: &mut Names) {
@@ -681,7 +726,6 @@ pub fn declare_class(
     parent: &[u8],
     above: &[Vec<u8>],
 ) {
-    FATAL.set(fatal);
     let mut names = changing();
     // A class of a file that does more than declare gives its text's hash and the file, each after a mark.
     let mut name = name;
@@ -1087,6 +1131,11 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
+
+    named_classes().and_then(|asked| (asked.slots)(object))
+}
+
+fn declared_slots(object: &Reference) -> Option<Shape> {
     if let Some((class, properties)) = date_time::properties(object) {
         let properties = properties.into_iter().map(|(name, value)| Property {
             name: name.to_vec(),
@@ -2008,17 +2057,22 @@ pub fn type_name(value: &Mixed) -> String {
         Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => "array",
         Mixed::Resource(_) => "resource",
         Mixed::Object(object) => {
-            let names = known();
-            let key = match object.declared() {
-                Some(declared) => names.interpreted.get(declared as usize),
-                None => names.tables.get(&table(object.object())),
-            };
-            let name = key.and_then(|key| names.classes.get(key));
+            let name = named_classes().and_then(|asked| (asked.name_of)(object));
 
-            return name.map_or_else(|| "object".to_owned(), |class| String::from_utf8_lossy(&class.name).into_owned());
+            return name.map_or_else(|| "object".to_owned(), |name| String::from_utf8_lossy(&name).into_owned());
         }
     }
     .to_owned()
+}
+
+fn declared_name(object: &Reference) -> Option<Vec<u8>> {
+    let names = known();
+    let key = match object.declared() {
+        Some(declared) => names.interpreted.get(declared as usize),
+        None => names.tables.get(&table(object.object())),
+    };
+
+    key.and_then(|key| names.classes.get(key)).map(|class| class.name.clone())
 }
 
 /// Where the running call is made: its file and line, the class whose code makes it, and the class `static` means
@@ -2119,6 +2173,11 @@ impl Kept {
 /// Whether code of the class `from`, or of none, reaches what `declared_by` declares with the visibility.
 #[must_use]
 pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool {
+    visibility == Visibility::Public
+        || named_classes().is_some_and(|asked| (asked.reaches)(visibility, declared_by, from))
+}
+
+fn reaches_declared(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool {
     let names = known();
     let (declaring, from) = (names.named(declared_by), names.named(from));
     match visibility {
@@ -2162,18 +2221,19 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
     if std_class::properties(object).is_some() {
         return std_class::NAME.to_vec();
     }
+
+    named_classes().and_then(|asked| (asked.class_of)(object)).unwrap_or_else(|| of.to_vec())
+}
+
+fn declared_class(object: &Reference) -> Option<Vec<u8>> {
     let names = known();
-    let held = match object.declared() {
+    let key = match object.declared() {
         Some(declared) => names.interpreted.get(declared as usize),
         None => names.tables.get(&table(object.object())),
-    };
-
-    let Some(key) = held else {
-        return of.to_vec();
-    };
+    }?;
     let written = names.classes.get(key).map(|class| &class.name).filter(|name| !name.is_empty());
 
-    written.unwrap_or(key).clone()
+    Some(written.unwrap_or(key).clone())
 }
 
 /// Whether the class has the method, whoever may call it.
@@ -2589,11 +2649,9 @@ pub fn thrown() -> Option<Mixed> {
     (!object.is_null()).then(|| unsafe { Words { word: object.addr() as u64, tag: crate::mixed::OBJECT }.take() })
 }
 
-static FATAL: Hook<fn(&str, &Mixed) -> Option<String>> = Hook::new();
-
 /// What PHP prints for the exception of a PHP class that no code catches, or nothing for any other object.
 pub(crate) fn told_of(class: &str, exception: &Mixed) -> Option<String> {
-    FATAL.get().and_then(|fatal| fatal(class, exception))
+    named_classes().and_then(|asked| (asked.fatal)(class, exception))
 }
 
 fn fatal(class: &str, exception: &Mixed) -> Option<String> {
@@ -2705,6 +2763,11 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     if std_class::properties(object).is_some() {
         return folded(class) == folded(std_class::NAME);
     }
+
+    named_classes().is_some_and(|asked| (asked.is_a)(object, class))
+}
+
+fn is_one_of(object: &Reference, class: &[u8]) -> bool {
     let names = known();
     let held = match object.declared() {
         Some(declared) => names.interpreted.get(declared as usize),
@@ -2750,7 +2813,7 @@ pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
 /// has no such class compiled.
 #[must_use]
 pub fn raise(class: &[u8], message: &str) -> bool {
-    made(class, message).is_some_and(throw)
+    named_classes().is_some_and(|asked| (asked.raise)(class, message))
 }
 
 /// What a call by name that can't be made gives: it throws PHP's `Error`, and takes the arguments the call gave up.

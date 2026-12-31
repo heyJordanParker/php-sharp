@@ -7624,7 +7624,11 @@ impl<'program, 'check> Front<'program, 'check> {
         // of a text.
         let number = match (owner, method.name) {
             (b"Int", b"read") => Some(("sharp_int_read", Type::MaybeInt)),
+            (b"Int", b"digits") => Some(("sharp_int_digits", Type::Text)),
             (b"Float", b"read") => Some(("sharp_float_read", Type::Float)),
+            (b"Float", b"isNumber") => Some(("sharp_float_is_written", Type::Bool)),
+            (b"Decimal", b"isWritten") => Some(("sharp_number_is_written", Type::Bool)),
+            (b"BigInteger", b"isWritten") => Some(("sharp_int_is_written", Type::Bool)),
             (b"Int", b"format") => Some(("sharp_int_format", Type::Text)),
             (b"Int", b"toHex") => Some(("sharp_int_hex", Type::Text)),
             (b"Date", b"padded") => Some(("sharp_int_padded", Type::Text)),
@@ -7635,8 +7639,7 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"StringMembers", b"characters") => Some(("sharp_characters", Type::List(mir::Element::Counted))),
             _ => None,
         };
-        // The kinds of characters the text may be of, as the runtime numbers those of one byte. The method's own body
-        // reads a text with any other character.
+        // The kinds of characters the text may be of, as the runtime numbers them.
         let kinds = match method.name {
             b"isUppercase" => Some(0b1),
             b"isLowercase" => Some(0b10),
@@ -7797,11 +7800,14 @@ impl<'program, 'check> Front<'program, 'check> {
                 mir::Expression::Runtime("sharp_text_kinds", Type::Int, vec![text, mir::Expression::Int(kinds)]);
             let known = mir::Statement::Return(Some(compare(mir::Binary::Equal, 1)));
             let is_known = compare(mir::Binary::GreaterOrEqual, 0);
-            let ahead = [
+            let told = format!("`{}` reads UTF-8 text, and the text is not.", String::from_utf8_lossy(method.name));
+            let told = Box::new(mir::Expression::Text(told.into_bytes()));
+            let refused = mir::Expression::Exception(mir::Exception::Argument, told);
+            statements = vec![
                 mir::Statement::Set(found, asked),
                 mir::Statement::If { condition: is_known, then: vec![known], otherwise: Vec::new() },
+                mir::Statement::Throw(self.at(&method.name_span, refused)),
             ];
-            statements.splice(..0, ahead);
         }
         let name = [owner, b"::", method.name, method.suffix].concat();
         if method.watched {

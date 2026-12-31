@@ -192,6 +192,21 @@ pub(crate) fn lookup(name: &[u8]) -> Option<&'static Encoding> {
 }
 
 fn searched(name: &[u8]) -> Option<&'static Encoding> {
+    // SAFETY: it gives the static below, or none.
+    unsafe { sharp_encodings().cast::<Searches>().as_ref() }.and_then(|searches| searches(name))
+}
+
+type Searches = fn(&[u8]) -> Option<&'static Encoding>;
+
+/// What engine/parts.c gives. A program that names no encoding but UTF-8 links none of the others.
+#[unsafe(export_name = "sharp_every_encoding")]
+static EVERY_ENCODING: Searches = search;
+
+unsafe extern "C" {
+    safe fn sharp_encodings() -> *const c_void;
+}
+
+fn search(name: &[u8]) -> Option<&'static Encoding> {
     let mut ended = [0; 64];
     let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
     // No encoding's name is as long as this.

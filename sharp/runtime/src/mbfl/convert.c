@@ -6,7 +6,7 @@
 #include "rare_cp_bitvec.h"
 
 /* Which family an encoding is in: UTF-8 and its carriers' variants, UTF-8 itself, MacJapanese, and those `mb_ord` and
- * `mb_chr` refuse. */
+ * `mb_chr` refuse. Its number says it, since the encoding itself holds the tables of its characters. */
 int sharp_mb_kind(const mbfl_encoding *encoding)
 {
 	enum mbfl_no_encoding number = encoding->no_encoding;
@@ -15,10 +15,10 @@ int sharp_mb_kind(const mbfl_encoding *encoding)
 	if (number >= mbfl_no_encoding_utf8 && number <= mbfl_no_encoding_utf8_sb) {
 		kind |= 1;
 	}
-	if (encoding == &mbfl_encoding_utf8) {
+	if (number == mbfl_no_encoding_utf8) {
 		kind |= 2;
 	}
-	if (encoding == &mbfl_encoding_sjis_mac) {
+	if (number == mbfl_no_encoding_sjis_mac) {
 		kind |= 4;
 	}
 	if ((number >= mbfl_no_encoding_invalid && number <= mbfl_no_encoding_qprint)

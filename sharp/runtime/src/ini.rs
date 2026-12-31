@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::Warn;
+use crate::hook::Hook;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::number;
@@ -271,6 +272,18 @@ thread_local! {
     static CHANGED: RefCell<BTreeMap<&'static str, Vec<u8>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+/// The level of errors a setting that changed says.
+static REPORTED: Hook<fn() -> i64> = Hook::new();
+
+fn change(name: &'static str, value: Vec<u8>) {
+    REPORTED.set(changed_level);
+    CHANGED.with_borrow_mut(|changed| changed.insert(name, value));
+}
+
+fn changed_level() -> i64 {
+    CHANGED.with_borrow(|changed| changed.get("error_reporting").map_or(E_ALL, |level| intval(level, 10)))
+}
+
 static PLACES: LazyLock<HashMap<&[u8], usize, foldhash::fast::RandomState>> =
     LazyLock::new(|| DEFAULTS.iter().enumerate().map(|(at, (name, _, _))| (name.as_bytes(), at)).collect());
 
@@ -310,7 +323,7 @@ pub fn ini_set(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let was = current(name, default).unwrap_or_default();
-    CHANGED.with_borrow_mut(|changed| changed.insert(name, value.to_vec()));
+    change(name, value.to_vec());
     forget_kept(name);
 
     Some(was)
@@ -357,9 +370,9 @@ pub fn ini_get_all(extension: Option<&[u8]>, details: bool, warn: &mut Warn<'_>)
 /// PHP's `error_reporting`: the level there was, which `level` replaces.
 #[must_use]
 pub fn error_reporting(level: Option<i64>) -> i64 {
-    let was = CHANGED.with_borrow(|changed| changed.get("error_reporting").map_or(E_ALL, |level| intval(level, 10)));
+    let was = REPORTED.get().map_or(E_ALL, |read| read());
     if let Some(level) = level.filter(|level| *level != was) {
-        CHANGED.with_borrow_mut(|changed| changed.insert("error_reporting", level.to_string().into_bytes()));
+        change("error_reporting", level.to_string().into_bytes());
     }
 
     was

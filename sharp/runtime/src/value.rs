@@ -43,6 +43,7 @@ pub use text::sharp_text_equals;
 pub use text::sharp_text_int;
 pub use text::sharp_text_join;
 pub use text::sharp_text_join_onto;
+pub use text::sharp_text_kinds;
 pub use text::sharp_text_lines;
 
 mod fields;

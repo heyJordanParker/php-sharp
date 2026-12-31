@@ -47,6 +47,12 @@ static AT_SHUTDOWN: Hook<fn()> = Hook::new();
 /// Gives the exception no code catches to the handler `set_exception_handler` was given.
 static ON_EXCEPTION: Hook<fn(&dyn Fn() -> Mixed)> = Hook::new();
 
+/// Takes an error's level, message, file and line, and says whether it took it.
+type Handles = fn(i64, &str, &[u8], i64) -> bool;
+
+/// Gives an error to the handler `set_error_handler` was given.
+static ON_ERROR: Hook<Handles> = Hook::new();
+
 /// The handlers and shutdown functions one request has set. The autoloaders are the thread's, which every request
 /// loads by.
 #[derive(Default)]
@@ -115,6 +121,7 @@ pub fn get_error_handler() -> Mixed {
 #[must_use = "PHP gives the handler it replaces"]
 pub fn set_error_handler(handler: Mixed, levels: i64) -> Mixed {
     let was = get_error_handler();
+    ON_ERROR.set(handle_error);
     ERRORS.with_borrow_mut(|set| set.push((handler, levels)));
 
     was
@@ -152,22 +159,8 @@ pub fn restore_exception_handler() {
 /// Gives an error of `level` to the handler that takes it, and otherwise writes it as PHP does, where
 /// `error_reporting` asks for its level.
 pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
-    if !HANDLING.get() {
-        let handler = ERRORS.with_borrow(|set| {
-            set.last()
-                .filter(|(handler, levels)| !matches!(handler, Mixed::Null) && levels & level != 0)
-                .map(|(handler, _)| handler.clone())
-        });
-        if let Some(handler) = handler {
-            HANDLING.set(true);
-            let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
-            let answer = names::call_value(&handler, given);
-            HANDLING.set(false);
-            // Only `false` asks for PHP's own report.
-            if crate::throw::throwing() || !matches!(answer, Some(Mixed::Bool(false))) {
-                return;
-            }
-        }
+    if !HANDLING.get() && ON_ERROR.get().is_some_and(|handle| handle(level, message, file, line)) {
+        return;
     }
     let reported = Reported { level, message: message.as_bytes().to_vec(), file: file.to_vec(), line };
     LAST.set(Some(reported));
@@ -184,6 +177,24 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
         output.write_all(file)?;
         writeln!(output, " on line {line}")
     });
+}
+
+fn handle_error(level: i64, message: &str, file: &[u8], line: i64) -> bool {
+    let handler = ERRORS.with_borrow(|set| {
+        set.last()
+            .filter(|(handler, levels)| !matches!(handler, Mixed::Null) && levels & level != 0)
+            .map(|(handler, _)| handler.clone())
+    });
+    let Some(handler) = handler else {
+        return false;
+    };
+    HANDLING.set(true);
+    let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
+    let answer = names::call_value(&handler, given);
+    HANDLING.set(false);
+
+    // Only `false` asks for PHP's own report.
+    crate::throw::throwing() || !matches!(answer, Some(Mixed::Bool(false)))
 }
 
 /// Gives the exception no code catches to the handler set for it, and ends the program as PHP does once the handler

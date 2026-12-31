@@ -17,7 +17,6 @@ use std::rc::Rc;
 use foldhash::fast::RandomState;
 
 use crate::any::boxed;
-use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -644,7 +643,7 @@ impl Encoder {
         if object.described().is_some() {
             return self.object_of(object);
         }
-        match std_class::properties(object).or_else(|| date_time::array(object)) {
+        match std_class::properties(object).or_else(|| names::date(object)) {
             Some(properties) => self.entries(false, properties.len(), properties.iter()),
             None => self.object_of(object),
         }
@@ -936,8 +935,7 @@ impl Encoder {
 
     fn open_object(&mut self, object: &Reference, value: &Mixed) -> Result<(), JsonError> {
         if names::is_a(value, b"JsonSerializable") {
-            let class = names::class_of(value, b"");
-            let given = names::invoke_method(b"jsonSerialize", vec![value.clone()], &class);
+            let given = names::answer(b"jsonSerialize", value);
             // An object that gives itself writes its properties.
             if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
                 return self.value(&given);

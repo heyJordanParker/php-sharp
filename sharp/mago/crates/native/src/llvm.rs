@@ -981,7 +981,7 @@ fn emit<'context>(
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
-    let plain = by_name::leave_out(context, module)?;
+    let plain = by_name::leave_out(context, module, program, names_declared.is_some())?;
     keep_arguments(context, module, &builder, main)?;
     if !plain {
         trace::hand(context, module, &builder)?;

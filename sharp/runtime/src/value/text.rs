@@ -1444,16 +1444,52 @@ static KINDS: [u8; 128] = {
     kinds
 };
 
-/// Whether every character of the text is of one of the `kinds`, 1 or 0, or -1 where one takes more than a byte. An
-/// empty text is of none.
+/// Whether every character of the text is of one of the `kinds`, 1 or 0, or -1 where the text is not UTF-8. An empty text
+/// is of none.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_kinds(text: ManuallyDrop<Text>, kinds: i64) -> i64 {
     let is_of = |byte: u8| KINDS.get(usize::from(byte)).map_or(-1, |kind| i64::from(kind & kinds as u8 != 0));
-    if let [byte] = **text {
-        return is_of(byte);
+    let found = match **text {
+        [byte] => is_of(byte),
+        _ => text.iter().map(|byte| is_of(*byte)).fold(i64::from(!text.is_empty()), i64::min),
+    };
+
+    if found < 0 { wide_kinds(&text, kinds) } else { found }
+}
+
+/// The kinds of the characters of 128 places at a time: the block of each such run, then the blocks, of half a byte a
+/// character. No character past the last run is of any.
+static LETTERS: &[u8; 14152] = include_bytes!("letters.bin");
+const RUNS: usize = 0x648;
+
+/// The bits of the kinds a block numbers: none, a letter in upper case, one in lower case, a digit and a space. The next
+/// is any other letter.
+const NUMBERED: [u8; 5] = [0, 1, 2, 4, 8];
+
+#[cold]
+#[inline(never)]
+fn wide_kinds(text: &[u8], kinds: i64) -> i64 {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return -1;
+    };
+
+    i64::from(text.chars().all(|character| is_of_kinds(character, kinds)))
+}
+
+fn is_of_kinds(character: char, kinds: i64) -> bool {
+    let place = character as usize;
+    let (index, blocks) = LETTERS.split_at(RUNS);
+    let Some(&block) = index.get(place >> 7) else {
+        return false;
+    };
+    let pair = blocks[usize::from(block) * 64 + (place & 127) / 2];
+    let number = (pair >> (place % 2 * 4)) & 15;
+    if number == 5 {
+        // A letter in neither case is of a text of letters, which asks for both cases.
+        return kinds & 3 == 3;
     }
 
-    text.iter().map(|byte| is_of(*byte)).fold(i64::from(!text.is_empty()), i64::min)
+    i64::from(NUMBERED[usize::from(number)]) & kinds != 0
 }
 
 /// Whether the text is as many bytes as stand at `start`. Null is none.

@@ -1969,9 +1969,67 @@ pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
     if let Some(float) = plain_float(&text) {
         return float;
     }
-    let digits = |bytes: &[u8]| bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    let bytes: &[u8] = &text;
-    let unsigned = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
+    if !is_float(&text) {
+        return f64::NAN;
+    }
+
+    std::str::from_utf8(&text)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|float| float.is_finite())
+        .unwrap_or(f64::NAN)
+}
+
+fn unsigned(text: &[u8]) -> &[u8] {
+    text.strip_prefix(b"-").or_else(|| text.strip_prefix(b"+")).unwrap_or(text)
+}
+
+/// How many digits the text starts with.
+fn digits(text: &[u8]) -> usize {
+    text.iter().take_while(|byte| byte.is_ascii_digit()).count()
+}
+
+/// Whether the text is an `int` in decimal of any size, after a sign or none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_is_written(text: ManuallyDrop<Text>) -> bool {
+    let written = unsigned(&text);
+
+    !written.is_empty() && digits(written) == written.len()
+}
+
+/// Whether the text is a number in decimal with no exponent, whose point stands between digits, after a sign or none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_is_written(text: ManuallyDrop<Text>) -> bool {
+    let written = unsigned(&text);
+    let whole = digits(written);
+    let fraction = written[whole..].strip_prefix(b".");
+
+    whole > 0 && fraction.map_or(whole == written.len(), |places| !places.is_empty() && digits(places) == places.len())
+}
+
+/// The sign and the digits in `radix`, from 2 to 36, that `text` is, without the zeros it starts with, or null where it
+/// is something else.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_digits(text: ManuallyDrop<Text>, radix: i64) -> Option<Text> {
+    let written = unsigned(&text);
+    let is_digit = |byte: &u8| char::from(*byte).to_digit(36).is_some_and(|digit| i64::from(digit) < radix);
+    if written.is_empty() || !written.iter().all(is_digit) {
+        return None;
+    }
+    let zeros = written.iter().take_while(|byte| **byte == b'0').count().min(written.len() - 1);
+    let sign = &text[..text.len() - written.len()];
+
+    Some(Text::new([sign, &written[zeros..]].concat()))
+}
+
+/// Whether `text` writes a `float` in decimal, after a sign or none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_is_written(text: ManuallyDrop<Text>) -> bool {
+    is_float(&text)
+}
+
+fn is_float(text: &[u8]) -> bool {
+    let unsigned = unsigned(text);
     let whole = digits(unsigned);
     let mut rest = &unsigned[whole..];
     let mut written = whole > 0;
@@ -1981,20 +2039,13 @@ pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
         rest = &fraction[places..];
     }
     if let Some(exponent) = rest.strip_prefix(b"e").or_else(|| rest.strip_prefix(b"E")) {
-        let exponent = exponent.strip_prefix(b"-").or_else(|| exponent.strip_prefix(b"+")).unwrap_or(exponent);
+        let exponent = self::unsigned(exponent);
         let places = digits(exponent);
         written &= places > 0;
         rest = &exponent[places..];
     }
-    if !written || !rest.is_empty() {
-        return f64::NAN;
-    }
 
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.parse::<f64>().ok())
-        .filter(|float| float.is_finite())
-        .unwrap_or(f64::NAN)
+    written && rest.is_empty()
 }
 
 /// `Int.format`: the `int` with `separator` between each three digits.
