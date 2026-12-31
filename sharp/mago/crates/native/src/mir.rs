@@ -283,6 +283,28 @@ pub enum Type {
     /// The fields of an object of a class, held as they are and by no reference, which [`crate::flat`] puts in the place
     /// of [`Type::Object`] where nothing tells the two apart.
     Struct(Flat),
+    /// An `int` that a field or a `List` holds in fewer bytes, which [`crate::narrow`] puts in the place of [`Type::Int`]
+    /// where each number that gets there fits. It is one of [`Type::Int`] again wherever code reads it.
+    Small(Width),
+}
+
+/// The bytes that hold an `int` which is always small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Width {
+    /// One byte, for a number from 0 to 255.
+    Byte,
+    /// Four bytes, with a sign.
+    Half,
+}
+
+impl Width {
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::Byte => 1,
+            Self::Half => 4,
+        }
+    }
 }
 
 /// What the entries of a [`Type::Packed`] are.
@@ -328,6 +350,7 @@ impl Flat {
             end = match field {
                 Type::Bool => end + 1,
                 Type::MaybeBool => end + 2,
+                Type::Small(width) => end.next_multiple_of(width.bytes()) + width.bytes(),
                 Type::MaybeInt | Type::MaybeFloat => start + 16,
                 Type::Struct(held) => {
                     let (words, within) = held.words();
@@ -353,7 +376,7 @@ impl Flat {
     pub fn leads(self) -> bool {
         self.fields.iter().any(|field| match field {
             Type::Struct(held) => held.leads(),
-            Type::List(Element::Word | Element::Byte) => false,
+            Type::List(Element::Word | Element::Byte | Element::Small(_)) => false,
             Type::List(Element::Flat(held)) => held.leads(),
             field => field.may_hold_objects(),
         })
@@ -387,6 +410,8 @@ pub enum Element {
     Maybe,
     /// The fields of a [`Type::Struct`].
     Flat(Flat),
+    /// An `int`, in as many bytes.
+    Small(Width),
 }
 
 impl Element {
@@ -397,6 +422,8 @@ impl Element {
             Element::Byte => "sharp_list_extend_bytes",
             Element::Counted | Element::Flat(_) => "sharp_list_extend_references",
             Element::Mixed => "sharp_list_extend_mixed",
+            Element::Small(Width::Byte) => "sharp_list_extend_small",
+            Element::Small(Width::Half) => "sharp_list_extend_halves",
         }
     }
 }
@@ -465,6 +492,7 @@ impl Type {
             | Type::Array => Element::Counted,
             Type::Mixed => Element::Mixed,
             Type::Struct(flat) => Element::Flat(flat),
+            Type::Small(width) => Element::Small(width),
         }
     }
 }
@@ -719,6 +747,10 @@ pub enum Expression {
     Fields(Flat, Option<Box<Expression>>, Vec<(usize, Expression)>),
     /// The field of a [`Type::Struct`], by its index.
     Part(Box<Expression>, usize),
+    /// The `int`, which fits, as a [`Type::Small`].
+    Small(Width, Box<Expression>),
+    /// The [`Type::Small`] as the `int` it is.
+    Whole(Width, Box<Expression>),
     /// The one object of an enum's case, by its index.
     Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.

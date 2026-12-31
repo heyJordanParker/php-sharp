@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6575,6 +6575,217 @@ Integer overflow
 13 -10 491232
 OUTPUT
 echo "an int throws where a result fits none"
+}
+
+small_numbers() {
+# Lists and fields of ints that are always small, at the ends of what each width holds, in a native build.
+cd "$project"
+"$sharp" new console small-numbers-app
+cd small-numbers-app
+cat > app/Cell.sharp <<'SHARP'
+namespace App;
+
+internal class Cell
+{
+    internal int low { get; set; } = 0;
+
+    internal int high { get; set; } = 0;
+
+    internal int wide { get; set; } = 0;
+
+    internal List<int> marks { get; set; } = [];
+
+    internal Cell(internal int id { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string shown(List<int> values) => values.map((int value) => `${value}`).join(" ");
+
+    private List<int> counted(int from, int count, int by)
+    {
+        List<int> made = [];
+        for (let index = 0; index < count; index++) {
+            made.add(from + (index * by) % 200);
+        }
+
+        return made;
+    }
+
+    private void bytes()
+    {
+        List<int> values = [0, 1, 254, 255];
+        values.add(17);
+        values[0] = 200;
+        values.insert(1, 255);
+        const before = values.set(2, 9);
+        const gone = values.removeAt(3);
+        const last = values.removeLast();
+        this.console.writeLine(`${this.shown(values)} ${before} ${gone} ${last}`);
+        this.console.writeLine(`${this.shown(values.reversed())} ${this.shown(values.slice(1, 3))} ${values.max()} ${values.min()}`);
+        this.console.writeLine(`${values.contains(255)} ${values.contains(-1)} ${values.contains(256)} ${values.indexOf(9) ?? -1}`);
+        this.console.writeLine(this.shown([...values, 3, ...values]));
+        this.console.writeLine(`${values.sumOf((int value) => value)} ${values.any((int value) => value == 254)}`);
+        const other = values;
+        values[0]++;
+        values[1] -= 5;
+        this.console.writeLine(`${this.shown(other)} | ${this.shown(values)} ${other == values}`);
+        values.clear();
+        this.console.writeLine(`${values.count()} ${values.getOrNull(0) ?? -7} ${other.getOrNull(1) ?? -7}`);
+    }
+
+    private void past()
+    {
+        List<int> values = [255];
+        values.add(256);
+        this.console.writeLine(this.shown(values));
+        List<int> signed = [-2147483648, 2147483647];
+        signed.add(-1);
+        this.console.writeLine(`${this.shown(signed)} ${signed[0] - 1} ${signed[1] + 1}`);
+        List<int> wide = [-2147483649];
+        wide.add(2147483648);
+        this.console.writeLine(`${this.shown(wide)} ${wide[0] + 1}`);
+        List<int> below = [-1];
+        below.add(255);
+        this.console.writeLine(`${this.shown(below)} ${this.shown(below.sortedBy((int value) => -value))}`);
+        List<int> sum = [];
+        let at = 1;
+        for (let index = 0; index < 40; index++) {
+            sum.add(at);
+            at *= 2;
+        }
+        this.console.writeLine(`${sum[39]} ${sum[31]} ${sum[8]}`);
+    }
+
+    private void nested()
+    {
+        List<List<int>> rows = [];
+        for (let row = 0; row < 5; row++) {
+            rows.add(this.counted(row, 5, 7));
+        }
+        rows[2][3] = 77;
+        rows[4].add(255);
+        const taken = rows.removeAt(1);
+        const copy = rows[2];
+        rows[2][0] = 250;
+        this.console.writeLine(rows.map((List<int> row) => this.shown(row)).join(" / "));
+        this.console.writeLine(`${this.shown(taken)} | ${this.shown(copy)} ${rows[0].count()}`);
+        const long = this.counted(0, 5000, 3);
+        this.console.writeLine(`${long.count()} ${long[4999]} ${long.sumOf((int value) => value)} ${long.distinct().count()}`);
+        const pairs = long.zip(long.reversed()).slice(0, 3);
+        this.console.writeLine(pairs.map(([int, int] pair) => `${pair[0]}:${pair[1]}`).join(" "));
+        this.console.writeLine(long.chunked(900).map((List<int> part) => `${part.count()}:${part.last()}`).join(" "));
+    }
+
+    private void fields()
+    {
+        List<Pixel> pixels = [];
+        for (let index = 0; index < 300; index++) {
+            pixels.add(new Pixel(index % 256, 255 - index % 256, 3, -index * 1000));
+        }
+        const one = pixels[299];
+        const equal = pixels[1] == new Pixel(1, 254, 3, -1000);
+        this.console.writeLine(`${one.red} ${one.green} ${one.blue} ${one.depth} ${equal} ${pixels[256] == pixels[0]}`);
+        List<Cell> cells = [];
+        for (let index = 0; index < 20; index++) {
+            const cell = new Cell(index);
+            cell.low = index * 12;
+            cell.high = -index * 70000;
+            cell.wide = index * 4000000000;
+            cell.low += 15;
+            cell.high--;
+            cell.marks.add(index);
+            cell.marks.add(255 - index);
+            cells.add(cell);
+        }
+        const last = cells[19];
+        this.console.writeLine(`${last.id} ${last.low} ${last.high} ${last.wide} ${this.shown(last.marks)}`);
+        this.console.writeLine(`${cells.sumOf((Cell cell) => cell.low + cell.high)}`);
+        Map<int, List<int>> grid = [:];
+        for (const cell of cells) {
+            grid[cell.id % 3] = [...grid[cell.id % 3] ?? [], cell.low];
+        }
+        this.console.writeLine(grid.values().map((List<int> row) => this.shown(row)).join(" / "));
+    }
+
+    private void texts()
+    {
+        const points = "aé€😀z".codePoints();
+        const raw = "héllo".toBytes().toList();
+        this.console.writeLine(`${this.shown(points)} | ${this.shown(raw)} ${raw.toBytes().toText()}`);
+        const ascii = "plain".codePoints();
+        this.console.writeLine(`${this.shown(ascii)} ${ascii[1]} ${this.shown([...ascii, 7])}`);
+        const written = "[1,2,255]";
+        this.console.writeLine(`${written}`);
+    }
+
+    public void main()
+    {
+        this.bytes();
+        this.past();
+        this.nested();
+        this.fields();
+        this.texts();
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Pixel.sharp <<'SHARP'
+namespace App;
+
+internal struct Pixel
+{
+    public Pixel(
+        internal int red { get; },
+        internal int green { get; },
+        internal int blue { get; },
+        internal int depth { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/small-numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/small-numbers" > small-numbers.out
+diff - small-numbers.out <<'OUTPUT'
+200 255 9 255 1 254 17
+255 9 255 200 255 9 255 9
+true false false 2
+200 255 9 255 3 200 255 9 255
+719 false
+200 255 9 255 | 201 250 9 255 false
+0 -7 255
+255 256
+-2147483648 2147483647 -1 -2147483649 2147483648
+-2147483649 2147483648 -2147483648
+-1 255 255 -1
+549755813888 2147483648 256
+0 7 14 21 28 / 2 9 16 77 30 / 250 10 17 24 31 / 4 11 18 25 32 255
+1 8 15 22 29 | 3 10 17 24 31 5
+5000 197 497500 200
+0:197 3:194 6:191
+900:97 900:197 900:97 900:197 900:97 500:197
+43 212 3 -299000 true false
+19 243 -1330001 76000000000 19 236
+-13297440
+15 51 87 123 159 195 231 / 27 63 99 135 171 207 243 / 39 75 111 147 183 219
+97 233 8364 128512 122 | 104 195 169 108 108 111 héllo
+112 108 97 105 110 108 112 108 97 105 110 7
+[1,2,255]
+OUTPUT
+echo "small ints keep their numbers in lists and fields"
 }
 
 cut_texts() {

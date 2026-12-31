@@ -136,6 +136,8 @@ impl<'program> Closing<'program> {
                 | Expression::Then(..)
                 | Expression::Unary(..)
                 | Expression::Part(..)
+                | Expression::Small(..)
+                | Expression::Whole(..)
                 | Expression::Case(..)
                 | Expression::Field(..)
                 | Expression::IsWritten(..)

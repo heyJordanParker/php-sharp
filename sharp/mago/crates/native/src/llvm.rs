@@ -35,6 +35,7 @@ use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::BasicType;
 use inkwell::types::BasicTypeEnum;
 use inkwell::types::FunctionType;
+use inkwell::types::IntType;
 use inkwell::types::StructType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
@@ -85,6 +86,7 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::mir::Width;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
@@ -320,6 +322,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
+        Type::Small(width) => small(context, width).into(),
         Type::Object
         | Type::Text
         | Type::List(_)
@@ -343,6 +346,13 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
             let fields: Vec<BasicTypeEnum<'_>> = flat.fields.iter().map(|kind| value_type(context, *kind)).collect();
             context.struct_type(&[context.struct_type(&fields, false).into()], false).into()
         }
+    }
+}
+
+fn small(context: &Context, width: Width) -> IntType<'_> {
+    match width {
+        Width::Byte => context.i8_type(),
+        Width::Half => context.i32_type(),
     }
 }
 
@@ -560,7 +570,10 @@ fn emit<'context>(
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
             fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
-                Some(CaseValue::Int(value)) => context.i64_type().const_int(value.cast_unsigned(), false).into(),
+                Some(CaseValue::Int(value)) => match value_type(context, *kind) {
+                    BasicTypeEnum::IntType(kind) => kind.const_int(value.cast_unsigned(), false).into(),
+                    _ => context.i64_type().const_int(value.cast_unsigned(), false).into(),
+                },
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
@@ -1623,9 +1636,9 @@ impl<'context, 'module> Counting<'context, 'module> {
     /// What releases a value of the type.
     fn releases(&self, kind: Type) -> FunctionValue<'context> {
         match kind {
-            Type::Text | Type::List(Element::Word | Element::Byte) | Type::Packed(Pack { leads: false, .. }) => {
-                self.release_plain
-            }
+            Type::Text
+            | Type::List(Element::Word | Element::Byte | Element::Small(_))
+            | Type::Packed(Pack { leads: false, .. }) => self.release_plain,
             Type::List(Element::Flat(flat)) if !flat.leads() => self.release_plain,
             _ => self.release,
         }
@@ -2988,6 +3001,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
             Element::Mixed => value_type(self.context, Type::Mixed),
             Element::Flat(flat) => value_type(self.context, Type::Struct(flat)),
+            Element::Small(width) => small(self.context, width).into(),
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
@@ -3367,7 +3381,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Word | Element::Maybe | Element::Byte => 0,
             Element::Counted => 1,
             Element::Mixed => 2,
-            Element::Flat(_) => return Err(Failure::new("a table of the fields of objects")),
+            Element::Flat(_) | Element::Small(_) => return Err(Failure::new("a table of the fields of objects")),
         };
         let kind = self.context.i8_type().const_int(kind, false);
         // The table becomes the holder of each key and value.
@@ -4011,6 +4025,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
             Expression::Value(flat, constructor, arguments) => self.fields_of_new(*flat, constructor.0, arguments)?,
             Expression::Fields(flat, from, values) => self.fields(*flat, from.as_deref(), values)?,
+            Expression::Small(width, value) => {
+                let value = self.value(value)?.into_int_value();
+                self.builder.build_int_truncate(value, small(self.context, *width), "")?.into()
+            }
+            Expression::Whole(width, value) => {
+                let value = self.value(value)?.into_int_value();
+                match width {
+                    Width::Byte => self.builder.build_int_z_extend(value, integer, "")?.into(),
+                    Width::Half => self.builder.build_int_s_extend(value, integer, "")?.into(),
+                }
+            }
             Expression::Part(value, index) => {
                 let (value, lent) = self.glance(value)?;
                 let field = self.field_of(value, *index)?;
@@ -4146,6 +4171,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     | Type::Async
                     | Type::Array
                     | Type::Struct(_)
+                    | Type::Small(_)
                     | Type::Mixed => {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
@@ -5709,6 +5735,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<(), Failure> {
         if let Some(end) = self.tags.end(class, index)
             && let Some(load) = value.as_instruction_value()
+            && load.get_type() == self.context.i64_type().into()
         {
             memory::below(self.context, load, end)?;
         }

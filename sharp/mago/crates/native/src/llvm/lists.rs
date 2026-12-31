@@ -26,6 +26,7 @@ use crate::mir::Expression;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Type;
+use crate::mir::Width;
 use crate::walk::Node;
 use crate::walk::each;
 
@@ -42,6 +43,8 @@ pub(super) fn name_of(element: Element) -> &'static str {
         Element::Counted => "references",
         Element::Mixed => "mixed",
         Element::Flat(_) => "fields",
+        Element::Small(Width::Byte) => "small",
+        Element::Small(Width::Half) => "halves",
     }
 }
 
@@ -710,7 +713,12 @@ pub(super) fn held_as(value: BasicValueEnum<'_>) -> Held {
     held_by(match value {
         _ if is_mixed(value) => Element::Mixed,
         BasicValueEnum::PointerValue(_) => Element::Counted,
-        BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => Element::Byte,
+        BasicValueEnum::IntValue(number) => match number.get_type().get_bit_width() {
+            1 => Element::Byte,
+            8 => Element::Small(Width::Byte),
+            32 => Element::Small(Width::Half),
+            _ => Element::Word,
+        },
         _ => Element::Word,
     })
 }

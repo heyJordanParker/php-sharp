@@ -407,6 +407,8 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::Some(value)
         | Expression::Unwrap(value)
         | Expression::Part(value, _)
+        | Expression::Small(_, value)
+        | Expression::Whole(_, value)
         | Expression::IsNull(value)
         | Expression::Collected(_, value)
         | Expression::Parsed(_, value, ..)

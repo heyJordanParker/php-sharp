@@ -37,6 +37,8 @@ mod letters;
 mod live;
 pub mod mir;
 #[cfg(feature = "llvm")]
+mod narrow;
+#[cfg(feature = "llvm")]
 mod numbers;
 pub mod package;
 #[cfg(feature = "llvm")]

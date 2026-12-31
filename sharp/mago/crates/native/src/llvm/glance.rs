@@ -124,7 +124,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     pub(super) fn is_quiet(&self, expression: &Expression) -> bool {
         match expression {
             Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) => true,
-            Expression::At(_, value) | Expression::Unary(_, value) | Expression::IsNull(value) => self.is_quiet(value),
+            Expression::At(_, value)
+            | Expression::Unary(_, value)
+            | Expression::IsNull(value)
+            | Expression::Small(_, value)
+            | Expression::Whole(_, value) => self.is_quiet(value),
             Expression::Binary(_, _, one, other) | Expression::And(one, other) | Expression::Or(one, other) => {
                 self.is_quiet(one) && self.is_quiet(other)
             }

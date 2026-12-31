@@ -24,6 +24,9 @@ use crate::walk::children;
 use crate::walk::each_in;
 use crate::walk::parts;
 
+/// How the name of the class of all cases of an enum ends.
+pub(crate) const WHOLE: &[u8] = b"::whole";
+
 /// The enums with data, by what one class for each of them needs.
 #[derive(Debug, Default)]
 pub(crate) struct Sums {
@@ -138,7 +141,7 @@ fn whole_of(classes: &[Class], cases: &[usize], places: &mut HashMap<(usize, usi
     let one = &classes[cases[0]];
 
     Class {
-        name: [one.name.as_slice(), b"::whole"].concat(),
+        name: [one.name.as_slice(), WHOLE].concat(),
         fields,
         methods: vec![None; one.methods.len()],
         cases: Vec::new(),

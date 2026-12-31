@@ -306,6 +306,8 @@ fn is_quiet(expression: &Expression) -> bool {
         | Expression::Count(value)
         | Expression::TextLength(value)
         | Expression::Field(value, ..)
+        | Expression::Small(_, value)
+        | Expression::Whole(_, value)
         | Expression::Part(value, _) => is_quiet(value),
         Expression::Index(one, other, _) => is_quiet(one) && is_quiet(other),
         Expression::Within(index, start, count) => [index, start, count].iter().all(|part| is_quiet(part)),

@@ -77,15 +77,21 @@ pub(super) fn among<'context>(
     value: BasicValueEnum<'context>,
     range: Range,
 ) -> Result<(), Failure> {
-    let integer = context.i64_type();
     let load = value.as_instruction_value().filter(|load| load.get_opcode() == InstructionOpcode::Load);
-    let Some(load) = load.filter(|load| load.get_type() == integer.into() && range.is_known()) else {
+    let (Some(load), BasicTypeEnum::IntType(kind)) = (load, value.get_type()) else {
         return Ok(());
     };
-    let [least, end] =
-        [range.least, range.most.wrapping_add(1)].map(|end| integer.const_int(end.cast_unsigned(), true).into());
+    if kind.get_bit_width() == 1 || !range.is_known() {
+        return Ok(());
+    }
+    let end = |end: i64| kind.const_int(end.cast_unsigned(), true).into();
+    let ends = [end(range.least), end(range.most.wrapping_add(1))];
+    // Every number of the type says nothing.
+    if ends[0] == ends[1] {
+        return Ok(());
+    }
 
-    load.set_metadata(context.metadata_node(&[least, end]), context.get_kind_id("range"))
+    load.set_metadata(context.metadata_node(&ends), context.get_kind_id("range"))
         .map_err(|_| Failure::new("a load takes no metadata"))
 }
 

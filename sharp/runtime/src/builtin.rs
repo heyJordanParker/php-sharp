@@ -882,6 +882,16 @@ mod text {
         })
     }
 
+    /// [`sharp_code_points`] for a list whose `int`s are small.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_code_points_halves(text: Taken) -> List<i32> {
+        List::new(if text.is_ascii() {
+            text.iter().map(|&sign| i32::from(sign)).collect()
+        } else {
+            String::from_utf8_lossy(&text).chars().map(|sign| u32::from(sign).cast_signed()).collect()
+        })
+    }
+
     /// Each character as a text of its own.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_characters(text: Taken) -> List<Text> {
@@ -1161,15 +1171,45 @@ mod text {
         List::new(data.iter().map(|&byte| i64::from(byte)).collect())
     }
 
+    /// [`sharp_byte_values`] for a list whose `int`s are small.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_byte_values_small(data: Taken) -> List<u8> {
+        List::new(data.to_vec())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_byte_values_halves(data: Taken) -> List<i32> {
+        List::new(data.iter().map(|&byte| i32::from(byte)).collect())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
         // PHP keeps the lowest eight bits of each.
         if **format == *b"C*" {
             return Text::new(values.iter().map(|&value| value as u8).collect());
         }
-        let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();
 
-        Text::new(quietly(|warn| pack::pack(&format, &values, warn)).unwrap_or_default())
+        packed(&format, &values)
+    }
+
+    /// [`sharp_pack_ints`] for a list whose `int`s are small.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack_ints_small(format: Taken, values: ManuallyDrop<List<u8>>) -> Text {
+        if **format == *b"C*" { Text::of(&values) } else { packed(&format, &values) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack_ints_halves(format: Taken, values: ManuallyDrop<List<i32>>) -> Text {
+        packed(&format, &values)
+    }
+
+    fn packed<N>(format: &Text, values: &[N]) -> Text
+    where
+        N: Copy + Into<i64>,
+    {
+        let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value.into())).collect();
+
+        Text::new(quietly(|warn| pack::pack(format, &values, warn)).unwrap_or_default())
     }
 
     fn scalars(values: &[Mixed]) -> Vec<Scalar<'_>> {
@@ -1671,6 +1711,8 @@ macro_rules! list_reversed {
 list_reversed! {
     sharp_list_reversed_words i64,
     sharp_list_reversed_bytes bool,
+    sharp_list_reversed_small u8,
+    sharp_list_reversed_halves i32,
     sharp_list_reversed_references Reference,
 }
 
@@ -1815,6 +1857,8 @@ macro_rules! list_changes {
 list_changes! {
     i64: sharp_list_clear_words sharp_list_take_out_words sharp_list_insert_words sharp_list_extend_words,
     bool: sharp_list_clear_bytes sharp_list_take_out_bytes sharp_list_insert_bytes sharp_list_extend_bytes,
+    u8: sharp_list_clear_small sharp_list_take_out_small sharp_list_insert_small sharp_list_extend_small,
+    i32: sharp_list_clear_halves sharp_list_take_out_halves sharp_list_insert_halves sharp_list_extend_halves,
     Reference: sharp_list_clear_references sharp_list_take_out_references sharp_list_insert_references
         sharp_list_extend_references,
 }
@@ -1832,6 +1876,8 @@ macro_rules! list_runs {
 list_runs! {
     i64: sharp_list_slice_words,
     bool: sharp_list_slice_bytes,
+    u8: sharp_list_slice_small,
+    i32: sharp_list_slice_halves,
     Reference: sharp_list_slice_references,
 }
 

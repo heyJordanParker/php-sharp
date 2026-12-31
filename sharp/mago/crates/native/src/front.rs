@@ -357,7 +357,7 @@ fn missing_index(held: mir::Local, kind: Type) -> mir::Expression {
 
 fn clearing(element: Type) -> &'static str {
     match element.element() {
-        mir::Element::Word | mir::Element::Maybe => "sharp_list_clear_words",
+        mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => "sharp_list_clear_words",
         mir::Element::Byte => "sharp_list_clear_bytes",
         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_clear_references",
         mir::Element::Mixed => "sharp_list_clear_mixed",
@@ -366,7 +366,7 @@ fn clearing(element: Type) -> &'static str {
 
 fn removing(element: Type) -> &'static str {
     match element.element() {
-        mir::Element::Word | mir::Element::Maybe => "sharp_list_remove_at_words",
+        mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => "sharp_list_remove_at_words",
         mir::Element::Byte => "sharp_list_remove_at_bytes",
         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_remove_at_references",
         mir::Element::Mixed => "sharp_list_remove_at_mixed",
@@ -541,7 +541,7 @@ fn sorting(element: Type, key: Type) -> Option<&'static str> {
     };
 
     Some(match element.element() {
-        mir::Element::Word | mir::Element::Maybe => words,
+        mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => words,
         mir::Element::Byte => bytes,
         mir::Element::Counted | mir::Element::Flat(_) => references,
         mir::Element::Mixed => mixed,
@@ -9866,7 +9866,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         StringPart::BracedExpression(braced) => braced.expression,
                     };
                     parts.push(match self.type_of(body, value)? {
-                        Type::Int => mir::Part::Int(self.expression(body, value)?),
+                        Type::Int | Type::Small(_) => mir::Part::Int(self.expression(body, value)?),
                         Type::Text => mir::Part::Value(self.expression(body, value)?),
                         Type::Bool => {
                             let written = |text: &[u8]| Box::new(mir::Expression::Text(text.to_vec()));
@@ -12101,7 +12101,7 @@ impl<'program, 'check> Front<'program, 'check> {
             _ => return self.refuse(expression, "An operator on two types"),
         };
         let compiled = match kind {
-            Type::Int => true,
+            Type::Int | Type::Small(_) => true,
             Type::Float => matches!(
                 operator,
                 mir::Binary::Add
@@ -13020,7 +13020,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
                     let past = outside(held, at, *list, mir::Binary::Greater);
                     let symbol = match element.element() {
-                        mir::Element::Word | mir::Element::Maybe => "sharp_list_insert_words",
+                        mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
                         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_insert_references",
                         mir::Element::Mixed => return self.refuse(expression, "`insert` of a `List` of `Any?`"),
@@ -13087,7 +13087,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
                     let past = outside(held, at, *list, mir::Binary::GreaterOrEqual);
                     let symbol = match element.element() {
-                        mir::Element::Word | mir::Element::Maybe => "sharp_list_set_words",
+                        mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
                         mir::Element::Counted | mir::Element::Flat(_) => "sharp_list_set_references",
                         mir::Element::Mixed => "sharp_list_set_mixed",
@@ -13593,7 +13593,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let list = self.expression(body, source)?;
         let whole = Type::List(element.element());
         let references = match element.element() {
-            mir::Element::Word | mir::Element::Maybe => 0,
+            mir::Element::Word | mir::Element::Maybe | mir::Element::Small(_) => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted | mir::Element::Flat(_) => 2,
             mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of `Any?`"),

@@ -151,6 +151,8 @@ impl Places {
             | Expression::TextLength(_)
             | Expression::Valid(_)
             | Expression::IntToFloat(_)
+            | Expression::Small(..)
+            | Expression::Whole(..)
             | Expression::FloatToInt(_) => {}
             Expression::Local(local)
             | Expression::Assign(local, _)
@@ -453,7 +455,7 @@ const fn can_matter(kind: Type) -> bool {
 pub(super) fn leads(kind: Type) -> bool {
     match kind {
         Type::Struct(flat) | Type::List(Element::Flat(flat)) => flat.leads(),
-        Type::List(Element::Word | Element::Byte | Element::Maybe)
+        Type::List(Element::Word | Element::Byte | Element::Maybe | Element::Small(_))
         | Type::Table { values: Element::Word | Element::Byte | Element::Maybe, .. } => false,
         kind => kind.may_hold_objects(),
     }

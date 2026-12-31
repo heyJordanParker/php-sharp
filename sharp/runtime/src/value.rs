@@ -1409,6 +1409,28 @@ pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> 
     unsafe { List::copied(values, count) }
 }
 
+/// The `List` of the `count` values at `values`, each an `int` from 0 to 255.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_small(values: *const u8, count: usize) -> List<u8> {
+    // SAFETY: the caller's contract above.
+    unsafe { List::copied(values, count) }
+}
+
+/// The `List` of the `count` values at `values`, each an `int` that 32 bits hold.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_halves(values: *const i32, count: usize) -> List<i32> {
+    // SAFETY: the caller's contract above.
+    unsafe { List::copied(values, count) }
+}
+
 /// The `List` of the `count` objects at `values`, whose holder it becomes.
 ///
 /// # Safety
@@ -1534,6 +1556,16 @@ pub extern "C" fn sharp_list_join_bytes(left: List<bool>, right: List<bool>) -> 
     left.followed(&right)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_small(left: List<u8>, right: List<u8>) -> List<u8> {
+    left.followed(&right)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_halves(left: List<i32>, right: List<i32>) -> List<i32> {
+    left.followed(&right)
+}
+
 /// The `List` of the objects of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<Reference>) -> List<Reference> {
@@ -1576,6 +1608,8 @@ macro_rules! changes {
 changes! {
     i64: sharp_list_own_words sharp_list_grow_words sharp_list_expect_words sharp_list_roomy_words,
     bool: sharp_list_own_bytes sharp_list_grow_bytes sharp_list_expect_bytes sharp_list_roomy_bytes,
+    u8: sharp_list_own_small sharp_list_grow_small sharp_list_expect_small sharp_list_roomy_small,
+    i32: sharp_list_own_halves sharp_list_grow_halves sharp_list_expect_halves sharp_list_roomy_halves,
     Reference: sharp_list_own_references sharp_list_grow_references
         sharp_list_expect_references sharp_list_roomy_references,
     Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed sharp_list_roomy_mixed,

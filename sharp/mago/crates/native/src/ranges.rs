@@ -15,6 +15,7 @@ use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Element;
 use crate::mir::Expression;
+use crate::mir::Flat;
 use crate::mir::Function;
 use crate::mir::Local;
 use crate::mir::Place;
@@ -22,6 +23,8 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::mir::Width;
+use crate::narrow;
 use crate::range::Range;
 use crate::walk::Child;
 use crate::walk::Node;
@@ -32,6 +35,9 @@ use crate::walk::parts;
 
 /// The most elements of a list, and bytes of a text, as no process holds more.
 const MOST: Range = Range { least: 0, most: 1 << 47 };
+
+/// The field of a class of all cases of an enum that holds the number of the case.
+const TAG: usize = 0;
 
 /// How often a place grows by itself, and then to a number of the source, before it can be any.
 const GROWS: u8 = 3;
@@ -70,13 +76,14 @@ impl Ranges {
             return Self::default();
         }
         let mut functions = std::mem::take(&mut program.functions);
-        let mut finder = Finder::new(program, &functions);
-        while std::mem::take(&mut finder.changed) {
-            finder.walk(&mut functions);
+        let widths = Finder::settled(program, &mut functions).narrowed(&mut functions);
+        if let Some(widths) = widths {
+            for (class, fields) in program.classes.iter_mut().zip(widths) {
+                class.fields = fields;
+            }
+            narrow::retype(&mut program.classes, &mut functions);
         }
-        for _ in 0..TIGHTER {
-            finder.walk_again(&mut functions);
-        }
+        let mut finder = Finder::settled(program, &mut functions);
         finder.writes = true;
         finder.walk(&mut functions);
         let held = |cells: &Vec<Option<Cell>>| -> Vec<Range> {
@@ -127,6 +134,8 @@ type Cell = usize;
 type Held = usize;
 
 struct Known {
+    /// Code that is not known reads or writes the place, so it holds each `int` whole.
+    whole: bool,
     /// The place that shares the numbers of this one, or this one.
     parent: Cell,
     now: Range,
@@ -146,6 +155,16 @@ struct Collection {
     inner: Option<Held>,
     /// Code that is not known fills it.
     foreign: bool,
+    /// Code that is not known reads it, so it holds each `int` whole.
+    read: bool,
+}
+
+/// In how many bytes the places of the program hold their `int`s.
+#[derive(Default)]
+struct Widths {
+    /// The width of each field of each class, and of the elements of each collection.
+    fields: Vec<Vec<Option<Width>>>,
+    elements: Vec<Option<Width>>,
 }
 
 /// What an expression gives: its number, or the collection it is.
@@ -159,6 +178,8 @@ struct Value {
 #[derive(Clone, Default)]
 struct Around {
     locals: HashMap<usize, Range>,
+    /// The number of the case that a local holds, of an enum whose cases are one class.
+    cases: HashMap<usize, i64>,
     /// The code never gets here.
     is_over: bool,
 }
@@ -170,6 +191,11 @@ struct Finder<'program> {
     locals: Vec<Vec<Option<Cell>>>,
     returns: Vec<Option<Cell>>,
     fields: Vec<Vec<Option<Cell>>>,
+    /// The numbers that a field holds in one case, of a class of all cases of an enum: those of a write that does not
+    /// say which case are under none.
+    cased: HashMap<(usize, usize, Option<i64>), Cell>,
+    /// The case that each constructor makes, where it is one of such a class.
+    makes: Vec<Option<i64>>,
     held_locals: Vec<Vec<Option<Held>>>,
     held_returns: Vec<Option<Held>>,
     held_fields: Vec<Vec<Option<Held>>>,
@@ -192,10 +218,115 @@ struct Finder<'program> {
     tightens: bool,
     /// Whether the walk says what is sure.
     writes: bool,
+    /// The widths that the walk writes into the code.
+    widths: Option<Widths>,
+    /// Whether some expression reads a field of an object whose class this can't tell.
+    is_blind: bool,
     sure: HashMap<*const Expression, Sure>,
 }
 
 impl<'program> Finder<'program> {
+    /// Finds the numbers of each place.
+    fn settled(program: &'program Program, functions: &mut [Function]) -> Self {
+        let mut finder = Self::new(program, functions);
+        while std::mem::take(&mut finder.changed) {
+            finder.walk(functions);
+        }
+        for _ in 0..TIGHTER {
+            finder.walk_again(functions);
+        }
+
+        finder
+    }
+
+    /// Has the code hold each `int` in the fewest bytes that take it, and gives the types of the fields of each class then,
+    /// or nothing where that changes none.
+    fn narrowed(mut self, functions: &mut [Function]) -> Option<Vec<Vec<Type>>> {
+        if self.is_blind {
+            return None;
+        }
+        let widths = self.find_widths();
+        if !widths.fields.iter().flatten().chain(&widths.elements).any(Option::is_some) {
+            return None;
+        }
+        let mut fields: Vec<Vec<Type>> = self.program.classes.iter().map(|class| class.fields.clone()).collect();
+        for (class, held) in fields.iter_mut().enumerate() {
+            for (field, kind) in held.iter_mut().enumerate() {
+                if let Some(width) = widths.fields[class][field] {
+                    *kind = Type::Small(width);
+                }
+            }
+        }
+        self.widths = Some(widths);
+        self.walk(functions);
+        for (class, held) in fields.iter_mut().enumerate() {
+            for (kind, held) in held.iter_mut().zip(&self.held_fields[class]) {
+                self.list_as(*held, kind);
+            }
+        }
+        for (index, function) in functions.iter_mut().enumerate() {
+            for (kind, held) in function.locals.iter_mut().zip(&self.held_locals[index]) {
+                self.list_as(*held, kind);
+            }
+            if let Some(kind) = &mut function.returns {
+                self.list_as(self.held_returns[index], kind);
+            }
+        }
+
+        Some(fields)
+    }
+
+    fn find_widths(&self) -> Widths {
+        let elements = self.collections.iter().map(|held| {
+            let held = self.collections[self.root(held.parent)];
+            let elements = &self.known[self.cell_root(held.elements)];
+
+            if held.read || held.foreign || elements.whole { None } else { narrow::width_of(elements.now) }
+        });
+        let elements = elements.collect();
+        let width_of = |cell: &Option<Cell>| {
+            let known = &self.known[self.cell_root((*cell)?)];
+
+            if known.whole { None } else { narrow::width_of(known.now) }
+        };
+        let mut fields: Vec<Vec<Option<Width>>> =
+            self.fields.iter().map(|cells| cells.iter().map(width_of).collect()).collect();
+        // A field in fewer bytes is only of use where the objects of some class take less for it.
+        let mut useful: HashSet<Cell> = HashSet::default();
+        for ((class, widths), cells) in self.program.classes.iter().zip(&fields).zip(&self.fields) {
+            let narrow: Vec<Type> =
+                class.fields.iter().zip(widths).map(|(kind, width)| width.map_or(*kind, Type::Small)).collect();
+            if words(&narrow) < words(&class.fields) {
+                let narrowed = cells.iter().zip(widths).filter(|(_, width)| width.is_some());
+                useful.extend(narrowed.filter_map(|(cell, _)| cell.map(|cell| self.cell_root(cell))));
+            }
+        }
+        for (widths, cells) in fields.iter_mut().zip(&self.fields) {
+            for (width, cell) in widths.iter_mut().zip(cells) {
+                if !cell.is_some_and(|cell| useful.contains(&self.cell_root(cell))) {
+                    *width = None;
+                }
+            }
+        }
+
+        Widths { fields, elements }
+    }
+
+    /// The width of the elements of the collection, which this walk writes into the code.
+    fn width(&self, held: Option<Held>) -> Option<Width> {
+        self.widths.as_ref().and_then(|widths| widths.elements[self.root(held?)])
+    }
+
+    fn field_width(&self, class: usize, field: usize) -> Option<Width> {
+        self.widths.as_ref().and_then(|widths| widths.fields[class][field])
+    }
+
+    /// Writes how the list holds its elements.
+    fn list_as(&self, held: Option<Held>, kind: &mut Type) {
+        if let (Type::List(element @ Element::Word), Some(width)) = (kind, self.width(held)) {
+            *element = Element::Small(width);
+        }
+    }
     fn new(program: &'program Program, functions: &[Function]) -> Self {
         let mut made = Self {
             program,
@@ -204,6 +335,8 @@ impl<'program> Finder<'program> {
             locals: Vec::new(),
             returns: Vec::new(),
             fields: Vec::new(),
+            cased: HashMap::default(),
+            makes: functions.iter().map(|function| case_made(program, function)).collect(),
             held_locals: Vec::new(),
             held_returns: Vec::new(),
             held_fields: Vec::new(),
@@ -219,6 +352,8 @@ impl<'program> Finder<'program> {
             changed: true,
             tightens: false,
             writes: false,
+            widths: None,
+            is_blind: false,
             sure: HashMap::default(),
         };
         for function in functions {
@@ -275,11 +410,19 @@ impl<'program> Finder<'program> {
     fn fill(&mut self) {
         for (index, class) in self.program.classes.iter().enumerate() {
             for field in 0..class.fields.len() {
+                if let Some(held) = self.held_fields[index][field].filter(|_| class.json.is_some()) {
+                    self.leaves(held);
+                }
                 let Some(cell) = self.fields[index][field] else {
                     continue;
                 };
                 // A new object holds zeros, and the runtime fills an exception's.
+                let is_known = class.exception.is_none() && class.json.is_none();
                 self.put(cell, if class.exception.is_some() { Range::ALL } else { Range::of(0) });
+                if !is_known || class.fields[field] == Type::MaybeInt {
+                    let cell = self.cell_root(cell);
+                    self.known[cell].whole = true;
+                }
                 for case in &class.cases {
                     if let Some(CaseValue::Int(value)) = case.get(field) {
                         self.put(cell, Range::of(*value));
@@ -302,6 +445,9 @@ impl<'program> Finder<'program> {
         for local in 0..self.types[function].len() {
             self.any(function, local);
         }
+        if let Some(held) = self.held_returns[function] {
+            self.leaves(held);
+        }
     }
 
     /// The local holds anything of its type.
@@ -315,19 +461,25 @@ impl<'program> Finder<'program> {
     }
 
     fn cell(&mut self) -> Cell {
-        self.known.push(Known { parent: self.known.len(), now: Range::NONE, next: Range::NONE, grown: 0 });
+        self.known.push(Known {
+            whole: false,
+            parent: self.known.len(),
+            now: Range::NONE,
+            next: Range::NONE,
+            grown: 0,
+        });
 
         self.known.len() - 1
     }
 
     fn cell_of(&mut self, kind: Type) -> Option<Cell> {
-        matches!(kind, Type::Int | Type::MaybeInt).then(|| self.cell())
+        matches!(kind, Type::Int | Type::MaybeInt | Type::Small(_)).then(|| self.cell())
     }
 
     fn collection(&mut self) -> Held {
         let (elements, keys) = (self.cell(), self.cell());
         let parent = self.collections.len();
-        self.collections.push(Collection { parent, elements, keys, inner: None, foreign: false });
+        self.collections.push(Collection { parent, elements, keys, inner: None, foreign: false, read: false });
 
         parent
     }
@@ -386,6 +538,7 @@ impl<'program> Finder<'program> {
         }
         self.known[other].parent = one;
         let (now, next) = (self.known[other].now, self.known[other].next);
+        self.known[one].whole |= self.known[other].whole;
         self.known[one].now = self.known[one].now.or(now);
         self.known[one].next = self.known[one].next.or(next);
         self.changed = true;
@@ -414,6 +567,10 @@ impl<'program> Finder<'program> {
                 self.collections[one].foreign = false;
                 self.fill_with_any(one);
             }
+            if kept.read != taken.read {
+                self.collections[one].read = false;
+                self.leaves(one);
+            }
         }
     }
 
@@ -432,6 +589,18 @@ impl<'program> Finder<'program> {
         }
     }
 
+    /// Code that is not known reads the collection, and what it holds.
+    fn leaves(&mut self, held: Held) {
+        let mut next = Some(held);
+        while let Some(held) = next {
+            let held = self.root(held);
+            if std::mem::replace(&mut self.collections[held].read, true) {
+                return;
+            }
+            next = self.collections[held].inner;
+        }
+    }
+
     /// The collections that the collection holds.
     fn inner(&mut self, held: Held) -> Held {
         let held = self.root(held);
@@ -442,6 +611,9 @@ impl<'program> Finder<'program> {
         self.collections[held].inner = Some(inner);
         if self.collections[held].foreign {
             self.fill_with_any(inner);
+        }
+        if self.collections[held].read {
+            self.leaves(inner);
         }
 
         inner
@@ -546,6 +718,7 @@ impl<'program> Finder<'program> {
 
     /// The local is given the value.
     fn set(&mut self, local: Local, value: Value) {
+        self.around.cases.remove(&local.0);
         if let Some(cell) = self.locals[self.at][local.0] {
             self.put(cell, value.range);
             if !self.foreign[self.at].contains(&local.0) {
@@ -559,6 +732,7 @@ impl<'program> Finder<'program> {
     fn forget(&mut self, locals: &[usize]) {
         for local in locals {
             self.around.locals.remove(local);
+            self.around.cases.remove(local);
         }
     }
 
@@ -599,6 +773,9 @@ impl<'program> Finder<'program> {
                         self.put(cell, value.range);
                     }
                     self.moves(value, self.held_returns[self.at]);
+                    if let Some(held) = value.held.filter(|_| !self.plain[self.at]) {
+                        self.leaves(held);
+                    }
                 }
                 self.around.is_over = true;
             }
@@ -610,8 +787,13 @@ impl<'program> Finder<'program> {
             Statement::Label(_) => self.around = Around::default(),
             Statement::Append(place, value) => {
                 let list = self.place(place);
-                let value = self.value(value);
-                self.adds(value, list);
+                let given = self.value(value);
+                self.adds(given, list);
+                self.shorten(value, self.width(list));
+            }
+            Statement::Evaluate(value) => {
+                self.value(value);
+                self.dropped(value);
             }
             Statement::Clear(place, _) => {
                 self.place(place);
@@ -634,6 +816,7 @@ impl<'program> Finder<'program> {
                 };
                 let mut before = self.around.clone();
                 before.locals.retain(|local, _| !written.contains(local));
+                before.cases.retain(|local, _| !written.contains(local));
                 self.statements(body);
                 for catch in catches {
                     self.around = before.clone();
@@ -709,11 +892,14 @@ impl<'program> Finder<'program> {
     fn child(&mut self, child: Child<'_>) {
         match child {
             Child::Expression(expression) => {
-                self.value(expression);
+                if let Some(held) = self.value(expression).held {
+                    self.leaves(held);
+                }
             }
             Child::Place(place) => {
                 if let Some(held) = self.place(place) {
                     self.fill_with_any(held);
+                    self.leaves(held);
                 }
             }
             Child::Statement(statement) => self.statement(statement),
@@ -769,10 +955,20 @@ impl<'program> Finder<'program> {
             }
             Expression::Then(first, second) => {
                 self.value(first);
+                self.dropped(first);
 
                 self.value(second)
             }
-            Expression::At(_, value) | Expression::Some(value) | Expression::Unwrap(value) => self.value(value),
+            Expression::At(_, value)
+            | Expression::Some(value)
+            | Expression::Unwrap(value)
+            | Expression::Small(_, value)
+            | Expression::Whole(_, value) => self.value(value),
+            Expression::IsNull(value) => {
+                self.value(value);
+
+                Value::ANY
+            }
             Expression::Around(before, value, after) => {
                 self.statements(before);
                 let value = self.value(value);
@@ -855,34 +1051,45 @@ impl<'program> Finder<'program> {
             Expression::Field(object, class, field) => {
                 self.value(object);
                 let range = self.fields[class.0][*field].map_or(Range::ALL, |cell| self.read(cell));
+                let held = self.held_fields[class.0][*field];
+                let width = self.field_width(class.0, *field);
+                self.lengthen(expression, width);
 
-                Value { range, held: self.held_fields[class.0][*field] }
+                Value { range, held }
             }
             Expression::SetField(object, class, field, value) => {
                 self.value(object);
-                let value = self.value(value);
-                self.writes_field(class.0, *field, value);
+                let given = self.value(value);
+                self.writes_field(class.0, *field, given);
+                self.writes_case(class.0, *field, self.makes[self.at], given.range);
+                let width = self.field_width(class.0, *field);
+                self.shorten(value, width);
+                self.lengthen(expression, width);
 
-                value
+                given
             }
             Expression::Initialize(object, class, values) => {
                 self.value(object);
                 for (field, value) in values {
-                    let value = self.value(value);
-                    self.writes_field(class.0, *field, value);
+                    let given = self.value(value);
+                    self.writes_field(class.0, *field, given);
+                    self.shorten(value, self.field_width(class.0, *field));
                 }
 
                 Value::ANY
             }
             Expression::Fields(flat, from, values) => {
+                let case = case_in(values);
                 if let Some(from) = from {
                     self.value(from);
                 }
                 for (field, value) in values {
-                    let value = self.value(value);
+                    let given = self.value(value);
+                    self.writes_case(flat.class, *field, case, given.range);
                     // The last field of one that can be null has no place in the class.
                     if *field < self.fields[flat.class].len() {
-                        self.writes_field(flat.class, *field, value);
+                        self.writes_field(flat.class, *field, given);
+                        self.shorten(value, self.field_width(flat.class, *field));
                     }
                 }
 
@@ -892,39 +1099,75 @@ impl<'program> Finder<'program> {
                 let kind = self.kind(value);
                 self.value(value);
                 let Some(Type::Struct(flat)) = kind else {
+                    self.is_blind = true;
                     return self.unknown(place);
                 };
                 let cell = self.fields[flat.class].get(*field).copied().flatten();
                 let held = self.held_fields[flat.class].get(*field).copied().flatten();
+                let mut range = cell.map_or(Range::ALL, |cell| self.read(cell));
+                if let Expression::Local(local) = bare(value)
+                    && let Some(case) = self.around.cases.get(&local.0).copied()
+                {
+                    range = range.and(self.read_case(flat.class, *field, case));
+                }
+                if cell.is_some() {
+                    let width = self.field_width(flat.class, *field);
+                    self.lengthen(expression, width);
+                }
 
-                Value { range: cell.map_or(Range::ALL, |cell| self.read(cell)), held }
+                Value { range, held }
             }
-            Expression::List(_, values) => {
+            Expression::List(element, values) => {
                 let list = Some(self.made(place));
+                let width = self.width(list).filter(|_| *element == Element::Word);
                 for value in values {
-                    let value = self.value(value);
-                    self.adds(value, list);
+                    let given = self.value(value);
+                    self.adds(given, list);
+                    self.shorten(value, width);
+                }
+                if let Some(width) = width {
+                    *element = Element::Small(width);
                 }
 
                 Value { range: Range::ALL, held: list }
             }
-            Expression::Index(list, index, kind) | Expression::Find(list, index, kind) => {
+            Expression::Index(list, index, kind) => {
                 let list = self.value(list).held;
                 self.value(index);
+                let element = self.element(list, *kind);
+                self.takes(expression, list, element.held);
 
-                self.element(list, *kind)
+                element
+            }
+            Expression::Find(list, index, kind) => {
+                let list = self.value(list).held;
+                self.value(index);
+                // Whether the element is there stands behind a whole one.
+                if let Some(list) = list.filter(|_| *kind == Type::Int) {
+                    self.leaves(list);
+                }
+                let element = self.element(list, *kind);
+                self.list_as(element.held, kind);
+
+                element
             }
             Expression::SetElement(list, index, value) => {
                 let list = self.place(list);
                 self.value(index);
-                let value = self.value(value);
-                self.adds(value, list);
+                let given = self.value(value);
+                self.adds(given, list);
+                let width = self.width(list);
+                self.shorten(value, width);
+                self.lengthen(expression, width);
 
-                value
+                given
             }
-            Expression::ListJoin(_, one, other) => {
+            Expression::ListJoin(element, one, other) => {
                 let (one, other) = (self.value(one), self.value(other));
                 self.moves(other, one.held);
+                if let Some(width) = self.width(one.held).filter(|_| *element == Element::Word) {
+                    *element = Element::Small(width);
+                }
 
                 one
             }
@@ -982,8 +1225,10 @@ impl<'program> Finder<'program> {
             Expression::Take(from, key, _, kind) => {
                 let from = self.place(from);
                 self.value(key);
+                let element = self.element(from, *kind);
+                self.takes(expression, from, element.held);
 
-                self.element(from, *kind)
+                element
             }
             Expression::EntryKey(table, at, ..) => {
                 let table = self.value(table).held;
@@ -1002,6 +1247,9 @@ impl<'program> Finder<'program> {
                 let list = Some(self.made(place));
                 let range = table.map_or(Range::ALL, |table| self.read(self.collections[self.root(table)].keys));
                 self.adds(Value::of(range), list);
+                if let Some(list) = list {
+                    self.leaves(list);
+                }
 
                 Value { range: Range::ALL, held: list }
             }
@@ -1010,6 +1258,9 @@ impl<'program> Finder<'program> {
                 let list = Some(self.made(place));
                 let value = self.element(table, *kind);
                 self.adds(value, list);
+                if let Some(list) = list {
+                    self.leaves(list);
+                }
 
                 Value { range: Range::ALL, held: list }
             }
@@ -1030,23 +1281,50 @@ impl<'program> Finder<'program> {
 
                 Value { range: Range::NONE, held: Some(self.made(place)) }
             }
-            Expression::Runtime(symbol, _, arguments) | Expression::Given(symbol, _, arguments) => {
-                let symbol = *symbol;
+            Expression::Runtime(symbol, kind, arguments) | Expression::Given(symbol, kind, arguments) => {
                 self.gives_functions(arguments);
                 let values: Vec<Value> = arguments.iter_mut().map(|argument| self.value(argument)).collect();
+                if !narrow::is_narrowed(symbol) {
+                    values.iter().filter_map(|value| value.held).for_each(|held| self.leaves(held));
+                }
+                let given = self.runtime(symbol, &values, place).unwrap_or_else(|| self.unknown(place));
+                self.list_as(given.held, kind);
+                let width = values.iter().chain([&given]).find_map(|value| self.width(value.held));
+                if let Some(narrowed) = width.and_then(|width| narrow::narrowed(symbol, width)) {
+                    *symbol = narrowed;
+                }
 
-                self.runtime(symbol, &values).unwrap_or_else(|| self.unknown(place))
+                given
             }
-            Expression::Mutate(symbol, list, arguments, _) => {
-                let symbol = *symbol;
+            Expression::Mutate(symbol, list, arguments, kind) => {
                 self.gives_functions(arguments);
                 let list = self.place(list);
                 let values: Vec<Value> = arguments.iter_mut().map(|argument| self.value(argument)).collect();
+                if let Some(list) = list.filter(|_| !narrow::is_narrowed(symbol)) {
+                    self.leaves(list);
+                }
+                let given = self.mutates(symbol, list, &values, place);
+                let Some(width) = self.width(list) else {
+                    return given;
+                };
+                if let Some(narrowed) = narrow::narrowed(symbol, width) {
+                    *symbol = narrowed;
+                }
+                if let [_, value] = arguments.as_mut_slice() {
+                    self.shorten(value, Some(width));
+                }
+                if let Some(kind @ Type::Int) = kind {
+                    *kind = Type::Small(width);
+                    self.lengthen(expression, Some(width));
+                }
 
-                self.mutates(symbol, list, &values, place)
+                given
             }
             Expression::Sorted(order, kind, list, by) => {
                 let list = self.value(list);
+                if let Some(held) = list.held {
+                    self.leaves(held);
+                }
                 let by = self.value(by);
                 self.gives(order.0, 0, by);
                 let element = self.element(list.held, *kind);
@@ -1058,7 +1336,9 @@ impl<'program> Finder<'program> {
             Expression::Parallel(called, arguments, count) => {
                 self.called_from_outside(called.0);
                 for argument in arguments {
-                    self.value(argument);
+                    if let Some(held) = self.value(argument).held {
+                        self.leaves(held);
+                    }
                 }
                 self.value(count);
 
@@ -1070,6 +1350,68 @@ impl<'program> Finder<'program> {
                 self.unknown(place)
             }
         }
+    }
+
+    /// Has the value be held in the width.
+    fn shorten(&self, value: &mut Expression, width: Option<Width>) {
+        if let Some(width) = width {
+            narrow::shorten(value, width);
+        }
+    }
+
+    /// Has the expression, which gives an `int` of the width, give an `int`.
+    fn lengthen(&self, expression: &mut Expression, width: Option<Width>) {
+        if let Some(width) = width {
+            narrow::lengthen(expression, width);
+        }
+    }
+
+    /// Has the expression, which reads an element of the collection, read what the collection holds.
+    fn takes(&self, expression: &mut Expression, from: Option<Held>, element: Option<Held>) {
+        let (Expression::Index(_, _, kind) | Expression::Take(_, _, None, kind)) = expression else {
+            return;
+        };
+        self.list_as(element, kind);
+        if let Some(width) = self.width(from).filter(|_| *kind == Type::Int) {
+            *kind = Type::Small(width);
+            narrow::lengthen(expression, width);
+        }
+    }
+
+    /// Nobody reads what the expression gives.
+    fn dropped(&self, mut expression: &mut Expression) {
+        while let Expression::At(_, inner) = expression {
+            expression = inner;
+        }
+        if self.widths.is_some()
+            && let Expression::Whole(_, inner) = expression
+        {
+            *expression = std::mem::replace(inner, Expression::Int(0));
+        }
+    }
+
+    /// A field of a class of all cases of an enum is given the numbers, in the case where the code says which.
+    fn writes_case(&mut self, class: usize, field: usize, case: Option<i64>, range: Range) {
+        if is_whole(self.program, class) {
+            let cell = match self.cased.get(&(class, field, case)) {
+                Some(cell) => *cell,
+                None => {
+                    let cell = self.cell();
+                    self.cased.insert((class, field, case), cell);
+
+                    cell
+                }
+            };
+            self.put(cell, range);
+        }
+    }
+
+    /// The numbers that the field holds in the case. A field that no code of the case writes is one of another's.
+    fn read_case(&self, class: usize, field: usize, case: i64) -> Range {
+        let read = |case| self.cased.get(&(class, field, case)).map_or(Range::NONE, |cell| self.read(*cell));
+        let range = read(Some(case)).or(read(None));
+
+        if range.is_none() || !is_whole(self.program, class) { Range::ALL } else { range.or(Range::of(0)) }
     }
 
     fn writes_field(&mut self, class: usize, field: usize, value: Value) {
@@ -1101,6 +1443,8 @@ impl<'program> Finder<'program> {
             Expression::At(_, value) | Expression::Then(_, value) | Expression::Around(_, value, _) => {
                 self.kind(value)?
             }
+            Expression::Whole(..) => Type::Int,
+            Expression::Small(width, _) => Type::Small(*width),
             Expression::Conditional(_, one, other) => self.kind(one).or_else(|| self.kind(other))?,
             Expression::Call(called, _) if self.plain[called.0] => self.results[called.0]?,
             Expression::Call(..) => Type::Async,
@@ -1152,7 +1496,7 @@ impl<'program> Finder<'program> {
     }
 
     /// What the runtime's function gives, where that is known.
-    fn runtime(&mut self, symbol: &str, values: &[Value]) -> Option<Value> {
+    fn runtime(&mut self, symbol: &str, values: &[Value], place: *const Expression) -> Option<Value> {
         let range = |index: usize| values.get(index).map_or(Range::ALL, |value| value.range);
         let list = values.first().and_then(|value| value.held);
         Some(match symbol {
@@ -1167,6 +1511,18 @@ impl<'program> Finder<'program> {
                 Value::of(Range { least: 0, most: i64::from(u32::MAX) })
             }
             "sharp_number_compare" | "sharp_bccomp" => Value::of(Range { least: -1, most: 1 }),
+            "sharp_byte_values" | "sharp_byte_values_small" | "sharp_byte_values_halves" => {
+                let made = Some(self.made(place));
+                self.adds(Value::of(Range { least: 0, most: 255 }), made);
+
+                Value { range: Range::ALL, held: made }
+            }
+            "sharp_code_points" | "sharp_code_points_halves" => {
+                let made = Some(self.made(place));
+                self.adds(Value::of(Range { least: 0, most: 0x10_FFFF }), made);
+
+                Value { range: Range::ALL, held: made }
+            }
             _ if ["sharp_list_reversed_", "sharp_list_slice_", "sharp_list_sorted_"]
                 .iter()
                 .any(|start| symbol.starts_with(start)) =>
@@ -1186,12 +1542,12 @@ impl<'program> Finder<'program> {
             return Value { range: self.element(list, Type::Int).range, held };
         }
         if is("sharp_list_insert_") || is("sharp_list_set_") {
-            for value in values {
-                // The index is taken for an element too, which only gives the list more numbers than it has.
+            if let [_, value] = values {
                 self.adds(*value, list);
             }
+            let held = list.map(|list| self.inner(list));
 
-            return self.unknown(place);
+            return Value { range: self.element(list, Type::Int).range, held };
         }
         if is("sharp_list_extend_") {
             for value in values {
@@ -1266,6 +1622,12 @@ impl<'program> Finder<'program> {
                 let Some(operator) = (if holds { Some(*operator) } else { opposite(*operator) }) else {
                     return;
                 };
+                if let (Binary::Equal, Expression::Part(whole, TAG), Expression::Int(case)) =
+                    (operator, bare(one), bare(other))
+                    && let Expression::Local(local) = bare(whole)
+                {
+                    self.around.cases.insert(local.0, *case);
+                }
                 let (first, second) = (self.glance(one), self.glance(other));
                 self.narrow(one, first.compared(operator, second));
                 if let Some(turned) = turned(operator) {
@@ -1331,7 +1693,7 @@ impl<'program> Finder<'program> {
         match expression {
             Expression::Int(value) => Range::of(*value),
             Expression::Local(local) | Expression::Assign(local, _) => self.local(*local),
-            Expression::At(_, value) | Expression::Unwrap(value) => self.glance(value),
+            Expression::At(_, value) | Expression::Unwrap(value) | Expression::Whole(_, value) => self.glance(value),
             Expression::Count(_) | Expression::Size(_) | Expression::Places(_) | Expression::TextLength(_) => MOST,
             Expression::Field(_, class, field) => {
                 self.fields[class.0][*field].map_or(Range::ALL, |cell| self.read(cell))
@@ -1362,6 +1724,7 @@ impl Around {
             self.clone_from(other);
             return;
         }
+        self.cases.retain(|local, case| other.cases.get(local) == Some(case));
         self.locals.retain(|local, range| {
             other.locals.get(local).is_some_and(|held| {
                 *range = range.or(*held);
@@ -1370,6 +1733,42 @@ impl Around {
             })
         });
     }
+}
+
+/// Whether the class is that of all cases of an enum, which [`crate::sums`] made.
+fn is_whole(program: &Program, class: usize) -> bool {
+    program.classes[class].name.ends_with(crate::sums::WHOLE)
+}
+
+/// The number of the case among the values of the fields.
+fn case_in(values: &[(usize, Expression)]) -> Option<i64> {
+    values.iter().find_map(|(field, value)| match bare(value) {
+        Expression::Int(case) if *field == TAG => Some(*case),
+        _ => None,
+    })
+}
+
+/// The case that the function makes an object of, where it is the constructor of one of a class of all cases.
+fn case_made(program: &Program, function: &Function) -> Option<i64> {
+    let mut made = None;
+    each_in(&function.body, &mut |node| {
+        if let Node::Expression(Expression::SetField(_, class, TAG, value)) = node
+            && is_whole(program, class.0)
+            && let Expression::Int(case) = bare(value)
+        {
+            made = Some(*case);
+        }
+    });
+
+    made
+}
+
+fn bare(mut expression: &Expression) -> &Expression {
+    while let Expression::At(_, inner) | Expression::Whole(_, inner) | Expression::Small(_, inner) = expression {
+        expression = inner;
+    }
+
+    expression
 }
 
 const fn is_collection(kind: Type) -> bool {
@@ -1398,6 +1797,11 @@ fn changed_in(expression: &Expression) -> Vec<usize> {
     each(expression, &mut |node| changed_by(node, &mut |local| changed.push(local.0)));
 
     changed
+}
+
+/// How many words of 8 bytes the fields of the types take, one after another.
+fn words(fields: &[Type]) -> usize {
+    Flat { class: 0, fields: Vec::leak(fields.to_vec()), nullable: false }.words().0
 }
 
 /// The numbers that the functions write, and those next to them, in order.
