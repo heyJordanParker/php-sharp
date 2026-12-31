@@ -1,0 +1,26 @@
+namespace App.Loose;
+
+public class Yields // expect: too-wide-member, unused-class
+{
+    public Iterable<int> numbers(List<string> words, Map<string, int> map, int n) // expect: too-wide-member
+    {
+        yield "a"; // expect: invalid-yield-value-type
+        yield ...words; // expect: yield-from-invalid-value-type
+        yield ...map; // expect: yield-from-invalid-value-type
+        yield ...n; // expect: yield-from-non-iterable
+    }
+
+    public void caught<TBad>() // expect: too-wide-member
+    {
+        try {
+            this.use(1);
+        } catch (TBad a) { // expect: catch-type-not-throwable
+        }
+        try {
+            this.use(1);
+        } catch (Yields b) { // expect: catch-type-not-throwable, no-valid-catch-type-found
+        }
+    }
+
+    private void use(Any? ...all) {}
+}
