@@ -3473,9 +3473,14 @@ impl Checker<'_> {
     }
 
     /// The class the row before a `.` names, when it names one rather than a value.
+    /// Whether `at` writes `super`, which the syntax keeps as its keyword.
+    fn is_super(&self, at: At) -> bool {
+        self.kind(at) == NodeKind::Keyword && self.text(self.name(at)) == b"super"
+    }
+
     fn static_target(&mut self, at: At) -> Option<TypeId> {
         // `super.name` names the member of the class this one extends.
-        if self.kind(at) == NodeKind::Parent {
+        if self.is_super(at) {
             return self.above(self.this).into_iter().find(|&above| {
                 self.types.shape(above) == Shape::Class
                     && self.declarations.classes[self.types.all[above as usize].key as usize].kind == NodeKind::Class
@@ -4324,7 +4329,7 @@ impl Checker<'_> {
         let interface = through_class
             && self.types.shape(of) == Shape::Class
             && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Interface;
-        if self.kind(before) == NodeKind::Parent
+        if self.is_super(before)
             && (written.file as usize) < self.tables.files.len()
             && self.modified(written, b"abstract")
         {
