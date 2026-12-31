@@ -160,7 +160,7 @@ unsafe extern "C" fn is_initialized(_: *const c_void, arguments: *const Words, c
             return refuse("No object provided for isInitialized() on instance property", 0);
         };
 
-        Words::new(Mixed::Bool(names::never_written(object, &held.name).is_none()))
+        Words::new(Mixed::Bool(names::initialized(object, &held.name)))
     })
 }
 

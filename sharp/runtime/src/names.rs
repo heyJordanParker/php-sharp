@@ -1164,6 +1164,27 @@ pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> 
     None
 }
 
+/// Whether the object holds a value for the property of the name, which a property that holds nothing until its first
+/// write, a `late` one among them, does not.
+pub(crate) fn initialized(object: &Reference, name: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let class = names.tables.get(&table(object.object())).and_then(|class| names.classes.get(class));
+    let Some(field) = class.and_then(|class| class.fields.iter().rev().find(|field| field.name == name)) else {
+        drop(names);
+
+        return never_written(object, name).is_none();
+    };
+    // SAFETY: the field was declared for objects of this class.
+    let words = unsafe { (field.read)(object.object()) };
+    let written = words.is_written();
+    if written {
+        // SAFETY: reading a property gives one holder of its value.
+        drop(unsafe { words.take() });
+    }
+
+    written
+}
+
 /// Whether the object's class is a compiled one, and an `unset` removed the property of the name, which has no type.
 pub(crate) fn removed(object: &Reference, name: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
