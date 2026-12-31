@@ -51,6 +51,18 @@ static MOST_KEPT: [usize; SIZES] = {
     most
 };
 
+/// The bytes of each piece of a list, which [`size_of_bin`] works out.
+static PIECES: [u32; SIZES] = {
+    let mut sizes = [0; SIZES];
+    let mut bin = 0;
+    while bin < SIZES {
+        sizes[bin] = size_of_bin(bin) as u32;
+        bin += 1;
+    }
+
+    sizes
+};
+
 /// From this size on, memory is mapped by itself.
 const MAPPED: usize = 512 * 1024;
 
@@ -74,8 +86,8 @@ static END: Free = Free { next: null(), count: 0 };
 /// A thread's pieces of one size.
 struct Bin {
     free: Cell<*const Free>,
-    /// The part of the last run that is not cut yet.
-    uncut: Cell<*mut u8>,
+    /// Where the last run ends, and how many bytes before that are not cut yet.
+    end: Cell<*mut u8>,
     left: Cell<usize>,
     /// The bytes of the next run.
     run: Cell<usize>,
@@ -83,7 +95,7 @@ struct Bin {
 
 impl Bin {
     const fn new() -> Self {
-        Self { free: Cell::new(&raw const END), uncut: Cell::new(null_mut()), left: Cell::new(0), run: Cell::new(0) }
+        Self { free: Cell::new(&raw const END), end: Cell::new(null_mut()), left: Cell::new(0), run: Cell::new(0) }
     }
 }
 
@@ -164,8 +176,11 @@ pub(crate) const fn has_room(size: usize, wanted: usize) -> bool {
 /// beside them once they are given back, so a list that doubles takes the place of others.
 #[inline(always)]
 const fn is_piece(size: usize) -> bool {
-    size <= pages::PAGE || size <= LARGEST && (size - 1) % pages::PAGE < pages::PAGE - LEAST_LEFT
+    size <= PIECE || size <= LARGEST && (size - 1) % pages::PAGE < pages::PAGE - LEAST_LEFT
 }
+
+/// Memory of up to so many bytes is always a piece.
+const PIECE: usize = 4096;
 
 /// The bytes that memory leaves of its last page at most, where it takes whole pages.
 const LEAST_LEFT: usize = 512;
@@ -258,34 +273,45 @@ fn take_handed(bin: &Bin, index: usize) -> Option<*mut u8> {
 fn cut(index: usize) -> *mut u8 {
     BINS.with(|bins| {
         let bin = &bins[index];
-        let size = size_of_bin(index);
-        if bin.left.get() < size {
-            if let Some(piece) = take_handed(bin, index) {
-                return piece;
-            }
-            // Registers what hands the pieces on. A thread past that has no later one, and its pieces stay unused.
-            let _ = LEAVES.try_with(|_| ());
-            // A size few objects have takes little, so a small program stays small.
-            let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };
-            let run = bin.run.get().clamp(least, chunks::CHUNK);
-            bin.run.set(run * 2);
-            let (start, left) = if run >= chunks::CHUNK / 8 {
-                chunks::chunk_of(size)
-            } else {
-                // A run holds as many whole pieces as fit, so none of it stays unused.
-                let run = (run / size * size).next_multiple_of(16);
-
-                (chunks::run_of(run), run)
-            };
-            bin.uncut.set(start);
-            bin.left.set(left);
+        let (size, left) = (PIECES[index] as usize, bin.left.get());
+        if left < size {
+            return start_run(index);
         }
-        let piece = bin.uncut.get();
-        // SAFETY: the run has `size` bytes left.
-        bin.uncut.set(unsafe { piece.add(size) });
-        bin.left.set(bin.left.get() - size);
+        bin.left.set(left - size);
 
-        piece
+        // SAFETY: the run has `left` bytes left.
+        unsafe { bin.end.get().sub(left) }
+    })
+}
+
+/// The first piece of what another thread handed on, or of a new run.
+#[inline(never)]
+fn start_run(index: usize) -> *mut u8 {
+    BINS.with(|bins| {
+        let bin = &bins[index];
+        if let Some(piece) = take_handed(bin, index) {
+            return piece;
+        }
+        // Registers what hands the pieces on. A thread past that has no later one, and its pieces stay unused.
+        let _ = LEAVES.try_with(|_| ());
+        let size = size_of_bin(index);
+        // A size few objects have takes little, so a small program stays small.
+        let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };
+        let run = bin.run.get().clamp(least, chunks::CHUNK);
+        bin.run.set(run * 2);
+        let (start, length) = if run >= chunks::CHUNK / 8 {
+            chunks::chunk_of(size)
+        } else {
+            // A run holds as many whole pieces as fit, so none of it stays unused.
+            let run = (run / size * size).next_multiple_of(16);
+
+            (chunks::run_of(run), run)
+        };
+        // SAFETY: the run is of so many bytes.
+        bin.end.set(unsafe { start.add(length) });
+        bin.left.set(length - size);
+
+        start
     })
 }
 
@@ -427,7 +453,7 @@ impl Passing {
     /// Nothing reads the bytes after this one has passed them, and they are in memory of their own where there are as
     /// many as [`MAPPED`].
     pub(crate) unsafe fn new(bytes: &[u8]) -> Self {
-        let start = bytes.as_ptr().addr().next_multiple_of(pages::PAGE);
+        let start = bytes.as_ptr().addr().next_multiple_of(pages::KERNEL_PAGE);
         let end = if bytes.len() < MAPPED { start } else { bytes.as_ptr_range().end.addr() };
 
         Self { start, end, gone: 0 }
@@ -443,7 +469,7 @@ impl Passing {
 
     #[cold]
     fn give(&mut self, next: usize) {
-        let size = (next.min(self.end) - self.start) / pages::PAGE * pages::PAGE;
+        let size = (next.min(self.end) - self.start) / pages::KERNEL_PAGE * pages::KERNEL_PAGE;
         if written() + signed(size) > MOST.load(Ordering::Relaxed) {
             // SAFETY: nothing reads the bytes any more, as whoever made this says.
             unsafe { pages::give_to_kernel(self.start, size) };

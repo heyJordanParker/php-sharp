@@ -1,4 +1,4 @@
-//! Whole pages of memory, for what is too large for a list of pieces and too small for a mapping of its own.
+//! Pages of memory, for what is too large for a list of pieces and too small for a mapping of its own.
 //!
 //! A region holds runs of pages one after another, and a table at its start says how long each run is. A run that is
 //! given back joins the free ones beside it, as dlmalloc's pieces do, so memory that grows mostly finds the pages after
@@ -23,7 +23,11 @@ use super::unmap;
 use super::unwritten;
 use super::written;
 
-pub(super) const PAGE: usize = 4096;
+/// Half of a page of the kernel's, so little is left over behind what does not fill whole ones.
+pub(super) const PAGE: usize = 2048;
+
+/// The kernel's pages, which it takes back whole.
+pub(super) const KERNEL_PAGE: usize = 4096;
 
 /// A region starts at a multiple of its size, so the address of a page says where its region starts.
 const REGION: usize = 32 * 1024 * 1024;
@@ -34,13 +38,13 @@ const PAGES: usize = REGION / PAGE;
 const TABLE: usize = (PAGES * size_of::<Run>()).div_ceil(PAGE);
 
 /// How many pages are given back before the kernel gets those that no run needed in the meantime.
-const WHILE: usize = 4096;
+const WHILE: usize = 8192;
 
 /// How much more than the program ever held it may hold for the pages it keeps, so few of them come and go.
 const SLACK: isize = 256 * 1024;
 
 /// The longest run of which a thread keeps one for itself.
-const OWN: usize = 8;
+const OWN: usize = 16;
 
 /// What the table says of the run that starts at a page. The entry of its last page says how long it is, too.
 #[repr(C)]
@@ -321,7 +325,8 @@ pub(super) fn keep_within(more: usize) {
     }
 }
 
-/// Has the kernel take the memory of free pages back, and says whether they are zeros then.
+/// Has the kernel take the memory of free pages back, but for the ends that share one of its own pages with others, and
+/// says whether all of them are zeros then.
 ///
 /// # Safety
 ///
@@ -329,10 +334,21 @@ pub(super) fn keep_within(more: usize) {
 pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> bool {
     let zeros = cfg!(target_os = "linux");
     let advice = if zeros { libc::MADV_DONTNEED } else { libc::MADV_FREE };
+    let end = start + size;
+    let (first, last) = (start.next_multiple_of(KERNEL_PAGE), end / KERNEL_PAGE * KERNEL_PAGE);
+    if first >= last {
+        return false;
+    }
     // SAFETY: the caller's contract above.
-    let done = unsafe { libc::madvise(start as *mut libc::c_void, size, advice) } == 0;
+    if unsafe { libc::madvise(first as *mut libc::c_void, last - first, advice) } != 0 || !zeros {
+        return false;
+    }
+    for (from, to) in [(start, first), (last, end)] {
+        // SAFETY: as above.
+        unsafe { (from as *mut u8).write_bytes(0, to - from) };
+    }
 
-    done && zeros
+    true
 }
 
 fn free<T>(with: impl FnOnce(&mut Free) -> T) -> T {

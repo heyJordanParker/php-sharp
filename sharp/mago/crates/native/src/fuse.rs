@@ -413,8 +413,7 @@ impl Chains {
         let is_whole = gives.body.iter().all(is_plain)
             && matches!(&gives.body[around], Statement::Loop { body, .. } if adds_last(body, made));
         let gives = gives.clone();
-        if !is_whole || !self.is_of_matches(from) && self.effect_with_reads(&gives, arguments, changing) != Effect::None
-        {
+        if !is_whole || !self.is_of_matches(from) && !self.is_apart(&gives, around, arguments, changing) {
             return None;
         }
         let first = locals.len();
@@ -437,6 +436,24 @@ impl Chains {
         written.append(&mut each);
 
         Some(written)
+    }
+
+    /// Whether other code can run between the turns of the loop that stands `around` in the function. What it throws
+    /// before the first turn comes before that code either way.
+    fn is_apart(
+        &mut self,
+        gives: &Function,
+        around: usize,
+        arguments: &[Expression],
+        changing: &HashSet<(usize, usize)>,
+    ) -> bool {
+        let part = |body: &[Statement]| Function { body: body.to_vec(), ..gives.clone() };
+        let (before, turns) = (part(&gives.body[..around]), part(&gives.body[around..]));
+        let mut turns = turns;
+        leave_strides_out(&mut turns.body, &gives.body[..around], arguments);
+
+        self.effect_with_reads(&before, arguments, changing) < Effect::Other
+            && self.effect_with_reads(&turns, arguments, changing) == Effect::None
     }
 
     /// What the function does where it is called with the arguments. One that reads what the program changes can't have
@@ -792,6 +809,79 @@ fn leave_safe_out(body: &mut [Statement]) {
             _ => false,
         };
         step.retain(|statement| !steps(statement));
+    }
+}
+
+/// Leaves out what can't throw in the first of the statements, a loop whose index goes from 0 to how many elements a
+/// list has by a step that an argument gives: the sum of the index and the step, and what is left after the index.
+/// `before` are the statements before it.
+fn leave_strides_out(turns: &mut [Statement], before: &[Statement], arguments: &[Expression]) {
+    const LONGEST: i64 = 1 << 40;
+    let Some(Statement::Loop { condition, body, step, test_first: true }) = turns.first_mut() else {
+        return;
+    };
+    let Expression::Binary(Binary::Less, Type::Int, index, count) = bare(condition).clone() else {
+        return;
+    };
+    let (&Expression::Local(index), &Expression::Local(count)) = (&*index, &*count) else {
+        return;
+    };
+    let is_count =
+        |statement: &Statement| matches!(statement, Statement::Set(set, Expression::Count(_)) if *set == count);
+    let starts = before.contains(&Statement::Set(index, Expression::Int(0))) && before.iter().any(is_count);
+    let [Statement::Evaluate(steps)] = step.as_mut_slice() else {
+        return;
+    };
+    let Expression::Assign(set, longer) = bare(steps) else {
+        return;
+    };
+    let Expression::Binary(Binary::Add, Type::Int, from, by) = bare(longer).clone() else {
+        return;
+    };
+    let is_short = matches!(*by, Expression::Local(by)
+        if matches!(arguments.get(by.0), Some(Expression::Int(by)) if (1..=LONGEST).contains(by)));
+    if !starts || *set != index || *from != Expression::Local(index) || !is_short {
+        return;
+    }
+    let safe = [
+        Expression::Binary(Binary::Add, Type::Int, from, by.clone()),
+        Expression::Binary(
+            Binary::Subtract,
+            Type::Int,
+            Box::new(Expression::Local(count)),
+            Box::new(Expression::Local(index)),
+        ),
+    ];
+    let mut changed = false;
+    each_in(body, &mut |node| {
+        changed_by(node, &mut |local| changed |= [index, count].contains(&local) || *by == Expression::Local(local));
+    });
+    if changed {
+        return;
+    }
+    step.clear();
+    for statement in body {
+        parts(statement, &mut |child| leave_out(child, &safe));
+    }
+}
+
+/// Puts 0 in the place of each of the expressions.
+fn leave_out(child: Child<'_>, safe: &[Expression]) {
+    match child {
+        Child::Expression(expression) => {
+            if safe.contains(expression) {
+                *expression = Expression::Int(0);
+            } else {
+                children(expression, &mut |child| leave_out(child, safe));
+            }
+        }
+        Child::Place(_) => {}
+        Child::Statement(statement) => parts(statement, &mut |child| leave_out(child, safe)),
+        Child::Statements(statements) => {
+            for statement in statements {
+                parts(statement, &mut |child| leave_out(child, safe));
+            }
+        }
     }
 }
 

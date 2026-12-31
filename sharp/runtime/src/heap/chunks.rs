@@ -23,7 +23,7 @@ use super::area_of;
 use super::count;
 use super::give_spares_beyond;
 use super::hand_on;
-use super::pages::PAGE;
+use super::pages::KERNEL_PAGE;
 use super::pages::give_to_kernel;
 use super::pages::keep_within;
 use super::signed;
@@ -128,7 +128,7 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
             // SAFETY: the chunk is this thread's now.
             unsafe {
                 if (*chunk).pieces == GIVEN {
-                    count(signed(CHUNK - PAGE));
+                    count(signed(CHUNK - KERNEL_PAGE));
                 }
                 chunk.write(Head { pieces, free: 0, next: null_mut() });
             }
@@ -191,8 +191,8 @@ pub(super) fn give_empty(more: usize) {
         // The last ones come first, so the kernel has the memory of all that follow one it has.
         while !chunk.is_null() && (*chunk).pieces != GIVEN {
             // The first page says which chunk is next, so it stays.
-            give_to_kernel(chunk as usize + PAGE, CHUNK - PAGE);
-            count(-signed(CHUNK - PAGE));
+            give_to_kernel(chunk as usize + KERNEL_PAGE, CHUNK - KERNEL_PAGE);
+            count(-signed(CHUNK - KERNEL_PAGE));
             (*chunk).pieces = GIVEN;
             chunk = (*chunk).next;
         }

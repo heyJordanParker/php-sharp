@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7990,6 +7990,130 @@ two (2)
 none (name 1) (name 2) none (name 4) (name 5) none none
 OUTPUT
 echo "what holds null reads and compares as null"
+}
+
+list_chunks() {
+# A loop over the parts of a list makes each part as its turn comes.
+cd "$project"
+"$sharp" new console list-chunks-app
+cd list-chunks-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<int> numbers(int count)
+    {
+        List<int> numbers = [];
+        for (let index = 0; index < count; index++) {
+            numbers.add(index * index % 17);
+        }
+
+        return numbers;
+    }
+
+    private string shown(List<int> numbers) => numbers.map((int number) => `${number}`).join(",");
+
+    private string cut(List<int> numbers, int size)
+    {
+        List<string> shown = [];
+        for (const chunk of numbers.chunked(size)) {
+            shown.add(`${chunk.count()}:${chunk[0]}:${chunk.sumOf((int number) => number)}`);
+        }
+
+        return shown.join(" ");
+    }
+
+    private int first(List<int> numbers, int least)
+    {
+        for (const chunk of numbers.chunked(4)) {
+            if (chunk[0] > least) {
+                return chunk[chunk.count() - 1];
+            }
+        }
+
+        return -1;
+    }
+
+    private string refused(int size)
+    {
+        List<int> seen = [];
+        try {
+            for (const chunk of this.numbers(6).chunked(size)) {
+                seen.add(chunk[0]);
+            }
+        } catch (ArgumentException exception) {
+            return `${seen.count()} ${exception.getMessage()}`;
+        }
+
+        return this.shown(seen);
+    }
+
+    private List<int> grown()
+    {
+        let numbers = this.numbers(9);
+        for (const chunk of numbers.chunked(3)) {
+            numbers.add(chunk[2]);
+            numbers.set(3, 100);
+        }
+
+        return numbers;
+    }
+
+    private List<List<int>> kept()
+    {
+        List<List<int>> kept = [];
+        for (const chunk of this.numbers(10).chunked(3)) {
+            if (chunk[0] % 2 == 1) {
+                continue;
+            }
+            kept.add(chunk);
+        }
+
+        return kept;
+    }
+
+    public void main()
+    {
+        for (const count of [0, 1, 9, 10, 11]) {
+            this.console.writeLine(`[${this.cut(this.numbers(count), 5)}] [${this.cut(this.numbers(count), 1)}]`);
+        }
+        this.console.writeLine(`${this.first(this.numbers(30), 8)} ${this.first(this.numbers(30), 40)}`);
+        this.console.writeLine(`${this.refused(0)} | ${this.refused(-3)} | ${this.refused(9000000000000000000)}`);
+        this.console.writeLine(this.shown(this.grown()));
+        this.console.writeLine(this.kept().map((List<int> chunk) => this.shown(chunk)).join(" "));
+        let sum = 0;
+        for (const chunk of this.numbers(100).chunked(9000000000000000000)) {
+            sum += chunk.count();
+        }
+        for (const chunk of this.numbers(100).chunked(7)) {
+            sum = sum * 3 % 1009 + chunk[0];
+        }
+        this.console.writeLine(`${sum}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/list-chunks" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/list-chunks" > list-chunks.out
+diff - list-chunks.out <<'OUTPUT'
+[] []
+[1:0:0] [1:0:0]
+[5:0:30 4:8:38] [1:0:0 1:1:1 1:4:4 1:9:9 1:16:16 1:8:8 1:2:2 1:15:15 1:13:13]
+[5:0:30 5:8:51] [1:0:0 1:1:1 1:4:4 1:9:9 1:16:16 1:8:8 1:2:2 1:15:15 1:13:13 1:13:13]
+[5:0:30 5:8:51 1:15:15] [1:0:0 1:1:1 1:4:4 1:9:9 1:16:16 1:8:8 1:2:2 1:15:15 1:13:13 1:13:13 1:15:15]
+15 -1
+0 `chunked` takes a size of 1 or more, and it is smaller. | 0 `chunked` takes a size of 1 or more, and it is smaller. | 0
+0,1,4,100,16,8,2,15,13,4,8,13
+0,1,4 2,15,13
+950
+OUTPUT
+echo "The native program goes over the parts of a list as expected."
 }
 
 cut_texts() {
