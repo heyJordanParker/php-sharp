@@ -44,7 +44,12 @@ impl<'program> Front<'program> {
             let held = &self.classes[at];
             let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
 
-            above.find(|name| self.class_named(name).is_none()).and_then(|name| of_a_package(name))
+            // A class or an interface of the program is declared by the program, and no file.
+            let of_program = |name: &[u8]| {
+                self.outside.classes.contains(&name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
+            };
+
+            above.find(|name| self.class_named(name).is_none() && !of_program(name)).and_then(|name| of_a_package(name))
         })
     }
 
