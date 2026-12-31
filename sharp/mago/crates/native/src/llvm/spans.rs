@@ -57,6 +57,8 @@ const NEAR: i128 = 1 << 20;
 /// How often a bound moves by what it is given, before it goes on to the next of [`STOPS`].
 const MOVES: u8 = 3;
 const STOPS: [i128; 5] = [0, 1 << 31, LENGTHS, COUNTED, HIGHEST];
+/// How often it then goes on to the next number that the function compares with, first.
+const LIMITS: u8 = 6;
 
 const WHOLE: Span = Span { low: LOWEST, high: HIGHEST };
 /// A code point or a byte, and a number below 0 where there is none.
@@ -105,8 +107,9 @@ struct Cell {
 }
 
 impl Cell {
-    /// Adds what a write gives, and says whether that is new.
-    fn takes(&mut self, given: Span) -> bool {
+    /// Adds what a write gives, and says whether that is new. `limits` are the numbers that the function which the local
+    /// is of compares with, in order.
+    fn takes(&mut self, given: Span, limits: &[i128]) -> bool {
         let Some(span) = self.span else {
             self.span = Some(given);
 
@@ -118,13 +121,25 @@ impl Cell {
         }
         if next.high > span.high {
             self.rises = self.rises.saturating_add(1);
-            if self.rises > MOVES {
+            if self.rises > MOVES + LIMITS {
+                next.high = STOPS.into_iter().find(|stop| *stop >= next.high).unwrap_or(HIGHEST);
+            } else if self.rises > MOVES
+                && let Some(limit) = limits.iter().find(|limit| **limit >= next.high)
+            {
+                next.high = *limit;
+            } else if self.rises > MOVES {
                 next.high = STOPS.into_iter().find(|stop| *stop >= next.high).unwrap_or(HIGHEST);
             }
         }
         if next.low < span.low {
             self.falls = self.falls.saturating_add(1);
-            if self.falls > MOVES {
+            if self.falls > MOVES + LIMITS {
+                next.low = STOPS.into_iter().map(|stop| -stop).find(|stop| *stop <= next.low).unwrap_or(LOWEST);
+            } else if self.falls > MOVES
+                && let Some(limit) = limits.iter().rev().find(|limit| **limit <= next.low)
+            {
+                next.low = *limit;
+            } else if self.falls > MOVES {
                 next.low = STOPS.into_iter().map(|stop| -stop).find(|stop| *stop <= next.low).unwrap_or(LOWEST);
             }
         }
@@ -217,6 +232,8 @@ struct Finds<'program> {
     held: Vec<(Local, Span)>,
     /// The locals of each function that code outside of it can write.
     lent: Vec<Vec<Local>>,
+    /// The numbers that each function compares with.
+    limits: Vec<Vec<i128>>,
     /// The function whose body is read.
     at: usize,
     changed: bool,
@@ -273,13 +290,13 @@ impl<'program> Finds<'program> {
             for (field, kind) in class.fields.iter().enumerate().filter(|(_, kind)| is_known(**kind)) {
                 let cell: &mut Cell = fields.entry((*family, field)).or_default();
                 if matches!(kind, Type::Int | Type::Numbers(_)) {
-                    cell.takes(Span::one(0));
+                    cell.takes(Span::one(0), &[]);
                 }
             }
             for values in &class.cases {
                 for (field, value) in values.iter().enumerate() {
                     if let CaseValue::Int(number) = value {
-                        fields.entry((*family, field)).or_default().takes(Span::one(*number));
+                        fields.entry((*family, field)).or_default().takes(Span::one(*number), &[]);
                     }
                 }
             }
@@ -292,6 +309,7 @@ impl<'program> Finds<'program> {
             fields,
             held: Vec::new(),
             lent: program.functions.iter().map(lent).collect(),
+            limits: program.functions.iter().map(limits).collect(),
             at: 0,
             changed: false,
             marks: None,
@@ -311,7 +329,7 @@ impl<'program> Finds<'program> {
                     None
                 };
                 if let Some(first) = first {
-                    found.locals[id][local].takes(first);
+                    found.locals[id][local].takes(first, &[]);
                 }
             }
         }
@@ -361,6 +379,10 @@ impl<'program> Finds<'program> {
                     self.forget(&written_in(|found| each_in(body, found)));
                     self.statements(step);
                     self.held = around;
+                    // Where no turn leaves the loop itself, only its condition ends it.
+                    if *test_first && !breaks(body, 0) && !breaks(step, 0) {
+                        self.says(condition, false);
+                    }
                 }
                 Statement::Try { body, catches, finally } => {
                     self.forget(&written);
@@ -414,7 +436,7 @@ impl<'program> Finds<'program> {
             (Binary::Greater, false) => Binary::LessOrEqual,
             (Binary::GreaterOrEqual, false) => Binary::Less,
             (Binary::NotEqual, false) => Binary::Equal,
-            (Binary::Equal, false) => return,
+            (Binary::Equal, false) | (Binary::NotEqual, true) => return self.differ(left, right, &written),
             (operator, _) => operator,
         };
         let turned = match operator {
@@ -445,7 +467,39 @@ impl<'program> Finds<'program> {
         }
     }
 
+    /// Keeps that the two are not the same number: one that is an end of what the other can be is none of it.
+    fn differ(&mut self, left: &'program Expression, right: &'program Expression, written: &[Local]) {
+        for (side, other) in [(left, right), (right, left)] {
+            let (Expression::Local(local), Expression::Int(number)) = (without_site(side), without_site(other)) else {
+                continue;
+            };
+            let (number, Some(span)) = (i128::from(*number), self.span(side)) else {
+                continue;
+            };
+            let held = if span.high == number {
+                Span { low: LOWEST, high: number - 1 }
+            } else if span.low == number {
+                Span { low: number + 1, high: HIGHEST }
+            } else {
+                continue;
+            };
+            if !written.contains(local) && !self.lent[self.at].contains(local) {
+                self.held.push((*local, held));
+            }
+        }
+    }
+
+    /// Reads the expression. What the first part of an `&&` or an `||` says holds in the second.
     fn expression(&mut self, expression: &'program Expression) {
+        if let Expression::And(first, second) | Expression::Or(first, second) = without_site(expression) {
+            self.expression(first);
+            let around = self.held.clone();
+            self.says(first, matches!(without_site(expression), Expression::And(..)));
+            self.forget(&written_in(|found| each(second, found)));
+            self.expression(second);
+            self.held = around;
+            return;
+        }
         let mut nodes = Vec::new();
         each(expression, &mut |node| nodes.push(node));
         for node in nodes {
@@ -491,7 +545,7 @@ impl<'program> Finds<'program> {
                 if self.program.functions[self.at].returns.is_some_and(is_known)
                     && let Some(given) = self.span(value)
                 {
-                    self.changed |= self.results[self.at].takes(given);
+                    self.changed |= self.results[self.at].takes(given, &self.limits[self.at]);
                 }
             }
             Node::Expression(Expression::SetElement(place, _, value)) => self.fill(place, std::slice::from_ref(value)),
@@ -505,7 +559,7 @@ impl<'program> Finds<'program> {
                         let family = self.families[planned.class.0];
                         for field in 0..self.program.classes[planned.class.0].fields.len() {
                             if let Some(cell) = self.fields.get_mut(&(family, field)) {
-                                self.changed |= cell.takes(WHOLE);
+                                self.changed |= cell.takes(WHOLE, &[]);
                             }
                         }
                     }
@@ -519,7 +573,7 @@ impl<'program> Finds<'program> {
                     && let Place::Field(_, class, field) = root(place)
                     && let Some(cell) = self.fields.get_mut(&(self.families[class.0], *field))
                 {
-                    self.changed |= cell.takes(WHOLE);
+                    self.changed |= cell.takes(WHOLE, &[]);
                 }
                 let mut written = Vec::new();
                 each_written(node, &mut |local| written.push(local));
@@ -555,7 +609,7 @@ impl<'program> Finds<'program> {
         if self.kind(local).is_some_and(is_known)
             && let Some(given) = given
         {
-            self.changed |= self.locals[self.at][local.0].takes(given);
+            self.changed |= self.locals[self.at][local.0].takes(given, &self.limits[self.at]);
         }
     }
 
@@ -567,7 +621,7 @@ impl<'program> Finds<'program> {
 
     fn give_field(&mut self, class: usize, field: usize, given: Span) {
         if self.program.classes[class].fields.get(field).copied().is_some_and(is_known) {
-            self.changed |= self.fields.entry((self.families[class], field)).or_default().takes(given);
+            self.changed |= self.fields.entry((self.families[class], field)).or_default().takes(given, &[]);
         }
     }
 
@@ -579,7 +633,7 @@ impl<'program> Finds<'program> {
             if is_known(called.locals[parameter]) {
                 let given = given.get(parameter - first).copied().unwrap_or(Some(WHOLE));
                 if let Some(given) = given {
-                    self.changed |= self.locals[function][parameter].takes(given);
+                    self.changed |= self.locals[function][parameter].takes(given, &self.limits[function]);
                 }
             }
         }
@@ -801,6 +855,59 @@ fn sets_alone(statement: &Statement) -> bool {
     };
 
     !written_in(|found| each(value, found)).contains(local)
+}
+
+/// The numbers that the function's comparisons name, and those beside them, in order.
+fn limits(function: &Function) -> Vec<i128> {
+    let mut limits = Vec::new();
+    each_in(&function.body, &mut |node| {
+        if let Node::Expression(Expression::Binary(
+            Binary::Less
+            | Binary::LessOrEqual
+            | Binary::Greater
+            | Binary::GreaterOrEqual
+            | Binary::Equal
+            | Binary::NotEqual,
+            Type::Int,
+            one,
+            two,
+        )) = node
+        {
+            for side in [one, two] {
+                if let Expression::Int(number) = without_site(side) {
+                    let number = i128::from(*number);
+                    limits.extend([number - 1, number, number + 1].map(|limit| limit.clamp(LOWEST, HIGHEST)));
+                }
+            }
+        }
+    });
+    limits.sort_unstable();
+    limits.dedup();
+
+    limits
+}
+
+/// Whether one of the statements may leave the loop that is that many loops outside of them.
+fn breaks(statements: &[Statement], outside: usize) -> bool {
+    statements.iter().any(|statement| {
+        let mut found = false;
+        let mut looks = |node: Node<'_>| found |= matches!(node, Node::Statement(Statement::Break(_)));
+        match statement {
+            Statement::If { condition, then, otherwise } => {
+                each(condition, &mut looks);
+                found || breaks(then, outside) || breaks(otherwise, outside)
+            }
+            Statement::Loop { condition, body, step, .. } => {
+                each(condition, &mut looks);
+                found || breaks(body, outside + 1) || breaks(step, outside + 1)
+            }
+            Statement::Break(out) => *out == outside,
+            statement => {
+                each_statement(statement, &mut looks);
+                found
+            }
+        }
+    })
 }
 
 /// The locals whose place the function gives away, or shares with the program's globals.
