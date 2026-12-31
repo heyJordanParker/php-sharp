@@ -1,0 +1,17 @@
+namespace App;
+
+import Vendor.Frame;
+import Vendor.Plug;
+
+public class Makes
+{
+    public void main()
+    {
+        const made = new Blank(); // expect: abstract-instantiation
+        const vow = new Pledge(); // expect: interface-instantiation
+        const tint = new Tint(); // expect: enum-instantiation
+        const gone = new Nowhere(); // expect: non-existent-class-like
+        const frame = new Frame(); // expect: abstract-instantiation, missing-extern
+        const plug = new Plug(); // expect: interface-instantiation, missing-extern
+    }
+}

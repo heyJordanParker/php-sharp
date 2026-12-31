@@ -1,0 +1,6 @@
+namespace App;
+
+public enum Tint // expect: too-wide-member
+{
+    case Red;
+}
