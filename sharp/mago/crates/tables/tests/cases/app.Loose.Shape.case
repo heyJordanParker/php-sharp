@@ -4,5 +4,5 @@ public abstract class Shape // expect: too-wide-member
 {
     public abstract void draw(); // expect: too-wide-member
 
-    public abstract int sides { get; }
+    public abstract int sides { get; } // expect: too-wide-member
 }

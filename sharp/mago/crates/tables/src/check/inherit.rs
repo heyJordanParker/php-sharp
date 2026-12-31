@@ -306,7 +306,8 @@ impl Checker<'_> {
                     self.found("incompatible-property-access", at);
                 }
                 // An abstract property stores nothing, so it is not readonly.
-                let stored = !(self.sharp(owner) && self.modified(one_at, b"abstract"));
+                let stored = !(self.sharp(owner)
+                    && self.parts(one_at).first().is_some_and(|&written| self.modified(written, b"abstract")));
                 if !interface && (mine == Some(false)) != (stored && theirs == Some(false)) {
                     self.found("incompatible-readonly-modifier", at);
                 }
