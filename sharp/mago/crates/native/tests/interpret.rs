@@ -736,6 +736,63 @@ final class Reads
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_walks_a_generator() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+final class Reads
+{
+    public static function pairs(): iterable
+    {
+        yield 'a' => 1;
+        yield 'b' => 2;
+    }
+
+    public static function breaks(): iterable
+    {
+        yield 1;
+        throw new RuntimeException('broke');
+    }
+
+    public static function run(int $turns): int
+    {
+        foreach (self::pairs() as $key => $value) {
+            echo $key, $value;
+        }
+        $pairs = self::pairs();
+        foreach ($pairs as $value) {
+            echo $value;
+        }
+        try {
+            foreach ($pairs as $value) {
+                echo $value;
+            }
+        } catch (Exception $e) {
+            echo ' ', $e->getMessage();
+        }
+        try {
+            foreach (self::breaks() as $value) {
+                echo ' ', $value;
+            }
+        } catch (RuntimeException $e) {
+            echo ' ', $e->getMessage(), PHP_EOL;
+        }
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "a1b212 Cannot traverse a generator that has already been closed 1 broke\n0\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {

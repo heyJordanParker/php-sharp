@@ -10,6 +10,7 @@ use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
+use sharp_runtime::classes::iterator;
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -100,6 +101,8 @@ fn declared() -> u32 {
         names::declare_interpreted(b"Iterator", b"Traversable", &[]);
         let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
+        // What the step threw stands for the loop to take.
+        iterator::declare_generator(declared, |object, first| step(object, first).ok().flatten());
         for (number, name) in METHODS.iter().enumerate() {
             let context = std::ptr::without_provenance::<c_void>(number);
             names::declare_method(b"Generator", name, run_method, context, Visibility::Public, b"Generator", true);
