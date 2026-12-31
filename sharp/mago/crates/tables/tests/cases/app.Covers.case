@@ -1,0 +1,51 @@
+namespace App;
+
+public class Covers // expect: too-wide-member, unused-class
+{
+    public int missing(Sign sign) => match (sign) { // expect: match-not-exhaustive, too-wide-member
+        Stop => 1,
+        Halt => 2,
+    };
+
+    public int all(Sign sign) => match (sign) { // expect: too-wide-member
+        Stop => 1,
+        Halt or Go => 2,
+    };
+
+    public int fallback(Sign sign) => match (sign) { // expect: too-wide-member
+        Stop => 1,
+        default => 2, // expect: match-not-exhaustive
+    };
+
+    public int union(Ash|Elm tree) => match (tree) { // expect: match-not-exhaustive, too-wide-member
+        Ash => 1,
+    };
+
+    public int spared(Ash|Elm tree) => match (tree) { // expect: too-wide-member
+        Ash => 1,
+        default => 2,
+    };
+
+    public int both(Ash|Elm tree) => match (tree) { // expect: too-wide-member
+        Ash => 1,
+        Elm => 2, // expect: match-arm-always-true
+        default => 3,
+    };
+
+    public int again(Sign sign) => match (sign) { // expect: too-wide-member
+        Stop => 1,
+        Stop => 2, // expect: impossible-type-comparison, unreachable-match-arm
+        Halt => 3,
+        Go => 4,
+    };
+
+    public int bound(Sign sign) => match (sign) { // expect: too-wide-member
+        Stop stop => 1,
+        Halt { } => 2,
+        Go => 3,
+    };
+
+    public int whole(Sign sign) => match (sign) { // expect: too-wide-member
+        Sign => 1,
+    };
+}

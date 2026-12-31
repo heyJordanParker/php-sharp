@@ -1,0 +1,64 @@
+namespace App;
+
+public class Matches // expect: too-wide-member, unused-class
+{
+    public int missing(Shade shade) => match (shade) { // expect: match-not-exhaustive, too-wide-member
+        Shade.Dark => 1,
+        Shade.Light => 2,
+    };
+
+    public int all(Shade shade) => match (shade) { // expect: too-wide-member
+        Shade.Dark => 1,
+        Shade.Light or Shade.Grey => 2,
+    };
+
+    public int fallback(Shade shade) => match (shade) { // expect: too-wide-member
+        Shade.Dark => 1,
+        default => 2, // expect: match-not-exhaustive
+    };
+
+    public int nullable(Shade? shade) => match (shade) { // expect: match-not-exhaustive, too-wide-member
+        Shade.Dark => 1,
+        Shade.Light => 2,
+        Shade.Grey => 3,
+    };
+
+    public int nulled(Shade? shade) => match (shade) { // expect: too-wide-member
+        Shade.Dark => 1,
+        Shade.Light => 2,
+        Shade.Grey => 3,
+        null => 4,
+    };
+
+    public int guarded(Shade shade, bool flag) => match (shade) { // expect: match-not-exhaustive, too-wide-member
+        Shade.Dark when flag => 1,
+        Shade.Light => 2,
+        Shade.Grey => 3,
+    };
+
+    public int narrowed(Shade shade) // expect: too-wide-member
+    {
+        if (shade is Shade.Grey) {
+            return 0;
+        }
+        return match (shade) {
+            Shade.Dark => 1,
+            Shade.Light => 2,
+        };
+    }
+
+    public int extra(Shade shade) => match (shade) { // expect: too-wide-member
+        Shade.Dark => 1,
+        Shade.Light => 2,
+        Shade.Grey => 3, // expect: match-arm-always-true
+        default => 4,
+    };
+
+    public int twice(Shade shade) => match (shade) { // expect: too-wide-member
+        Shade.Dark => 1,
+        Shade.Dark => 2, // expect: impossible-type-comparison
+        default => 3, // expect: match-not-exhaustive
+    };
+
+    public void takes(int value) {} // expect: too-wide-member
+}

@@ -1,0 +1,8 @@
+namespace App;
+
+public enum Shade // expect: too-wide-member
+{
+    case Dark;
+    case Light;
+    case Grey;
+}

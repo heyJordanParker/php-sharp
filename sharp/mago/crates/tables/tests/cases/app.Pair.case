@@ -1,0 +1,12 @@
+namespace App;
+
+public class Pair // expect: too-wide-member
+{
+    public Pair(int left, int right = 2) {}
+
+    public static void of(int left, int right = 2) {} // expect: too-wide-member
+
+    public void set(int left, int right = 2) {} // expect: too-wide-member
+
+    public void many(int first, int... rest) {} // expect: too-wide-member
+}

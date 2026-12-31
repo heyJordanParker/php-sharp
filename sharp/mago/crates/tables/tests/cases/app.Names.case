@@ -1,0 +1,27 @@
+namespace App;
+
+public class Names // expect: too-wide-member, unused-class
+{
+    public void run(Pair pair) // expect: too-wide-member
+    {
+        pair.set(left: 1, left: 2); // expect: duplicate-named-argument
+        pair.set(1, left: 2); // expect: named-argument-overrides-positional
+        pair.set(other: 1); // expect: invalid-named-argument
+        pair.set(right: 1); // expect: too-few-arguments
+        pair.set(1, 2, 3); // expect: too-many-arguments
+        pair.set(1, 2, right: 3); // expect: named-argument-overrides-positional, too-many-arguments
+        Pair.of(left: 1, left: 2); // expect: duplicate-named-argument
+        Pair.of(1, left: 2); // expect: named-argument-overrides-positional
+        const a = new Pair(left: 1, left: 2); // expect: duplicate-named-argument
+        const b = new Pair(1, left: 2); // expect: named-argument-overrides-positional
+        const c = new Pair(1, 2, 3); // expect: too-many-arguments
+        const d = new Pair(other: 1); // expect: invalid-named-argument
+        const e = new Pair(); // expect: too-few-arguments
+        pair.many(1, 2, 3);
+        pair.many(1, first: 2); // expect: named-argument-overrides-positional
+        const f = (int x) => x;
+        f(1, 2); // expect: too-many-arguments
+        f(); // expect: too-few-arguments
+        f("a"); // expect: invalid-argument
+    }
+}
