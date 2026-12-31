@@ -324,6 +324,11 @@ fn native_run(
     let stem = Path::new(file).file_stem().map_or_else(|| "program".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = app.root.join(".sharp").join("native").join(stem);
     if build {
+        // The build checks the project and keeps its analysis, which the compile below starts from.
+        let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
         let (runtime, system) = app.install.native();
         for held in [&runtime, &system] {
             if !held.exists() {
@@ -338,11 +343,6 @@ fn native_run(
             eprintln!("error: {} could not be written: {error}.", folder.display());
 
             return Ok(ExitCode::FAILURE);
-        }
-        // The build checks the project and keeps its analysis, which the compile below starts from.
-        let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
-        if outcome.exit_code != ExitCode::SUCCESS {
-            return Ok(outcome.exit_code);
         }
         let program = Path::new(file).strip_prefix(&app.root).unwrap_or(Path::new(file));
         let compile = NativeCommand {
