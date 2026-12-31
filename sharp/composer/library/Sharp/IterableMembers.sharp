@@ -1,17 +1,48 @@
 namespace Sharp;
 
-import Sharp.Internal.Sequence;
-
 public static class IterableMembers
 {
     extension<T>(Iterable<T> items)
     {
-        public Iterable<T> filter(Function<bool(T)> predicate) => Sequence.from(items).filter(predicate);
+        public Iterable<T> filter(Function<bool(T)> predicate)
+        {
+            for (const item of items) {
+                if (predicate(item)) {
+                    yield item;
+                }
+            }
+        }
 
-        public Iterable<TResult> map<TResult>(Function<TResult(T)> transform) => Sequence.from(items).map(transform);
+        public Iterable<TResult> map<TResult>(Function<TResult(T)> transform)
+        {
+            for (const item of items) {
+                yield transform(item);
+            }
+        }
 
-        public Iterable<T> take(int count) => Sequence.from(items).take(count);
+        public Iterable<T> take(int count)
+        {
+            if (count <= 0) {
+                return;
+            }
+            let taken = 0;
+            for (const item of items) {
+                yield item;
+                taken += 1;
+                if (taken >= count) {
+                    return;
+                }
+            }
+        }
 
-        public List<T> toList() => Sequence.from(items).toList();
+        public List<T> toList()
+        {
+            List<T> found = [];
+            for (const item of items) {
+                found.add(item);
+            }
+
+            return found;
+        }
     }
 }
