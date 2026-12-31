@@ -48,6 +48,8 @@ pub const TRUE: TypeId = 9;
 pub const FALSE: TypeId = 10;
 /// `Any` as code writes it, apart from [`ANY`], which also stands for what nothing types.
 pub const MIXED: TypeId = 11;
+/// The key of an [`Shape::Any`] that is an `A & B`, whose arguments are its members.
+pub const INTERSECTION: u32 = 3;
 
 #[derive(Clone)]
 pub struct Type {
@@ -140,6 +142,11 @@ impl Types {
     /// The type that stands for a plain one PHP# can't write.
     pub fn unwritable(&mut self) -> TypeId {
         self.make(Shape::Any, 1, &[])
+    }
+
+    /// The type `A & B`. Checking takes it as it takes what nothing types, and compiling writes its members.
+    pub fn intersection(&mut self, members: &[TypeId]) -> TypeId {
+        self.make(Shape::Any, INTERSECTION, members)
     }
 
     /// Whether `of` is a type PHP# can't write, or holds one.

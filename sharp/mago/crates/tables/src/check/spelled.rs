@@ -2,6 +2,7 @@
 //! full dotted name, a class's type parameter as `$` and its place, and a method's as `#` and its place.
 
 use super::Classes;
+use crate::types::INTERSECTION;
 use crate::types::MIXED;
 use crate::types::NULL;
 use crate::types::Shape;
@@ -24,6 +25,13 @@ impl Classes<'_> {
             Shape::Float => "float".to_owned(),
             Shape::Text => "string".to_owned(),
             Shape::Any if of == MIXED => "Any".to_owned(),
+            Shape::Any if made.key == INTERSECTION => {
+                let mut members: Vec<String> = made.arguments.iter().map(|&one| self.spelled(one)).collect();
+                members.sort_unstable();
+                members.dedup();
+
+                members.join(" & ")
+            }
             Shape::Object => "Object".to_owned(),
             Shape::Class => {
                 let name = self.declarations.classes[made.key as usize].name;
@@ -44,11 +52,18 @@ impl Classes<'_> {
             Shape::Parameter if made.key & 0x8000_0000 == 0 => format!("#{}", made.key & 0xff),
             Shape::Parameter => format!("${}", made.key & 0xff),
             Shape::Union => {
+                let nullable = made.arguments.contains(&NULL);
+                // An intersection stands in parentheses inside a union or a nullable type.
+                let member = |one: TypeId| {
+                    let held = &self.types.all[one as usize];
+                    let text = self.spelled(one);
+
+                    if held.shape == Shape::Any && held.key == INTERSECTION { format!("({text})") } else { text }
+                };
                 let mut members: Vec<String> =
-                    made.arguments.iter().filter(|&&one| one != NULL).map(|&one| self.spelled(one)).collect();
+                    made.arguments.iter().filter(|&&one| one != NULL).map(|&one| member(one)).collect();
                 members.sort_unstable();
                 members.dedup();
-                let nullable = made.arguments.contains(&NULL);
                 match members.as_slice() {
                     [] => "null".to_owned(),
                     [one] if nullable => format!("{one}?"),

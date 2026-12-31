@@ -176,12 +176,17 @@ fn each_type_is_written_as_the_engine_reads_it() {
         "Object",
         "Any",
         "Any?",
+        "App.Sum & App.Tagged",
+        "(App.Sum & App.Tagged)?",
     ];
     let mut locals = String::new();
     for (number, text) in written.iter().enumerate() {
         writeln!(locals, "        {} v{number} = make();", text.replace("App.", "")).unwrap();
     }
-    let source = format!("namespace App;\n\npublic class Sum\n{{\n    public void all()\n    {{\n{locals}    }}\n}}\n");
+    let source = format!(
+        "namespace App;\n\npublic class Sum\n{{\n    public void all(Tagged & Sum both)\n    {{\n{locals}    }}\n}}\n\
+         public interface Tagged\n{{\n}}\n"
+    );
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
     tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.clone().into_bytes().into()));
@@ -190,6 +195,8 @@ fn each_type_is_written_as_the_engine_reads_it() {
     let plain = Planted(PathBuf::from("none"));
     let mut read = Vec::new();
 
+    let mut parameter = String::new();
+
     mago_tables::check::check(&mut tables, &plain, &mut |_, answers, classes| {
         for (number, text) in written.iter().enumerate() {
             let text = text.replace("App.", "");
@@ -197,7 +204,12 @@ fn each_type_is_written_as_the_engine_reads_it() {
             let row = rows[&(NodeKind::Hint, start, start + text.len() as u32)] as usize;
             read.push(classes.spelled(answers.types[row]));
         }
+        // A parameter's, whose members are written sorted.
+        let start = source.find("Tagged & Sum both").unwrap() as u32;
+        let row = rows[&(NodeKind::Hint, start, start + "Tagged & Sum".len() as u32)] as usize;
+        parameter = classes.spelled(answers.types[row]);
     });
 
     assert_eq!(read, written);
+    assert_eq!(parameter, "App.Sum & App.Tagged");
 }

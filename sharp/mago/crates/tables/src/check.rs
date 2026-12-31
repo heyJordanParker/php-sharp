@@ -619,6 +619,11 @@ impl Checker<'_> {
 
                 self.types.unite(inner, NULL)
             }
+            NodeKind::IntersectionHint => {
+                let all: Vec<TypeId> = self.parts(at).iter().map(|&one| self.hint(one, class, member)).collect();
+
+                self.types.intersection(&all)
+            }
             NodeKind::UnionHint => {
                 let mut all = NEVER;
                 for one in self.parts(at) {
