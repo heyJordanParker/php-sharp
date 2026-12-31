@@ -258,6 +258,39 @@ impl Checker<'_> {
         }
     }
 
+    /// Refuses, at `named`, a law whose condition and claim name two or more cases of one enum and not every case.
+    fn named_cases(&mut self, stated: &[At], named: At) {
+        let mut cases: Vec<(u32, u32)> = Vec::new();
+        for &written in stated {
+            let end = self.tables.files[written.file as usize][written.row as usize].end;
+            for row in written.row..end {
+                let one = At { file: written.file, row };
+                if self.kind(one) != NodeKind::PropertyAccess {
+                    continue;
+                }
+                if let Some((class, member)) = self.named_member(one)
+                    && self.declarations.members[member as usize].sort == Sort::Case
+                    && !cases.contains(&(class, member))
+                {
+                    cases.push((class, member));
+                }
+            }
+        }
+        let missed = cases.iter().any(|&(class, _)| {
+            let written = cases.iter().filter(|one| one.0 == class).count();
+            let declared = self.declarations.classes[class as usize]
+                .members
+                .values()
+                .filter(|&&member| self.declarations.members[member as usize].sort == Sort::Case)
+                .count();
+
+            written > 1 && written < declared
+        });
+        if missed {
+            self.found("law-missing-case", named);
+        }
+    }
+
     /// The condition and the claim of the law at `at`, of the class `class`.
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
@@ -278,6 +311,9 @@ impl Checker<'_> {
                 !matches!(kind, NodeKind::LocalIdentifier | NodeKind::FunctionLikeParameterList | NodeKind::Block)
             })
             .collect();
+        if let Some(written) = self.child(at, NodeKind::LocalIdentifier) {
+            self.named_cases(&stated, written);
+        }
         let Some(claim) = stated.pop() else {
             return;
         };

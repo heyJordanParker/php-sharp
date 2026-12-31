@@ -1270,19 +1270,7 @@ impl Checker<'_> {
             if self.kind(one) != NodeKind::PropertyAccess {
                 continue;
             }
-            let parts = self.parts(one);
-            let &[object, named] = parts.as_slice() else {
-                continue;
-            };
-            let Some(&written) = self.parts(object).first() else {
-                continue;
-            };
-            let (full, called) = (self.name(written), self.name(named));
-            let Some(class) = self.class_named(full, object) else {
-                continue;
-            };
-            let of = self.instance(class);
-            let Some((read, _)) = self.find(of, called) else {
+            let Some((_, read)) = self.named_member(one) else {
                 continue;
             };
             let declared = &self.declarations.members[read as usize];
@@ -1312,6 +1300,20 @@ impl Checker<'_> {
         let names = [self.tables.names.intern(b"toString"), self.tables.names.intern(b"__toString")];
 
         names.into_iter().all(|name| self.find(held, name).is_none())
+    }
+
+    /// The class and the member that the access at `at`, written as `Name.member`, names.
+    fn named_member(&mut self, at: At) -> Option<(u32, u32)> {
+        let parts = self.parts(at);
+        let &[object, named] = parts.as_slice() else {
+            return None;
+        };
+        let &written = self.parts(object).first()?;
+        let (full, called) = (self.name(written), self.name(named));
+        let class = self.class_named(full, object)?;
+        let of = self.instance(class);
+
+        Some((class, self.find(of, called)?.0))
     }
 
     /// An indexer's accessors, which take its parameters, and `value` where one sets.
