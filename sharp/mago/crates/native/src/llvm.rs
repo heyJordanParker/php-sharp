@@ -529,6 +529,7 @@ fn emit<'context>(
         served: settings.is_some(),
         closes,
         closing: false,
+        unwinds: Cell::new(None),
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
@@ -1772,6 +1773,8 @@ struct Writer<'context, 'program, 'body> {
     closes: bool,
     /// Whether the statements being written run as their paused body is closed.
     closing: bool,
+    /// The block each throw to the caller ends in, and the exception it takes, once one is written.
+    unwinds: Cell<Option<(BasicBlock<'context>, PhiValue<'context>)>>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -2253,21 +2256,44 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_unconditional_branch(block)?;
             return Ok(());
         }
-        self.release_locals()?;
-        if let Some(frame) = self.coroutine {
-            return self.finish(frame, None, Some(thrown));
-        }
-        match self.function.get_type().get_return_type() {
-            Some(BasicTypeEnum::StructType(kind)) => {
-                let pair = self.builder.build_insert_value(kind.get_undef(), thrown, 1, "")?.into_struct_value();
-                self.builder.build_return(Some(&pair))?;
-            }
-            _ => {
-                self.builder.build_return(Some(&thrown))?;
-            }
-        }
+        let (exit, taken) = self.unwinding()?;
+        let from = self.builder.get_insert_block().ok_or(Failure::new("a throw is written nowhere"))?;
+        taken.add_incoming(&[(&thrown, from)]);
+        self.builder.build_unconditional_branch(exit)?;
 
         Ok(())
+    }
+
+    /// The block that releases the locals and gives the caller what was thrown, which every throw to the caller goes
+    /// to, so a function holds the code of it once.
+    fn unwinding(&self) -> Result<(BasicBlock<'context>, PhiValue<'context>), Failure> {
+        if let Some(made) = self.unwinds.get() {
+            return Ok(made);
+        }
+        let resume = self.builder.get_insert_block().ok_or(Failure::new("a throw is written nowhere"))?;
+        let exit = self.block("unwinds");
+        self.builder.position_at_end(exit);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let taken = self.builder.build_phi(pointer, "")?;
+        let thrown = taken.as_basic_value().into_pointer_value();
+        self.release_locals()?;
+        if let Some(frame) = self.coroutine {
+            self.finish(frame, None, Some(thrown))?;
+        } else {
+            match self.function.get_type().get_return_type() {
+                Some(BasicTypeEnum::StructType(kind)) => {
+                    let pair = self.builder.build_insert_value(kind.get_undef(), thrown, 1, "")?.into_struct_value();
+                    self.builder.build_return(Some(&pair))?;
+                }
+                _ => {
+                    self.builder.build_return(Some(&thrown))?;
+                }
+            }
+        }
+        self.builder.position_at_end(resume);
+        self.unwinds.set(Some((exit, taken)));
+
+        Ok((exit, taken))
     }
 
     /// Goes on when a call threw nothing, and throws on what it threw.
