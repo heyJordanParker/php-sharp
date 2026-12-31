@@ -147,6 +147,7 @@ impl<'program> Closing<'program> {
                 | Expression::Conditional(..)
                 | Expression::Statics(_)
                 | Expression::Index(..)
+                | Expression::Within(..)
                 | Expression::Find(..)
                 | Expression::Null(_)
                 | Expression::Some(_)

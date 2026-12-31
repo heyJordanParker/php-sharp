@@ -447,7 +447,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
             expression(one, offsets);
             expression(two, offsets);
         }
-        Expression::Conditional(one, two, three) => {
+        Expression::Conditional(one, two, three) | Expression::Within(one, two, three) => {
             expression(one, offsets);
             expression(two, offsets);
             expression(three, offsets);

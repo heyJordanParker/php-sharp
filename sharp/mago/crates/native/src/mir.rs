@@ -744,6 +744,9 @@ pub enum Expression {
     /// `||`, which reads its right side only when its left one is false.
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
+    /// The index in a whole list of the element that a part of it has at an index, which throws where the part has none:
+    /// the index in the part, where the part starts, and how many elements it has.
+    Within(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
     /// Calls the function with the values and each index below the count, on every core, and gives the `List` of the
     /// `List`s the calls gave, in the indexes' order.

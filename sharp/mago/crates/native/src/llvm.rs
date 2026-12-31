@@ -86,6 +86,7 @@ use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
 use crate::settled;
+use crate::slices;
 use crate::spent;
 use crate::splice;
 use crate::take;
@@ -97,7 +98,7 @@ use memory::Memory;
 mod alone;
 mod any;
 mod bitcode;
-mod borrow;
+pub(crate) mod borrow;
 mod by_name;
 mod closing;
 mod constant;
@@ -272,6 +273,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     }
     given::give(&mut program);
     paused::unpause(&mut program);
+    slices::slice(&mut program);
     choices::branch(&mut program);
     splice::splice(&mut program);
     extend::extend(&mut program);
@@ -3790,6 +3792,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Sorted(order, element, list, by) => self.sorted(*order, *element, list, by)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
+            Expression::Within(index, start, count) => self.place_within(index, start, count)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value, true)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,

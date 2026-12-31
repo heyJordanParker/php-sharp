@@ -239,7 +239,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
             each(one, found);
             each(two, found);
         }
-        Expression::Conditional(one, two, three) => {
+        Expression::Conditional(one, two, three) | Expression::Within(one, two, three) => {
             each(one, found);
             each(two, found);
             each(three, found);
@@ -471,7 +471,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
             found(Child::Expression(one));
             found(Child::Expression(two));
         }
-        Expression::Conditional(one, two, three) => {
+        Expression::Conditional(one, two, three) | Expression::Within(one, two, three) => {
             found(Child::Expression(one));
             found(Child::Expression(two));
             found(Child::Expression(three));

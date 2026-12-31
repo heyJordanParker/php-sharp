@@ -572,7 +572,7 @@ fn reads_local(child: Child<'_>, held: Local, current: Local) {
 }
 
 /// Gives each local its new name.
-fn renamed(child: Child<'_>, name: &dyn Fn(Local) -> Local) {
+pub(crate) fn renamed(child: Child<'_>, name: &dyn Fn(Local) -> Local) {
     match child {
         Child::Expression(expression) => {
             match expression {

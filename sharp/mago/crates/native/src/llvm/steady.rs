@@ -320,6 +320,7 @@ fn is_quiet(value: &Expression, leads: &dyn Fn(Local) -> bool) -> bool {
         Expression::Binary(_, _, one, other) | Expression::And(one, other) | Expression::Or(one, other) => {
             is_quiet(one, leads) && is_quiet(other, leads)
         }
+        Expression::Within(index, start, count) => [index, start, count].iter().all(|part| is_quiet(part, leads)),
         Expression::Count(value) | Expression::TextLength(value) => is_led_to(value, leads),
         // A number that a local holds is read whatever holds it.
         value => is_led_to(value, &|_| true),

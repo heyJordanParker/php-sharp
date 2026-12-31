@@ -308,6 +308,7 @@ fn is_quiet(expression: &Expression) -> bool {
         | Expression::Field(value, ..)
         | Expression::Part(value, _) => is_quiet(value),
         Expression::Index(one, other, _) => is_quiet(one) && is_quiet(other),
+        Expression::Within(index, start, count) => [index, start, count].iter().all(|part| is_quiet(part)),
         Expression::Binary(operator, Type::Int, one, other) => {
             !matches!(operator, Binary::Power) && is_quiet(one) && is_quiet(other)
         }

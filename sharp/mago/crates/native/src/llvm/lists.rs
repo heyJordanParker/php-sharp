@@ -103,15 +103,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if !lent {
             self.keep(list);
         }
+        let is_checked = matches!(index, Expression::Within(..));
         let index = self.value(index)?.into_int_value();
         let (start, length) = self.elements(list.into_pointer_value())?;
-        self.within(index, length)?;
+        if !is_checked {
+            self.within(index, length)?;
+        }
         self.kept.truncate(mark);
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
 
         self.load_element(held, slot)
+    }
+
+    /// The index in the whole list of an element that a part of it has.
+    pub(super) fn place_within(
+        &mut self,
+        index: &'body Expression,
+        start: &'body Expression,
+        count: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let index = self.value(index)?.into_int_value();
+        let count = self.value(count)?.into_int_value();
+        self.within(index, count)?;
+        let start = self.value(start)?.into_int_value();
+
+        Ok(self.builder.build_int_nuw_add(start, index, "")?.into())
     }
 
     /// The element at the slot, whose fields are read one by one.

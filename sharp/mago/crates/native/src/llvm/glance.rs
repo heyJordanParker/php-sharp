@@ -125,6 +125,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Binary(_, _, one, other) | Expression::And(one, other) | Expression::Or(one, other) => {
                 self.is_quiet(one) && self.is_quiet(other)
             }
+            Expression::Within(index, start, count) => [index, start, count].iter().all(|part| self.is_quiet(part)),
             Expression::Count(value) | Expression::TextLength(value) => self.is_at_hand(value),
             value => self.is_at_hand(value),
         }

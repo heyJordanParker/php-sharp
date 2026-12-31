@@ -208,7 +208,7 @@ impl<'program> Lender<'program> {
 }
 
 /// Calls `changed` with each local the node changes, itself or in the value it holds.
-pub(super) fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
+pub(crate) fn changed_by(node: Node<'_>, changed: &mut dyn FnMut(Local)) {
     match node {
         Node::Expression(Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local))
         | Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
