@@ -32,6 +32,7 @@ use super::Table;
 use crate::decimal::Decimal;
 use crate::decimal::Number;
 use crate::heap::Passing;
+use crate::heap::free_object;
 use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
@@ -295,7 +296,7 @@ unsafe extern "C" fn free_whole(object: NonNull<Header>) {
     // SAFETY: only a text that ends in its bytes has this table, and its last holder is gone.
     unsafe {
         let length = object.cast::<Object<Bytes>>().as_ref().body.length();
-        sharp_free(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
+        free_object(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
     }
 }
 
@@ -534,9 +535,28 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn of(bytes: &[u8]) -> Self {
-        if let [byte] = *bytes {
-            return Self::of_byte(byte);
+        match bytes.len() {
+            1 => Self::of_byte(bytes[0]),
+            2..=16 => Self::of_two_words(bytes),
+            _ => Self::of_many(bytes),
         }
+    }
+
+    /// [`Self::of`] for 2 to 16 bytes, whose text takes one or two words that are made up whole.
+    #[inline(always)]
+    fn of_two_words(bytes: &[u8]) -> Self {
+        let length = bytes.len();
+        if length <= 8 {
+            // SAFETY: the word has the bytes and zeros after them.
+            return unsafe { Self::of_word(padded(bytes), length) };
+        }
+        let [first, last] = [&bytes[..8], &bytes[length - 8..]].map(padded);
+        // SAFETY: the words have the bytes and zeros after them.
+        unsafe { Self::of_words(length, [first.to_le(), (last >> (8 * (16 - length))).to_le()]) }
+    }
+
+    #[inline(never)]
+    fn of_many(bytes: &[u8]) -> Self {
         // SAFETY: `write` fills the room, which is as long as the bytes and apart from them.
         unsafe {
             Self::written(bytes.len(), |room| {
@@ -554,12 +574,28 @@ impl Text {
     /// # Safety
     ///
     /// `length` is from 1 to 8, and the bytes after them are zeros.
+    #[inline]
     pub(crate) unsafe fn of_word(word: u64, length: usize) -> Self {
-        // SAFETY: a text of so few bytes has room for a whole word.
-        let write = |room: *mut u8| unsafe { room.cast::<[u8; 8]>().write(word.to_le_bytes()) };
+        // SAFETY: the object has room for its header and the word, whose memory the same list takes back for fewer bytes.
+        unsafe { Self::of_words(length, [word.to_le()]) }
+    }
 
-        // SAFETY: it writes every byte, and zeros after them.
-        unsafe { Self::written(length, write) }
+    /// The text of the first `length` bytes of the words, which are no more than it takes.
+    ///
+    /// # Safety
+    ///
+    /// The bytes after them are zeros.
+    #[inline(always)]
+    #[expect(clippy::cast_ptr_alignment, reason = "a piece of memory starts at a multiple of 8")]
+    unsafe fn of_words<const WORDS: usize>(length: usize, words: [u64; WORDS]) -> Self {
+        let object = sharp_allocate(size_of::<Object<Bytes>>() + size_of_val(&words)).cast::<Object<Bytes>>();
+        // SAFETY: the object has room for its header and the words after it.
+        unsafe {
+            object.add(1).cast::<[u64; WORDS]>().write(words);
+            object.write(Object { header: Header::of(&WHOLE), body: Bytes::new(length) });
+
+            Self(Reference(NonNull::new_unchecked(object).cast()))
+        }
     }
 
     /// A text of `length` bytes, which `write` writes.
@@ -1210,12 +1246,13 @@ const INT: u64 = u64::MAX;
 /// The most digits that an `int` is written with zeros up to as a part, whose width [`INT`] is less by.
 const PADDED: u64 = 18;
 
+#[inline(always)]
 fn length_of([word, length]: Part) -> usize {
     if length < INT - PADDED { (length & LENGTH) as usize } else { number_length(word.cast_signed(), INT - length) }
 }
 
 /// How many bytes the `int` takes in decimal with zeros before it, up to `width` digits.
-#[inline]
+#[inline(always)]
 fn number_length(value: i64, width: u64) -> usize {
     // A number below zero has its sign after the zeros.
     if value < 0 { digits_of(value) + width.saturating_sub(1) as usize } else { digits_of(value).max(width as usize) }
@@ -1227,16 +1264,45 @@ fn known_of_bytes(bytes: &[u8]) -> u64 {
     if bytes.is_ascii() { UTF8_ASCII } else { 0 }
 }
 
-/// What is known of the bytes of every part, and so of the text they make.
-#[inline]
-fn known_of(parts: &[Part]) -> u64 {
-    parts.iter().fold(UTF8_ASCII, |known, part| known & part[1])
+/// How many bytes the parts take, and what is known of the bytes of every part, and so of the text they make.
+#[inline(always)]
+fn whole_of(parts: &[Part]) -> (usize, u64) {
+    let (mut length, mut known) = (0, UTF8_ASCII);
+    for part in parts {
+        length += length_of(*part);
+        known &= part[1];
+    }
+
+    (length, known)
 }
 
+/// What to add to a number whose highest bit is the place's, so that how many digits it has stands above its 32 bits. The
+/// numbers of one highest bit have as many digits as its lowest one, or one more from a power of ten on.
+static DIGITS: [u64; 32] = {
+    let mut digits = [0; 32];
+    let mut bit = 0;
+    while bit < 32 {
+        let least = 1u64 << bit;
+        let count = least.ilog10() as u64 + 1;
+        let power = 10u64.pow(count as u32);
+        digits[bit] = if power < least * 2 { ((count + 1) << 32) - power } else { count << 32 };
+        bit += 1;
+    }
+
+    digits
+};
+
 /// How many bytes the `int` takes in decimal.
-#[inline]
+#[inline(always)]
 fn digits_of(value: i64) -> usize {
-    usize::from(value < 0) + value.unsigned_abs().checked_ilog10().map_or(1, |log| log as usize + 1)
+    let number = value.unsigned_abs();
+    let digits = if let Ok(few) = u32::try_from(number) {
+        ((number + DIGITS[(few | 1).ilog2() as usize]) >> 32) as usize
+    } else {
+        number.ilog10() as usize + 1
+    };
+
+    usize::from(value < 0) + digits
 }
 
 /// Writes the parts one after another from `to`.
@@ -1345,10 +1411,10 @@ unsafe fn write_digits(value: u64, end: *mut u8) {
 pub unsafe extern "C" fn sharp_text_join(parts: *const Part, count: usize) -> Text {
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let length = parts.iter().map(|part| length_of(*part)).sum();
+    let (length, known) = whole_of(parts);
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { Text::written(length, |room| write_parts(parts, room)) }.knowing(known_of(parts))
+    unsafe { Text::written(length, |room| write_parts(parts, room)) }.knowing(known)
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`, which are no parts of it. It is taken to
@@ -1366,7 +1432,7 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
     let length = text.len();
-    let more: usize = parts.iter().map(|part| length_of(*part)).sum();
+    let (more, known) = whole_of(parts);
 
     // SAFETY: the text and the parts take as many bytes as this counted.
     unsafe {
@@ -1375,7 +1441,7 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
             write_parts(parts, room.add(length));
         })
     }
-    .knowing(known_of(parts) & text.bytes().known())
+    .knowing(known & text.bytes().known())
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`.
@@ -1387,10 +1453,10 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
 pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count: usize) -> Text {
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let length: usize = parts.iter().map(|part| length_of(*part)).sum();
+    let (length, known) = whole_of(parts);
     // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
     if let Some((held, total)) = unsafe { text.buffer_with_room(length) } {
-        let known = known_of(parts) & held.apart.bytes.known();
+        let known = known & held.apart.bytes.known();
         let start = held.apart.start;
         // SAFETY: there is room for the parts behind the text's own bytes.
         unsafe { write_parts(parts, start.as_ptr().add(total - length)) };
@@ -1405,7 +1471,7 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     let _kept = within.then(|| text.clone());
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { text.longer(length, known_of(parts), |room| write_parts(parts, room)) }
+    unsafe { text.longer(length, known, |room| write_parts(parts, room)) }
 }
 
 /// `text`, whose holder this takes, and then the byte, which is a character of its own.

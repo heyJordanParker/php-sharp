@@ -15,6 +15,14 @@ void __memset_chk_fail(void) { __builtin_trap(); }
 
 void *sharp_bionic_memmove(void *to, const void *from, size_t length);
 
+/* Moves four vectors that are `step` bytes from each other, once all are read. */
+#define MOVE_FOUR(vector, load, store, to, from, step) { \
+        vector a = load((const void *)(from)), b = load((const void *)((from) + (step))); \
+        vector c = load((const void *)((from) + 2 * (step))), d = load((const void *)((from) + 3 * (step))); \
+        store((void *)(to), a), store((void *)((to) + (step)), b); \
+        store((void *)((to) + 2 * (step)), c), store((void *)((to) + 3 * (step)), d); \
+    }
+
 /* Moves 512 bytes or more in vectors, from whichever end leaves each byte unread until it is moved. The four at the end
  * it reaches last are read first, and written last. */
 #define WIDE_MOVE(name, target_name, vector, load, store_aligned, store) \
@@ -27,23 +35,23 @@ void *sharp_bionic_memmove(void *to, const void *from, size_t length);
             for (int at = 0; at < 4; at++) ends[at] = load((const void *)(source_end - WIDTH * (at + 1))); \
             one = load((const void *)source); \
             size_t skipped = WIDTH - ((uintptr_t)start & (WIDTH - 1)); \
-            for (size_t at = skipped; at + 4 * WIDTH < length; at += 4 * WIDTH) { \
-                vector a = load((const void *)(source + at)), b = load((const void *)(source + at + WIDTH)); \
-                vector c = load((const void *)(source + at + 2 * WIDTH)), d = load((const void *)(source + at + 3 * WIDTH)); \
-                store_aligned((void *)(start + at), a), store_aligned((void *)(start + at + WIDTH), b); \
-                store_aligned((void *)(start + at + 2 * WIDTH), c), store_aligned((void *)(start + at + 3 * WIDTH), d); \
+            size_t at = skipped; \
+            for (; at + 8 * WIDTH < length; at += 8 * WIDTH) { \
+                MOVE_FOUR(vector, load, store_aligned, start + at, source + at, WIDTH) \
+                MOVE_FOUR(vector, load, store_aligned, start + at + 4 * WIDTH, source + at + 4 * WIDTH, WIDTH) \
             } \
+            if (at + 4 * WIDTH < length) MOVE_FOUR(vector, load, store_aligned, start + at, source + at, WIDTH) \
             for (int at = 0; at < 4; at++) store((void *)(end - WIDTH * (at + 1)), ends[at]); \
             store((void *)start, one); \
         } else { \
             for (int at = 0; at < 4; at++) ends[at] = load((const void *)(source + WIDTH * at)); \
             one = load((const void *)(source_end - WIDTH)); \
-            for (size_t left = length - ((uintptr_t)end & (WIDTH - 1)); left > 4 * WIDTH; left -= 4 * WIDTH) { \
-                vector a = load((const void *)(source + left - WIDTH)), b = load((const void *)(source + left - 2 * WIDTH)); \
-                vector c = load((const void *)(source + left - 3 * WIDTH)), d = load((const void *)(source + left - 4 * WIDTH)); \
-                store_aligned((void *)(start + left - WIDTH), a), store_aligned((void *)(start + left - 2 * WIDTH), b); \
-                store_aligned((void *)(start + left - 3 * WIDTH), c), store_aligned((void *)(start + left - 4 * WIDTH), d); \
+            size_t left = length - ((uintptr_t)end & (WIDTH - 1)); \
+            for (; left > 8 * WIDTH; left -= 8 * WIDTH) { \
+                MOVE_FOUR(vector, load, store_aligned, start + left - WIDTH, source + left - WIDTH, -WIDTH) \
+                MOVE_FOUR(vector, load, store_aligned, start + left - 5 * WIDTH, source + left - 5 * WIDTH, -WIDTH) \
             } \
+            if (left > 4 * WIDTH) MOVE_FOUR(vector, load, store_aligned, start + left - WIDTH, source + left - WIDTH, -WIDTH) \
             store((void *)(end - WIDTH), one); \
             for (int at = 0; at < 4; at++) store((void *)(start + WIDTH * at), ends[at]); \
         } \

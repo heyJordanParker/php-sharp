@@ -117,12 +117,15 @@ struct Handed(*const Free);
 // SAFETY: a list that was handed on is no thread's until one takes it.
 unsafe impl Send for Handed {}
 
+/// The most bytes of the pieces that lists hold in steps of a word, as most objects are.
+const FEW: usize = 128;
+
 /// Which list holds pieces for `size` bytes.
 #[inline(always)]
 const fn bin_of(size: usize) -> usize {
     let size = if size < LEAST { LEAST } else { size };
     match size {
-        0..=128 => size.div_ceil(8) - 1,
+        0..=FEW => (size - 1) / 8,
         129..=256 => 16 + (size - 129) / 16,
         257..=512 => 24 + (size - 257) / 32,
         513..=1024 => 32 + (size - 513) / 64,
@@ -834,7 +837,26 @@ unsafe fn give_larger(memory: *mut u8, layout: Layout) {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
+    if size <= FEW {
+        return take(size);
+    }
+
     if is_piece(size) { take(size) } else { large(size) }
+}
+
+/// [`sharp_free`], with no call for an object of few bytes.
+///
+/// # Safety
+///
+/// As for that one.
+#[inline(always)]
+pub(crate) unsafe fn free_object(object: *mut u8, size: usize) {
+    if size > FEW {
+        // SAFETY: the caller's contract above.
+        return unsafe { sharp_free(object, size) };
+    }
+    // SAFETY: as above.
+    unsafe { give(object, size) };
 }
 
 /// Takes back the memory of an object of `size` bytes.
@@ -845,7 +867,7 @@ pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub unsafe extern "C" fn sharp_free(object: *mut u8, size: usize) {
-    if is_piece(size) {
+    if size <= FEW || is_piece(size) {
         // SAFETY: the caller's contract above.
         unsafe { give(object, size) }
     } else {
