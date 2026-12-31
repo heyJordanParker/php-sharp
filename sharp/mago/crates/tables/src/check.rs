@@ -417,7 +417,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.family_keys();
     // The files with no class are typed and handed over here.
     for file in 0..checker.tables.files.len() as u32 {
-        if !checker.handed.contains_key(&file) {
+        if !checker.handed.contains(&file) {
             checker.declared_values(file);
             checker.hand(file, compile);
         }
