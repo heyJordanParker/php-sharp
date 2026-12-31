@@ -45,7 +45,8 @@ pub(super) fn name_of(element: Element) -> &'static str {
     }
 }
 
-/// One holder in an object's first word, as sharp/runtime counts them, above what its cycle collector keeps.
+/// One holder in an object's first word, as sharp/runtime counts those beside the first, above what its cycle collector
+/// keeps. A new object's word is 0.
 pub(super) const HOLDER: u64 = 1 << 29;
 
 /// The bit of the word that says nothing ever frees the object.
@@ -176,7 +177,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<PointerValue<'context>, Failure> {
         let layout = layouts::list(self.context);
         let list = self.room(layout.into())?;
-        let holders = self.context.i64_type().const_int(LASTING + HOLDER, false);
+        let holders = self.context.i64_type().const_int(LASTING, false);
         Memory::Holders.tag(self.context, self.builder.build_store(list, holders)?)?;
         for (part, value, memory) in [
             (START, BasicValueEnum::from(array), Memory::Start),
@@ -426,9 +427,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Whether the first word of an object says that it has one holder.
     pub(super) fn is_alone(&self, word: IntValue<'context>) -> Result<IntValue<'context>, Failure> {
         let holder = word.get_type().const_int(HOLDER, false);
-        let others = self.builder.build_int_sub(word, holder, "")?;
 
-        Ok(self.builder.build_int_compare(IntPredicate::ULT, others, holder, "")?)
+        Ok(self.builder.build_int_compare(IntPredicate::ULT, word, holder, "")?)
     }
 
     /// Whether the list has one holder, always or as the loop around the statement took care of.

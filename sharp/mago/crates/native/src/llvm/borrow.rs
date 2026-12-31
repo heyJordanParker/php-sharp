@@ -172,7 +172,11 @@ impl<'program> Lender<'program> {
             Expression::Local(read) => local(*read),
             // The local reads what it is given from its holder.
             Expression::Assign(written, _) => self.local(*written),
-            Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
+            Expression::Text(_)
+            | Expression::Case(..)
+            | Expression::Statics(_)
+            | Expression::Null(_)
+            | Expression::Throw(..) => true,
             Expression::List(..) | Expression::Table { .. } => self.stacks(expression) || self.is_constant(expression),
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {

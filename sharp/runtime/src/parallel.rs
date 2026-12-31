@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -13,6 +14,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::cycles;
+use crate::ending::serving;
 use crate::names::Words;
 use crate::throw::sharp_raise;
 use crate::throw::sharp_thrown;
@@ -30,6 +32,19 @@ const STACK: usize = 16 << 20;
 thread_local! {
     /// The list of object numbers the threads of a run share, which is the caller's, or null outside a run.
     static NUMBERS: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Whether the program has threads now that may share objects: those of a run, or those that answer requests.
+static THREADED: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+pub(crate) fn threaded() -> bool {
+    THREADED.load(Ordering::Relaxed)
+}
+
+/// Says that the program has threads that may share objects from here on, or that the last of them ended.
+pub(crate) fn thread(has_threads: bool) {
+    THREADED.store(has_threads || serving(), Ordering::Relaxed);
 }
 
 /// The function a run calls, which its threads call at once.
@@ -144,6 +159,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
     };
 
     // The caller counts atomically before the first thread reads what it holds.
+    thread(true);
     NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
     let roots = std::thread::scope(|scope| {
         let spawn = |_| {
@@ -167,6 +183,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
             .collect()
     });
     NUMBERS.set(std::ptr::null_mut());
+    thread(false);
     cycles::keep_roots(roots);
 
     if let Some((_, thrown)) = first.into_inner().unwrap_or_else(PoisonError::into_inner) {

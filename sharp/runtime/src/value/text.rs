@@ -24,7 +24,6 @@ use std::sync::atomic::Ordering;
 use memchr::memmem;
 
 use super::Body;
-use super::HOLDER;
 use super::Header;
 use super::List;
 use super::Object;
@@ -547,7 +546,7 @@ impl Text {
                 start.add(length & !7).cast::<u64>().write(0);
             }
             write(start);
-            let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&WHOLE) };
+            let header = Header::of(&WHOLE);
             object.write(Object { header, body: Bytes::new(length) });
 
             Self(Reference(NonNull::new_unchecked(object).cast()))
@@ -947,7 +946,11 @@ impl Text {
         if (words[0] | words[1]) & APART != 0 {
             return sharp_text_same_apart(self.0.0, other.0.0);
         }
-        // SAFETY: each has a word of bytes, which a shorter one that ends in them fills up with zeros.
+        if length == 0 {
+            return true;
+        }
+        let (one, other) = (self.held(length), other.held(length));
+        // SAFETY: each ends in its bytes, the last word of which is filled up with zeros.
         let starts = unsafe { *one.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
 
         starts && (length <= 8 || same_for(one, other))

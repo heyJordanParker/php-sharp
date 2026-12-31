@@ -51,9 +51,13 @@ mod packed;
 pub(crate) mod places;
 mod text;
 
-/// One holder in an object's first word, which counts its holders above what the collector keeps of it. Compiled code
-/// counts by the same.
-pub(crate) const HOLDER: i64 = 1 << 29;
+/// One holder in an object's first word, which counts those beside the first above what the collector keeps of the
+/// object. So the last one to let go takes one from none, which the processor says itself. Compiled code counts by the
+/// same.
+const HOLDER: i64 = 1 << HOLDERS;
+
+/// Where the count starts in the word.
+const HOLDERS: u32 = 29;
 
 /// The holders from which on an object is never freed: compiled code starts each such object at `1 << 62`.
 const LASTING: i64 = (1 << 61) / HOLDER;
@@ -78,7 +82,18 @@ pub struct Header {
     pub(crate) table: Cell<&'static Table>,
 }
 
+/// How many holders an object's first word counts.
+#[inline(always)]
+const fn held_by(word: i64) -> i64 {
+    (word >> HOLDERS) + 1
+}
+
 impl Header {
+    /// The start of an object with one holder.
+    pub(crate) const fn of(table: &'static Table) -> Self {
+        Self { holders: Cell::new(0), table: Cell::new(table) }
+    }
+
     /// The count of holders as threads that share the object read and write it.
     fn counted(&self) -> &AtomicI64 {
         // SAFETY: a `Cell<i64>` is one aligned `i64`, and while threads share the object, each reads and writes it here.
@@ -86,7 +101,7 @@ impl Header {
     }
 
     pub(crate) fn holders(&self) -> i64 {
-        self.counted().load(Ordering::Relaxed) / HOLDER
+        held_by(self.counted().load(Ordering::Relaxed))
     }
 
     /// Where the collector holds the object as a root, if it does.
@@ -120,19 +135,31 @@ impl Header {
 
     /// Counts `holders` more, or fewer, and gives how many there are then.
     pub(crate) fn count(&self, holders: i64) -> i64 {
-        // A text the source writes and a case are never freed, so no thread writes their counts, which every thread of a
-        // web program would do at once.
+        if parallel::threaded() {
+            return self.count_among_threads(holders);
+        }
+        let counted = self.holders.get() + holders * HOLDER;
+        self.holders.set(counted);
+
+        held_by(counted)
+    }
+
+    /// [`Self::count`] in a program whose threads may share the object. A text the source writes and a case are never
+    /// freed, so no thread writes their counts, which every thread of a web program would do at once.
+    #[cold]
+    #[inline(never)]
+    fn count_among_threads(&self, holders: i64) -> i64 {
         let held = self.holders();
         if held >= LASTING {
             return held;
         }
         if parallel::running() {
-            return (self.counted().fetch_add(holders * HOLDER, Ordering::AcqRel) + holders * HOLDER) / HOLDER;
+            return held_by(self.counted().fetch_add(holders * HOLDER, Ordering::AcqRel)) + holders;
         }
         let counted = self.holders.get() + holders * HOLDER;
         self.holders.set(counted);
 
-        counted / HOLDER
+        held_by(counted)
     }
 }
 
@@ -399,7 +426,7 @@ impl Reference {
 
     /// A new object that the table, which frees a `T`, is of.
     fn tabled<T>(table: &'static Table, body: T) -> Self {
-        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(table) };
+        let header = Header::of(table);
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
     }
@@ -409,7 +436,7 @@ impl Reference {
     where
         T: 'static,
     {
-        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(table) };
+        let header = Header::of(table);
         let object = Object { header, body: Numbered { number: Number::take(), held } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
@@ -1239,6 +1266,8 @@ macro_rules! changes {
                 ManuallyDrop::into_inner(list).is_some_and(|list| ManuallyDrop::new(list).expect(more))
             }
 
+            #[cold]
+            #[inline(never)]
             #[unsafe(no_mangle)]
             pub extern "C" fn $own(mut list: List<$element>) -> List<$element> {
                 list.own();
@@ -1266,8 +1295,6 @@ changes! {
 /// functions the runtime calls.
 pub struct Keying {
     pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> u8,
-            #[cold]
-            #[inline(never)]
     pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
 }
 
@@ -2017,7 +2044,7 @@ impl Reference {
     /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
-        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&OWN) };
+        let header = Header::of(&OWN);
         let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
         let object = Object { header, body };
 
@@ -2051,7 +2078,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&FIELDS) };
+        let header = Header::of(&FIELDS);
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
         let number = if class == u32::MAX { Number::none() } else { Number::take() };
@@ -2062,7 +2089,7 @@ impl Reference {
 
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
-        let header = Header { holders: Cell::new(HOLDER), table: Cell::new(&DYNAMIC) };
+        let header = Header::of(&DYNAMIC);
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
         let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 

@@ -492,8 +492,7 @@ fn emit<'context>(
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
     let destructs = program.classes.iter().any(|class| class.destructs);
-    let counting =
-        Counting::new(context, module, &runtime, program.acyclic, destructs, (false, program.worker.is_some()))?;
+    let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, (false, settings.is_some()))?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, program.acyclic, destructs, (true, true))?;
     let mut classes = program
@@ -1481,8 +1480,8 @@ struct Counting<'context, 'module> {
 }
 
 impl<'context, 'module> Counting<'context, 'module> {
-    /// The functions that count holders, atomically where the objects are `shared`. Where the program has `threads`, they
-    /// leave the count of what the program holds for good alone.
+    /// The functions that count holders, atomically where the objects are `shared`. Where `threads` share what the program
+    /// holds for good, they leave its count alone.
     fn new(
         context: &'context Context,
         module: &'module Module<'context>,
@@ -1513,28 +1512,27 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.build_conditional_branch(missing, done, counts)?;
             builder.position_at_end(counts);
             let by = integer.const_int(step.cast_unsigned(), true);
-            // A text the source writes and a case are never freed, so nothing writes their counts: threads share them, and
-            // no code needs a holder of one.
-            let held = Memory::Holders.read(context, builder.build_load(integer, object, "")?.into_int_value())?;
-            if threads && let Some(load) = held.as_instruction() {
-                load.set_atomic_ordering(AtomicOrdering::Monotonic)
-                    .map_err(|_| Failure::new("a load takes no ordering"))?;
+            // A text the source writes and a case are never freed, so no thread has to write their counts.
+            if threads {
+                let held = Memory::Holders.read(context, builder.build_load(integer, object, "")?.into_int_value())?;
+                if let Some(load) = held.as_instruction() {
+                    load.set_atomic_ordering(AtomicOrdering::Monotonic)
+                        .map_err(|_| Failure::new("a load takes no ordering"))?;
+                }
+                let lasting = integer.const_int(lists::LASTING, false);
+                let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
+                let changes = context.append_basic_block(function, "changes");
+                builder.build_conditional_branch(lasts, done, changes)?;
+                builder.position_at_end(changes);
             }
-            let lasting = integer.const_int(lists::LASTING, false);
-            let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
-            let changes = context.append_basic_block(function, "changes");
-            builder.build_conditional_branch(lasts, done, changes)?;
-            builder.position_at_end(changes);
             // A count of the copy that `parallel()` runs is atomic, since its threads share objects.
-            let count = if shared {
-                let before =
-                    builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
-                builder.build_int_add(before, by, "")?
+            let before = if shared {
+                builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?
             } else {
                 let count = builder.build_load(integer, object, "")?;
                 let count = Memory::Holders.read(context, count)?.into_int_value();
-                let count = builder.build_int_add(count, by, "")?;
-                Memory::Holders.tag(context, builder.build_store(object, count)?)?;
+                let counted = builder.build_int_add(count, by, "")?;
+                Memory::Holders.tag(context, builder.build_store(object, counted)?)?;
                 count
             };
             if step < 0 {
@@ -1542,7 +1540,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let lives = context.append_basic_block(function, "lives");
                 let entries = layouts::table(context);
                 let one = integer.const_int(lists::HOLDER, false);
-                let last = builder.build_int_compare(IntPredicate::ULT, count, one, "")?;
+                let last = builder.build_int_compare(IntPredicate::ULT, before, one, "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
@@ -1568,7 +1566,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let (looks, roots) =
                     (context.append_basic_block(function, "looks"), context.append_basic_block(function, "roots"));
                 // The lowest bit says the collector holds the object already.
-                let bit = builder.build_int_truncate(count, context.bool_type(), "")?;
+                let bit = builder.build_int_truncate(before, context.bool_type(), "")?;
                 builder.build_conditional_branch(bit, done, looks)?;
                 builder.position_at_end(looks);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
@@ -3630,7 +3628,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let object = builder.build_call(self.runtime.allocate, &[size.into()], "")?.try_as_basic_value();
         let object = object.unwrap_basic().into_pointer_value();
         builder.build_store(object, layout.const_zero())?;
-        builder.build_store(object, integer.const_int(lists::HOLDER, false))?;
+        builder.build_store(object, integer.const_zero())?;
         let write = |field: u32, part: Option<u32>, value: BasicValueEnum<'context>| {
             let slot = builder.build_struct_gep(layout, object, field, "")?;
             let slot = match part {
@@ -3751,7 +3749,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Int(value) => integer.const_int(value.cast_unsigned(), true).into(),
             Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
-            Expression::Text(text) => self.literal(text).into(),
+            Expression::Text(text) => {
+                let text = self.literal(text);
+                self.retain(text.into())?;
+                text.into()
+            }
             Expression::ArrayOf(values) => self.array_of(values)?,
             Expression::ArrayGet(array, key) => self.array_get(array, key)?,
             Expression::ArrayIsset(array, key) => self.array_isset(array, key)?,
@@ -5274,7 +5276,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let layout = &self.classes[class.0];
         let (table, header) = (layout.table, layout.object);
         let object = self.memory(header)?;
-        self.builder.build_store(object, integer.const_int(lists::HOLDER, false))?;
+        self.builder.build_store(object, integer.const_zero())?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
         if self.classes[class.0].numbered {
@@ -5422,7 +5424,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let object = self.room(header.into())?;
         self.builder.build_store(object, header.const_zero())?;
         // One holder more than ever lets it go, so nothing frees it.
-        self.builder.build_store(object, self.context.i64_type().const_int(lists::LASTING + lists::HOLDER, false))?;
+        self.builder.build_store(object, self.context.i64_type().const_int(lists::LASTING, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];

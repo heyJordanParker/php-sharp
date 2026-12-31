@@ -176,7 +176,7 @@ impl<'context> Writer<'context, '_, '_> {
 
         let layout = layout(self.context, gives, taken);
         let object = self.memory(layout)?;
-        self.builder.build_store(object, integer.const_int(super::lists::HOLDER, false))?;
+        self.builder.build_store(object, integer.const_zero())?;
         let table = self.builder.build_struct_gep(layout, object, 1, "")?;
         let entries = match (generator, gives) {
             (true, Some(gives)) => self.table_of_generators(gives, taken)?,
