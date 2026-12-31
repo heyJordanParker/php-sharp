@@ -26,6 +26,7 @@ use super::borrow::is_quiet;
 use super::borrow::without_site;
 use super::layouts;
 use super::lettered;
+use super::loops::Turns;
 use super::value_type;
 use crate::mir::Binary;
 use crate::mir::Expression;
@@ -41,6 +42,7 @@ use crate::walk::Change;
 
 const NEXT_TEXT: &str = "sharp_text_next_character";
 pub(super) const NEXT: &str = "sharp_letter_next";
+const NEXT_BYTE: &str = "sharp_text_next_byte";
 pub(super) const POINT: &str = "sharp_letter_point";
 pub(super) const TEXT: &str = "sharp_letter_text";
 const APPEND: &str = "sharp_letter_append";
@@ -742,6 +744,15 @@ pub(super) fn is_substring(function: &Function) -> bool {
             if matches!(given.as_slice(), [text, start, ..] if local(text, 0) && local(start, 1)))
 }
 
+/// A loop over the characters of a text that stays the same.
+#[derive(Clone, Copy)]
+pub(super) struct Walk<'context> {
+    /// The local that holds how far it is, or the length of the text once it is done.
+    place: Local,
+    start: PointerValue<'context>,
+    length: IntValue<'context>,
+}
+
 /// A text that a loop only adds to, whose end is in a register until the loop is done or a call reads the text.
 #[derive(Clone, Copy)]
 pub(super) struct Growing<'context> {
@@ -792,6 +803,75 @@ pub(super) fn is_one(part: &Expression) -> bool {
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The walk over the characters of a text that the loop is, which writes neither the text nor, but for the walk, its
+    /// place. The loop then reads once where the text starts and ends.
+    pub(super) fn walk_of(&self, turns: Turns<'body>, written: &[Local]) -> Result<Option<Walk<'context>>, Failure> {
+        let Expression::Binary(Binary::GreaterOrEqual, Type::Int, place, end) = without_site(turns.condition) else {
+            return Ok(None);
+        };
+        let (Expression::Local(place), Expression::Int(0)) = (without_site(place), without_site(end)) else {
+            return Ok(None);
+        };
+        let (mut named, mut text) = (0, None);
+        turns.each(&mut |node| {
+            each_named(node, &mut |local| named += usize::from(local == *place));
+            if let Node::Expression(Expression::Mutate(symbol, at, values, _)) = node
+                && [NEXT, NEXT_BYTE].contains(symbol)
+                && **at == Place::Local(*place)
+                && let [Expression::Local(local)] = values.as_slice()
+                && !written.contains(local)
+            {
+                text = Some(*local);
+            }
+        });
+        // The condition, and the one step.
+        let Some(text) = text.filter(|_| named == 2 && turns.test_first) else {
+            return Ok(None);
+        };
+        let held = self.load(text.0)?.into_pointer_value();
+        let [start, length] = self.held_text(held)?;
+
+        Ok(Some(Walk { place: *place, start: start.into_pointer_value(), length: length.into_int_value() }))
+    }
+
+    /// Whether the walk has a character left, for the condition of the loop that is one.
+    pub(super) fn walks_on(&self, condition: &Expression) -> Result<Option<IntValue<'context>>, Failure> {
+        let Expression::Binary(Binary::GreaterOrEqual, _, place, _) = without_site(condition) else {
+            return Ok(None);
+        };
+        let Some(walk) = self.walk_at(place) else {
+            return Ok(None);
+        };
+        let at = self.load(walk.place.0)?.into_int_value();
+
+        Ok(Some(self.builder.build_int_compare(IntPredicate::ULT, at, walk.length, "")?))
+    }
+
+    fn walk_at(&self, place: &Expression) -> Option<Walk<'context>> {
+        let Expression::Local(place) = without_site(place) else {
+            return None;
+        };
+
+        self.walks.iter().find(|walk| walk.place == *place).copied()
+    }
+
+    /// The place `count` bytes on, which is below 0 at the end, but for a loop that knows where that is.
+    fn place_after(
+        &self,
+        at: IntValue<'context>,
+        length: IntValue<'context>,
+        walks: bool,
+    ) -> Result<IntValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let next = self.builder.build_int_nuw_add(at, integer.const_int(1, false), "")?;
+        if walks {
+            return Ok(next);
+        }
+        let ends = self.builder.build_int_compare(IntPredicate::EQ, next, length, "")?;
+
+        Ok(self.builder.build_select(ends, integer.const_all_ones(), next, "")?.into_int_value())
+    }
+
     /// The byte of the text at the place, which moves to the next one.
     pub(super) fn next_byte(
         &mut self,
@@ -803,16 +883,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let integer = self.context.i64_type();
         let byte = self.context.i8_type();
+        let walk = self.walk_at(&Expression::Local(*local));
         let (text, lent) = self.lend_beside(text, &[], false)?;
-        let [start, length] = self.held_text(text.into_pointer_value())?;
+        let [start, length] = match walk {
+            Some(walk) => [walk.start.into(), walk.length.into()],
+            None => self.held_text(text.into_pointer_value())?,
+        };
         let at = self.load(local.0)?.into_int_value();
         // SAFETY: the loop goes on while the place is one of the text's.
         let start = unsafe { self.builder.build_in_bounds_gep(byte, start.into_pointer_value(), &[at], "")? };
         let read = self.builder.build_load(byte, start, "")?.into_int_value();
-        let next = self.builder.build_int_nsw_add(at, integer.const_int(1, false), "")?;
-        let ends = self.builder.build_int_compare(IntPredicate::EQ, next, length.into_int_value(), "")?;
-        let next = self.builder.build_select(ends, integer.const_all_ones(), next, "")?;
-        self.store(self.locals[local.0], next)?;
+        let next = self.place_after(at, length.into_int_value(), walk.is_some())?;
+        self.store(self.locals[local.0], next.into())?;
         self.let_go(text, lent)?;
 
         Ok(self.builder.build_int_z_extend(read, integer, "")?.into())
@@ -829,8 +911,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let integer = self.context.i64_type();
         let byte = self.context.i8_type();
+        let walk = self.walk_at(&Expression::Local(*local));
         let (text, lent) = self.lend_beside(text, &[], false)?;
-        let [start, length] = self.held_text(text.into_pointer_value())?;
+        let [start, length] = match walk {
+            Some(walk) => [walk.start.into(), walk.length.into()],
+            None => self.held_text(text.into_pointer_value())?,
+        };
         let at = self.load(local.0)?.into_int_value();
         // SAFETY: the loop goes on while the place is one of the text's.
         let start = unsafe { self.builder.build_in_bounds_gep(byte, start.into_pointer_value(), &[at], "")? };
@@ -840,10 +926,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.expect(short, one, more)?;
 
         self.builder.position_at_end(one);
-        let next = self.builder.build_int_nsw_add(at, integer.const_int(1, false), "")?;
-        let ends = self.builder.build_int_compare(IntPredicate::EQ, next, length.into_int_value(), "")?;
-        let next = self.builder.build_select(ends, integer.const_all_ones(), next, "")?;
-        self.store(self.locals[local.0], next)?;
+        let next = self.place_after(at, length.into_int_value(), walk.is_some())?;
+        self.store(self.locals[local.0], next.into())?;
         let bytes = self.builder.build_int_z_extend(first, integer, "")?;
         let whole = self.builder.build_or(bytes, integer.const_int(1 << LENGTH, false), "")?;
         self.builder.build_unconditional_branch(after)?;
@@ -854,6 +938,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let function = self.letter_function(NEXT, &[moved.into(), text], Some(Type::Int));
         let read = self.called(function, &[moved.into(), text.into()])?.into_int_value();
         self.take_slot(slot, moved)?;
+        if let Some(walk) = walk {
+            let place = self.load(local.0)?.into_int_value();
+            let ends = self.builder.build_int_compare(IntPredicate::SLT, place, integer.const_zero(), "")?;
+            let place = self.builder.build_select(ends, walk.length, place, "")?;
+            self.store(slot, place)?;
+        }
         let more = self.current()?;
         self.builder.build_unconditional_branch(after)?;
 

@@ -826,6 +826,7 @@ fn emit<'context>(
         alone: Vec::new(),
         with_room: Vec::new(),
         growing: Vec::new(),
+        walks: Vec::new(),
         aliases: Vec::new(),
         headers: Vec::new(),
         rows: Vec::new(),
@@ -2302,6 +2303,8 @@ struct Writer<'context, 'program, 'body> {
     with_room: Vec<Local>,
     /// The texts in locals that the loop around the code only adds to, with what says whether each has room of its own.
     growing: Vec<letters::Growing<'context>>,
+    /// The loops around the code that walk over the characters of a text.
+    walks: Vec<letters::Walk<'context>>,
     /// The locals that hold in each turn of the loops around the code what another one does.
     aliases: Vec<(Local, Local)>,
     /// The lists that stay where they are for as long as the loop around the code runs.

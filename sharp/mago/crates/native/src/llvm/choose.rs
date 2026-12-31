@@ -55,7 +55,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             [] => None,
             statements => match given(statements) {
                 Some((other, value)) if other == local => Some(value),
-                _ => return Ok(false),
+                Some(second) => return self.halves(condition, (local, first), second),
+                None => return Ok(false),
             },
         };
         let costs = (self.cost(first), second.map(|value| self.cost(value)));
@@ -78,6 +79,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let value = self.select(holds, first, second)?;
         self.store(self.locals[local.0], value)?;
+
+        Ok(true)
+    }
+
+    /// Writes an `if` that moves one end or the other of what a search halves, to its middle or beside it, and says
+    /// whether it did. Which end that is can't be told ahead.
+    fn halves(
+        &mut self,
+        condition: &'body Expression,
+        (local, first): (Local, &'body Expression),
+        (other, second): (Local, &'body Expression),
+    ) -> Result<bool, Failure> {
+        let middle = middle_of(first).filter(|middle| ![local, other].contains(middle));
+        let is_int = [Some(other), middle]
+            .iter()
+            .all(|local| local.is_some_and(|local| self.types.get(local.0) == Some(&Type::Int)));
+        if !is_int || middle != middle_of(second) {
+            return Ok(false);
+        }
+        let holds = self.condition(condition)?;
+        let first = self.in_case(Case { holds, whole: None }, first)?;
+        let not = self.builder.build_not(holds, "")?;
+        let second = self.in_case(Case { holds: not, whole: None }, second)?;
+        let first = self.select(holds, first, self.load(local.0)?)?;
+        let second = self.select(holds, self.load(other.0)?, second)?;
+        self.store(self.locals[local.0], first)?;
+        self.store(self.locals[other.0], second)?;
 
         Ok(true)
     }
@@ -279,6 +307,20 @@ fn given(statements: &[Statement]) -> Option<(Local, &Expression)> {
             Expression::Assign(local, value) | Expression::Replace(local, value) => Some((*local, value)),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// The local that the number is, or is a few away from.
+fn middle_of(number: &Expression) -> Option<Local> {
+    match strip(number) {
+        Expression::Local(local) => Some(*local),
+        Expression::Binary(Binary::Add | Binary::Subtract, Type::Int, first, second) => {
+            match (strip(first), strip(second)) {
+                (Expression::Local(local), Expression::Int(_)) => Some(*local),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

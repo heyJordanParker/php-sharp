@@ -236,6 +236,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The texts say their lengths once the loop is done.
         let (after, done) = if self.growing.len() > growing { (self.block("done"), after) } else { (after, after) };
         let changes = self.changes(turns, fields);
+        let walks = self.walks.len();
+        let walk = self.walk_of(turns, &changes.written)?;
+        self.walks.extend(walk);
         for list in self.steady_lists(turns, &changes) {
             let header = self.header(list)?;
             self.headers.push(header);
@@ -282,6 +285,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.headers.truncate(headers);
         self.targets.truncate(targets);
         self.aliases.truncate(aliases);
+        self.walks.truncate(walks);
         self.builder.position_at_end(done);
 
         Ok(())
@@ -294,7 +298,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // A `??` in the condition may `continue` or `break` this loop.
         self.scopes.push(Scope::Loop { next, after });
         self.builder.position_at_end(test);
-        let condition = self.condition(turns.condition)?;
+        let condition = match self.walks_on(turns.condition)? {
+            Some(goes_on) => goes_on,
+            None => self.condition(turns.condition)?,
+        };
         self.builder.build_conditional_branch(condition, turn, after)?;
         self.builder.position_at_end(turn);
         self.end_if_timed_out()?;
@@ -1099,7 +1106,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 }
 
 impl<'body> Turns<'body> {
-    fn each(self, found: &mut dyn FnMut(Node<'body>)) {
+    pub(super) fn each(self, found: &mut dyn FnMut(Node<'body>)) {
         borrow::each(self.condition, found);
         borrow::each_in(self.body, found);
         borrow::each_in(self.step, found);
