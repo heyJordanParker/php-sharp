@@ -26,6 +26,8 @@ pub(super) struct Reached {
     pub(super) members: HashSet<(u32, u32)>,
     /// Each class a row names.
     classes: HashSet<(u32, u32)>,
+    /// Each class a module of its own namespace, or of one below it, names.
+    served: HashSet<u32>,
 }
 
 impl Checker<'_> {
@@ -50,6 +52,7 @@ impl Checker<'_> {
                 used.insert(on);
             }
         }
+        used.extend(self.reached.served.iter().copied());
         let mut unused = Vec::new();
         for &class in checked {
             // A query makes each class below a table's class from its row.
@@ -318,11 +321,30 @@ impl Checker<'_> {
                     let called = self.name(named);
                     if let Some(class) = self.class_named(called, named) {
                         let on = self.declarations.classes[class as usize].outer;
-                        self.reached.classes.insert((on, around.last().map_or(NOWHERE, |&(_, class)| class)));
+                        let module = self.tables.module_files[file as usize].is_some();
+                        match around.last() {
+                            Some(&(_, from)) => {
+                                self.reached.classes.insert((on, from));
+                            }
+                            // A module's code is in the namespace of its file.
+                            None if module && self.declared_beside(on, file) => {
+                                self.reached.served.insert(on);
+                            }
+                            None => {
+                                self.reached.classes.insert((on, NOWHERE));
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Whether the namespace of `file` is that of `class` or one below it.
+    fn declared_beside(&self, class: u32, file: u32) -> bool {
+        let namespace = self.declarations.namespaces.get(&file);
+
+        namespace.is_some_and(|&one| self.holds(class, &self.text(one).to_ascii_lowercase()))
     }
 
     /// Whether the engine, plain PHP or a framework reaches `class` with no use the sources show.
