@@ -1,0 +1,52 @@
+namespace App;
+
+public struct Spot // expect: too-wide-member
+{
+    public int x { get; set; } = 0; // expect: too-wide-member
+}
+
+public class Rewrites
+{
+    public void main(List<int> list, Map<string, int> map, int number, Spot spot, Rewrites other)
+    {
+        unknown = 3; // expect: assignment-to-constant
+        const seen = missing; // expect: non-existent-constant
+        list[0] = 1; // expect: parameter-change
+        map["a"] = 2; // expect: invalid-array-index, parameter-change
+        number = 3; // expect: parameter-change
+        number += 1; // expect: parameter-change
+        number++; // expect: parameter-change
+        list.add(4); // expect: parameter-change
+        spot.x = 1; // expect: invalid-property-write
+        other.count = 1;
+        other.items.add(1);
+        const made = [1, 2];
+        made[0] = 3; // expect: const-local-change
+        made.add(4); // expect: const-local-change
+        const kept = 1;
+        kept++;
+        const still = new Spot();
+        still.x = 1; // expect: invalid-property-write
+        let moving = new Spot();
+        moving.x = 1; // expect: invalid-property-write
+        let more = [1];
+        more[0] = 2;
+        more.add(3); // expect: write-only-local
+        this.items.add(1);
+        this.items[0] = 2;
+        for (const one in list) {
+            one = 2; // expect: assignment-to-constant
+        }
+        const run = (int step) => {
+            step = 2; // expect: parameter-change
+        };
+    }
+
+    public void clears() // expect: too-wide-member
+    {
+        this = null; // expect: assignment-to-this
+    }
+
+    public int count { get; set; } = 0; // expect: too-wide-member
+    public List<int> items { get; set; } = []; // expect: too-wide-member
+}
