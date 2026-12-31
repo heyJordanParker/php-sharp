@@ -1715,7 +1715,7 @@ function native_harness(string $root, array $harness, array $files): array
                 continue;
             }
             foreach ($names as $name) {
-                if (preg_match('~\b' . substr(strrchr('\\' . $name, '\\'), 1) . '\b~', $text) === 1) {
+                if (preg_match('~(?<![.\\\\])\b' . substr(strrchr('\\' . $name, '\\'), 1) . '\b~', $text) === 1) {
                     $named[$path] = $names;
                     $text .= str_starts_with($path, 'app/') ? file_get_contents("$root/" . HARNESS . "/$path") : '';
                     $found = true;
