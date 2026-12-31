@@ -1,0 +1,23 @@
+namespace App.Loose;
+
+public machine Order : string // expect: too-wide-member
+{
+    case Draft = "draft"
+    {
+        public Order.Paid pay(int cents)
+        {
+            const bad = 1 + "x"; // expect: invalid-operand, write-only-local
+            return Order.Paid(cents);
+        }
+    }
+
+    case Paid(int cents) = "paid"
+    {
+        public Order.Shipped ship() => Order.Shipped;
+    }
+
+    final case Shipped = "shipped";
+    case Lost = "lost"; // expect: invalid-machine, invalid-machine
+
+    public static Order.Draft open() => Order.Draft; // expect: too-wide-member
+}
