@@ -144,24 +144,24 @@ impl Checker<'_> {
             || self.declares(member, b"override") && !self.declares(member, b"final"))
     }
 
-    /// Whether `member` is a property with a `get` alone, which keeps what it was built with.
-    fn get_only(&self, member: u32) -> bool {
+    /// The accessors written on `member`, a PHP# property with no `set` among them, and whether one has a body.
+    fn unset_accessors(&self, member: u32) -> Option<bool> {
         let declared = &self.declarations.members[member as usize];
         if declared.sort != Sort::Property || !self.sharp(declared.class) {
-            return false;
+            return None;
         }
         let at = declared.at;
         let end = self.tables.files[at.file as usize][at.row as usize].end;
-        let Some(list) = (at.row..end)
+        let list = (at.row..end)
             .map(|row| At { file: at.file, row })
-            .find(|&one| self.kind(one) == NodeKind::PropertyHookList)
-        else {
-            return false;
-        };
+            .find(|&one| self.kind(one) == NodeKind::PropertyHookList)?;
+        let set = self.parts(list).into_iter().any(|hook| {
+            self.child(hook, NodeKind::LocalIdentifier).is_some_and(|named| self.text(self.name(named)) != b"get")
+        });
+        let bodied = (list.row..self.tables.files[at.file as usize][list.row as usize].end)
+            .any(|row| self.kind(At { file: at.file, row }) == NodeKind::PropertyHookConcreteBody);
 
-        self.parts(list).into_iter().all(|hook| {
-            self.child(hook, NodeKind::LocalIdentifier).is_none_or(|named| self.text(self.name(named)) == b"get")
-        })
+        (!set).then_some(bodied)
     }
 
     /// Refuses the class `class` when two of what stands above it each give one method a body, and it writes none.
@@ -284,14 +284,19 @@ impl Checker<'_> {
                 let one = &self.declarations.members[replaced as usize];
                 let (set, owner, one_at, field) = (one.set, one.class, one.at, one.field);
                 // A field with no accessor is closed to nothing: a subclass's own takes its place.
-                if !field && (closed || set == Access::Private) {
+                if !field && (closed || set == Access::Private || self.declares(replaced, b"final")) {
                     self.found("override-final-property", at);
                 }
                 let changes = field || !self.sharp(owner) || self.member_written(one_at);
-                if self.width(member) < self.width(replaced) {
+                // A property with a `get` alone and no body keeps what it was built with, and one that computes it
+                // has nowhere to store what the class it replaces writes.
+                let [mine, theirs] = [member, replaced].map(|one| self.unset_accessors(one));
+                let interface = self.of_interface(replaced);
+                let unwritable = !interface && theirs.is_none() && (mine == Some(false) || mine.is_some() && changes);
+                if self.width(member) < self.width(replaced) || unwritable {
                     self.found("incompatible-property-access", at);
                 }
-                if !self.of_interface(replaced) && self.get_only(replaced) && !self.get_only(member) {
+                if !interface && (mine == Some(false)) != (theirs == Some(false)) {
                     self.found("incompatible-readonly-modifier", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);
