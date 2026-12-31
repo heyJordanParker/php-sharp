@@ -2122,11 +2122,13 @@ impl IncrementalAnalysisService {
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
-        let Some(Ok(rest)) = tree
-            .get(REST)
-            .and_then(|(_, id)| objects.read_blob(id).ok())
-            .and_then(|bytes| bytes.strip_prefix(key).map(decode_part::<CodebaseMetadata>))
-        else {
+        let rest_blob = tree.get(REST).and_then(|(_, id)| objects.read_blob(id).ok());
+        eprintln!("RESTDEBUG blob {:?}", rest_blob.as_ref().map(Vec::len));
+        let decoded = rest_blob.as_deref().and_then(|bytes| bytes.strip_prefix(key)).map(decode_part::<CodebaseMetadata>);
+        if let Some(Err(error)) = &decoded {
+            eprintln!("RESTDEBUG decode {error}");
+        }
+        let Some(Ok(rest)) = decoded else {
             return Ok(false);
         };
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
