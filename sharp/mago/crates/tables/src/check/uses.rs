@@ -46,9 +46,7 @@ impl Checker<'_> {
             let any = what == NodeKind::Extern && self.text(called) == b"any";
             if none || any {
                 // `none` on a method says nothing new, and neither goes beside another.
-                if beside {
-                    self.found("invalid-effect", one);
-                } else if none && !matches!(what, NodeKind::FunctionHint | NodeKind::Extern) {
+                if beside || none && !matches!(what, NodeKind::FunctionHint | NodeKind::Extern) {
                     self.found("invalid-effect", one);
                 }
             } else if !bodied && !self.is_effect(called, one) {

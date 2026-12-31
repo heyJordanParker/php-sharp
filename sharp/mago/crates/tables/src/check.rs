@@ -1458,7 +1458,7 @@ impl Checker<'_> {
             NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"!" => {
                 self.constant(parts[1]).map(|inner| !inner)
             }
-            NodeKind::ConstantAccess => {
+            NodeKind::ConstantAccess if !self.declared_read => {
                 let read = self.read(at)?;
                 let local = &self.locals[read];
                 match (local.fixed, local.from) {
