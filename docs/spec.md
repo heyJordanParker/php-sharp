@@ -2814,6 +2814,36 @@ $number->setValue($order, 'A-12');
 $order->number;                      // "A-12"
 ```
 
+A property of a class, of a nullable class and of a union holds its type the same way:
+
+<!-- example plain-object-property-writes -->
+```csharp
+// app/Parcel.sharp
+namespace App;
+
+public class Parcel
+{
+    public late Parcel inner { get; set; }
+    public late Parcel? next { get; set; }
+    public late int|string reference { get; set; }
+}
+```
+
+<!-- example plain-object-property-writes: statements -->
+```php
+$parcel = new App\Parcel();
+$inner = new ReflectionProperty(App\Parcel::class, 'inner');
+$inner->setValue($parcel, new stdClass());   // throws: "Cannot assign stdClass to property App\\Parcel::$inner of type App\\Parcel"
+$next = new ReflectionProperty(App\Parcel::class, 'next');
+$next->setValue($parcel, new stdClass());    // throws: "Cannot assign stdClass to property App\\Parcel::$next of type ?App\\Parcel"
+$next->setValue($parcel, null);
+$next->setValue($parcel, new App\Parcel());
+$reference = new ReflectionProperty(App\Parcel::class, 'reference');
+$reference->setValue($parcel, 1.5);          // throws: "Cannot assign float to property App\\Parcel::$reference of type string|int"
+$reference->setValue($parcel, 'A-1');
+$reference->setValue($parcel, 7);
+```
+
 **Plain PHP's write into a PHP# collection is checked too.** A `Map` or a `Set` PHP# code makes carries its type from when it is made, as `new` of a generic class does: a literal takes the type of where it lands, `entries()`, `groupBy()`, `associateBy()` and `toSet()` the type of their result, `filter()` its receiver's, and a PHP array that crosses into a typed place the type of that place. One plain PHP makes, as `new \Sharp\Map()`, takes its type at the first typed place that holds it, a property, a parameter or a return. Each keeps its one type from then on. A property's initial value that makes one whose type names a type parameter, as `Map<string, T> index = [:]`, runs in the constructor, and a static's for each type argument, so it has the object's or the type argument's type. A literal in a generic method whose place names the method's own type parameter, as `Map<string, TItem> made = [:]` in `build<TItem>()`, has the type argument of the call. So does a literal in a lambda written in that method, since the lambda sees its method's type arguments. A parameter's default runs with neither, so a `Map` or a `Set` it makes whose type names a type parameter has no type, and plain PHP's writes into it are not checked. A key and a value plain PHP writes into a `Map`, as `$larder->stock["k"] = "x"`, and an element it adds to a `Set` cross as a PHP array's entry does, and a wrong one throws the `TypeError` at the write. A write into a `List` property, as `$order->counts[] = "z"`, a write into a `Map`'s value, as `$larder->shelves["k"][] = "x"`, an index write, a nested write, a write through a reference, `sort()`, `array_push()` and `foreach` by reference, writes plain PHP's value. The next PHP# read of the property or of the `Map`'s entries, by an index, a loop, a method such as `values()` or `filter()`, `json_encode` or `serialize`, throws the `TypeError` that names its type and the element. So PHP# code never reads an element its type doesn't hold.
 
 ### PHP arrays as collections
