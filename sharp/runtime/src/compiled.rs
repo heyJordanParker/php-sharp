@@ -3,7 +3,6 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
-use crate::value::no_object_key;
 use crate::var::unserialize;
 use std::cell::RefCell;
 use std::cmp::Ordering;
