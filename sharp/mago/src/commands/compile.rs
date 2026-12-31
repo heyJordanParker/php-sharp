@@ -432,6 +432,7 @@ fn write_analysis(
 ) -> Result<bool, Error> {
     let path = ref_folder.join(ANALYSIS);
     let objects = objects(store_folder);
+    let began = std::time::Instant::now();
     let root = match server.persist(key, marker, &objects) {
         Ok(root) => root,
         Err(error) => {
@@ -442,11 +443,15 @@ fn write_analysis(
             return Ok(false);
         }
     };
+    tracing::debug!("TIMING persist {:?}", began.elapsed());
     if stored != Some(root) {
         std::fs::create_dir_all(ref_folder).map_err(|error| store_error(error, IOAction::CreateFolder, ref_folder))?;
         write_ref(&path, root).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
     }
-    if let Err(error) = objects.collect(&reached()) {
+    let began = std::time::Instant::now();
+    let collected = objects.collect(&reached());
+    tracing::debug!("TIMING collect {:?}", began.elapsed());
+    if let Err(error) = collected {
         tracing::warn!(
             "The analysis store in {} keeps objects no analysis reaches: {error}",
             objects.folder().display()
