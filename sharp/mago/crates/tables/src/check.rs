@@ -4201,22 +4201,22 @@ impl Checker<'_> {
         if self.run(result) == result {
             return false;
         }
-        let rows = &self.tables.files[at.file as usize];
         let of = |row: u32| At { file: at.file, row };
-        (at.row + 1..rows[at.row as usize].end)
+        let end = |checker: &Self, row: u32| checker.tables.files[at.file as usize][row as usize].end;
+        let guarded: Vec<At> = (at.row + 1..end(self, at.row))
             .filter(|&row| {
                 self.kind(of(row)) == NodeKind::Try && self.child(of(row), NodeKind::TryFinallyClause).is_some()
             })
             .filter_map(|row| self.child(of(row), NodeKind::Block))
-            .any(|block| {
-                let end = rows[block.row as usize].end;
-                let called: Vec<Name> = (block.row + 1..end)
-                    .filter(|&row| self.kind(of(row)) == NodeKind::FunctionCall)
-                    .filter_map(|row| self.parts(of(row)).first().map(|&called| self.name(called)))
-                    .collect();
+            .collect();
+        let called: Vec<Name> = guarded
+            .into_iter()
+            .flat_map(|block| block.row + 1..end(self, block.row))
+            .filter(|&row| self.kind(of(row)) == NodeKind::FunctionCall)
+            .filter_map(|row| self.parts(of(row)).first().map(|&called| self.name(called)))
+            .collect();
 
-                called.into_iter().any(|full| self.short_name(full) == name)
-            })
+        called.into_iter().any(|full| self.short_name(full) == name)
     }
 
     /// Refuses a lambda that only awaits one call, where the call it awaits is what is wanted.
