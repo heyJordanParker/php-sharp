@@ -7919,9 +7919,25 @@ impl<'program, 'check> Front<'program, 'check> {
             copies: Vec::new(),
             field: None,
         };
-        let kind = self.type_of(&body, value)?;
-        let held = self.expression(&mut body, value)?;
-        let given = if kind == Type::Mixed { held } else { mir::Expression::Boxed(kind, Box::new(held)) };
+        let read = self.type_of(&body, value).and_then(|kind| {
+            let held = self.expression(&mut body, value)?;
+
+            self.boxed_as(&body, value, kind, held)
+        });
+        // A value plain PHP cannot hold, such as a function, is refused where plain PHP reads it, and not before.
+        let given = match read {
+            Ok(given) => mir::Statement::Return(Some(given)),
+            Err(_) => {
+                let class = String::from_utf8_lossy(class.name.value);
+                let name = String::from_utf8_lossy(name);
+                let message = format!("{class}::{name} is a value plain PHP cannot read.");
+
+                mir::Statement::Throw(mir::Expression::Exception(
+                    mir::Exception::Error,
+                    Box::new(mir::Expression::Text(message.into_bytes())),
+                ))
+            }
+        };
 
         Ok((
             id,
@@ -7932,7 +7948,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 returns: Some(Type::Mixed),
                 asynchronous: false,
                 yields: None,
-                body: vec![mir::Statement::Return(Some(given))],
+                body: vec![given],
             },
         ))
     }
