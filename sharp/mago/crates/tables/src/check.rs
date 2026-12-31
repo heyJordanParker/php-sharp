@@ -4296,6 +4296,11 @@ impl Checker<'_> {
         if let Some(shape) = collection {
             return Some(self.types.make(shape, 0, &[]));
         }
+        if let Some(&named) = self.parts(at).first()
+            && let Some((_, parameter)) = self.parameter_class(short, named)
+        {
+            return Some(parameter);
+        }
         let class = self.class_named(full, at)?;
 
         Some(self.instance(class))
@@ -5545,7 +5550,20 @@ impl Checker<'_> {
             .filter(|&one| matches!(self.kind(one), NodeKind::Identifier | NodeKind::ConstantAccess));
         let own = parts.first().is_some_and(|&one| self.kind(one) == NodeKind::Keyword && !self.is_super(one));
         let valued = parts.first().copied().filter(|&one| self.kind(one) == NodeKind::Parenthesized);
+        let parameter = written.and_then(|named| {
+            let full = match self.kind(named) {
+                NodeKind::ConstantAccess => self.name(*self.parts(named).first()?),
+                _ => self.name(named),
+            };
+            let short = self.short_name(full);
+
+            self.parameter_class(short, named)
+        });
         let class = match written {
+            _ if let Some((bound, _)) = parameter => {
+                self.created_by_value(bound, at);
+                Some(bound)
+            }
             _ if valued.is_some() => valued.and_then(|one| self.class_of_value(one, at)),
             _ if own => Some(self.class),
             Some(named) => {
@@ -5634,6 +5652,10 @@ impl Checker<'_> {
             self.unfixed_of_class(class, &given, wanted, at);
         }
         self.written_arguments.truncate(open);
+        // What `new` of a type parameter gives is one of it, not of its bound.
+        if let Some((_, parameter)) = parameter {
+            return parameter;
+        }
 
         self.apply(instance, &given)
     }

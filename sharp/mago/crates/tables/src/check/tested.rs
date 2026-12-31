@@ -111,6 +111,29 @@ impl Checker<'_> {
             && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Trait
     }
 
+    /// The class a type parameter written as a class, in `new TItem()` or `TItem.make()`, is bound by, spec section
+    /// 11, with the parameter, which the code reads while it runs.
+    pub(super) fn parameter_class(&mut self, short: Name, at: At) -> Option<(u32, TypeId)> {
+        let method = self.declarations.members.get(self.member as usize).and_then(|owner| {
+            owner.type_parameters().iter().position(|one| one.0 == short).map(|at| (self.member << 8) | at as u32)
+        });
+        let parameters = &self.declarations.classes[self.class as usize].parameters;
+        let class = || {
+            let number = parameters.iter().position(|one| one.0 == short)? as u32;
+
+            Some(0x8000_0000 | (self.class << 8) | number)
+        };
+        let key = method.or_else(class)?;
+        let parameter = self.types.make(Shape::Parameter, key, &[]);
+        let bound = self.bound_of(parameter)?;
+        if self.types.shape(bound) != Shape::Class {
+            return None;
+        }
+        self.reads(at, parameter);
+
+        Some((self.types.all[bound as usize].key, parameter))
+    }
+
     /// Keeps that the test at `at` reads `of`.
     pub(super) fn reads(&mut self, at: At, of: TypeId) {
         if !self.handed.contains(&at.file) {

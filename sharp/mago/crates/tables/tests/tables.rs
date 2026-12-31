@@ -302,3 +302,13 @@ fn a_case_of_a_generic_enum_reads_the_type_arguments_of_the_value() {
 
     assert_eq!(read, pairs(&[("Choice.Done", "App.Choice.Done<int>")]));
 }
+
+#[test]
+fn a_type_parameter_written_as_a_class_reads_its_type_argument() {
+    let read = tested(
+        "public TOther made<TOther : Made>() => new TOther();\n\n    public Made of<TOther : Made>() => TOther.make();\n\
+         }\n\npublic class Made\n{\n    public static Made make() => new Made();",
+    );
+
+    assert_eq!(read, pairs(&[("TOther", "#0"), ("TOther", "#0")]));
+}
