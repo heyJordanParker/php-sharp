@@ -1506,7 +1506,10 @@ impl Checker<'_> {
                     self.now.dead |= self.kind(one) == NodeKind::Throw;
                 }
             }
-            NodeKind::LocalDeclaration => self.declaration(&parts),
+            NodeKind::LocalDeclaration => {
+                let constant = self.text(self.name(at)) == b"const";
+                self.declaration(&parts, constant);
+            }
             NodeKind::Return => {
                 match parts.first() {
                     Some(&returned) => {
@@ -1601,7 +1604,7 @@ impl Checker<'_> {
         }
     }
 
-    fn declaration(&mut self, parts: &[At]) {
+    fn declaration(&mut self, parts: &[At], constant: bool) {
         let mut wanted = None;
         let mut fixed = false;
         let mut target = None;
@@ -1635,7 +1638,7 @@ impl Checker<'_> {
                 let element = self.types.argument(declared, number);
                 let called = self.name(one);
                 self.declare(called, element, element);
-                if fixed {
+                if constant {
                     self.fix(locals::Fixed::Const);
                 }
             }
@@ -1646,10 +1649,13 @@ impl Checker<'_> {
                 local.origin = origin;
                 local.from = from;
             }
-            if fixed {
+            if constant {
                 self.fix(locals::Fixed::Const);
             }
-            if !fixed && let Some(local) = self.locals.last_mut() {
+            if !fixed
+                && !constant
+                && let Some(local) = self.locals.last_mut()
+            {
                 local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
             }
         }
@@ -1913,7 +1919,7 @@ impl Checker<'_> {
                         self.types.argument(of, 0)
                     }
                     Shape::Map => {
-                        if self.kind(parts[1]) == NodeKind::LiteralString {
+                        if self.kind(parts[1]) == NodeKind::LiteralString && !self.library(at.file) {
                             self.found("invalid-array-index", parts[1]);
                         }
                         let key = self.types.argument(of, 0);
