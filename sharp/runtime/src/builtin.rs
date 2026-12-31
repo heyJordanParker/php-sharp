@@ -1208,8 +1208,10 @@ pub extern "C" fn sharp_resolve(host: ManuallyDrop<Text>) -> List<Text> {
     // SAFETY: the name is a C string, and `found` is a place for the list the call allocates.
     let status = unsafe { libc::getaddrinfo(c_name.as_ptr(), std::ptr::null(), &raw const hints, &raw mut found) };
     if status != 0 {
-        // SAFETY: `gai_strerror` gives a C string of the system for the status.
-        let why = unsafe { CStr::from_ptr(libc::gai_strerror(status)) }.to_string_lossy().into_owned();
+        // SAFETY: the call takes any status.
+        let message = unsafe { libc::gai_strerror(status) };
+        // SAFETY: `gai_strerror` gives a C string of the system.
+        let why = unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned();
 
         return fail(format!("Dns.addresses: \"{name}\" cannot be resolved: {why}"));
     }
