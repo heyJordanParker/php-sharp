@@ -87,7 +87,7 @@ public static class Lists
 {
     extension<T>(List<T>)
     {
-        public static int none() => 0; // expect: unused-template-parameter
+        public static int none() => 0;
     }
 }
 

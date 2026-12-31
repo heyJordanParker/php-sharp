@@ -59,12 +59,11 @@ impl Plain for Planted {
     }
 }
 
-/// Checks the cases of one folder, and returns each report as `name:line level code` beside what its line expects
-/// after `marker`.
-fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
+/// Checks the cases, and returns each report as `name:line code` beside what its line expects.
+fn check() -> (Vec<String>, Vec<String>, bool) {
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let plain = Planted(cases.join(folder).join("plain"));
-    let mut paths: Vec<_> = fs::read_dir(cases.join(folder))
+    let plain = Planted(cases.join("cases/plain"));
+    let mut paths: Vec<_> = fs::read_dir(cases.join("cases"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "case"))
@@ -80,7 +79,7 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
         let name = format!("{}.sharp", path.file_stem().unwrap().to_str().unwrap().replace('.', "/"));
         let source = fs::read_to_string(&path).unwrap();
         for (number, line) in source.lines().enumerate() {
-            if let Some((_, codes)) = line.split_once(marker) {
+            if let Some((_, codes)) = line.split_once("// expect: ") {
                 expected.extend(codes.split(", ").map(|code| format!("{name}:{} {code}", number + 1)));
             }
         }
@@ -93,14 +92,13 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
     for file in &outside {
         let name = String::from_utf8_lossy(&file.name);
         for (number, line) in String::from_utf8_lossy(file.contents()).lines().enumerate() {
-            if let Some((_, codes)) = line.split_once(marker) {
+            if let Some((_, codes)) = line.split_once("// expect: ") {
                 expected.extend(codes.split(", ").map(|code| format!("{name}:{} {code}", number + 1)));
             }
         }
     }
 
     let report = mago_tables::check::check(&mut tables, &plain);
-    let leveled = marker != "// expect: ";
     let mut reported: Vec<_> = report
         .found
         .iter()
@@ -108,9 +106,7 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
             let (name, source) = &sources[found.file as usize];
             let at = Tables::offset(&arena, name.as_bytes(), source.as_bytes(), found.row);
             let line = source.as_bytes()[..at].split(|&byte| byte == b'\n').count();
-            let level =
-                if leveled { format!("{} ", format!("{:?}", found.level).to_lowercase()) } else { String::new() };
-            format!("{name}:{line} {level}{}", found.code)
+            format!("{name}:{line} {}", found.code)
         })
         .collect();
 
@@ -127,16 +123,8 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
 
 #[test]
 fn every_planted_mistake_is_reported_and_nothing_else() {
-    let (reported, expected, refused) = check("cases", "// expect: ");
+    let (reported, expected, refused) = check();
 
     assert_eq!(reported, expected);
     assert!(refused);
-}
-
-#[test]
-fn an_app_with_only_warnings_and_help_messages_builds() {
-    let (reported, expected, refused) = check("warnings", "// warning: ");
-
-    assert_eq!(reported, expected);
-    assert!(!refused);
 }

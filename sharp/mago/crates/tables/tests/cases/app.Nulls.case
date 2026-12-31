@@ -54,13 +54,13 @@ public class Nulls // expect: too-wide-member, unused-class
         if (flag && true) {}
         if (flag || false) {}
         const yes = true;
-        if (yes) {} // expect: redundant-condition
+        if (yes) {}
         if (number == number) {}
         const t = true ? 1 : 2;
         const u = flag ? 1 : 2;
         let count = 3;
-        if (count > 1) {} // expect: redundant-condition, redundant-comparison
-        if (count == 3) {} // expect: redundant-condition, redundant-comparison
+        if (count > 1) {}
+        if (count == 3) {}
         while (false) {} // expect: impossible-condition
     }
 

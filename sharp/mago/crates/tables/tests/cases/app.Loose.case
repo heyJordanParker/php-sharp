@@ -1,0 +1,62 @@
+namespace App;
+
+internal class Loose
+{
+    private int hidden = 1; // expect: unused-property
+    private int stored = 1; // expect: write-only-property
+
+    private void unused() {} // expect: unused-method
+
+    internal void compares(string text, int count)
+    {
+        this.stored = count;
+        const a = text ?? "x"; // expect: redundant-null-coalesce
+        const b = text as string; // expect: redundant-type-comparison
+        if (1 == 1) {} // expect: redundant-condition, redundant-comparison
+        if (1 > 2) {} // expect: impossible-condition, redundant-comparison
+        if (text == null) {} // expect: impossible-condition, redundant-comparison
+        const made = new Loose();
+        const c = made?.matches(Tone.Dark); // expect: redundant-nullsafe-operator
+    }
+
+    internal int matches(Tone tone) => match (tone) {
+        Tone.Dark => 1,
+        Tone.Light => 2, // expect: match-arm-always-true
+        default => 3,
+    };
+
+    internal void nulls(List<int>? sizes, int? other)
+    {
+        for (const size of sizes) {} // expect: possibly-null-iterator
+        const d = other + 1; // expect: possibly-null-operand
+    }
+
+    internal void values(string name)
+    {
+        const e = -name; // expect: possibly-invalid-operand
+    }
+
+    internal int count<TUnused>() => 1;
+
+    internal void lists(
+        readonly List<int> numbers, // expect: incompatible-readonly-modifier
+    ) {}
+
+    internal int either(bool flag) => match (flag) {
+        true => 1,
+        false => 2,
+        default => 3,
+    };
+
+    internal int known()
+    {
+        let five = 5;
+        int? held = 5;
+        if (five > 3) {}
+        return held ?? 0;
+    }
+
+    law int kept(int number) => (number ?? 0) == number;
+
+    internal void pure() uses none {} // expect: invalid-effect
+}

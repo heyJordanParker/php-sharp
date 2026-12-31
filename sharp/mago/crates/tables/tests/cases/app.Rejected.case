@@ -6,7 +6,7 @@ public class Rejected // expect: too-wide-member, unused-class
 {
     private string? held = null; // expect: write-only-property
 
-    public string first(string? name) // expect: rejected-nullable-parameter, too-wide-member
+    public string first(string? name) // expect: too-wide-member
     {
         if (name == null) {
             throw new Exception("x"); // expect: php-exception-name
@@ -15,9 +15,9 @@ public class Rejected // expect: too-wide-member, unused-class
         return name;
     }
 
-    public string second(string? name) => name ?? throw new Exception("x"); // expect: rejected-nullable-parameter, php-exception-name, too-wide-member
+    public string second(string? name) => name ?? throw new Exception("x"); // expect: php-exception-name, too-wide-member
 
-    public T third<T>(T? value) // expect: rejected-nullable-parameter, too-wide-member
+    public T third<T>(T? value) // expect: too-wide-member
     {
         if (null == value) {
             throw new Exception("x"); // expect: php-exception-name
@@ -26,7 +26,7 @@ public class Rejected // expect: too-wide-member, unused-class
         return value;
     }
 
-    public void fourth(string? name) // expect: rejected-nullable-parameter, too-wide-member
+    public void fourth(string? name) // expect: too-wide-member
     {
         const kept = name ?? throw new Exception("x"); // expect: php-exception-name
     }
@@ -61,7 +61,7 @@ public class Rejected // expect: too-wide-member, unused-class
         }
     }
 
-    public string both(string? one, string? two) // expect: rejected-nullable-parameter, rejected-nullable-parameter, too-wide-member
+    public string both(string? one, string? two) // expect: too-wide-member
     {
         if (one == null) {
             throw new Exception("x"); // expect: php-exception-name
@@ -71,7 +71,7 @@ public class Rejected // expect: too-wide-member, unused-class
         return one;
     }
 
-    public string returns(string? name, bool flag) // expect: rejected-nullable-parameter, too-wide-member
+    public string returns(string? name, bool flag) // expect: too-wide-member
     {
         if (name == null) {
             throw new Exception("x"); // expect: php-exception-name

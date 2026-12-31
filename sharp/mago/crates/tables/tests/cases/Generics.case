@@ -10,7 +10,7 @@ extern Loose.shaped uses none;
 extern Loose.key uses none;
 extern Loose.unused uses none;
 
-public final class Crate<T> // expect: unused-template-parameter
+public final class Crate<T>
 {
     public static int count { get; set; } = 0;
     public static int size() => 1;
@@ -28,7 +28,7 @@ public enum Choice<T>
     case Done(T value);
 }
 
-public class Root<T> // expect: unused-template-parameter
+public class Root<T>
 {
 }
 

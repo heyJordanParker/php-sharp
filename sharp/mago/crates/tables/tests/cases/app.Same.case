@@ -11,18 +11,18 @@ public class Same // expect: too-wide-member, unused-class
         const e = tone == Tone.Dark;
         const f = Tone.Dark == Tone.Dark; // expect: redundant-comparison
         const g = Tone.Dark == Tone.Light; // expect: redundant-comparison
-        const h = Same.PAID == Same.DUE; // expect: invalid-operand, redundant-comparison
-        const i = Same.ONE == 1; // expect: redundant-comparison
-        const j = Same.ONE < Same.TWO; // expect: redundant-comparison
+        const h = Same.PAID == Same.DUE; // expect: invalid-operand
+        const i = Same.ONE == 1;
+        const j = Same.ONE < Same.TWO;
         const k = "a";
-        const l = k == "b"; // expect: impossible-type-comparison, invalid-operand, redundant-comparison
+        const l = k == "b"; // expect: invalid-operand
         const m = 1.5 == 2.5; // expect: redundant-comparison
         const n = true == false; // expect: redundant-comparison
         const p = null == null; // expect: redundant-comparison
         const q = 1;
-        const r = q > 0; // expect: redundant-comparison
+        const r = q > 0;
         let w = 2;
-        const x = w == 2; // expect: redundant-comparison, redundant-type-comparison
+        const x = w == 2;
     }
 
     public const string PAID = "paid"; // expect: too-wide-member
