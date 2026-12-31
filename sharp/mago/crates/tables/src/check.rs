@@ -2852,7 +2852,7 @@ impl Checker<'_> {
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
-        let Some((member, given)) = self.find(of, called) else {
+        let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
                 self.found("non-existent-property", at);
 

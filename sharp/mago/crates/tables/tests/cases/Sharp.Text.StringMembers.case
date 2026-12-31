@@ -1,0 +1,13 @@
+namespace Sharp.Text;
+
+public static class StringMembers
+{
+    extension(string text)
+    {
+        public int length() => 0;
+
+        public bool startsWith(string prefix) => true;
+
+        public string trim() => text;
+    }
+}
