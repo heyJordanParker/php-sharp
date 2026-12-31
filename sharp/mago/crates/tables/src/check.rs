@@ -3326,6 +3326,17 @@ impl Checker<'_> {
         Some(self.types.argument(of, number))
     }
 
+    /// Refuses the type argument written at `at` when it isn't of the bound of the parameter it is given to.
+    fn bounded(&mut self, parameter: TypeId, argument: TypeId, given: &Given, at: At) {
+        let Some(bound) = self.bound_of(parameter) else {
+            return;
+        };
+        let bound = self.apply(bound, given);
+        if !self.fits(argument, bound) {
+            self.found_once("template-constraint-violation", at);
+        }
+    }
+
     /// The hint a type parameter is bound by.
     fn bound_of(&mut self, of: TypeId) -> Option<TypeId> {
         let key = self.types.all[of as usize].key;
@@ -3782,6 +3793,7 @@ impl Checker<'_> {
                 let argument = self.hint(hint, self.class, self.member);
                 let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
                 given.push((parameter, argument));
+                self.bounded(parameter, argument, &given, hint);
             }
         }
         let returned = self.value_of(member);
@@ -4063,6 +4075,7 @@ impl Checker<'_> {
                 let argument = self.hint(hint, self.class, self.member);
                 let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | number as u32, &[]);
                 given.push((parameter, argument));
+                self.bounded(parameter, argument, &given, hint);
             }
         }
         let instance = self.instance(class);
