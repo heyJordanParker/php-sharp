@@ -1,0 +1,27 @@
+namespace App.Loose;
+
+public enum Heading // expect: too-wide-member, unused-class
+{
+    case North;
+    case East;
+    case West;
+
+    public int one(Heading way) // expect: too-wide-member
+    {
+        if (way == Heading.North) { return 1; }
+        return match (way) { // expect: redundant-comparison
+            Heading.North => 1, // expect: impossible-type-comparison, unreachable-match-arm
+            Heading.East => 2,
+            Heading.West => 3,
+        };
+    }
+
+    public int two(Heading way) // expect: too-wide-member
+    {
+        if (way == Heading.North || way == Heading.East) { return 1; }
+        if (way == Heading.West) { // expect: redundant-comparison, redundant-condition
+            return 2;
+        }
+        return 3;
+    }
+}

@@ -2367,6 +2367,26 @@ impl Checker<'_> {
             && value(known.test)
     }
 
+    /// Whether the conditions above leave the local of `atom` no case but the one it names.
+    fn only_case(&self, atom: &Atom) -> bool {
+        if atom.test >> 32 != 2 {
+            return false;
+        }
+        let of = self.now.types[atom.local as usize];
+        if self.types.shape(of) != Shape::Class {
+            return false;
+        }
+        let ruled = |name: Name| {
+            let test = (2 << 32) | u64::from(name);
+            self.known.iter().any(|known| !known.holds && known.local == atom.local && known.test == test)
+        };
+        let class = &self.declarations.classes[self.types.all[of as usize].key as usize];
+        class.kind == NodeKind::Enum
+            && class.members.values().map(|&member| &self.declarations.members[member as usize]).all(|one| {
+                one.sort != Sort::Case || u64::from(one.name) == u64::from(atom.test as u32) || ruled(one.name)
+            })
+    }
+
     /// Says when `condition` contradicts, or only repeats, what the conditions above it say.
     fn paradox(&mut self, condition: At) {
         if self.decided(condition) {
@@ -2381,6 +2401,7 @@ impl Checker<'_> {
             let always = match repeated {
                 Some(known) => known.holds == atom.holds,
                 None if contradicted => false,
+                None if self.only_case(atom) => atom.holds,
                 None => {
                     let current = self.now.types[atom.local as usize];
                     if !null || self.types.is_any(current) || self.types.holds(current, NULL) {

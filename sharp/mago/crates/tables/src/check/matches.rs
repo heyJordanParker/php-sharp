@@ -37,7 +37,9 @@ impl Checker<'_> {
         if self.types.holds(of, NULL) {
             left.push(Value::Null);
         }
+        let all = left.clone();
         self.tested_already(matched, &mut left);
+        let ruled: Vec<Value> = all.into_iter().filter(|value| !left.contains(value)).collect();
 
         let mut fallback = None;
         let mut covering = None;
@@ -58,6 +60,13 @@ impl Checker<'_> {
                 let mut taken = Vec::new();
                 self.covers(pattern, &left, &mut taken);
                 if taken.is_empty() {
+                    // An arm for only what a test above ruled out is never reached.
+                    self.covers(pattern, &ruled, &mut taken);
+                    if !taken.is_empty() {
+                        self.found_once("redundant-comparison", at);
+                        self.found("impossible-type-comparison", pattern);
+                        self.found("unreachable-match-arm", pattern);
+                    }
                     continue;
                 }
                 // Today's check says nothing of a second arm for a case with values, whose names differ.
@@ -76,6 +85,9 @@ impl Checker<'_> {
 
         let missed = left.iter().filter(|value| !handled.contains(value)).count();
         match fallback {
+            Some(fallback) if left.is_empty() && !ruled.is_empty() => {
+                self.found("match-default-arm-always-executed", fallback);
+            }
             Some(fallback) if missed > 0 && set == Set::Closed => self.found("match-not-exhaustive", fallback),
             Some(_) if missed == 0 => {
                 if let Some(covering) = covering {
