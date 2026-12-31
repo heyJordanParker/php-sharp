@@ -50,6 +50,9 @@ type Lambdas = Vec<(From, usize)>;
 struct Gives {
     classes: Vec<Class>,
     functions: Vec<Function>,
+    /// Each function as it was given, which a copy starts from: a body that already calls the copies for one lambda
+    /// would keep calling them in a copy for another.
+    written: Vec<Function>,
     /// The function values each function calls, itself or through what it calls.
     calls: Vec<HashSet<From>>,
     /// Where the locals of each function have their function values from.
@@ -76,6 +79,7 @@ pub(crate) fn give(program: &mut Program) {
         names,
         depth: vec![0; functions.len()],
         classes,
+        written: functions.clone(),
         functions,
         copies: HashMap::default(),
         lambdas: HashMap::default(),
@@ -205,10 +209,10 @@ impl Gives {
         if let Some(copy) = self.copies.get(&key) {
             return FunctionId(*copy);
         }
-        if key.1.is_empty() || self.copies.len() >= COPIES || is_large(&self.functions[function]) {
+        if key.1.is_empty() || self.copies.len() >= COPIES || is_large(&self.written[function]) {
             return FunctionId(function);
         }
-        let copy = self.add(self.functions[function].clone(), function, of);
+        let copy = self.add(self.written[function].clone(), function, of);
         let lambdas = key.1.clone();
         self.copies.insert(key, copy);
         self.function(copy, &lambdas);
@@ -225,7 +229,7 @@ impl Gives {
             return class;
         }
         let to = self.classes.len();
-        let mut body = self.functions[function].clone();
+        let mut body = self.written[function].clone();
         for statement in &mut body.body {
             parts(statement, &mut |child| renamed(child, ClassId(class), ClassId(to)));
         }

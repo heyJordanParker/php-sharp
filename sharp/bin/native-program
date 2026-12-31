@@ -7017,7 +7017,26 @@ public class Commands
         this.console.writeLine(`${step(1)}`);
         step = (int value) => value + 20;
         this.console.writeLine(`${step(1)}`);
+        List<Score> scores = [];
+        for (let number = 0; number < 6; number++) {
+            scores.add(new Score(number, "maths"));
+        }
+        const least = scores.all((Score score) => score.points >= 0);
+        this.console.writeLine(`${least} ${scores.all((Score score) => score.points > 0)}`);
+        const held = [0, 1, 2].filter((int low) => scores.all((Score score) => score.points >= low));
+        this.console.writeLine(`${held.count()}`);
     }
+}
+SHARP
+cat > app/Score.sharp <<'SHARP'
+namespace App;
+
+internal struct Score
+{
+    internal Score(
+        internal int points { get; },
+        internal string subject { get; },
+    ) {}
 }
 SHARP
 cat > app/Kept.sharp <<'SHARP'
@@ -7115,6 +7134,8 @@ plain 2, quiet 2
 3 1
 11
 21
+true false
+1
 OUTPUT
 echo "a function value calls the lambda it holds"
 }

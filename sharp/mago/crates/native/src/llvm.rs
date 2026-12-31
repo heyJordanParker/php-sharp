@@ -294,10 +294,11 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     settled::settle(&mut program);
     fuse::fuse(&mut program);
     paused::source(&mut program);
+    given::give(&mut program);
+    // A lambda's copy is a class of its own, so a call is fixed to one function only once every copy stands.
     if !finds_by_name(&program) {
         fixed::call(&mut program);
     }
-    given::give(&mut program);
     paused::unpause(&mut program);
     slices::slice(&mut program);
     asked::branch(&mut program);
