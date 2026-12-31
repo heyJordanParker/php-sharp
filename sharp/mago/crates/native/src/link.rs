@@ -124,6 +124,13 @@ pub fn link(
             .chain([text(&musl.join("crtn.o"))])
             .collect(),
     };
+    let mut arguments = arguments;
+    if let Ok(drop) = std::env::var("LLD_DROP") {
+        arguments.retain(|argument| *argument != drop);
+    }
+    if let Ok(extra) = std::env::var("LLD_EXTRA") {
+        arguments.extend(extra.split(' ').map(str::to_owned));
+    }
     let arguments = arguments
         .into_iter()
         .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))
