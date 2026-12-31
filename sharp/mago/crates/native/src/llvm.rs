@@ -1698,6 +1698,9 @@ struct Tables<'context> {
     find_text: FunctionValue<'context>,
     find_letter: FunctionValue<'context>,
     put: FunctionValue<'context>,
+    put_word: FunctionValue<'context>,
+    put_element: FunctionValue<'context>,
+    put_text: FunctionValue<'context>,
     remove: FunctionValue<'context>,
     clear: FunctionValue<'context>,
     keys: FunctionValue<'context>,
@@ -1728,6 +1731,9 @@ impl<'context> Tables<'context> {
             find_text: declare("sharp_table_find_text", object.fn_type(&[pointer, integer], false)),
             find_letter: declare("sharp_table_find_letter", object.fn_type(&[pointer, integer], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
+            put_word: declare("sharp_table_put_word", truth.fn_type(&[pointer, integer, pointer], false)),
+            put_element: declare("sharp_set_put_word", truth.fn_type(&[pointer, integer], false)),
+            put_text: declare("sharp_table_put_text", truth.fn_type(&[pointer, integer, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
             keys: declare("sharp_table_keys", object.fn_type(&[pointer, flag], false)),
@@ -3749,6 +3755,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_is_not_null(slot, "")?.into())
     }
 
+    /// Has the table a slot holds take the key and the value at `held`, null for a `Set`, and gives whether the key is
+    /// new.
+    fn added(
+        &self,
+        table: PointerValue<'context>,
+        (word, text): (IntValue<'context>, IntValue<'context>),
+        held: PointerValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let tables = &self.runtime.tables;
+        match text.get_zero_extended_constant() {
+            Some(WORD_KEY) if held.is_null() => self.called(tables.put_element, &[table.into(), word.into()]),
+            Some(WORD_KEY) => self.called(tables.put_word, &[table.into(), word.into(), held.into()]),
+            Some(TEXT_KEY) => self.called(tables.put_text, &[table.into(), word.into(), held.into()]),
+            _ => self.called(tables.put, &[table.into(), word.into(), text.into(), held.into()]),
+        }
+    }
+
     fn put(
         &mut self,
         place: &'body Place,
@@ -3788,8 +3811,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let (word, text) = self.word(key, kind)?;
         let moved = self.give_slot(slot)?;
-        let arguments = [moved.into(), word.into(), text.into(), held.into()];
-        let new = self.called(self.runtime.tables.put, &arguments)?;
+        let new = self.added(moved, (word, text), held)?;
         self.take_slot(slot, moved)?;
         let held: Vec<_> = object.into_iter().chain(value.filter(|_| gives)).collect();
         self.key_threw(kind, &held)?;
@@ -3837,7 +3859,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_store(held, value)?;
         let (word, text) = self.word(key, kind)?;
         let moved = self.give_slot(held_in)?;
-        self.called(self.runtime.tables.put, &[moved.into(), word.into(), text.into(), held.into()])?;
+        self.added(moved, (word, text), held)?;
         self.take_slot(held_in, moved)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);

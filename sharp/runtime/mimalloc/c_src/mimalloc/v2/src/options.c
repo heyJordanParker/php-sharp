@@ -200,7 +200,7 @@ void _mi_options_init(void) {
   mi_max_error_count = mi_option_get(mi_option_max_errors);
   mi_max_warning_count = mi_option_get(mi_option_max_warnings);
   #endif
-  #if MI_GUARDED
+  #if MI_GUARDED && !defined(MI_NO_GETENV)
   if (mi_option_get(mi_option_guarded_sample_rate) > 0) {
     if (mi_option_is_enabled(mi_option_allow_large_os_pages)) {
       mi_option_disable(mi_option_allow_large_os_pages);

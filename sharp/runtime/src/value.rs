@@ -636,14 +636,29 @@ impl Reference {
     {
         if self.holders() > 1 {
             // SAFETY: the caller's contract above.
-            let copy = Self::new(unsafe { self.body::<T>() }.clone());
-            let table = self.header().table.get();
-            copy.header().table.set(unrecorded(table).unwrap_or(table));
-            // The old holder goes once the copy stands in its place, so the collector reads no freed one.
-            drop(std::mem::replace(self, copy));
+            unsafe { self.part::<T>() };
         }
         // SAFETY: the caller's contract above, and no other holder reads the object.
         unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
+    }
+
+    /// Has this holder hold a copy of the object in its place.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::own`].
+    #[cold]
+    #[inline(never)]
+    unsafe fn part<T>(&mut self)
+    where
+        T: Body + Clone,
+    {
+        // SAFETY: the caller's contract above.
+        let copy = Self::new(unsafe { self.body::<T>() }.clone());
+        let table = self.header().table.get();
+        copy.header().table.set(unrecorded(table).unwrap_or(table));
+        // The old holder goes once the copy stands in its place, so the collector reads no freed one.
+        drop(std::mem::replace(self, copy));
     }
 
     /// Says that the object holds an array or an object from now on.
@@ -3207,6 +3222,7 @@ pub(crate) struct Entry {
 }
 
 const _: () = assert!(size_of::<Entry>() + size_of::<Slot>() == 32, "an entry is as large as PHP's");
+const _: () = assert!(size_of::<Entry>() == size_of::<Slot>(), "a slot is as large as its entry");
 
 pub const ENTRY: Layout = Layout {
     name: "Map's entry",
@@ -3717,11 +3733,8 @@ impl Entries {
 
                 self.put_at(found, hash, key, value)
             }
-            // The text itself is what was mostly looked up right before, and then nothing asks its hash.
-            Key::Text(_) if entry.is_some_and(|entry| matches!(&key, Key::Text(text) if entry.holds(text))) => {
-                self.put_at((Some(recent), 0), 0, key, value)
-            }
-            Key::Text(_) | Key::Object(_) => {
+            Key::Text(text) => self.put_text(text, value),
+            Key::Object(_) => {
                 let hash = Self::hash(&key);
                 let recent = is_recent(entry.is_some_and(|entry| entry.is(hash, &key)));
                 let found = if recent.is_some() { (recent, 0) } else { self.look(hash, &key) };
@@ -3729,6 +3742,104 @@ impl Entries {
                 self.put_at(found, hash, key, value)
             }
         }
+    }
+
+    /// As [`Self::put`], of a key that is a `string`.
+    fn put_text(&mut self, text: Text, value: Slot) -> bool {
+        // The text itself is what was mostly looked up right before, and then nothing asks its hash.
+        let recent = self.recent.load(Ordering::Relaxed) as usize;
+        if recent < self.listed.len() && self.listed.entry(recent).holds(&text) && !self.listed.entry(recent).is_gone()
+        {
+            return self.put_at((Some(recent), 0), 0, Key::Text(text), value);
+        }
+        let (hash, found) = self.look_for_text::<true>(&text);
+
+        self.put_at(found, hash, Key::Text(text), value)
+    }
+
+    /// The hash of the text, and as [`Self::look`], its place. What `PUTS` and what only finds each have code of their
+    /// own, with no call for each entry.
+    #[inline(always)]
+    fn look_for_text<const PUTS: bool>(&self, text: &Text) -> (u64, (Option<usize>, usize)) {
+        let length = text.len();
+        if let [byte] = **text {
+            let hash = Self::hash_of_byte(byte);
+
+            return (hash, self.look_for(hash, |entry| entry.mark == hash as u32));
+        }
+        // Most keys are short, and their words say both the hash and whether an entry's are the same.
+        if length <= UNKEPT {
+            let words = text.words();
+            let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY | LONGER_KEY);
+            let same = |held: &Text| held.len() == length && held.is_of(words);
+
+            return (hash, self.look_for(hash, |entry| entry.is_text_where(hash, text, same)));
+        }
+        let hash = Self::hash_of_text(text);
+
+        (hash, self.look_for(hash, |entry| entry.is_text(hash, text)))
+    }
+
+    /// As [`Self::put`], of a key that is a number, in a table whose entries `HAVE` slots or have none.
+    #[inline(always)]
+    fn put_word<const HAVE: bool>(&mut self, word: u64, value: Slot) -> bool {
+        let start = self.listed.start.cast::<Entry>();
+        let step = 1 + usize::from(HAVE);
+        // SAFETY: the room is there for each place up to the length, and a slot is as large as an entry.
+        let at = |place: usize| unsafe { start.add(place * step + step - 1) };
+        // SAFETY: as above, and an entry starts with its slot.
+        let slot = |place: usize| unsafe { start.add(place * step) }.cast::<Slot>();
+        let read = |place: usize| {
+            // SAFETY: each place below the length has an entry, after its slot.
+            let entry = unsafe { at(place).as_ref() };
+
+            (entry.mark == 0 && entry.word == word, entry.next)
+        };
+        let recent = self.recent.load(Ordering::Relaxed) as usize;
+        let found = if recent < self.listed.length && matches!(read(recent), (true, next) if next != GONE) {
+            Some(recent)
+        } else {
+            let mut place = self.heads.get(self.chain(word)).copied().unwrap_or(END);
+            let mut steps = 0;
+            while place != END
+                && let (false, next) = read(place as usize)
+            {
+                place = next;
+                steps += 1;
+            }
+            if place == END && (steps >= LONGEST || self.listed.length == self.listed.room) {
+                return self.put(Key::Word(word.cast_signed()), value);
+            }
+
+            (place != END).then_some(place as usize)
+        };
+        let Some(place) = found else {
+            if word.cast_signed() >= self.next {
+                self.next = word.cast_signed().saturating_add(1);
+            }
+            let chain = self.chain(word);
+            let place = self.listed.length;
+            if HAVE {
+                // SAFETY: there is room for one more entry.
+                unsafe { slot(place).write(value) };
+            }
+            // SAFETY: as above.
+            unsafe { at(place).write(Entry { word, mark: 0, next: self.heads[chain] }) };
+            self.listed.length = place + 1;
+            self.heads[chain] = place as u32;
+            self.length += 1;
+
+            return true;
+        };
+        if HAVE && self.counted {
+            return self.put(Key::Word(word.cast_signed()), value);
+        }
+        if HAVE {
+            // SAFETY: as above, and no other reads the table.
+            unsafe { slot(place).write(value) };
+        }
+
+        false
     }
 
     /// Writes the value where the key was found, or adds both.
@@ -4653,6 +4764,14 @@ fn borrowed(kind: u8, word: i64) -> ManuallyDrop<Key> {
     ManuallyDrop::new(owned(kind, word))
 }
 
+/// Whether the key, an object, is an enum's case, which is its one object, and so its own word.
+fn is_case(key: i64) -> bool {
+    // SAFETY: compiled code passes an object it holds.
+    let object = unsafe { (key as *const Header).as_ref() };
+
+    object.is_some_and(|object| object.table.get().keyed.is_none())
+}
+
 /// The key compiled code passes as one word, whose holder the table becomes.
 fn owned(kind: u8, word: i64) -> Key {
     match NonNull::new(word as *mut Header) {
@@ -4775,6 +4894,10 @@ pub unsafe extern "C" fn sharp_table_new_any_keyed(
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
+    if kind == OBJECT && is_case(key) {
+        return sharp_table_find_word(table, key);
+    }
+
     table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
@@ -4799,20 +4922,8 @@ pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: Manuall
 /// As [`sharp_table_find_text`], of a text that is not of one byte.
 #[inline(never)]
 extern "C" fn find_longer(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
-    let (entries, key) = (table.entries(), &*key);
-    let length = key.len();
-    // Most keys are short, and their words say both the hash and whether an entry's are the same.
-    let found = if length <= UNKEPT {
-        let words = key.words();
-        let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY | LONGER_KEY);
-        let same = |held: &Text| held.len() == length && held.is_of(words);
-
-        entries.look_for(hash, |entry| entry.is_text_where(hash, key, same)).0
-    } else {
-        let hash = Entries::hash_of_text(key);
-
-        entries.look_for(hash, |entry| entry.is_text(hash, key)).0
-    };
+    let entries = table.entries();
+    let (_, (found, _)) = entries.look_for_text::<false>(&key);
 
     entries.found(found)
 }
@@ -4931,7 +5042,13 @@ const ELEMENTS_AHEAD: usize = 64;
 /// The `Set` of a `List`'s elements.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_set_of_words(elements: ManuallyDrop<List<i64>>) -> Keyed {
-    Keyed::of_elements(elements.len(), elements.iter().map(|&element| Key::Word(element)))
+    let mut set = Keyed::of_elements(elements.len(), std::iter::empty());
+    let entries = set.own();
+    for element in elements.iter() {
+        entries.put_word::<false>(element.cast_unsigned(), UNUSED);
+    }
+
+    set
 }
 
 #[unsafe(no_mangle)]
@@ -4949,9 +5066,58 @@ pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, 
     let is_element = value.is_null();
     // SAFETY: the caller's contract above.
     let value = unsafe { slot(value, 0) };
+    if kind == OBJECT && table.is_empty() && is_case(key) {
+        // Objects lie so far apart that the low bits of where they are say little.
+        table.own().mixes = true;
+    }
 
     let key = owned(kind, key);
     if is_element { table.put_element(key) } else { table.put(key, value) }
+}
+
+/// As [`sharp_table_put`], of a key that is a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_put_word(table: &mut Keyed, key: i64, value: &Slot) -> bool {
+    let entries = table.own();
+    if entries.mixed || !entries.listed.has_slots() {
+        return table.put(Key::Word(key), *value);
+    }
+
+    entries.put_word::<true>(key.cast_unsigned(), *value)
+}
+
+/// As [`sharp_table_put`], of a key that is a `string`, whose holder the table becomes.
+///
+/// # Safety
+///
+/// `value` points at a slot, or is null for a `Set`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_put_text(table: &mut Keyed, key: Text, value: *const Slot) -> bool {
+    let entries = table.own();
+    if value.is_null() {
+        entries.listed.drop_slots();
+    }
+    // SAFETY: the caller's contract above.
+    let value = unsafe { slot(value, 0) };
+    let cyclic = entries.mixed && value[1] > COUNTED_TAG;
+    let is_new = entries.put_text(key, value);
+    if cyclic {
+        table.0.colour_as(&ENTRIES);
+    }
+
+    is_new
+}
+
+/// As [`sharp_table_put`], of an element that is a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_put_word(table: &mut Keyed, element: i64) -> bool {
+    let entries = table.own();
+    entries.listed.drop_slots();
+    if entries.listed.has_slots() {
+        return entries.put(Key::Word(element), UNUSED);
+    }
+
+    entries.put_word::<false>(element.cast_unsigned(), UNUSED)
 }
 
 #[unsafe(no_mangle)]
