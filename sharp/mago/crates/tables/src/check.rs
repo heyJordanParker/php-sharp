@@ -1067,7 +1067,7 @@ impl Checker<'_> {
             };
             for (number, (&one, &other)) in asked.iter().zip(taken.iter()).enumerate() {
                 if ways != 0 && self.types.shape(one) == Shape::Parameter && self.stays(ways, number) {
-                    self.fix(one, other, given);
+                    self.bind_exactly(one, other, given);
                 } else {
                     self.learn(one, other, given);
                 }
@@ -1076,7 +1076,7 @@ impl Checker<'_> {
     }
 
     /// Learns that the type parameter `wanted` is `value` and no wider.
-    fn fix(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
+    fn bind_exactly(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
         if self.written_arguments.contains(&wanted) || self.fixed_arguments.contains(&wanted) || value == NEVER {
             return self.learn(wanted, value, given);
         }
