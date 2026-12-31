@@ -12,8 +12,9 @@ use mago_tables::check::load::Plain;
 
 use super::types::RuntimeTests;
 
-/// The types the runtime tests of each PHP# file of `files` read, by where each test writes its type. `files` are
-/// every file of the project, since a type one file writes may be another's, and `plain` is the plain PHP they reach.
+/// The types the runtime tests of each PHP# file of `files` read, by where each test writes its type.
+///
+/// `files` are every file of the project, since a type one file writes may be another's, and `plain` is the plain PHP they reach.
 pub fn runtime_tests<'files>(
     files: impl IntoIterator<Item = &'files File>,
     plain: &dyn Plain,

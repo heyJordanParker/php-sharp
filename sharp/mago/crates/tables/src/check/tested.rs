@@ -26,7 +26,7 @@ impl Checker<'_> {
                     let read = self.types.make(Shape::List, 0, &[element]);
                     self.reads(one, read);
                 }
-                NodeKind::TypePattern => {
+                NodeKind::TypePattern | NodeKind::RestPattern => {
                     if let Some(hint) = self.child(one, NodeKind::Hint) {
                         self.test(hint, tested);
                     }
@@ -69,6 +69,10 @@ impl Checker<'_> {
     /// whose objects carry no type arguments, as a plain PHP one.
     pub(super) fn typeof_test(&mut self, hint: At) {
         let of = self.hint(hint, self.class, self.member);
+        // `Self` is no type of its own here: it is the class the method is called on, which PHP's `static` names.
+        if of == ANY {
+            return;
+        }
         let generic = self.kind(self.inner_hint(hint)) == NodeKind::GenericHint;
         if self.types.shape(of) == Shape::Class && !self.is_trait(of) {
             let class = self.types.all[of as usize].key;
