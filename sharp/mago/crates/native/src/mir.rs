@@ -150,6 +150,13 @@ pub struct Property {
     pub strict: bool,
 }
 
+/// What starts the method name of the function that gives a class constant's value, which a byte of
+/// `sharp_declare_constant`'s shape and the constant's name follow. No method's name starts with it.
+pub const CONSTANT: u8 = 5;
+
+/// The bit of `sharp_declare_constant`'s shape that says the constant is an enum's case.
+pub const CASE: u8 = 0x80;
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {

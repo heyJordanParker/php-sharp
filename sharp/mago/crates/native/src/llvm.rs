@@ -569,6 +569,7 @@ fn emit<'context>(
         "sharp_property_isset",
         "sharp_new_of",
         "sharp_load_class",
+        "sharp_constant_of",
         "sharp_clone_object",
         "sharp_generator",
         "sharp_suspend",
@@ -606,6 +607,8 @@ fn emit<'context>(
             let visibility = *restricted.get(&place).unwrap_or(&0);
             byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
         };
+        let held = [pointer.into(), pointer.into(), byte.into(), pointer.into(), pointer.into(), pointer.into()];
+        let declare_constant = module.add_function("sharp_declare_constant", nothing.fn_type(&held, false), None);
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
         // What a name calls has its copy too, and a call on a run's thread picks it.
@@ -732,6 +735,20 @@ fn emit<'context>(
                 let Some((wrapper, called)) = found else {
                     continue;
                 };
+                if let [mir::CONSTANT, held, name @ ..] = method.as_slice() {
+                    let shape = byte.const_int(u64::from(*held), false);
+                    let (class, declared_by) = (names.literal(&class.name), names.literal(&wrapper.class));
+                    let arguments = [
+                        class.into(),
+                        names.literal(name).into(),
+                        shape.into(),
+                        declared_by.into(),
+                        (*called).into(),
+                        pointer.const_null().into(),
+                    ];
+                    builder.build_call(declare_constant, &arguments, "")?;
+                    continue;
+                }
                 let (class, method) = (names.literal(&class.name), names.literal(method));
                 let arguments = [
                     class.into(),
@@ -763,6 +780,20 @@ fn emit<'context>(
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];
                 declaring.call(context, module, declare_function, &arguments)?;
+                continue;
+            }
+            if let [mir::CONSTANT, held, name @ ..] = wrapper.method.as_slice() {
+                let shape = byte.const_int(u64::from(*held), false);
+                let class = names.literal(&wrapper.class);
+                let arguments = [
+                    class.into(),
+                    names.literal(name).into(),
+                    shape.into(),
+                    class.into(),
+                    called.into(),
+                    pointer.const_null().into(),
+                ];
+                builder.build_call(declare_constant, &arguments, "")?;
                 continue;
             }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
@@ -4037,6 +4068,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_property_remove"
                         | "sharp_unpack"
                         | "sharp_constant"
+                        | "sharp_constant_of"
                         | "sharp_define"
                         | "sharp_exit"
                         | "sharp_json_decode_as"

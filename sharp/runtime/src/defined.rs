@@ -49,6 +49,28 @@ pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
     Words::new(read(&compiled::text(&name)))
 }
 
+/// `$class::NAME` as compiled PHP reads it, where `class` holds a class's name or an object of it.
+///
+/// # Safety
+///
+/// `class` and `name` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_constant_of(class: *const Slot, name: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    let (class, name) = (borrowed(unsafe { &*class }), borrowed(unsafe { &*name }));
+    let class = match &*class {
+        Mixed::String(class) => class.to_vec(),
+        value => names::class_of(value, b""),
+    };
+    if class.is_empty() {
+        thrown(b"Error", "Class name must be a valid object or a string");
+
+        return Words::new(Mixed::Null);
+    }
+
+    Words::new(read_of_class(&class, &compiled::text(&name)))
+}
+
 /// `defined` as compiled PHP calls it.
 ///
 /// # Safety
