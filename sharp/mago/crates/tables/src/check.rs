@@ -95,19 +95,23 @@ pub struct Target {
     pub of: TypeId,
 }
 
+/// What compiling and law proving read of one file.
+#[derive(Default)]
+pub struct Answers {
+    /// The type of each expression, written type and local declared without one, by row.
+    pub types: Vec<TypeId>,
+    /// The member each call, `new` and member access runs, in the order of the rows.
+    pub targets: Vec<Target>,
+    /// The type arguments each generic call takes, one per parameter in declaration order, by the row of the call.
+    /// A `new` takes those of the type it answers.
+    pub type_arguments: Vec<(u32, Box<[TypeId]>)>,
+}
+
 pub struct Report {
     pub bodies: usize,
     pub expressions: usize,
     pub unknown: usize,
     pub types: usize,
-    /// The type of each expression a body writes, each written type and each local declared without one, by file
-    /// and row, which compiling and law proving read. A file where none was checked has no rows here.
-    pub answers: Vec<Vec<TypeId>>,
-    /// The member each call, `new` and member access runs, by file, in the order of the rows.
-    pub targets: Vec<Vec<Target>>,
-    /// The type arguments each generic call takes, one per parameter in declaration order, by the file and row of
-    /// the call. A `new` takes those of the type it answers.
-    pub type_arguments: HashMap<(u32, u32), Box<[TypeId]>>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
     /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
@@ -173,6 +177,8 @@ type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
+    /// The answers of the files not yet handed to compiling.
+    answers: HashMap<u32, Answers>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -278,7 +284,7 @@ struct Checker<'tables> {
 ///
 /// Panics when the prelude this binary embeds does not decode.
 #[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
-pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
+pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnMut(u32, Answers)) -> Report {
     let declarations = Declarations::collect(tables);
     // The class-likes and the functions alone: nothing here reads the rest of the prelude.
     let prelude: CodebaseMetadata =
@@ -342,14 +348,12 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         compared_names: Vec::new(),
         in_law: false,
         app_plain: HashSet::default(),
+        answers: HashMap::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
             unknown: 0,
             types: 0,
-            answers: Vec::new(),
-            targets: Vec::new(),
-            type_arguments: HashMap::default(),
             found: Vec::new(),
             why: BTreeMap::new(),
             repeats: Vec::new(),
@@ -363,8 +367,19 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.root_namespaces();
     checker.externs();
     checker.stated_signatures();
+    // A file's answers are held until its last class is checked.
+    let mut open = None;
     for class in 1..checker.declarations.classes.len() as u32 {
+        let file = checker.declarations.classes[class as usize].at.file;
+        if let Some(done) = open.replace(file)
+            && done != file
+        {
+            checker.hand(done, compile);
+        }
         checker.class(class);
+    }
+    if let Some(done) = open {
+        checker.hand(done, compile);
     }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.field_attributes();
@@ -397,11 +412,10 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         .report
         .found
         .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
-    // A body checked again for a loop answers again.
-    for targets in &mut checker.report.targets {
-        targets.sort_unstable();
-        targets.dedup_by_key(|target| target.row);
-        targets.shrink_to_fit();
+    // What the passes after the walk read, such as a default, is handed once more.
+    let late: Vec<u32> = checker.answers.keys().copied().collect();
+    for file in late {
+        checker.hand(file, compile);
     }
     checker.report.types = checker.types.all.len();
 
@@ -3272,26 +3286,30 @@ impl Checker<'_> {
         value
     }
 
+    /// Gives the answers of `file` to `compile`, and keeps none.
+    fn hand(&mut self, file: u32, compile: &mut dyn FnMut(u32, Answers)) {
+        let Some(mut answers) = self.answers.remove(&file) else {
+            return;
+        };
+        // A body checked again for a loop answers again.
+        answers.targets.sort_unstable();
+        answers.targets.dedup_by_key(|target| target.row);
+        compile(file, answers);
+    }
+
     /// Keeps the type of the expression at `at`.
     fn answer(&mut self, at: At, value: TypeId) {
-        let file = at.file as usize;
-        if self.report.answers.len() <= file {
-            self.report.answers.resize_with(file + 1, Vec::new);
+        let rows = self.tables.files[at.file as usize].len();
+        let types = &mut self.answers.entry(at.file).or_default().types;
+        if types.is_empty() {
+            types.resize(rows, NEVER);
         }
-        let rows = &mut self.report.answers[file];
-        if rows.is_empty() {
-            rows.resize(self.tables.files[file].len(), NEVER);
-        }
-        rows[at.row as usize] = value;
+        types[at.row as usize] = value;
     }
 
     /// Keeps the member the call or access at `at` runs, read from a value of `of`.
     fn runs(&mut self, at: At, member: u32, of: TypeId) {
-        let file = at.file as usize;
-        if self.report.targets.len() <= file {
-            self.report.targets.resize_with(file + 1, Vec::new);
-        }
-        self.report.targets[file].push(Target { row: at.row, member, of });
+        self.answers.entry(at.file).or_default().targets.push(Target { row: at.row, member, of });
     }
 
     fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
@@ -4600,7 +4618,7 @@ impl Checker<'_> {
                     given.iter().find(|one| one.0 == parameter).map_or(parameter, |one| one.1)
                 })
                 .collect();
-            self.report.type_arguments.insert((at.file, at.row), taken);
+            self.answers.entry(at.file).or_default().type_arguments.push((at.row, taken));
         }
     }
 
