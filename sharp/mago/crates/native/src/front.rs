@@ -394,6 +394,25 @@ fn resolved(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Ex
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
 }
 
+/// What `called`, a call of `sharp_include_global`, gave: why the file cannot be read, which throws an `IOException`,
+/// or nothing.
+fn included_global(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+    let held = body.temporary(Type::Text);
+    let included = mir::Expression::Binary(
+        mir::Binary::Equal,
+        Type::Text,
+        Box::new(mir::Expression::Assign(held, Box::new(called))),
+        Box::new(mir::Expression::Text(Vec::new())),
+    );
+    let thrown = mir::Expression::Exception(mir::Exception::Io, Box::new(mir::Expression::Local(held)));
+
+    mir::Expression::Conditional(
+        Box::new(included),
+        Box::new(mir::Expression::Local(held)),
+        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
+    )
+}
+
 /// What `called`, a call of `sharp_json_encode` or `sharp_stored_value`, gave as a `kind`. A value JSON can't hold
 /// throws, as on the engine.
 fn json_written(body: &mut Body<'_>, called: mir::Expression, kind: Type) -> mir::Expression {
@@ -852,8 +871,17 @@ enum Use {
     MakesGeneric,
     /// The program calls a `defaultValue` of a property or a field.
     ReadsInitials,
+    /// The program includes a PHP file as it runs.
+    IncludesFiles,
     Class(Instance),
     Method(Instance, Vec<u8>, Vec<Concrete>),
+}
+
+/// Whether the code that uses these includes a PHP file, which may throw any of PHP's exceptions and make any of the
+/// classes a text does.
+#[must_use]
+pub fn includes_files(used: &BTreeSet<Specialization>) -> bool {
+    used.iter().any(|specialization| matches!(specialization.0, Use::IncludesFiles))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1818,7 +1846,7 @@ impl Tables {
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
-            Use::Named(_) | Use::MakesGeneric | Use::ReadsInitials | Use::Class(_) | Use::Method(..) => None,
+            Use::Named(_) | Use::MakesGeneric | Use::ReadsInitials | Use::IncludesFiles | Use::Class(_) | Use::Method(..) => None,
         }));
         // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
         // has a slot for each of its methods.
@@ -13173,6 +13201,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 return self.refuse(expression, "A call of this PHP function or native");
             };
+            if builtin.symbol == builtins::INCLUDE_GLOBAL {
+                self.used.borrow_mut().insert(Specialization(Use::IncludesFiles));
+            }
             // A built-in of a `string` takes no `List` or `Map` in its place, as `str_replace` may be given: the
             // runtime's table answers that call.
             if names_global(object) {
@@ -13307,6 +13338,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 "sharp_json_decode" => return Ok(decoded(body, called, "sharp_json_failed", "sharp_json_error")),
                 "sharp_resolve" => return Ok(resolved(body, called, builtin.returns)),
+                builtins::INCLUDE_GLOBAL => return Ok(included_global(body, called)),
                 "sharp_yaml_decode" | "sharp_toml_decode" => {
                     return Ok(decoded(body, called, "sharp_document_failed", "sharp_document_error"));
                 }

@@ -507,6 +507,22 @@ pub unsafe extern "C" fn sharp_eval(
     ended(returned.map(Words::new))
 }
 
+/// What `Internal.includeGlobal` calls: an `include` whose top-level variables are the program's globals. It gives why
+/// the file cannot be read, or nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_include_global(path: ManuallyDrop<Text>) -> Text {
+    let file = Path::new(OsStr::from_bytes(&path));
+    match guarded(|| include(file, false, &mut Console)) {
+        Ok(Some(_)) => Text::new(Vec::new()),
+        Ok(None) => Text::new(format!("PhpGlobals.include: \"{}\" cannot be read", file.display()).into_bytes()),
+        Err(error) => {
+            ended(Err(error));
+
+            Text::new(Vec::new())
+        }
+    }
+}
+
 /// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`
 /// takes after the path and `once`.
 ///

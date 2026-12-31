@@ -207,9 +207,17 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
     Some(Builtin { symbol, parameters, returns, missing })
 }
 
+pub(crate) const INCLUDE_GLOBAL: &str = "sharp_include_global";
+
 /// The function of `Internal.name`.
 pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
+        b"includeGlobal" => Some(Builtin {
+            symbol: INCLUDE_GLOBAL,
+            parameters: &[Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
         b"directoryEntries" => Some(Builtin {
             symbol: "sharp_directory_entries",
             parameters: &[Type::Text],

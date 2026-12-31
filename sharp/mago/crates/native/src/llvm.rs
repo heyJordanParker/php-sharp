@@ -547,6 +547,7 @@ fn emit<'context>(
     let by_name = [
         "sharp_eval",
         "sharp_include",
+        "sharp_include_global",
         "sharp_require",
         "sharp_call_method",
         "sharp_call_static",
@@ -3986,6 +3987,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"
                         | "sharp_debug_print_backtrace"
+                        | "sharp_include_global"
                         | "sharp_load_class"
                         | "sharp_clone_object"
                         | "sharp_extract"

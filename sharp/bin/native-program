@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5437,6 +5437,49 @@ echo "The native program's parse of text ran as expected."
 
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
+php_globals() {
+# A plain PHP file a program includes runs, what it throws is caught by the program, and a missing one throws an
+# `IOException`.
+cd "$project"
+"$sharp" new console php-globals-app
+cd php-globals-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Interop.PhpGlobals;
+
+public class Commands
+{
+    public Commands(private Console console, private PhpGlobals globals) {}
+
+    public void main()
+    {
+        this.globals.include("says.php");
+        try {
+            this.globals.include("throws.php");
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            this.globals.include("none.php");
+        } catch (IOException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+printf '<?php\n\necho "included\\n";\n' > says.php
+printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
+"$sharp" debug native "$project/globals" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/globals") - <<'OUTPUT'
+included
+thrown by the file
+PhpGlobals.include: "none.php" cannot be read
+OUTPUT
+echo "The native program included plain PHP files."
+}
+
 getters() {
 cd "$project"
 "$sharp" new console getters-app

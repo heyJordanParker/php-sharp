@@ -184,6 +184,8 @@ pub struct Outside {
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The lowercase full name of the class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
     pub records: Option<Vec<u8>>,
+    /// Whether the program includes a file as it runs, which the files are then linked for as for a text.
+    pub includes: bool,
 }
 
 /// The classes and functions the package gave a program of PHP#.
@@ -338,12 +340,12 @@ fn lower_reached(
         made: HashSet::default(),
         closures: HashMap::default(),
         named: HashSet::default(),
-        runs_text: false,
+        runs_text: outside.includes,
         computed: false,
         clones_any: false,
         reflects: false,
         computed_names: false,
-        evals: false,
+        evals: outside.includes,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
         discarded: false,

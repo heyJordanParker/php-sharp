@@ -193,7 +193,8 @@ impl NativeCommand {
                 used = found;
             };
 
-            break if plain.is_empty() {
+            let includes = front::includes_files(&used);
+            break if plain.is_empty() && !includes {
                 program
             } else {
                 let stubs: Vec<(String, Vec<u8>)> = children
@@ -205,6 +206,7 @@ impl NativeCommand {
                 let calls: Vec<(&[u8], &[u8])> =
                     plain.iter().map(|(class, method)| (class.as_slice(), method.as_slice())).collect();
                 let mut outside = front::plain_outside(&declared);
+                outside.includes = includes;
                 outside.records =
                     self.records.as_ref().map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
                 outside.stubs = children
