@@ -3308,6 +3308,12 @@ impl Checker<'_> {
             return ANY;
         };
         if self.global(before) {
+            // `global` is the standard library's alone: elsewhere it is a name that names no class.
+            if !self.library(before.file) {
+                self.found("non-existent-class-like", before);
+
+                return ANY;
+            }
             let called = self.name(after);
 
             return self.outside_constant(called).unwrap_or_else(|| self.unknown("a constant nothing declares"));
@@ -3612,9 +3618,16 @@ impl Checker<'_> {
             return ANY;
         };
         if self.global(before) {
+            let arguments = self.child(at, NodeKind::ArgumentList);
+            if !self.library(before.file) {
+                self.loose(arguments);
+                self.found("non-existent-class-like", before);
+
+                return ANY;
+            }
             let called = self.name(after);
 
-            return self.native_call(called, b"", self.child(at, NodeKind::ArgumentList), at);
+            return self.native_call(called, b"", arguments, at);
         }
         if let Some(called) = self.engine_function(before, after) {
             let value = self.native_call(called, ENGINE, self.child(at, NodeKind::ArgumentList), at);

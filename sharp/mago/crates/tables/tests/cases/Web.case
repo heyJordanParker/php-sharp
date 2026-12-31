@@ -99,7 +99,7 @@ public class Counted
 
     public bool shelved(Shelf shelf) => shelf[0]; // expect: invalid-return-statement
 
-    public string largest() => global.PHP_INT_MAX; // expect: invalid-return-statement
+    public string largest() => global.PHP_INT_MAX; // expect: non-existent-class-like
 
     public int either(List<[int, Lists|Shelf]> pairs, Lit|Unlit lamp)
     {
