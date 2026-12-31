@@ -34,6 +34,7 @@ use sharp_runtime::names::Words;
 use sharp_runtime::offsets;
 use sharp_runtime::shared;
 use sharp_runtime::shared::Shared;
+use sharp_runtime::spread;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Key;
@@ -610,6 +611,23 @@ enum Instruction {
         object: Register,
         at: Register,
     },
+    /// Whether the parameter of the running function's first frame was given nothing.
+    LeftOut {
+        to: Register,
+        local: u16,
+        position: u16,
+    },
+    /// The argument at the parameter's position of what `sharp_spread` ordered, or null.
+    SpreadGet {
+        to: Register,
+        array: Register,
+        at: u16,
+    },
+    SpreadHas {
+        to: Register,
+        array: Register,
+        at: u16,
+    },
     Written {
         to: Register,
         object: Register,
@@ -919,6 +937,10 @@ enum By {
     Unsilence,
     /// What the first value, taken as something to call, gives for the others.
     Value,
+    /// The same, for the arguments of the array the second holds, then the class whose code calls.
+    Spread,
+    /// The arguments of the array in the order of the parameters the signature names.
+    Ordered,
 }
 
 struct Code {
@@ -1056,6 +1078,8 @@ struct Stand {
     frames: Cell<*const Vec<Frame>>,
     /// How many arguments the call that started the run gave, and those past its function's parameters.
     given: usize,
+    /// The parameters a call by names gave nothing, a bit for each place.
+    gaps: u64,
     extra: OnceCell<Vec<Mixed>>,
 }
 
@@ -1169,7 +1193,7 @@ fn execute(
 ) -> Result<Mixed, Fault> {
     let code = written.functions.get(main).ok_or(Fault::Form)?;
     if code.generator {
-        return Ok(generator::made(written, main, arguments));
+        return Ok(generator::made(written, main, arguments, names::take_gaps()));
     }
     let mut values = vec![Mixed::Null; code.values];
     for (register, value) in scope.iter() {
@@ -1364,6 +1388,7 @@ fn run_frames(
         values: Cell::new(std::ptr::null()),
         frames: Cell::new(std::ptr::null()),
         given: arguments.len(),
+        gaps: suspension.as_ref().map_or_else(names::take_gaps, |held| held.gaps),
         extra: OnceCell::new(),
     };
 
@@ -1488,7 +1513,7 @@ fn turns(
                             }
                         });
                         let arguments = arguments.collect();
-                        v[$to.at as usize] = generator::made(written, $callee as usize, arguments);
+                        v[$to.at as usize] = generator::made(written, $callee as usize, arguments, 0);
                         continue;
                     }
                     if ending::asked() {
@@ -1778,6 +1803,26 @@ fn turns(
                 Instruction::Unwrite { object, at: field } => {
                     object_of(&value!(object))?.unwrite_field(usize::from(field)).ok_or(Fault::Form)?;
                 }
+                Instruction::LeftOut { to, local, position } => {
+                    // Only the first frame's function is called by name, so a call inside gives every parameter.
+                    let left = frames.is_empty()
+                        && (usize::from(local) >= stand.given || position < 64 && stand.gaps & (1 << position) != 0);
+                    word!(to) = i64::from(left);
+                }
+                Instruction::SpreadGet { to, array, at } => {
+                    let found = match &value!(array) {
+                        Mixed::Array(arguments) => arguments.get(&Key::Word(i64::from(at))),
+                        _ => None,
+                    };
+                    value!(to) = found.unwrap_or(Mixed::Null);
+                }
+                Instruction::SpreadHas { to, array, at } => {
+                    let found = match &value!(array) {
+                        Mixed::Array(arguments) => arguments.get(&Key::Word(i64::from(at))),
+                        _ => None,
+                    };
+                    word!(to) = i64::from(found.is_some());
+                }
                 Instruction::Written { to, object, at: field } => {
                     let written =
                         object_of(&value!(object))?.field_is_written(usize::from(field)).ok_or(Fault::Form)?;
@@ -1964,6 +2009,13 @@ fn turns(
                             [callee, Mixed::Array(arguments)] => names::call_spread(callee, arguments, from),
                             _ => return Err(Fault::Form),
                         },
+                        (By::Ordered, [signature, ..]) => match given.first() {
+                            Some(Mixed::Array(arguments)) => {
+                                Mixed::Array(spread::ordered(signature, arguments).unwrap_or_default())
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::Ordered, _) => return Err(Fault::Form),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);

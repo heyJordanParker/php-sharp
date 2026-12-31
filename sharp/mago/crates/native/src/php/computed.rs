@@ -46,7 +46,7 @@ impl Front<'_> {
             }
             _ => return self.refuse(expression, "A call of a computed method"),
         };
-        if super::parameters::spreads(call.argument_list.arguments.as_slice()) {
+        if self.ordered_by_name(call.argument_list.arguments.as_slice()) {
             let pair = [class, method].map(mir::Item::Next);
             let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
             return self.spread_call(body, pair, call.argument_list.arguments.as_slice());
