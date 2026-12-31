@@ -1,0 +1,19 @@
+namespace App.Loose;
+
+public class Names // expect: too-wide-member, unused-class
+{
+    public Nothing all( // expect: non-existent-class-like, too-wide-member
+        Missing one, // expect: non-existent-class-like
+        List<Absent> two, // expect: non-existent-class-like
+    )
+    {
+        const a = new Unknown(); // expect: non-existent-class-like
+        const b = Lost.go(); // expect: non-existent-class-like
+        const c = Lost.NAME; // expect: non-existent-class-like
+        const d = one is Away; // expect: non-existent-class-like
+        this.use(a, b, c, d, two);
+        return a;
+    }
+
+    private void use(Any? ...all) {}
+}
