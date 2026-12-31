@@ -656,6 +656,43 @@ impl Declared<'_> {
 }
 
 impl CodebaseMetadata {
+    /// Hashes for a profile.
+    #[must_use]
+    pub fn field_hashes(&self) -> Vec<(&'static str, u64)> {
+        use std::hash::Hasher;
+        let hash = |part: &(impl serde::Serialize)| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            hasher.write(&encode_part(part).unwrap_or_default());
+            hasher.finish()
+        };
+        vec![
+            ("short_names", hash(&self.short_names)),
+            ("interop_names", hash(&self.interop_names)),
+            ("methods_by_attribute", hash(&self.methods_by_attribute)),
+            ("class_like_rows", hash(&self.class_like_rows)),
+            ("listener_rows", hash(&self.listener_rows)),
+            ("class_like_parents", hash(&self.class_like_parents)),
+            ("symbols", hash(&self.symbols)),
+            ("constants", hash(&self.constants)),
+            ("externs", hash(&self.externs)),
+            ("extern_signatures", hash(&self.extern_signatures)),
+            ("modules", hash(&self.modules)),
+            ("namespace_imports", hash(&self.namespace_imports)),
+            ("import_cycles", hash(&self.import_cycles)),
+            ("extensions", hash(&self.extensions)),
+            ("all_class_like_descendants", hash(&self.all_class_like_descendants)),
+            ("direct_classlike_descendants", hash(&self.direct_classlike_descendants)),
+            ("safe_symbols", hash(&self.safe_symbols)),
+            ("safe_symbol_members", hash(&self.safe_symbol_members)),
+            ("file_signatures", hash(&self.file_signatures)),
+            ("patch_class_likes", hash(&self.patch_class_likes)),
+            ("patch_function_likes", hash(&self.patch_function_likes)),
+            ("patch_constants", hash(&self.patch_constants)),
+            ("class_likes", hash(&self.class_likes)),
+            ("function_likes", hash(&self.function_likes)),
+        ]
+    }
+
     /// Creates a new, empty `CodebaseMetadata` with default values.
     #[inline]
     #[must_use]
