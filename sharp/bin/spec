@@ -1566,13 +1566,20 @@ function native_entry(array $file, array $claims): ?array
         return null;
     }
     $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
-    // A program builds no services, so an example class with a constructor of its own runs on the engine only.
+    // The services an example class takes in its constructor come to `Commands`, which a program builds with them.
+    $services = '';
+    $constructor = '~\bpublic ' . $class . '\(([^()]*)\)\s*\{\s*\}\s*~';
+    if (preg_match($constructor, $contents, $taken) === 1) {
+        $services = ', ' . $taken[1];
+        $contents = preg_replace($constructor, '', $contents, 1);
+    }
     if (preg_match('~\b' . $class . '\s*\(~', $contents) === 1) {
         return null;
     }
     // A constructor parameter is a member only when the class reads it, since a member nothing reads is an error.
     $member = str_contains($contents, 'this.console') ? 'private ' : '';
-    $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{\n    public Commands({$member}Console console) {}\n", $contents, 1);
+    $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{\n    public Commands({$member}Console console{$services}) {}\n", $contents, 1);
+    $contents = preg_replace('~\b' . $class . '\.~', 'Commands.', $contents);
     $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
     // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
