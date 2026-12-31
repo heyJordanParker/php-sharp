@@ -14461,3 +14461,31 @@ class Queue
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: a loop by reference writes the entries of the array at the top level of a text, and `compact`
+/// gives the variables a text and its function name.
+#[test]
+fn a_text_loops_by_reference_at_its_top_and_compacts_its_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$a = [1, 2];
+foreach ($a as &$r) { $r *= 10; }
+unset($r);
+echo implode(',', $a), ';';
+$rows = ['x' => ['n' => 1], 'y' => ['n' => 2]];
+foreach ($rows as $key => &$row) { $row['n'] += 5; $row['k'] = $key; }
+unset($row);
+echo json_encode($rows), ';';
+$one = 1; $two = 'b';
+echo json_encode(compact('one', ['two'])), ';';
+function f() { $left = 3; return compact('left'); }
+echo json_encode(f());
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = r#"10,20;{"x":{"n":6,"k":"x"},"y":{"n":7,"k":"y"}};{"one":1,"two":"b"};{"left":3}"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}

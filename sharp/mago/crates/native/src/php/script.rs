@@ -1125,6 +1125,10 @@ impl<'program> Front<'program> {
         let Expression::Variable(Variable::Direct(variable)) = held else {
             return self.refuse(value, "`unset` of more than a variable or its entry");
         };
+        // A variable held by reference takes a shared value of its own, so the one it was bound to stays.
+        if keys.is_empty() && body.shared.contains_key(variable.name) {
+            return self.variable_unset(body, value);
+        }
         let local = self.store(body, held, variable.name, (mir::Type::Mixed, None))?;
         if keys.is_empty() {
             body.set.remove(variable.name);

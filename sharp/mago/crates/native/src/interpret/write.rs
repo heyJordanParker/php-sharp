@@ -394,7 +394,10 @@ impl Writer<'_> {
             | Expression::Binary(_, Type::Mixed, ..)
             | Expression::Case(..)
             | Expression::Statics(_)
-            | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables", ..)
+            | Expression::Given(
+                "sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables" | "sharp_compact",
+                ..,
+            )
             | Expression::Runtime(
                 "sharp_call_function"
                 | "sharp_call_static"
@@ -1260,6 +1263,16 @@ impl Writer<'_> {
             Expression::Given("sharp_variables", _, held) => {
                 let scope = self.scope(held)?;
                 self.instructions.push(Instruction::Variables { to, scope });
+            }
+            Expression::Given("sharp_compact", _, passed) => {
+                let [held, named, Expression::Text(file), Expression::Int(line)] = passed.as_slice() else {
+                    return Err("A `compact` of no variables".to_owned());
+                };
+                let held = self.operand(held)?;
+                let named = self.operand(named)?;
+                let file = self.text(file);
+                let line = u32::try_from(*line).unwrap_or_default();
+                self.instructions.push(Instruction::Compact { to, held, named, file, line });
             }
             Expression::Assign(local, value) => {
                 let local = self.local(*local)?;
