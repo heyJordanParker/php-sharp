@@ -41,6 +41,8 @@ mod settled;
 #[cfg(feature = "llvm")]
 mod spent;
 #[cfg(feature = "llvm")]
+mod splice;
+#[cfg(feature = "llvm")]
 mod sums;
 #[cfg(feature = "llvm")]
 mod take;

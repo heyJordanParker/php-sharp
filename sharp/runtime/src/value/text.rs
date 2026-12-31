@@ -1345,6 +1345,46 @@ unsafe extern "C" fn append_with_room(text: Text, start: *const u8, word: u64) -
     unsafe { text.longer(length, word, |room| copy(start, room, length)) }
 }
 
+/// Whether each character of the text is a byte, and `from` and `to` are places in it, one after the other.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_has_range(text: ManuallyDrop<Text>, from: i64, to: i64) -> bool {
+    0 <= from && from <= to && to as u64 <= text.len() as u64 && text.has_one_byte_each()
+}
+
+/// Has `put` stand in the text in the place of its bytes between `from` and `to`, which it has.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_splice(text: &mut Text, from: i64, to: i64, put: ManuallyDrop<Text>) {
+    let (from, to, length) = (from as usize, to as usize, text.len());
+    let total = length - (to - from) + put.len();
+    let is_plain = text.has_one_byte_each() && put.has_one_byte_each();
+    let known = if is_plain { UTF8_ASCII } else { 0 };
+    // SAFETY: nobody reads the text while this writes it, and `put` is no part of a text nobody else holds.
+    if let Some((held, _)) = unsafe { text.buffer_with_room(total.saturating_sub(length)) } {
+        let start = held.apart.start.as_ptr();
+        // SAFETY: there is room for as many bytes as the text has after this.
+        unsafe {
+            std::ptr::copy(start.add(to), start.add(from + put.len()), length - to);
+            copy(put.as_ptr(), start.add(from), put.len());
+        }
+        held.apart.bytes = Bytes { word: AtomicU64::new(fitting(total) | APART | known) };
+
+        return;
+    }
+    let parts = [&text[..from], &put, &text[to..]];
+    let changed = if total < GROWS {
+        Text::new(parts.concat())
+    } else {
+        // The next change finds room.
+        let mut bytes = Vec::with_capacity(total + total / 2);
+        for part in parts {
+            bytes.extend_from_slice(part);
+        }
+
+        Text::buffered(bytes)
+    };
+    *text = changed.knowing(known);
+}
+
 /// Adds `value` in decimal to `out`, digit by digit where they end up.
 #[inline(always)]
 pub(crate) fn push_int(out: &mut Vec<u8>, value: i64) {

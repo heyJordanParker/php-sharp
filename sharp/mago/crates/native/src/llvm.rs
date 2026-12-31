@@ -87,6 +87,7 @@ use crate::paused;
 use crate::php::library::row_alone;
 use crate::settled;
 use crate::spent;
+use crate::splice;
 use crate::take;
 use crate::walk::Node;
 use crate::walk::each_in;
@@ -272,6 +273,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     given::give(&mut program);
     paused::unpause(&mut program);
     choices::branch(&mut program);
+    splice::splice(&mut program);
     extend::extend(&mut program);
     spent::spend(&mut program);
     take::take(&mut program);
