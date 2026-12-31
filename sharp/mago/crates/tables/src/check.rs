@@ -2575,10 +2575,19 @@ impl Checker<'_> {
                 all.iter().fold(NEVER, |sum, &one| self.types.unite(sum, one))
             }
             Shape::Class => {
-                for above in self.above(over) {
-                    if matches!(self.types.shape(above), Shape::Iterable | Shape::Class) {
-                        return self.element(above, at);
-                    }
+                let parents = self.above(over);
+                let iterated = parents
+                    .iter()
+                    .find(|&&above| self.types.shape(above) == Shape::Iterable)
+                    .or_else(|| parents.iter().find(|&&above| self.types.shape(above) == Shape::Class));
+                if let Some(&above) = iterated {
+                    return self.element(above, at);
+                }
+                // A plain PHP class may be `Traversable`, which its declaration says in another way.
+                if self.sharp(self.types.all[over as usize].key) {
+                    self.found("invalid-iterator", at);
+
+                    return ANY;
                 }
 
                 self.unknown("an element of a class")
@@ -2688,8 +2697,11 @@ impl Checker<'_> {
 
                     return self.this;
                 }
+                // A class is no value of its own: `typeof` names one.
                 if self.class_named(full, at).is_some() {
-                    return self.unknown("a class as a value");
+                    self.found("non-existent-constant", at);
+
+                    return ANY;
                 }
                 if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
                     if let Some(&named) = parts.first() {
