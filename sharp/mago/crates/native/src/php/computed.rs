@@ -138,7 +138,7 @@ impl Front<'_> {
         }
         for declared in 0..self.classes.len() {
             let holds = self.asked_constants.iter().any(|name| self.holder_of(declared, name).is_some());
-            if holds && self.classes[declared].is_class() && !self.orphaned(declared) {
+            if holds && self.classes[declared].has_objects() && !self.orphaned(declared) {
                 self.use_class(declared)?;
             }
         }
