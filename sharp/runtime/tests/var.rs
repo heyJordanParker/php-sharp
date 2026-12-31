@@ -103,9 +103,9 @@ fn unserialize_reads_and_refuses_as_php_does() {
             "unserialize(): Error at offset 2 of 11 bytes",
             "unserialize(): Error at offset 6 of 7 bytes",
             "unserialize(): Error at offset 9 of 14 bytes",
-            "unserialize(): Error at offset 17 of 22 bytes",
-            "unserialize(): Error at offset 17 of 22 bytes",
             "unserialize(): Error at offset 0 of 0 bytes",
+            "unserialize(): Error at offset 17 of 22 bytes",
+            "unserialize(): Error at offset 17 of 22 bytes",
         ]
     );
 }
