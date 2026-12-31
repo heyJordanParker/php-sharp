@@ -152,7 +152,11 @@ impl Checker<'_> {
                 // A replacement of a parent's member is refused as one, and not as unused.
                 // A field takes the place of none.
                 let replaces = !field
-                    && above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name));
+                    && above.iter().any(|&one| {
+                        let other = &self.declarations.classes[one as usize];
+
+                        other.kind != NodeKind::Interface && other.members.contains_key(&name)
+                    });
                 let column = table && sort == Sort::Property && !field && !is_static;
                 if private
                     && matches!(sort, Sort::Method | Sort::Property)

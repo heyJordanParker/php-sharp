@@ -150,7 +150,12 @@ impl Checker<'_> {
         if declared.sort != Sort::Property || !self.sharp(declared.class) {
             return false;
         }
-        let Some(list) = self.child(declared.at, NodeKind::PropertyHookList) else {
+        let at = declared.at;
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let Some(list) = (at.row..end)
+            .map(|row| At { file: at.file, row })
+            .find(|&one| self.kind(one) == NodeKind::PropertyHookList)
+        else {
             return false;
         };
 
