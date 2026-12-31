@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod declarations;
+pub mod project;
 pub mod types;
 
 use mago_hash::HashMap;

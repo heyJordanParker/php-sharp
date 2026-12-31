@@ -11,9 +11,8 @@ use mago_composer::autoload::Autoload;
 use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::file::File;
-use mago_database::file::FileType;
 use mago_tables::Tables;
-use mago_tables::check::load::Plain;
+use mago_tables::project::Packages;
 use mimalloc::MiMalloc;
 
 #[global_allocator]
@@ -152,40 +151,6 @@ fn main() -> std::io::Result<()> {
     }
 
     Ok(())
-}
-
-/// The plain PHP Composer's autoload maps lead to.
-struct Packages(Option<Autoload>, PathBuf);
-
-impl Plain for Packages {
-    fn class(&self, full: &[u8]) -> Option<File> {
-        read(&self.0.as_ref()?.locate(full)?)
-    }
-
-    fn functions(&self) -> Vec<File> {
-        self.0.iter().flat_map(Autoload::files).filter_map(|path| read(path)).collect()
-    }
-
-    fn holders(&self, namespace: &[u8]) -> Vec<Vec<u8>> {
-        self.0.iter().flat_map(|autoload| autoload.folders_of(namespace)).collect()
-    }
-
-    fn project_files(&self) -> Vec<File> {
-        let mut found = Vec::new();
-        for folder in ["app", "tests"] {
-            // A folder a project doesn't have holds no file.
-            let _ = find(&self.1.join(folder), "php", &mut found);
-        }
-
-        found.iter().filter_map(|path| read(path)).collect()
-    }
-}
-
-fn read(path: &Path) -> Option<File> {
-    let contents = std::fs::read(path).ok()?;
-    let name = path.as_os_str().as_encoded_bytes().to_vec();
-
-    Some(File::new(name.into(), FileType::Vendored, Some(path.to_path_buf()), contents.into()))
 }
 
 fn find(folder: &Path, kind: &str, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
