@@ -154,7 +154,7 @@ fn class_value(written: String) -> Option<Vec<u8>> {
 }
 
 /// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
-fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
+pub(super) fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
     let key = class.to_ascii_lowercase();
     match templates.get(&key).or_else(|| interfaces.get(&key)) {
         // A declaration keeps its name as PHP# writes it, with `.` between its parts.
