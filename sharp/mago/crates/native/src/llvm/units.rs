@@ -86,6 +86,16 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
     let parsed = stamp();
     module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     let optimized = stamp();
+    let mut biggest: Vec<(usize, String)> = module
+        .get_functions()
+        .map(|function| {
+            let count: usize = function.get_basic_blocks().iter().map(|block| block.get_instructions().count()).sum();
+            (count, function.get_name().to_string_lossy().into_owned())
+        })
+        .collect();
+    biggest.sort_by(|left, right| right.cmp(left));
+    let total: usize = biggest.iter().map(|(count, _)| count).sum();
+    eprintln!("BIG total={total} functions={} top={:?}", biggest.len(), &biggest[..biggest.len().min(3)]);
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
