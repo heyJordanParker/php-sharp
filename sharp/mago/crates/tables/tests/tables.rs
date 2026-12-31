@@ -328,6 +328,17 @@ fn a_case_of_a_generic_enum_reads_the_type_arguments_of_the_value() {
 }
 
 #[test]
+fn a_case_inside_a_cases_field_reads_the_type_arguments_of_that_field() {
+    let read = tested(
+        "public bool m(Choice<int> v)\n{\n    return v is Choice.Done(Held.Kept h);\n}\n}\n\n\
+         public enum Choice<T>\n{\n    case Failed;\n    case Done(Held<List<T>> value);\n}\n\n\
+         public enum Held<T>\n{\n    case Gone;\n    case Kept(T value);",
+    );
+
+    assert_eq!(read, pairs(&[("Choice.Done", "App.Choice.Done<int>"), ("Held.Kept", "App.Held.Kept<List<int>>")]));
+}
+
+#[test]
 fn a_type_parameter_written_as_a_class_reads_its_type_argument() {
     let read = tested(
         "public TOther made<TOther : Made>() => new TOther();\n\n    public Made of<TOther : Made>() => TOther.make();\n\

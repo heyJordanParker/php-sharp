@@ -4,8 +4,10 @@
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
+use super::Given;
 use crate::Name;
 use crate::declarations::At;
+use crate::declarations::Sort;
 use crate::types::ANY;
 use crate::types::MIXED;
 use crate::types::NULL;
@@ -14,26 +16,84 @@ use crate::types::Shape;
 use crate::types::TypeId;
 
 impl Checker<'_> {
-    /// Keeps the type each type pattern under `pattern`, which tests a value of `tested`, reads, and the `List<Any?>`
+    /// Keeps the type each type pattern of `pattern`, which tests a value of `tested`, reads, and the `List<Any?>`
     /// a list pattern's first test reads.
     pub(super) fn tests(&mut self, pattern: At, tested: TypeId) {
-        let end = self.tables.files[pattern.file as usize][pattern.row as usize].end;
-        for row in pattern.row..end {
-            let one = At { file: pattern.file, row };
-            match self.kind(one) {
-                NodeKind::ListPattern => {
-                    let element = self.types.unite(MIXED, NULL);
-                    let read = self.types.make(Shape::List, 0, &[element]);
-                    self.reads(one, read);
+        let parts = self.parts(pattern);
+        match self.kind(pattern) {
+            NodeKind::ListPattern => {
+                let element = self.types.unite(MIXED, NULL);
+                let read = self.types.make(Shape::List, 0, &[element]);
+                self.reads(pattern, read);
+                for part in parts {
+                    self.tests(part, ANY);
                 }
-                NodeKind::TypePattern | NodeKind::RestPattern => {
-                    if let Some(hint) = self.child(one, NodeKind::Hint) {
-                        self.test(hint, tested);
+            }
+            NodeKind::PropertiesPattern => {
+                for part in parts {
+                    self.tests(part, ANY);
+                }
+            }
+            NodeKind::RestPattern => {
+                if let Some(hint) = self.child(pattern, NodeKind::Hint) {
+                    self.test(hint, tested);
+                }
+            }
+            NodeKind::TypePattern => {
+                let hint = self.child(pattern, NodeKind::Hint);
+                for part in parts {
+                    if self.kind(part) == NodeKind::FieldsPattern {
+                        // A case's fields are tested by the types the tested value gives them.
+                        let held = hint.map_or_else(Vec::new, |hint| self.case_fields(hint, tested));
+                        for (at, field) in self.parts(part).into_iter().enumerate() {
+                            self.tests(field, held.get(at).copied().unwrap_or(ANY));
+                        }
+                    } else {
+                        self.tests(part, ANY);
                     }
                 }
-                _ => {}
+                if let Some(hint) = hint {
+                    self.test(hint, tested);
+                }
+            }
+            NodeKind::Hint => {}
+            _ => {
+                for part in parts {
+                    self.tests(part, tested);
+                }
             }
         }
+    }
+
+    /// The type of each field of the case `hint` names, in a value of `tested`, and none for any other hint.
+    fn case_fields(&mut self, hint: At, tested: TypeId) -> Vec<TypeId> {
+        let of = self.types.without(tested, NULL);
+        let Some(named) = self.parts(hint).first().map(|&one| self.name(one)) else {
+            return Vec::new();
+        };
+        if self.types.shape(of) != Shape::Class {
+            return Vec::new();
+        }
+        let text = self.tables.names.text(named);
+        let case = text.rsplit(|&byte| byte == b'\\').next().unwrap_or(text).to_vec();
+        let case = self.tables.names.intern(&case);
+        let class = self.types.all[of as usize].key;
+        let Some(&member) = self.declarations.classes[class as usize].members.get(&case) else {
+            return Vec::new();
+        };
+        if self.declarations.members[member as usize].sort != Sort::Case {
+            return Vec::new();
+        }
+        let mut given = Given::new();
+        self.own(of, &mut given);
+
+        (0..self.declarations.members[member as usize].parameters.len())
+            .map(|at| {
+                let declared = self.parameter_of(member, at);
+
+                self.apply(declared, &given)
+            })
+            .collect()
     }
 
     /// Keeps the type the test of the hint at `hint`, of a value of `tested`, reads, when the engine tests it by its
