@@ -2047,7 +2047,8 @@ async fn connection(
 ) -> std::io::Result<()> {
     let transport = match tls {
         Some(config) => {
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await else {
+            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await
+            else {
                 return Ok(());
             };
             let accepted = accepted?;

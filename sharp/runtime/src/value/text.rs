@@ -17,8 +17,8 @@ use std::ops::Range;
 use std::ptr::NonNull;
 use std::ptr::null_mut;
 use std::sync::LazyLock;
-use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 

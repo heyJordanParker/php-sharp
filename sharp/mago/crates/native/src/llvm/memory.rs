@@ -25,8 +25,8 @@ use super::Failure;
 use super::borrow::is_plain;
 use crate::mir::Program;
 use crate::mir::Type;
-use crate::range::Range;
 use crate::presence::Presence;
+use crate::range::Range;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
 

@@ -116,7 +116,9 @@ impl Presence {
         let pauses: Vec<bool> =
             functions.iter().map(|function| function.asynchronous || function.yields.is_some()).collect();
         let mut presence = Self {
-            is_known: std::env::var_os("SHARP_NONE").is_none() && crate::flat::is_known(program) && is_followed(functions),
+            is_known: std::env::var_os("SHARP_NONE").is_none()
+                && crate::flat::is_known(program)
+                && is_followed(functions),
             locals: functions.iter().map(|function| vec![false; function.locals.len()]).collect(),
             returns: pauses.clone(),
             pauses,
