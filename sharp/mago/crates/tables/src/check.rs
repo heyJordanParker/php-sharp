@@ -1984,7 +1984,17 @@ impl Checker<'_> {
                 _ => value = Some(part),
             }
         }
-        let got = value.map(|value| (value, self.value(value, wanted.unwrap_or(ANY))));
+        let got = value.map(|value| {
+            let reached = !self.now.dead;
+            let got = self.value(value, wanted.unwrap_or(ANY));
+            // What always throws or exits gives the local nothing, and nothing after it runs.
+            if reached && got == NEVER {
+                self.found("impossible-assignment", value);
+                self.now.dead = true;
+            }
+
+            (value, got)
+        });
         if let (Some(wanted), Some((value, got))) = (wanted, got) {
             self.take(got, wanted, value, "invalid-local-assignment-value", "invalid-local-assignment-value");
         }
@@ -3418,7 +3428,11 @@ impl Checker<'_> {
                 parameter = wanted;
                 self.query_lambda(member, value, wanted);
             }
+            let reached = !self.now.dead;
             let mut got = self.value(value, wanted);
+            if reached && got == NEVER {
+                self.found("no-value", value);
+            }
             // A class value never changes, so `Class.of` reads a readonly object and gives a writable class.
             let owner = self.declarations.members[member as usize].class;
             if self.text(self.declarations.classes[owner as usize].name) == b"Sharp\\Class" {
