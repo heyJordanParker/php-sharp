@@ -10,6 +10,17 @@ public static class Hosts
 
     private static SentReads? sent { get; set; } = null;
 
+    /// The pipes to mago of a host that runs as a program, or `null` inside mago.
+    internal static HostChannel? channel {
+        get;
+        private set;
+    } = null;
+
+    internal static void serve(HostChannel channel)
+    {
+        Hosts.channel = channel;
+    }
+
     internal static void register(Worker worker)
     {
         Hosts.workers = [...Hosts.workers, worker];

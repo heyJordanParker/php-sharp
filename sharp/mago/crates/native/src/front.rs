@@ -6225,6 +6225,22 @@ impl<'program, 'check> Front<'program, 'check> {
         class.cases.get(case).map(|index| mir::Expression::Case(class.id, *index))
     }
 
+    /// `cases` of an enum: a `List` of its cases, in the order the enum declares them. None for any other call.
+    fn listed_cases(&self, body: &Body<'_>, object: &Expression<'_>) -> Option<mir::Expression> {
+        let Expression::ConstantAccess(name) = object else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        let template = body.tables.templates.get(&class).filter(|template| template.kind == Kind::Enum)?;
+        let info = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?;
+        let cases = (0..template.cases.len()).map(|index| mir::Expression::Case(info.id, index)).collect();
+
+        Some(mir::Expression::List(mir::Element::Counted, cases))
+    }
+
     /// `from` or `tryFrom` of a backed enum: the case whose value the argument is. For any other, `from` throws and
     /// `tryFrom` gives null. None for any other call.
     fn backed_case(
@@ -12994,6 +13010,12 @@ impl<'program, 'check> Front<'program, 'check> {
             && let Some(value) = self.array_function(body, expression, name.value, arguments)?
         {
             return Ok(value);
+        }
+        if name.value == b"cases"
+            && let Some(object) = object
+            && let Some(found) = self.listed_cases(body, object)
+        {
+            return Ok(found);
         }
         if matches!(name.value, b"from" | b"tryFrom")
             && let Some(object) = object

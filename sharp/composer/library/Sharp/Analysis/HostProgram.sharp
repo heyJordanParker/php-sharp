@@ -11,6 +11,16 @@ public class HostProgram
     public void main()
     {
         const words = this.environment.arguments();
+        const channel = new HostChannel();
+        Hosts.serve(channel);
         Hosts.load(words[1], words[2]);
+        channel.send(["ready"]);
+        for (;;) {
+            if (channel.receive() is not List<Any?> payload) {
+                break;
+            }
+            const [served, answer] = Hosts.handle(0, payload);
+            channel.send(["done", served, answer]);
+        }
     }
 }

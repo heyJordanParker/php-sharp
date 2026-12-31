@@ -445,7 +445,7 @@ public synchronized class Worker
 
     public void run()
     {
-        if (!global.function_exists("Mago\\Engine\\ask")) {
+        if (Hosts.channel == null && !global.function_exists("Mago\\Engine\\ask")) {
             throw new ProtocolViolationException(
                 "A worker runs inside mago: name its file as an extension host's `file` in composer.json's extra.sharp.extension-hosts, and run mago.",
             );

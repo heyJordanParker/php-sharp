@@ -2479,6 +2479,7 @@ dependencies = [
 name = "mago-extension"
 version = "0.0.0"
 dependencies = [
+ "mago-database",
  "mago-engine",
  "mago-extension-api",
  "mago-hash",
