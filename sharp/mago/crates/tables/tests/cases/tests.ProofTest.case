@@ -1,5 +1,6 @@
 namespace Tests;
 
+import App.Printer;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 
@@ -15,5 +16,12 @@ public class ProofTest
             return; // expect: test-early-return
         }
         Expect.that(true); // expect: constant-expectation
+    }
+
+    [Test]
+    public void real()
+    {
+        const printer = new Printer(); // expect: effect-object-outside-module, real-effect-in-test
+        Expect.that(printer).not.toBe(null);
     }
 }

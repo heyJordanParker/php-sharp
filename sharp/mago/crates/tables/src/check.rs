@@ -1539,13 +1539,25 @@ impl Checker<'_> {
     fn effect_object(&mut self, class: u32, at: At, named: At) {
         let mut all = self.ancestors(class);
         all.push(class);
-        let effect = all.into_iter().any(|one| {
-            let declared = self.declarations.classes[one as usize].at;
+        let effects: Vec<u32> = all
+            .into_iter()
+            .filter(|&one| {
+                let declared = self.declarations.classes[one as usize].at;
 
-            (declared.file as usize) < self.tables.files.len()
-                && self.modified(declared, b"effect")
-                && !self.modified(declared, b"abstract")
-        });
+                (declared.file as usize) < self.tables.files.len()
+                    && self.modified(declared, b"effect")
+                    && !self.modified(declared, b"abstract")
+            })
+            .collect();
+        let effect = !effects.is_empty();
+        // A test runs on fakes: an effect the tests or `Sharp.Testing` do not declare is real.
+        let tested = |file: u32| self.tables.places.get(file as usize) == Some(&Place::Tests);
+        let real = tested(at.file)
+            && effects.iter().any(|&one| {
+                let declared = &self.declarations.classes[one as usize];
+
+                !tested(declared.at.file) && !self.text(declared.name).starts_with(b"Sharp\\Testing\\")
+            });
         let bound = effect
             && (0..at.row).any(|row| {
                 let one = At { file: at.file, row };
@@ -1554,6 +1566,9 @@ impl Checker<'_> {
             });
         if effect && !bound {
             self.found("effect-object-outside-module", named);
+        }
+        if real && !bound {
+            self.found("real-effect-in-test", named);
         }
     }
 
