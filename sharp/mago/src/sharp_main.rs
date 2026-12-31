@@ -44,6 +44,7 @@ pub fn main() -> ExitCode {
     // mago runs its hosts in this process, so they see the compile they run inside, as every process mago starts does.
     unsafe { std::env::set_var("SHARP_COMPILING", "1") };
     if let Ok(pause) = std::env::var("SHARP_PAUSE") {
+        #[allow(clippy::disallowed_methods, reason = "lets a sampler attach")]
         std::thread::sleep(std::time::Duration::from_millis(pause.parse().unwrap_or(0)));
     }
     // Captured before anything else so the elapsed counter spans the whole
