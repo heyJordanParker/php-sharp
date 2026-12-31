@@ -2608,10 +2608,10 @@ impl Checker<'_> {
         let mut own = Vec::new();
         self.sides(condition, true, &mut own);
         if paradox {
-            self.found("paradoxical-condition", condition);
+            self.found_once("paradoxical-condition", condition);
         }
         if paradox || own.iter().any(|sides| self.ruled_out(sides, &facts)) {
-            self.found("impossible-condition", condition);
+            self.found_once("impossible-condition", condition);
         }
     }
 

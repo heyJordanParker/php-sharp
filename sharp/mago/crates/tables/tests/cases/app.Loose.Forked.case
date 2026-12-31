@@ -7,7 +7,7 @@ public class Forked // expect: too-wide-member, unused-class
         if (a || b) {
             if (!a && !b) { this.keep("x"); } // expect: paradoxical-condition, impossible-condition, redundant-logical-operation
         }
-        if ((s == "one" || b) && s != "one" && !b) { this.keep("y"); } // expect: impossible-condition
+        if ((s == "one" || b) && s != "one" && !b) { this.keep("y"); } // expect: impossible-condition, paradoxical-condition, redundant-logical-operation, invalid-operand, invalid-operand
         let c = b;
         if (c || a) {
             c = false;
