@@ -121,8 +121,10 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
     if plan.is_null() {
         return Err("LLVM can't split the module into units.".to_owned());
     }
+    // SAFETY: the plan is made.
+    let units = unsafe { sharp_plan_units(plan) };
     // SAFETY: the plan is made, and nothing frees it before the threads end.
-    let (units, held) = unsafe { (sharp_plan_units(plan), &*plan) };
+    let held = unsafe { &*plan };
     let written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
         let mut running = Vec::new();
         for unit in 0..units {
