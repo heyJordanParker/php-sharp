@@ -5502,7 +5502,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "1stdClass2 limited1 written\n")
@@ -5535,7 +5536,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "abb98none\n"));
 
     Ok(())
@@ -5594,7 +5596,14 @@ abstract class Draft
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     functions.insert(0, main);
-    let program = Program { classes: linked.classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program {
+        classes: linked.classes,
+        functions,
+        main: FunctionId(0),
+        worker: None,
+        facts: Vec::new(),
+        acyclic: false,
+    };
     let output = run(&program)?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
@@ -5648,7 +5657,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "none0 ada1 empty1\n")
@@ -5696,7 +5706,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     let told = "one two App\\Posting::named(): Argument #2 ($things) must be of type App\\Thing, App\\Posting given\n";
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), told));
 
@@ -5732,7 +5743,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "assert($count !== 0); too few; \n")
@@ -5769,7 +5781,8 @@ class Posting
     let (classes, mut functions) =
         mago_native::php::lower(&[("Posting.php", source.as_bytes())], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "[80,5,true,true,null]71n69last\n")
@@ -5815,7 +5828,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "UTC\n"));
 
     Ok(())
@@ -5882,7 +5896,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "n0n1\n"));
 
     Ok(())
@@ -5933,7 +5948,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "712\n"));
 
     Ok(())
@@ -5971,7 +5987,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "1010 too few\n"));
 
     Ok(())
@@ -6033,7 +6050,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "Modulo by zero, Division by zero, 1, DivisionByZeroError, Division by zero, 1, 3\n")
@@ -6087,7 +6105,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!(
         (output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()),
         (Some(0), "past 3 past 6 past -4\n")
@@ -6138,7 +6157,8 @@ class Posting
     let files: [(&str, &[u8]); 3] = [("constants.php", constants), ("Hours.php", relative), ("Posting.php", source)];
     let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "7200 3600h\n"));
 
     Ok(())
@@ -6201,7 +6221,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "acd cde\n"));
 
     Ok(())
@@ -6236,7 +6257,8 @@ class Posting
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Posting.php", source)], b"App\\Posting", b"run", 1)?;
     functions.insert(0, main);
-    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+    let output =
+        run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })?;
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "<a>|<b>\n"));
 
     Ok(())
