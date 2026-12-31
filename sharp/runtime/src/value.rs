@@ -1514,6 +1514,19 @@ impl Text {
         }
     }
 
+    /// Whether these are the text's words, where it has as many bytes as the text they were read from.
+    #[inline(always)]
+    fn is_of(&self, (first, last): (u64, u64)) -> bool {
+        if !std::ptr::eq(self.0.header().table.get(), &raw const INLINE) {
+            return self.words() == (first, last);
+        }
+        let start = self.bytes().start.cast::<u64>();
+
+        // SAFETY: an inline text of a byte or more starts where a word does, and its memory goes on to the end of its
+        // last word.
+        self.is_empty() || unsafe { start.read() == first && (self.len() <= WORD || start.add(1).read() == last) }
+    }
+
     /// The first word of the text with 0 for each byte past its end, whose number says how it is ordered.
     #[inline]
     fn start_word(&self) -> u64 {
@@ -3314,6 +3327,12 @@ fn chain_of(hash: u64, chains: usize, mixes: bool) -> usize {
     hash as usize & chains.wrapping_sub(1)
 }
 
+/// How many chains a table with room for so many entries has. In a small one, whose chains take little memory, half of
+/// them stay empty, so fewer keys share one.
+const fn chains(room: usize) -> usize {
+    if 4 <= room && room <= 1024 { room * 2 } else { room }
+}
+
 /// The steps along one chain from which a table mixes its keys' hashes.
 const LONGEST: usize = 16;
 
@@ -3374,8 +3393,14 @@ impl Entries {
         let Some(&(mut place)) = self.heads.get(self.chain(hash)) else {
             return (None, steps);
         };
+        // An entry takes a power of two of bytes, and shifting by it takes fewer steps than multiplying.
+        let shift = self.listed.stride.trailing_zeros();
+        // SAFETY: the first entry's slot, where it has one, is in the room.
+        let first = unsafe { self.listed.start.cast::<u8>().add(self.listed.stride - size_of::<Entry>()) };
         while place != END {
-            let entry = self.listed.entry(place as usize);
+            debug_assert!((place as usize) < self.listed.length, "a chain leads from entry to entry");
+            // SAFETY: a chain holds places below the length alone, whose entries were written, and the table is held.
+            let entry = unsafe { first.add((place as usize) << shift).cast::<Entry>().as_ref() };
             if is(entry) {
                 return (Some(place as usize), steps);
             }
@@ -3384,6 +3409,21 @@ impl Entries {
         }
 
         (None, steps)
+    }
+
+    /// The slot of the value at the place that a lookup found, or null where it found none.
+    #[inline(always)]
+    fn found(&self, place: Option<usize>) -> *const Slot {
+        let Some(place) = place else {
+            return std::ptr::null();
+        };
+        self.recent.store(place as u32, Ordering::Relaxed);
+        if !self.listed.has_slots() {
+            return &raw const UNUSED;
+        }
+
+        // SAFETY: a lookup gives a place below the length, and its entry starts with its slot.
+        unsafe { self.listed.start.cast::<Slot>().add(place * 2) }.as_ptr()
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value, and
@@ -3439,7 +3479,7 @@ impl Entries {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
-        if self.listed.len() == self.heads.len() {
+        if self.listed.len() == self.listed.room {
             self.make_room();
         } else if steps >= LONGEST && !self.mixes {
             self.mixes = true;
@@ -3462,8 +3502,8 @@ impl Entries {
             self.cursor = self.listed.places().take_while(|&place| place < self.cursor).count();
             self.listed.close_gaps();
         } else {
-            let room = (self.heads.len() * 2).max(LEAST);
-            self.heads.resize(room, END);
+            let room = (self.listed.room * 2).max(LEAST);
+            self.heads.resize(chains(room), END);
             self.listed.reserve(room);
         }
         self.chain_again();
@@ -4080,7 +4120,7 @@ impl Keyed {
         entries.listed.drop_slots();
         if count > 0 {
             let room = count.min(ELEMENTS_AHEAD).next_power_of_two().max(LEAST);
-            entries.heads = vec![END; room];
+            entries.heads = vec![END; chains(room)];
             entries.listed.reserve(room);
         }
         for element in elements {
@@ -4241,7 +4281,7 @@ impl Keyed {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
-            table.heads = vec![END; room];
+            table.heads = vec![END; chains(room)];
             table.listed.reserve(room);
         }
     }
@@ -4261,7 +4301,7 @@ impl Keyed {
         let table = self.own();
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; room];
+        table.heads = vec![END; chains(room)];
         table.listed.reserve(room);
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
@@ -4467,31 +4507,29 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u
 pub extern "C" fn sharp_table_find_word(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
     let entries = table.entries();
     let word = key.cast_unsigned();
-    let Some(place) = entries.look_for(word, |entry| entry.mark == 0 && entry.word == word).0 else {
-        return std::ptr::null();
-    };
-    entries.recent.store(place as u32, Ordering::Relaxed);
 
-    std::ptr::from_ref(entries.listed.value(place))
+    entries.found(entries.look_for(word, |entry| entry.mark == 0 && entry.word == word).0)
 }
 
 /// [`sharp_table_find`] of a key that is a `string`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
-    find_text(&table, &key)
+    match **key {
+        [byte] => table.entries().found(table.entries().place_of_byte(byte)),
+        _ => find_longer(table, key),
+    }
 }
 
-#[inline(always)]
-fn find_text(table: &Keyed, key: &Text) -> *const Slot {
-    let entries = table.entries();
+/// As [`sharp_table_find_text`], of a text that is not of one byte.
+#[inline(never)]
+extern "C" fn find_longer(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
+    let (entries, key) = (table.entries(), &*key);
     let length = key.len();
     // Most keys are short, and their words say both the hash and whether an entry's are the same.
-    let found = if length == 1 {
-        entries.place_of_byte(key[0])
-    } else if length <= UNKEPT {
+    let found = if length <= UNKEPT {
         let words = key.words();
         let hash = u64::from(Text::short_hash(words, length) as u32 | TEXT_KEY | LONGER_KEY);
-        let same = |held: &Text| held.len() == length && held.words() == words;
+        let same = |held: &Text| held.len() == length && held.is_of(words);
 
         entries.look_for(hash, |entry| entry.is_text_where(hash, key, same)).0
     } else {
@@ -4499,12 +4537,8 @@ fn find_text(table: &Keyed, key: &Text) -> *const Slot {
 
         entries.look_for(hash, |entry| entry.is_text(hash, key)).0
     };
-    let Some(place) = found else {
-        return std::ptr::null();
-    };
-    entries.recent.store(place as u32, Ordering::Relaxed);
 
-    std::ptr::from_ref(entries.listed.value(place))
+    entries.found(found)
 }
 
 /// As [`sharp_table_find_text`], of the character that a number is: its bytes, the first of them lowest, and how many
@@ -4516,14 +4550,19 @@ pub extern "C" fn sharp_table_find_letter(table: ManuallyDrop<Keyed>, letter: i6
     let Ok(byte) = u8::try_from(byte) else {
         let bytes = word_bytes(letter.cast_unsigned() & 0xFFFF_FFFF);
 
-        return find_text(&table, &Text::copied(&bytes[..(letter >> 32) as usize]));
+        return find_letters(table, &bytes[..(letter >> 32) as usize]);
     };
-    let Some(place) = entries.place_of_byte(byte) else {
-        return std::ptr::null();
-    };
-    entries.recent.store(place as u32, Ordering::Relaxed);
 
-    std::ptr::from_ref(entries.listed.value(place))
+    entries.found(entries.place_of_byte(byte))
+}
+
+/// As [`sharp_table_find_letter`], of a character that is not of one byte.
+#[inline(never)]
+fn find_letters(table: ManuallyDrop<Keyed>, letter: &[u8]) -> *const Slot {
+    let key = Text::copied(letter);
+
+    // SAFETY: the key lives until the table was looked through, and the copy is never dropped.
+    find_longer(table, ManuallyDrop::new(unsafe { std::ptr::read(&raw const key) }))
 }
 
 /// Adds `value` to the list a table holds under `key`, in the table itself, or to a new one.
