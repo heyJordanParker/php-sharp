@@ -1301,7 +1301,7 @@ pub(crate) fn never_written(object: &Reference, name: &[u8]) -> Option<Vec<u8>> 
 /// Whether the object holds a value for the property of the name, which a property that holds nothing until its first
 /// write, a `late` one among them, does not.
 pub(crate) fn initialized(object: &Reference, name: &[u8]) -> bool {
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let names = known();
     let class = names.tables.get(&table(object.object())).and_then(|class| names.classes.get(class));
     let Some(field) = class.and_then(|class| class.fields.iter().rev().find(|field| field.name == name)) else {
         drop(names);
@@ -3097,7 +3097,7 @@ pub(crate) fn thrown_by_sharp(value: &Mixed) -> bool {
         return false;
     };
 
-    NAMES.read().unwrap_or_else(PoisonError::into_inner).thrown_by_sharp(object)
+    known().thrown_by_sharp(object)
 }
 
 /// The object compiled code takes for what a text throws: one of a compiled class as it is, and one of a class the
@@ -3131,10 +3131,7 @@ fn compiled_throwable(value: Mixed) -> Option<Mixed> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_throwable_method(object: &Words, name: Text) -> Words {
     let name = std::mem::ManuallyDrop::new(name);
-    let class = {
-        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-        names.tables.contains_key(&table(object.word as *const c_void))
-    };
+    let class = known().tables.contains_key(&table(object.word as *const c_void));
     if class {
         return call_method(&name, &[Words::new(object.value())], b"");
     }
