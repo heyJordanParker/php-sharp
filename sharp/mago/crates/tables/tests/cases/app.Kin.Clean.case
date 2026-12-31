@@ -1,0 +1,23 @@
+namespace App.Kin;
+
+public class Clean // expect: too-wide-member, unused-class
+{
+    public bool one(Any symbol) => symbol is string name && name.isEmpty(); // expect: imprecise-type, too-wide-member
+
+    public bool two(int scale, string a, string b) => scale >= 0 && global.is_numeric(a) && global.is_numeric(b);
+
+    public bool three(Any value, int? constant) => value is int && constant == null; // expect: imprecise-type, too-wide-member
+
+    public void four(Throwable failure) // expect: too-wide-member
+    {
+        throw failure;
+    }
+
+    public void five(int? at, int now) // expect: too-wide-member
+    {
+        let following = at;
+        while (following is int held && held <= now) {
+            following = null;
+        }
+    }
+}
