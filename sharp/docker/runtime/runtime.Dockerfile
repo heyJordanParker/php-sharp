@@ -25,36 +25,16 @@ FROM php-sharp-tools AS tools
 
 # PHP#: the images' layers go from the ones whose input is fixed across releases to the ones each release's build
 # writes. Docker's default store keys a layer by every layer beneath it, so a version raise downloads every layer above
-# the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). base is
-# the fixed bottom: one layer of every Debian package the images run with, which are phpize's build packages, as
-# docker-library's image keeps them, the libraries the engine's CLI loads, and the libraries imagick, gd and the
-# PostgreSQL drivers link, each named here. The IMAGE jobs of .github/workflows/image.yml replace this stage with
-# --build-context base=…, the image they push under the blob hash of this Dockerfile and the platform.
-FROM ${BASE_IMAGE} AS base
-
-# dependencies required for running "phpize"
-ENV PHPIZE_DEPS \
-		autoconf \
-		dpkg-dev \
-		file \
-		g++ \
-		gcc \
-		libc-dev \
-		make \
-		pkg-config \
-		re2c
+# the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). runtime-base
+# is the fixed bottom: one layer of every Debian package the images run with, which are the libraries the engine's CLI
+# loads, and the libraries imagick, gd and the PostgreSQL drivers link, each named here, and no compiler, no parser
+# generator and no kernel headers, which no image runs and a scan of the images would fail on. The IMAGE jobs of
+# .github/workflows/image.yml replace this stage with --build-context runtime-base=…, the image they push under a hash
+# of this Dockerfile, the platform and the Debian archive's InRelease files, so the next Debian security release builds
+# it again.
+FROM ${BASE_IMAGE} AS runtime-base
 
 ENV PHP_INI_DIR /usr/local/etc/php
-
-# Apply stack smash protection to functions using local buffers and alloca()
-# Make PHP's main executable position-independent (improves ASLR security mechanism, and has no performance impact on x86_64)
-# Enable optimization (-O2)
-# Enable linker optimization (this sorts the hash buckets to improve cache locality, and is non-default)
-# https://github.com/docker-library/php/issues/272
-# -D_LARGEFILE_SOURCE and -D_FILE_OFFSET_BITS=64 (https://www.php.net/manual/en/intro.filesystem.php)
-ENV PHP_CFLAGS="-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
-ENV PHP_CPPFLAGS="$PHP_CFLAGS"
-ENV PHP_LDFLAGS="-Wl,-O1 -pie"
 
 # The engine's version, which image.yml reads from main/php_version.h, so no file pins a second copy of it.
 ARG PHP_VERSION
@@ -71,18 +51,13 @@ RUN set -eux; \
 	apt-get update; \
 	apt-get upgrade -y --no-install-recommends; \
 	apt-get install -y --no-install-recommends \
-		$PHPIZE_DEPS \
 		ca-certificates \
-		curl \
-		xz-utils \
-# PHP#: the parser generator scripts/dev/genfiles runs in the source stage.
-		bison \
 # PHP#: the runtime libraries of PHP's build, which its configure options link.
 		libedit2 \
 		libicu76 \
 		libsodium23 \
 		libxml2 \
-# PHP#: the runtime libraries of gd and the PostgreSQL drivers, which the extensions stage's install-php-extensions builds.
+# PHP#: the runtime libraries of gd and the PostgreSQL drivers, which the extension-build stage's install-php-extensions builds.
 		libavif16 \
 		libpq5 \
 		libxpm4 \
@@ -176,7 +151,45 @@ RUN set -eux; \
 	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
 		/var/cache/fontconfig
 
-FROM base AS source
+# PHP#: what only the build stages run: phpize's build packages, as docker-library's image keeps them, the parser
+# generator scripts/dev/genfiles runs in the source stage, and the download tools. The source, engine, php-build and
+# extension-build stages start here, and no image that ships does.
+FROM runtime-base AS build-base
+
+# dependencies required for running "phpize"
+ENV PHPIZE_DEPS \
+		autoconf \
+		dpkg-dev \
+		file \
+		g++ \
+		gcc \
+		libc-dev \
+		make \
+		pkg-config \
+		re2c
+
+# Apply stack smash protection to functions using local buffers and alloca()
+# Make PHP's main executable position-independent (improves ASLR security mechanism, and has no performance impact on x86_64)
+# Enable optimization (-O2)
+# Enable linker optimization (this sorts the hash buckets to improve cache locality, and is non-default)
+# https://github.com/docker-library/php/issues/272
+# -D_LARGEFILE_SOURCE and -D_FILE_OFFSET_BITS=64 (https://www.php.net/manual/en/intro.filesystem.php)
+ENV PHP_CFLAGS="-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64"
+ENV PHP_CPPFLAGS="$PHP_CFLAGS"
+ENV PHP_LDFLAGS="-Wl,-O1 -pie"
+
+RUN set -eux; \
+	apt-get update; \
+	apt-get install -y --no-install-recommends \
+		$PHPIZE_DEPS \
+		curl \
+		xz-utils \
+		bison \
+	; \
+	apt-get dist-clean; \
+	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
+
+FROM build-base AS source
 
 COPY --exclude=sharp/build . /usr/src/php
 
@@ -191,7 +204,7 @@ RUN set -eux; \
 # PHP#: the empty folders the images hold, at their paths under /folders with their owners and modes, which the fixed
 # stage copies as one layer that no build changes: PHP's conf.d folder, the web root any user writes in
 # (https://github.com/docker-library/php/issues/743), /app, and Mago's cache folder, which every user writes in.
-FROM base AS folders
+FROM runtime-base AS folders
 
 RUN set -eux; \
 	mkdir -p /folders/usr/local/etc/php/conf.d /folders/var/www/html /folders/var/cache/mago /folders/app; \
@@ -204,7 +217,7 @@ RUN set -eux; \
 # platform's into sharp/build, and each file but bin/sharp, which the staging jobs strip once for the release's archive
 # too, and libexec/sharp/php-http, which its job builds and the archive ships as built, is stripped in the copy's own
 # layer.
-FROM base AS engine
+FROM build-base AS engine
 
 RUN --mount=type=bind,source=sharp/build,target=/engine \
 	set -eux; \
@@ -260,9 +273,9 @@ COPY --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-ext
 # each release: PHP's three that link outside libraries and that framework images ship, gd, pdo_pgsql and pgsql, from the
 # engine's own sources, and the four third-party ones from the tools stage's sources: igbinary, imagick and redis, with
 # igbinary as redis's serializer, for common, and excimer for dev. Each set's folder holds its
-# .so and .ini files under files/, laid out as in the image. base names the Debian packages common's extensions link,
+# .so and .ini files under files/, laid out as in the image. runtime-base names the Debian packages common's extensions link,
 # so the step fails when its install-php-extensions run leaves one installed beyond php-build's, and names each to add
-# to base's install. dev's packages file lists the ones excimer's run leaves installed, which dev installs. The IMAGE job
+# to runtime-base's install. dev's packages file lists the ones excimer's run leaves installed, which dev installs. The IMAGE job
 # of .github/workflows/image.yml replaces the extensions stage with --build-context extensions=…, the image it pushes
 # under a hash of the extensions' inputs, so a run whose engine, headers and Dockerfiles are unchanged builds none of
 # them.
@@ -303,7 +316,7 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 	}; \
 	build common gd pgsql /usr/src/igbinary /usr/src/imagick /usr/src/phpredis; \
 	if [ -s /tmp/common-packages ]; then \
-		echo "base installs none of these packages, which gd, pgsql, igbinary, imagick or redis link. Add each to base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
+		echo "runtime-base installs none of these packages, which gd, pgsql, igbinary, imagick or redis link. Add each to runtime-base's apt-get install in sharp/docker/runtime/runtime.Dockerfile:" >&2; \
 		cat /tmp/common-packages >&2; \
 		exit 1; \
 	fi; \
@@ -320,8 +333,8 @@ FROM scratch AS extensions
 
 COPY --from=extension-build /extensions/ /
 
-# PHP#: the fixed files above base, each a layer of its own: Composer and the folders stage's folders.
-FROM base AS fixed
+# PHP#: the fixed files above runtime-base, each a layer of its own: Composer and the folders stage's folders.
+FROM runtime-base AS fixed
 
 COPY --link --from=tools /runtime/composer.phar /usr/local/libexec/sharp/composer.phar
 COPY --link --from=folders /folders/ /

@@ -1064,6 +1064,62 @@ image_leaves_sharp_as_given() {
     return 1
   fi
 }
+# The runtime and -dev images start from runtime-base, which holds the runtime libraries alone: no stage they descend from
+# installs a compiler, the parser generator or the kernel headers that Debian's libc-dev pulls in, so Trivy has no
+# CVE of a build package to fail the images on, and none ships to a user.
+runtime_images_hold_no_build_toolchain() {
+  local stage found
+  for stage in runner dev; do
+    found="$(awk -v target="$stage" '
+      /^FROM / {
+        name = ""
+        for (i = 2; i < NF; i++) if (toupper($i) == "AS") name = $(i + 1)
+        current = name
+        if (name != "") parents[name] = $2
+        next
+      }
+      /^[[:space:]]*#/ { next }
+      current != "" { body[current] = body[current] "\n" $0 }
+      END {
+        for (name = target; name in parents && ++steps < 50; name = parents[name]) {
+          if (body[name] ~ /PHPIZE_DEPS|bison|gcc|g\+\+|libc-dev|dpkg-dev/) print name
+        }
+      }
+    ' "$root/sharp/docker/runtime/runtime.Dockerfile")"
+    if [[ -n $found ]]; then
+      echo "runtime.Dockerfile's $stage image descends from a stage that installs a build toolchain: $(echo "$found" | tr '\n' ' ')" >&2
+      echo "Install it in a build-base stage that only the engine, source and extension stages start from." >&2
+      return 1
+    fi
+  done
+}
+# image.yml keys the pushed base image on what its apt run reads: the Dockerfile, the engine's version, the platform and
+# the Debian archive's two InRelease files, so Debian's next security release gives the next run a new image, where the
+# key of the Dockerfile's text alone left a cached base on the packages of the day it was built.
+base_image_key_follows_the_debian_archive() {
+  local folder="$TMPDIR/base-image-key" key
+  mkdir -p "$folder"
+  printf 'trixie, as of one day\n' > "$folder/trixie"
+  printf 'trixie-security, as of one day\n' > "$folder/security"
+  key="$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security")" || {
+    echo "sharp/bin/base-image-key failed on a platform, an engine version and the two InRelease files." >&2
+    return 1
+  }
+  if [[ $key != "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security")" ]]; then
+    echo "sharp/bin/base-image-key gave two keys for the same inputs." >&2
+    return 1
+  fi
+  printf 'trixie, as of the next day\n' > "$folder/trixie-next"
+  if [[ $key == "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie-next" "$folder/security")" ]]; then
+    echo "sharp/bin/base-image-key gave the same key after trixie/InRelease changed." >&2
+    return 1
+  fi
+  printf 'trixie-security, as of the next day\n' > "$folder/security-next"
+  if [[ $key == "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security-next")" ]]; then
+    echo "sharp/bin/base-image-key gave the same key after trixie-security/InRelease changed." >&2
+    return 1
+  fi
+}
 # sharp/bin/version gives a commit with a Version trailer that version, and counts one patch for each merge after it, or
 # the next minor for a merge whose title has `!` before its colon, and nothing for a commit pushed straight to master.
 # A repository with no trailer counts from the newest public release, the tag at origin's production branch, not a newer
@@ -2084,6 +2140,8 @@ gate_workflows() {
   step land_run_that_cannot_merge_gives_up_the_mac
   step run_waits_for_a_mac_behind_older_runs
   step image_leaves_sharp_as_given
+  step runtime_images_hold_no_build_toolchain
+  step base_image_key_follows_the_debian_archive
   step versions_follow_history
   step network_retries
   step artifact_uploads_retry

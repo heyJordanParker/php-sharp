@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Prints the key of the php-sharp-base image that .github/workflows/image.yml pushes for a platform: a hash of what the
+# image's apt run reads, which are the Dockerfile, the engine's version, the platform, and the two InRelease files of
+# the Debian archive, trixie's and trixie-security's, so a new Debian security release gives the next run a new image.
+#
+#   sharp/bin/base-image-key <platform> <php version> <trixie's InRelease> <trixie-security's InRelease>
+if [[ $# -ne 4 ]]; then
+  echo "usage: sharp/bin/base-image-key <platform> <php version> <trixie's InRelease> <trixie-security's InRelease>" >&2
+  exit 2
+fi
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+{
+  git hash-object "$root/sharp/docker/runtime/runtime.Dockerfile"
+  echo "$2"
+  echo "$1"
+  git hash-object "$3" "$4"
+} | git hash-object --stdin
