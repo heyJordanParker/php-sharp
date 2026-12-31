@@ -345,6 +345,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         static_locals: HashMap::default(),
         scoped: false,
         weighed: HashSet::default(),
+        bounded: false,
         functions: statements
             .iter()
             .filter_map(|statement| match statement {
