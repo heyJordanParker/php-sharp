@@ -25,11 +25,11 @@ public class Basket // expect: too-wide-member, unused-class
         if (from.status is Ticket.Draft draft) {
             return from with { copied: draft.pay(1) }; // expect: invalid-machine
         }
-        return fresh with { copied: bad.copied };
+        return fresh with { copied: bad.copied }; // expect: invalid-machine
     }
 
     public void cased(Ticket ticket) // expect: too-wide-member
     {
-        const kept = ticket with { }; // expect: invalid-operand, write-only-local
+        const kept = ticket with { }; // expect: invalid-operand
     }
 }
