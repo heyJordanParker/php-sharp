@@ -718,6 +718,7 @@ final class Reads
         $read = unserialize(serialize($number));
         echo (int) ($read->source === Source::Dialed), ' ', $read->source->value, ' ',
             (int) (unserialize('E:18:"source:Unspecified";') === Source::Unspecified), PHP_EOL;
+        echo serialize([Source::Dialed, Source::Dialed]), PHP_EOL;
         echo (int) @unserialize('E:11:"Source:Nope";'), (int) @unserialize('E:11:"Source:Home";'),
             (int) @unserialize('E:6:"Nope:A";'), (int) @unserialize('E:13:"PhoneNumber:A";'), PHP_EOL;
 
@@ -730,7 +731,7 @@ final class Reads
     functions.insert(0, printing(call));
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
-    assert_eq!(compiled(&program)?, "1 5 1\n0000\n0\n");
+    assert_eq!(compiled(&program)?, "1 5 1\na:2:{i:0;E:13:\"Source:Dialed\";i:1;r:2;}\n0000\n0\n");
 
     Ok(())
 }
