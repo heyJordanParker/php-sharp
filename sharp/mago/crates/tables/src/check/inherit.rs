@@ -351,7 +351,23 @@ impl Checker<'_> {
             return self.found("named-constructor-clash", at);
         }
         match sort {
-            Sort::Method => self.replaces_method(member, replaced, closed, &mut given),
+            Sort::Method => {
+                let reported = self.report.found.len();
+                self.replaces_method(member, replaced, closed, &mut given);
+                // It has to stand in for the method of each class and interface it has that name from.
+                for (other, mut given) in above {
+                    if other == replaced {
+                        continue;
+                    }
+                    let found = self.report.found.len();
+                    self.replaces_method(member, other, false, &mut given);
+                    for one in self.report.found.split_off(found) {
+                        if !self.report.found[reported..].iter().any(|had| had.code == one.code) {
+                            self.report.found.push(one);
+                        }
+                    }
+                }
+            }
             Sort::Property => {
                 let one = &self.declarations.members[replaced as usize];
                 let (set, owner, one_at, field) = (one.set, one.class, one.at, one.field);

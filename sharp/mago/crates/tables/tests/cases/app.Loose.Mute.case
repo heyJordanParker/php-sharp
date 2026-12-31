@@ -1,0 +1,6 @@
+namespace App.Loose;
+
+public class Mute : Speaker, Callable // expect: too-wide-member, unused-class
+{
+    public override string say(int a) => "c"; // expect: incompatible-parameter-count
+}

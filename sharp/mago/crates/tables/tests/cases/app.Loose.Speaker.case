@@ -1,0 +1,6 @@
+namespace App.Loose;
+
+public abstract class Speaker // expect: too-wide-member
+{
+    public virtual string say(int a) => "b"; // expect: too-wide-member
+}

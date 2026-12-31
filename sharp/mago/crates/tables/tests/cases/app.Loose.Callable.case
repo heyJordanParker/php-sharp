@@ -1,0 +1,6 @@
+namespace App.Loose;
+
+public interface Callable // expect: too-wide-member
+{
+    string say();
+}
