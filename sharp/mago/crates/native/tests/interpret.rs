@@ -495,6 +495,77 @@ class Dates
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same reads of a constant of a class a value names.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_reads_the_constant_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Coded
+{
+    public const CODE = 'interface';
+}
+
+class Prefixes_33
+{
+    public const DATA = [33 => 'France', 331 => 'Paris'];
+    protected const KEPT = 'kept';
+
+    public static function read(string $class): string
+    {
+        return $class::KEPT;
+    }
+}
+
+final class Prefixes_331 extends Prefixes_33
+{
+}
+
+final class Named implements Coded
+{
+}
+
+enum Side
+{
+    case Left;
+}
+
+final class Constants
+{
+    public static function run(int $turns): int
+    {
+        foreach (['33', '331'] as $prefix) {
+            $class = 'Prefixes_' . $prefix;
+            echo (int) class_exists($class), ' ', $class::DATA[33], ' ', Prefixes_33::read($class), PHP_EOL;
+        }
+        $named = new Named();
+        $side = 'Side';
+        echo $named::CODE, ' ', $side::Left->name, PHP_EOL;
+        foreach (['Prefixes_1', 'Named', 'Prefixes_33', 7] as $class) {
+            try {
+                echo $class::KEPT, PHP_EOL;
+            } catch (Error $error) {
+                echo $error->getMessage(), PHP_EOL;
+            }
+        }
+
+        return $turns;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Constants.php", source)], b"Constants", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        "1 France kept\n1 France kept\ninterface Left\nClass \"Prefixes_1\" not found\nUndefined constant Named::KEPT\nCannot access protected constant Prefixes_33::KEPT\nClass name must be a valid object or a string\n0\n"
+    );
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {
