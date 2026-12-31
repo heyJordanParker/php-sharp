@@ -16,7 +16,8 @@ public class Tested // expect: too-wide-member, unused-class
     public void made(Class<Tested> kind) // expect: too-wide-member
     {
         kind.build(); // expect: invalid-class-string-expression
-        this.keep("{kind.total}"); // expect: invalid-class-string-expression
+        const read = kind.total; // expect: invalid-class-string-expression
+        this.keep("{read}");
     }
 
     public static void build() {} // expect: too-wide-member
