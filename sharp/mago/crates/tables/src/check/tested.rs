@@ -73,15 +73,21 @@ impl Checker<'_> {
         if of == ANY {
             return of;
         }
-        let generic = self.kind(self.inner_hint(hint)) == NodeKind::GenericHint;
-        if self.types.shape(of) == Shape::Class && !self.is_trait(of) {
-            let class = self.types.all[of as usize].key;
-            let declared = &self.declarations.classes[class as usize];
-            let carries = generic && !declared.parameters.is_empty() && self.sharp(class);
-            let value = generic && self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Class";
-            if !carries && !value {
-                return of;
+        let written = self.kind(self.inner_hint(hint));
+        let records = match written {
+            // A bare name is a class, which PHP's `X::class` names, unless it is a type parameter.
+            NodeKind::LocalIdentifier | NodeKind::Identifier => self.types.shape(of) == Shape::Parameter,
+            // Of the classes with type arguments, only PHP#'s own carry them on their objects.
+            NodeKind::GenericHint if self.types.shape(of) == Shape::Class && !self.is_trait(of) => {
+                let class = self.types.all[of as usize].key;
+                let declared = &self.declarations.classes[class as usize];
+
+                !declared.parameters.is_empty() && self.sharp(class) || self.text(declared.name) == b"Sharp\\Class"
             }
+            _ => true,
+        };
+        if !records {
+            return of;
         }
         self.reads(hint, of);
 

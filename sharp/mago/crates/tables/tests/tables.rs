@@ -287,7 +287,7 @@ fn a_catch_reads_the_type_parameter_it_catches() {
 fn a_typeof_reads_the_type_the_engine_tests() {
     let read = tested(
         "public void m()\n{\n    const a = typeof(List<int>);\n    const b = typeof(TItem);\n    \
-         const c = typeof(Sum);\n}",
+         const c = typeof(Sum);\n    const d = typeof(List);\n}",
     );
 
     assert_eq!(read, pairs(&[("List<int>", "List<int>"), ("TItem", "$0")]));

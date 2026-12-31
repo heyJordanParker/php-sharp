@@ -39,6 +39,11 @@ impl Classes<'_> {
 
                 if made.arguments.is_empty() { name } else { format!("{name}<{}>", parts(0)) }
             }
+            // A collection written bare, as `is Map`, is its name alone.
+            Shape::List if made.arguments.is_empty() => "List".to_owned(),
+            Shape::Set if made.arguments.is_empty() => "Set".to_owned(),
+            Shape::Map if made.arguments.is_empty() => "Map".to_owned(),
+            Shape::Iterable if made.arguments.is_empty() => "Iterable".to_owned(),
             Shape::List => format!("List<{}>", parts(0)),
             Shape::Case => {
                 let held = &self.types.all[made.arguments[0] as usize];
