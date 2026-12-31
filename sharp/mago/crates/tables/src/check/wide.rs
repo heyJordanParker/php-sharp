@@ -9,6 +9,8 @@ use crate::Name;
 use crate::Place;
 use crate::declarations::At;
 use crate::declarations::Sort;
+use crate::types::Shape;
+use crate::types::TypeId;
 
 use super::Checker;
 use super::plain_uses;
@@ -41,6 +43,19 @@ impl Checker<'_> {
         let plain = plain_uses::read(&self.plain.project_files());
         self.unused_classes(&checked, &plain);
         self.too_wide(&checked, &plain);
+    }
+
+    /// Keeps that the class value of `of`, written at `at`, leaves the code, which uses its class from outside every
+    /// namespace, since whatever takes the value may be anywhere.
+    pub(super) fn leaves(&mut self, at: At, of: TypeId) {
+        if self.reached.kept
+            && self.types.shape(of) == Shape::Class
+            && self.tables.places[at.file as usize] != Place::Tests
+        {
+            let class = self.types.all[of as usize].key;
+            let on = self.declarations.classes[class as usize].outer;
+            self.reached.classes.insert((on, NOWHERE));
+        }
     }
 
     fn unused_classes(&mut self, checked: &[u32], plain: &PlainUses) {

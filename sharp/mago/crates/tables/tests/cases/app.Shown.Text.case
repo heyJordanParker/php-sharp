@@ -1,0 +1,12 @@
+namespace App.Shown;
+
+public class Item
+{
+}
+
+internal class Text // expect: unused-class
+{
+    public string a() => `${typeof(Item)}`; // expect: invalid-operand
+
+    public string b() => `the ${(typeof(int))}`; // expect: invalid-operand
+}

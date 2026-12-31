@@ -3385,7 +3385,9 @@ impl Checker<'_> {
                     if self.kind(one) == NodeKind::BracedExpressionStringPart {
                         for inner in self.parts(one) {
                             let held = self.value(inner, ANY);
-                            if !self.shown(held) {
+                            // `typeof` names a class value, which a template shows as no text.
+                            let class = self.kind(self.unwrapped(inner)) == NodeKind::TypeOf;
+                            if class || !self.shown(held) {
                                 self.found("invalid-operand", inner);
                             }
                         }
@@ -3820,6 +3822,7 @@ impl Checker<'_> {
             // `typeof(X)` is the class value of `X`, and its name wherever text is asked for.
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
+                self.leaves(at, written);
                 let asked = self.types.without(wanted, NULL);
                 let class = matches!(self.types.shape(asked), Shape::Class | Shape::Parameter)
                     .then(|| self.prelude(b"Sharp\\Class"))
