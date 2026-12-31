@@ -2455,9 +2455,7 @@ impl Checker<'_> {
                 let left = self.value(first, ANY);
                 let right = self.value(second, ANY);
                 self.compared(at, left, b"==");
-                if [first, second]
-                    .iter()
-                    .all(|&one| matches!(self.kind(one), NodeKind::LiteralInteger | NodeKind::LiteralString))
+                if [first, second].iter().all(|&one| self.kind(one) == NodeKind::LiteralInteger || self.fixed_text(one))
                 {
                     self.found_once("redundant-comparison", at);
                 }
