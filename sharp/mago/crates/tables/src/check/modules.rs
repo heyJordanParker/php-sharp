@@ -8,7 +8,8 @@ use crate::Place;
 use crate::declarations::At;
 use crate::types::{ANY, Shape, TypeId};
 
-use super::{Checker, Scope};
+use super::Checker;
+use super::php::{OUTSIDE, Scope};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Kind {
@@ -121,14 +122,14 @@ impl Checker<'_> {
             let mut classed = |name: mago_word::Word, at: &mut Self| {
                 let called = at.tables.names.intern(name.as_bytes());
 
-                at.class_named(called, super::OUTSIDE)
+                at.class_named(called, OUTSIDE)
             };
             let value = match value {
                 mago_codex::metadata::module::BindingValueMetadata::Class(name, _) => {
-                    Value::Class(classed(name, self), super::OUTSIDE)
+                    Value::Class(classed(name, self), OUTSIDE)
                 }
                 mago_codex::metadata::module::BindingValueMetadata::Classes(names) => {
-                    Value::Classes(names.iter().map(|(name, _)| (classed(*name, self), super::OUTSIDE)).collect())
+                    Value::Classes(names.iter().map(|(name, _)| (classed(*name, self), OUTSIDE)).collect())
                 }
                 mago_codex::metadata::module::BindingValueMetadata::Expression(_) => Value::Expression,
             };
@@ -137,7 +138,7 @@ impl Checker<'_> {
                 "scoped" => Lifetime::Scoped,
                 _ => Lifetime::Transient,
             };
-            bindings.push(Binding { at: super::OUTSIDE, lifetime, service: Some(service), target: None, value });
+            bindings.push(Binding { at: OUTSIDE, lifetime, service: Some(service), target: None, value });
         }
         self.modules.all.push(Module { at: None, kind: Kind::Base, space: b"sharp".to_vec(), bindings });
     }
@@ -515,7 +516,7 @@ impl Checker<'_> {
                 {
                     reported.push((code, node));
                     let at = self.modules.all[node.0].bindings[node.1].at;
-                    if at != super::OUTSIDE {
+                    if at != OUTSIDE {
                         self.found(code, at);
                     }
                 }

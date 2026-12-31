@@ -50,7 +50,7 @@ pub(super) struct Scope {
 }
 
 /// A row no file holds.
-const OUTSIDE: At = At { file: u32::MAX, row: 0 };
+pub(super) const OUTSIDE: At = At { file: u32::MAX, row: 0 };
 
 impl Checker<'_> {
     /// The number of the prelude's class `full`, taking it in the first time.
