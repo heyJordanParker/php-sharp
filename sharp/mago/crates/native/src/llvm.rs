@@ -22,9 +22,7 @@ use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::CodeModel;
-use inkwell::targets::FileType;
 use inkwell::targets::InitializationConfig;
 use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
@@ -79,6 +77,7 @@ mod keys;
 mod layouts;
 mod parse;
 mod trace;
+mod units;
 mod web;
 
 pub use layouts::Measured;
@@ -143,114 +142,19 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
-fn scan(text: &str, key: &str, found: &mut Vec<usize>) {
-    let mut rest = text;
-    while let Some(at) = rest.find(key) {
-        rest = &rest[at + key.len()..];
-        let end = rest.find(')').unwrap_or(0);
-        if let Ok(number) = rest[..end].parse::<usize>() {
-            found.push(number);
-        }
-    }
-}
-
-/// Measurement only: how many functions and classes the program reaches from main, counting every id its text names.
-fn measure_reach(program: &Program) -> (usize, usize, usize, usize) {
-    let mut functions = vec![false; program.functions.len()];
-    let mut classes = vec![false; program.classes.len()];
-    let mut work = vec![program.main.0];
-    if let Some(worker) = &program.worker {
-        work.push(worker.start.0);
-        work.push(worker.stop.0);
-        classes[worker.kept.0] = true;
-    }
-    let mut ids = Vec::new();
-    while let Some(next) = work.pop() {
-        if functions[next] {
-            continue;
-        }
-        functions[next] = true;
-        let function = &program.functions[next];
-        let text = format!("{:?}", function.body);
-        ids.clear();
-        scan(&text, "FunctionId(", &mut ids);
-        work.extend(ids.iter().copied().filter(|id| *id < functions.len()));
-        let mut found = Vec::new();
-        scan(&text, "ClassId(", &mut found);
-        for class in found {
-            if class < classes.len() && !classes[class] {
-                classes[class] = true;
-                let text = format!("{:?}", program.classes[class]);
-                ids.clear();
-                scan(&text, "FunctionId(", &mut ids);
-                work.extend(ids.iter().copied().filter(|id| *id < functions.len()));
-            }
-        }
-    }
-    (
-        functions.iter().filter(|held| **held).count(),
-        program.functions.len(),
-        classes.iter().filter(|held| **held).count(),
-        program.classes.len(),
-    )
-}
-
 fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let started = std::time::Instant::now();
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
-    eprintln!("TIMING emit {:.1}", started.elapsed().as_secs_f64());
-    let count = |module: &Module<'_>| {
-        let (mut functions, mut instructions) = (0, 0);
-        for function in module.get_functions() {
-            if function.count_basic_blocks() == 0 {
-                continue;
-            }
-            functions += 1;
-            for block in function.get_basic_blocks() {
-                let mut next = block.get_first_instruction();
-                while let Some(instruction) = next {
-                    instructions += 1;
-                    next = instruction.get_next_instruction();
-                }
-            }
-        }
-        (functions, instructions)
-    };
-    eprintln!("TIMING emitted {:?}", count(&module));
-    if std::env::var("SHARP_REACH").is_ok() {
-        let at = std::time::Instant::now();
-        eprintln!("TIMING mir reach {:?} in {:.1}", measure_reach(program), at.elapsed().as_secs_f64());
-    }
-    if std::env::var("SHARP_DCE").is_ok() {
-        let at = std::time::Instant::now();
-        module.run_passes("globaldce", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
-        eprintln!("TIMING globaldce {:.1} reached {:?}", at.elapsed().as_secs_f64(), count(&module));
-    }
-
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
-    let passes = PassBuilderOptions::create();
-    let at = std::time::Instant::now();
-    let pipeline = std::env::var("SHARP_PASSES").unwrap_or_else(|_| "default<O2>".to_owned());
-    module.run_passes(&pipeline, &machine, passes).map_err(|message| message.to_string())?;
-    eprintln!("TIMING passes {pipeline} {:.1} left {:?}", at.elapsed().as_secs_f64(), count(&module));
-    let at = std::time::Instant::now();
-    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
-    let written =
-        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
-    eprintln!("TIMING codegen to memory {:.1}", at.elapsed().as_secs_f64());
-    traces.write(&context, &module, written.as_slice())?;
-    let at = std::time::Instant::now();
-    let done = machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string());
-    eprintln!("TIMING codegen to file {:.1} total {:.1}", at.elapsed().as_secs_f64(), started.elapsed().as_secs_f64());
-    done
+
+    units::write(module, &traces.into_listed(), object)
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
@@ -439,12 +343,6 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
-    eprintln!(
-        "TIMING wrappers {} of {} functions, readers {}",
-        wrappers.len(),
-        wrappers.iter().map(|wrapper| wrapper.functions.len()).sum::<usize>(),
-        readers.iter().map(Vec::len).sum::<usize>()
-    );
     let counting = Counting::new(context, module, &runtime, false)?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
@@ -611,7 +509,6 @@ fn emit<'context>(
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
     });
-    eprintln!("TIMING by name {}", checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()));
     if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
