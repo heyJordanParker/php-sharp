@@ -100,7 +100,15 @@ impl Shape {
     }
 
     /// Lets one holder of each go.
+    #[inline]
     fn let_go(self, words: &[u64]) {
+        if self.counted != 0 {
+            self.let_go_each(words);
+        }
+    }
+
+    #[inline(never)]
+    fn let_go_each(self, words: &[u64]) {
         self.each(words.len(), |at| {
             if let Some(object) = object(words[at]) {
                 // SAFETY: the words are a holder of the object, which they give up here.
@@ -400,6 +408,17 @@ impl FieldList {
         larger
     }
 
+    /// The list with room for one more element, where nobody else holds it.
+    #[inline(never)]
+    fn longer(self) -> Self {
+        if self.0.holders() > 1 {
+            let count = self.count();
+            return self.with_copies(self.fields().words(), count + count.max(self.few()));
+        }
+
+        self.roomier(1, true)
+    }
+
     fn leads(&self) -> bool {
         self.0.header().table.get().visit.is_some()
     }
@@ -550,16 +569,12 @@ pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
 #[cold]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_grow_fields(list: FieldList) -> FieldList {
-    if list.0.holders() > 1 {
-        let count = list.count();
-        if count == 0 && list.few() * list.size() <= BEHIND {
-            return FieldList::first(list.fields().shape, list.few(), list.leads());
-        }
-
-        return list.with_copies(list.fields().words(), count + count.max(list.few()));
+    let few = list.few();
+    if list.count() == 0 && few * list.size() <= BEHIND && list.0.holders() > 1 {
+        return FieldList::first(list.fields().shape, few, list.leads());
     }
 
-    list.roomier(1, true)
+    list.longer()
 }
 
 #[unsafe(no_mangle)]

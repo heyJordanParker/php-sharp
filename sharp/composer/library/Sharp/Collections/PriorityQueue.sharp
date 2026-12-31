@@ -19,19 +19,17 @@ public class PriorityQueue<TElement, TPriority>
 
     public void enqueue(TElement element, TPriority priority)
     {
-        const end = this.heap.count();
+        let at = this.heap.count();
         this.heap.add([element, priority]);
-        // The comparison can throw, so the place is found before anything moves.
-        let place = end;
-        while (place > 0 && this.order(priority, this.heap[(place - 1) / 2].priority) < 0) {
-            place = (place - 1) / 2;
-        }
-        let at = end;
-        while (at != place) {
+        // The comparison can throw, so each move leaves every element in the queue.
+        while (at > 0) {
             const above = (at - 1) / 2;
-            const lower = this.heap[above];
+            if (this.order(priority, this.heap[above].priority) >= 0) {
+                return;
+            }
+            const upper = this.heap[above];
             this.heap[above] = this.heap[at];
-            this.heap[at] = lower;
+            this.heap[at] = upper;
             at = above;
         }
     }

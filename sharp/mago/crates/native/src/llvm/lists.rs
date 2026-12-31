@@ -268,7 +268,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let held = held_as(kind.const_zero());
-        let list = self.changing(slot, held, false, self.is_owned(place))?;
+        let list = self.changing(slot, place, held, false)?;
         let (start, length) = self.elements(list)?;
         // SAFETY: the index is one the list has.
         let element = unsafe { self.builder.build_in_bounds_gep(kind, start, &[index], "")? };
@@ -310,7 +310,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
-        let list = self.changing(slot, held_by(Element::Counted), false, self.is_owned(outer))?;
+        let list = self.changing(slot, outer, held_by(Element::Counted), false)?;
         let (start, length) = self.elements(list)?;
         self.within(index, length)?;
         self.kept.truncate(mark);
@@ -341,11 +341,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         if let Some(grown) = self.grown(value, &is_first)? {
             let pointer = self.context.ptr_type(AddressSpace::default());
-            let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let list = self.list_in(slot, place)?;
             let (_, length) = self.elements(list)?;
             self.within(index, length)?;
             self.kept.truncate(mark);
-            let list = self.changing(slot, held_by(Element::Counted), false, self.is_owned(place))?;
+            let list = self.changing(slot, place, held_by(Element::Counted), false)?;
             let (start, _) = self.elements(list)?;
             // SAFETY: the index is one the list has.
             let element = unsafe { self.builder.build_in_bounds_gep(pointer, start, &[index], "")? };
@@ -363,12 +363,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = self.value(value)?;
         self.keep(value);
         // The value may have grown the list, so the slot is read after it.
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let list = self.list_in(slot, place)?;
         let (_, length) = self.elements(list)?;
         self.within(index, length)?;
         self.kept.truncate(mark);
-        let list = self.changing(slot, held_as(value), false, self.is_owned(place))?;
+        let list = self.changing(slot, place, held_as(value), false)?;
         let (start, _) = self.elements(list)?;
         // SAFETY: the index is one the list has.
         let element = unsafe { self.builder.build_in_bounds_gep(value.get_type(), start, &[index], "")? };
@@ -422,7 +421,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (held, after) = (self.block("held"), self.block("after"));
         self.builder.build_conditional_branch(missing, after, held)?;
         self.builder.position_at_end(held);
-        self.changing(slot, held_by(element), false, false)?;
+        self.changing(slot, &Place::Local(local), held_by(element), false)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         self.owned.push(local);
@@ -584,18 +583,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         slot: PointerValue<'context>,
         element: Held,
     ) -> Result<PointerValue<'context>, Failure> {
-        let owned = self.is_owned(place);
         let known = self.roomy.iter().rev().find(|(list, _)| matches!(place, Place::Local(local) if local == list));
         let Some((_, has_room)) = known else {
-            return self.changing(slot, element, true, owned);
+            return self.changing(slot, place, element, true);
         };
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let list = self.list_in(slot, place)?;
         let before = self.current()?;
         let (asks, goes_on) = (self.block("asks"), self.block("goes_on"));
         self.builder.build_conditional_branch(*has_room, goes_on, asks)?;
         self.builder.position_at_end(asks);
-        let own = self.changing(slot, element, true, owned)?;
+        let own = self.changing(slot, place, element, true)?;
         let asked = self.current()?;
         self.builder.build_unconditional_branch(goes_on)?;
         self.builder.position_at_end(goes_on);
@@ -605,19 +603,39 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(held.as_basic_value().into_pointer_value())
     }
 
-    /// The list in the slot, once it has one holder, and `room` for one more element. `owned` says it has one holder.
+    /// What the memory of the place holds, which is a list.
+    fn memory_of(&self, place: &Place) -> Memory<'context> {
+        let pointer = self.context.ptr_type(AddressSpace::default()).into();
+        match place {
+            Place::Local(_) => Memory::Held,
+            Place::Field(_, _, index) => Memory::Field(*index, pointer),
+            Place::Element(..) => Memory::Element(pointer),
+        }
+    }
+
+    /// The list in the slot of the place.
+    pub(super) fn list_in(
+        &self,
+        slot: PointerValue<'context>,
+        place: &Place,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let list = self.builder.build_load(self.context.ptr_type(AddressSpace::default()), slot, "")?;
+
+        Ok(self.memory_of(place).read(self.context, list)?.into_pointer_value())
+    }
+
+    /// The list in the slot of the place, once it has one holder, and `room` for one more element.
     pub(super) fn changing(
         &self,
         slot: PointerValue<'context>,
+        place: &Place,
         element: Held,
         room: bool,
-        owned: bool,
     ) -> Result<PointerValue<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let list = self.builder.build_load(pointer, slot, "")?;
-        let list = Memory::Held.read(self.context, list)?.into_pointer_value();
+        let list = self.list_in(slot, place)?;
         let mut fits = Vec::new();
-        if !owned {
+        if !self.is_owned(place) {
             fits.push(self.is_alone(self.holders(list)?)?);
         }
         if room {
@@ -644,7 +662,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .get_function(&name)
             .unwrap_or_else(|| self.module.add_function(&name, pointer.fn_type(&[pointer.into()], false), None));
         let own = self.called(function, &[list.into()])?;
-        Memory::Held.tag(self.context, self.builder.build_store(slot, own)?)?;
+        self.memory_of(place).tag(self.context, self.builder.build_store(slot, own)?)?;
         self.builder.build_unconditional_branch(goes_on)?;
         self.builder.position_at_end(goes_on);
         let held = self.builder.build_phi(pointer, "")?;

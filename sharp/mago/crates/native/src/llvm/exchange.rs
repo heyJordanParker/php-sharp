@@ -103,14 +103,13 @@ impl<'body> Writer<'_, '_, 'body> {
         if let Other::Element(other) = exchange.other {
             indexes.push(self.value(other)?.into_int_value());
         }
-        let pointer = self.context.ptr_type(inkwell::AddressSpace::default());
-        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let list = self.list_in(slot, exchange.place)?;
         let (_, length) = self.elements(list)?;
         for index in &indexes {
             self.within(*index, length)?;
         }
         self.kept.truncate(mark);
-        let list = self.changing(slot, held_as(kind.const_zero()), false, self.is_owned(exchange.place))?;
+        let list = self.changing(slot, exchange.place, held_as(kind.const_zero()), false)?;
         let (start, _) = self.elements(list)?;
         let elements = indexes
             .into_iter()

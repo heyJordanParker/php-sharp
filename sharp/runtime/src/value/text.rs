@@ -981,10 +981,10 @@ impl Text {
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
         let words = [self.bytes().known(), other.bytes().known()];
-        let length = words[0] & LENGTH;
-        if length != words[1] & LENGTH {
+        if (words[0] ^ words[1]) << LENGTH.leading_zeros() != 0 {
             return false;
         }
+        let length = words[0] & LENGTH;
         if (words[0] | words[1]) & APART != 0 {
             return sharp_text_same_apart(self.0.0, other.0.0);
         }
