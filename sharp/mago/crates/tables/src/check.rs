@@ -1387,7 +1387,13 @@ impl Checker<'_> {
                 }
             }
             NodeKind::Is if parts.len() == 2 => {
-                let pattern = self.child(parts[1], NodeKind::TypePattern)?;
+                let mut pattern = parts[1];
+                while self.kind(pattern) == NodeKind::Pattern {
+                    pattern = *self.parts(pattern).first()?;
+                }
+                if self.kind(pattern) != NodeKind::TypePattern {
+                    return None;
+                }
                 let hint = self.child(pattern, NodeKind::Hint)?;
                 if self.case(hint).is_some() {
                     return None;
@@ -1760,6 +1766,11 @@ impl Checker<'_> {
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
                 local.from = from;
+            }
+            if let Some(number) = from.and_then(|from| self.integer(from))
+                && let Some(range) = self.now.ranges.last_mut()
+            {
+                *range = (number, number);
             }
             if constant {
                 self.fix(locals::Fixed::Const);
@@ -2179,9 +2190,9 @@ impl Checker<'_> {
                 BOOL
             }
             NodeKind::As if parts.len() == 2 => {
-                self.value(parts[0], ANY);
-
-                self.hint(parts[1], self.class, self.member)
+                let of = self.value(parts[0], ANY);
+                let wanted = self.hint(parts[1], self.class, self.member);
+                self.cast(at, of, wanted)
             }
             NodeKind::Assignment if parts.len() == 3 => self.assignment(&parts),
             NodeKind::Throw => {
@@ -2656,6 +2667,21 @@ impl Checker<'_> {
         }
 
         self.types.unite(value, NULL)
+    }
+
+    /// What `as` at `at` gives of a value of `of`: the value itself when each is a `wanted`, and else null where it is
+    /// none.
+    fn cast(&mut self, at: At, of: TypeId, wanted: TypeId) -> TypeId {
+        let held = self.types.without(of, NULL);
+        if self.types.is_any(held) || held == NEVER || !self.fits(held, wanted) {
+            return self.types.unite(wanted, NULL);
+        }
+        if self.types.holds(of, NULL) {
+            return self.types.unite(wanted, NULL);
+        }
+        self.found("redundant-type-comparison", at);
+
+        wanted
     }
 
     /// Refuses a `??` or `??=` at `at` whose left side `left` is never null. A `Map` key may be missing, and a `List`
