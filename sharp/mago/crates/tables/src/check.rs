@@ -111,6 +111,8 @@ struct Locals {
     types: Vec<TypeId>,
     /// Whether each local holds a text the code fixes, or a list of them.
     fixed: Vec<u8>,
+    /// Whether the `Async` each local holds was awaited.
+    ran: Vec<bool>,
     /// The values each `int` local can hold, by the comparisons above.
     ranges: Vec<ranges::Range>,
     dead: bool,
@@ -127,6 +129,8 @@ struct Local {
     from: Option<At>,
     /// Why it never changes, where it doesn't.
     fixed: Option<locals::Fixed>,
+    /// The value that gave it an `Async`, until something reads it.
+    unrun: Option<At>,
 }
 
 /// The namespace of the engine's own functions.
@@ -136,6 +140,8 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    /// Whether the body being checked is `async`, so it may `await`.
+    waits: bool,
     /// Whether each local is read by its declared type alone, see [`decided`].
     declared_read: bool,
     /// The condition of the `if` or loop being read.
@@ -241,7 +247,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         fits: HashMap::default(),
         short: HashMap::default(),
         locals: Vec::new(),
-        now: Locals { types: Vec::new(), fixed: Vec::new(), ranges: Vec::new(), dead: false },
+        waits: false,
+        now: Locals { types: Vec::new(), fixed: Vec::new(), ranges: Vec::new(), ran: Vec::new(), dead: false },
         uses: Vec::new(),
         lambdas: 0,
         condition_at: None,
@@ -975,6 +982,8 @@ impl Checker<'_> {
         self.now.types.clear();
         self.now.ranges.clear();
         self.now.fixed.clear();
+        self.now.ran.clear();
+        self.waits = false;
         self.now.dead = false;
         self.known.clear();
         self.breaks.clear();
@@ -1112,6 +1121,7 @@ impl Checker<'_> {
             return;
         }
         self.start(class, member);
+        self.waits = self.modified(at, b"async");
         self.report.bodies += usize::from(!abstracted);
         if self.builds_data(class, member, at) {
             self.hold(effects::Held::Builds);
@@ -1291,8 +1301,10 @@ impl Checker<'_> {
             origin: owned::Origin::Other,
             from: None,
             fixed: None,
+            unrun: None,
         });
         self.now.types.push(now);
+        self.now.ran.push(false);
         self.now.fixed.push(fixed::NOTHING);
         self.now.ranges.push(ranges::ALL);
     }
@@ -1304,7 +1316,12 @@ impl Checker<'_> {
     /// Drops the locals declared since there were `count`.
     fn leave(&mut self, count: usize) {
         self.lost(count);
+        let unrun: Vec<At> = self.locals[count.min(self.locals.len())..].iter().filter_map(|one| one.unrun).collect();
+        for at in unrun {
+            self.found("async-not-awaited", at);
+        }
         self.locals.truncate(count);
+        self.now.ran.truncate(count);
         self.either.retain(|group| group.iter().all(|&local| local < count));
         self.now.types.truncate(count);
         self.now.ranges.truncate(count);
@@ -1322,10 +1339,15 @@ impl Checker<'_> {
             self.now.ranges.clone_from(&other.ranges);
             self.now.fixed.clone_from(&other.fixed);
             self.now.fixed.resize(count, fixed::NOTHING);
+            self.now.ran.clone_from(&other.ran);
+            self.now.ran.resize(count, false);
             self.now.ranges.resize(count, ranges::ALL);
             self.now.dead = false;
 
             return;
+        }
+        for (mine, &theirs) in self.now.ran.iter_mut().zip(&other.ran) {
+            *mine |= theirs;
         }
         for (mine, &theirs) in self.now.fixed.iter_mut().zip(&other.fixed) {
             if *mine != theirs {
@@ -1352,6 +1374,8 @@ impl Checker<'_> {
         self.now.ranges.clone_from(&from.ranges);
         self.now.fixed.clone_from(&from.fixed);
         self.now.fixed.resize(count, fixed::NOTHING);
+        self.now.ran.clone_from(&from.ran);
+        self.now.ran.resize(count, false);
         self.now.ranges.resize(count, ranges::ALL);
         self.now.dead = from.dead;
     }
@@ -1881,6 +1905,12 @@ impl Checker<'_> {
             };
             let now = if value.is_some() && !self.declared_read { got } else { declared };
             self.declare(called, declared, now);
+            if let Some(from) = from
+                && self.run(now) != now
+                && let Some(local) = self.locals.last_mut()
+            {
+                local.unrun = Some(from);
+            }
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
                 local.from = from;
