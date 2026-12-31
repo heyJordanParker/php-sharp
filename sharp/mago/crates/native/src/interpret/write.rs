@@ -1560,7 +1560,6 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
-                | "sharp_call_spread"
                 | "sharp_spread"
                 | "sharp_new_of"
                 | "sharp_callable"
@@ -1600,7 +1599,6 @@ impl Writer<'_> {
                     "sharp_arm" => By::Arm,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
-                    "sharp_call_spread" => By::Spread,
                     "sharp_spread" => By::Ordered,
                     "sharp_new_of" => By::NewOf,
                     "sharp_callable" => By::Callable,
@@ -1622,7 +1620,6 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
-                    | By::Spread
                     | By::NewOf
                     | By::Silence
                     | By::Exit

@@ -747,7 +747,7 @@ fn emit<'context>(
                         (*called).into(),
                         pointer.const_null().into(),
                     ];
-                    builder.build_call(declare_constant, &arguments, "")?;
+                    declaring.call(context, module, declare_constant, &arguments)?;
                     continue;
                 }
                 let (class, method) = (names.literal(&class.name), names.literal(method));
@@ -794,7 +794,7 @@ fn emit<'context>(
                     called.into(),
                     pointer.const_null().into(),
                 ];
-                builder.build_call(declare_constant, &arguments, "")?;
+                declaring.call(context, module, declare_constant, &arguments)?;
                 continue;
             }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
