@@ -320,6 +320,14 @@ impl<'program> Front<'program, '_> {
         if let Some(classed) = self.class_value_test(body, held, hint) {
             return Ok(classed);
         }
+        // An `Iterable<T>` is a type of its own, or the library's interface of that name.
+        let iterable = match &found {
+            Some(Concrete::Iterable(element)) => Some(vec![(**element).clone()]),
+            Some(Concrete::Object(instance)) if instance.class == super::ITERABLE && !instance.arguments.is_empty() => {
+                Some(instance.arguments.clone())
+            }
+            _ => None,
+        };
         // A class value is held as its name. The standard library alone reads one back, from what the build wrote.
         let (test, kind) = match found {
             Some(Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text | Type::Object)))
@@ -342,6 +350,25 @@ impl<'program> Front<'program, '_> {
                 return Ok((test, mir::Expression::Local(read), kind));
             }
             Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
+            // An object is an `Iterable<T>` when its class names it, with the type argument it was made with.
+            Some(Concrete::Iterable(_) | Concrete::Object(_)) if iterable.is_some() => {
+                let wanted = iterable.unwrap_or_default();
+                let mut found: Vec<_> = body
+                    .tables
+                    .classes
+                    .iter()
+                    .filter(|(instance, info)| {
+                        body.tables.templates.get(&instance.class).is_some_and(|template| {
+                            let held = super::closure(&body.tables.interfaces, &template.implements, &info.arguments);
+
+                            held.iter().any(|held| held.class == super::ITERABLE && held.arguments == wanted)
+                        })
+                    })
+                    .map(|(_, info)| info.id)
+                    .collect();
+                found.sort_unstable_by_key(|class| class.0);
+                (mir::Expression::IsOf(found, value.clone()), Type::Object)
+            }
             // A function's type is the text its closure's class holds.
             Some(found @ Concrete::Function(..)) => {
                 let Some(written) = type_text(&body.tables.templates, &body.tables.interfaces, &found) else {
