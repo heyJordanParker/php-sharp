@@ -1457,7 +1457,8 @@ fn turns<const WINDOW: usize>(
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
         loop {
-            let instruction = instructions.get(at).ok_or(Fault::Form)?;
+            // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns.
+            let instruction = unsafe { instructions.get_unchecked(at) };
             at += 1;
             macro_rules! word {
                 ($register:expr) => {
@@ -2478,7 +2479,9 @@ fn turns<const WINDOW: usize>(
                         },
                     }
                 }
-                Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && std_class::is_one(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", (b"", 0)) {
                         Some((next, found, held)) => {
@@ -2491,7 +2494,9 @@ fn turns<const WINDOW: usize>(
                         None => at = to as usize,
                     }
                 }
-                Instruction::Next { array, position, key, value, to: done, .. } if generator::is_in(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && generator::is_in(&value!(array)) =>
+                {
                     let walked = object_of(&value!(array))?.clone();
                     let first = word!(position) == 0;
                     word!(position) = 1;
@@ -2506,14 +2511,20 @@ fn turns<const WINDOW: usize>(
                     }
                 }
                 // An `IteratorAggregate` is walked by the iterator it gives, which the loop holds in its place.
-                Instruction::Next { array, position, .. } if word!(position) == 0 && is_aggregate(&value!(array)) => {
+                Instruction::Next { array, position, .. }
+                    if matches!(value!(array), Mixed::Object(_))
+                        && word!(position) == 0
+                        && is_aggregate(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     let own = code.class.as_slice();
                     value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
                     at -= 1;
                 }
                 // An object that is no iterator is walked by the properties the code here reaches.
-                Instruction::Next { array, position, key, value, to: done, .. } if is_plain(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) && is_plain(&value!(array)) =>
+                {
                     let subject = value!(array).clone();
                     let from = word!(position) as usize;
                     match std_class::walk(&subject, from, key != NONE, &code.class, (b"", 0)) {

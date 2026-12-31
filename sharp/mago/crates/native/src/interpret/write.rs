@@ -170,6 +170,55 @@ struct Writer<'program> {
     gotos: Vec<Goto>,
 }
 
+/// Where the instruction jumps to, for one that may. Every instruction that jumps is listed, since the dispatch loop
+/// fetches without a check.
+fn target(instruction: &mut Instruction) -> Option<&mut u32> {
+    match instruction {
+        Instruction::Jump { to, .. }
+        | Instruction::JumpIfZero { to, .. }
+        | Instruction::JumpInts { to, .. }
+        | Instruction::JumpIntsImmediate { to, .. }
+        | Instruction::JumpIfNotZero { to, .. }
+        | Instruction::JumpUnlessEqual { to, .. }
+        | Instruction::JumpUnlessNotEqual { to, .. }
+        | Instruction::JumpUnlessLess { to, .. }
+        | Instruction::JumpUnlessLessOrEqual { to, .. }
+        | Instruction::JumpUnlessEqualImmediate { to, .. }
+        | Instruction::JumpUnlessNotEqualImmediate { to, .. }
+        | Instruction::JumpUnlessLessImmediate { to, .. }
+        | Instruction::JumpUnlessLessOrEqualImmediate { to, .. }
+        | Instruction::JumpUnlessGreaterImmediate { to, .. }
+        | Instruction::JumpUnlessGreaterOrEqualImmediate { to, .. }
+        | Instruction::JumpUnlessFloatLess { to, .. }
+        | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
+        | Instruction::JumpIfIsset { to, .. }
+        | Instruction::Try { to, .. }
+        | Instruction::CatchIf { to, .. }
+        | Instruction::JumpUnlessIsset { to, .. }
+        | Instruction::IncrementSet { to, .. }
+        | Instruction::Next { to, .. }
+        | Instruction::Spread { done: to, .. }
+        | Instruction::LoopIfLess { to, .. }
+        | Instruction::LoopIfLessOrEqual { to, .. }
+        | Instruction::LoopIfLessImmediate { to, .. }
+        | Instruction::LoopIfLessOrEqualImmediate { to, .. }
+        | Instruction::Ints { done: to, .. }
+        | Instruction::IntsImmediate { done: to, .. } => Some(to),
+        _ => None,
+    }
+}
+
+/// Proves what the dispatch loop takes for granted: no jump leaves the function, and its last instruction returns.
+fn check_targets(instructions: &mut [Instruction]) -> Result<(), String> {
+    let count = instructions.len();
+    let leaves = instructions.iter_mut().any(|one| target(one).is_some_and(|to| *to as usize >= count));
+    if leaves || !matches!(instructions.last(), Some(Instruction::Return { .. })) {
+        return Err("A function whose jumps leave it".to_owned());
+    }
+
+    Ok(())
+}
+
 fn code(
     program: &Program,
     function: &Function,
@@ -214,7 +263,8 @@ fn code(
     let class = at.map_or_else(Vec::new, |at| function.name[..at].to_vec());
 
     let words = usize::from(writer.most[File::Word as usize]);
-    let instructions = writer.instructions;
+    let mut instructions = writer.instructions;
+    check_targets(&mut instructions)?;
     let generator =
         instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
 
@@ -662,33 +712,7 @@ impl Writer<'_> {
     /// Gives each jump at `jumps` its place.
     fn land(&mut self, jumps: &[usize], place: u32) {
         for &jump in jumps {
-            if let Some(
-                Instruction::Jump { to }
-                | Instruction::JumpIfZero { to, .. }
-                | Instruction::JumpInts { to, .. }
-                | Instruction::JumpIntsImmediate { to, .. }
-                | Instruction::JumpIfNotZero { to, .. }
-                | Instruction::JumpUnlessEqual { to, .. }
-                | Instruction::JumpUnlessNotEqual { to, .. }
-                | Instruction::JumpUnlessLess { to, .. }
-                | Instruction::JumpUnlessLessOrEqual { to, .. }
-                | Instruction::JumpUnlessEqualImmediate { to, .. }
-                | Instruction::JumpUnlessNotEqualImmediate { to, .. }
-                | Instruction::JumpUnlessLessImmediate { to, .. }
-                | Instruction::JumpUnlessLessOrEqualImmediate { to, .. }
-                | Instruction::JumpUnlessGreaterImmediate { to, .. }
-                | Instruction::JumpUnlessGreaterOrEqualImmediate { to, .. }
-                | Instruction::JumpUnlessFloatLess { to, .. }
-                | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
-                | Instruction::JumpIfIsset { to, .. }
-                | Instruction::Try { to, .. }
-                | Instruction::CatchIf { to, .. }
-                | Instruction::JumpUnlessIsset { to, .. }
-                | Instruction::IncrementSet { to, .. }
-                | Instruction::Next { to, .. }
-                | Instruction::Spread { done: to, .. },
-            ) = self.instructions.get_mut(jump)
-            {
+            if let Some(to) = self.instructions.get_mut(jump).and_then(target) {
                 *to = place;
             }
         }
