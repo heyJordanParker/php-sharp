@@ -143,6 +143,58 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
+fn scan(text: &str, key: &str, found: &mut Vec<usize>) {
+    let mut rest = text;
+    while let Some(at) = rest.find(key) {
+        rest = &rest[at + key.len()..];
+        let end = rest.find(')').unwrap_or(0);
+        if let Ok(number) = rest[..end].parse::<usize>() {
+            found.push(number);
+        }
+    }
+}
+
+/// Measurement only: how many functions and classes the program reaches from main, counting every id its text names.
+fn measure_reach(program: &Program) -> (usize, usize, usize, usize) {
+    let mut functions = vec![false; program.functions.len()];
+    let mut classes = vec![false; program.classes.len()];
+    let mut work = vec![program.main.0];
+    if let Some(worker) = &program.worker {
+        work.push(worker.start.0);
+        work.push(worker.stop.0);
+        classes[worker.kept.0] = true;
+    }
+    let mut ids = Vec::new();
+    while let Some(next) = work.pop() {
+        if functions[next] {
+            continue;
+        }
+        functions[next] = true;
+        let function = &program.functions[next];
+        let text = format!("{:?}", function.body);
+        ids.clear();
+        scan(&text, "FunctionId(", &mut ids);
+        work.extend(ids.iter().copied().filter(|id| *id < functions.len()));
+        let mut found = Vec::new();
+        scan(&text, "ClassId(", &mut found);
+        for class in found {
+            if class < classes.len() && !classes[class] {
+                classes[class] = true;
+                let text = format!("{:?}", program.classes[class]);
+                ids.clear();
+                scan(&text, "FunctionId(", &mut ids);
+                work.extend(ids.iter().copied().filter(|id| *id < functions.len()));
+            }
+        }
+    }
+    (
+        functions.iter().filter(|held| **held).count(),
+        program.functions.len(),
+        classes.iter().filter(|held| **held).count(),
+        program.classes.len(),
+    )
+}
+
 fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
@@ -170,6 +222,10 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
         (functions, instructions)
     };
     eprintln!("TIMING emitted {:?}", count(&module));
+    if std::env::var("SHARP_REACH").is_ok() {
+        let at = std::time::Instant::now();
+        eprintln!("TIMING mir reach {:?} in {:.1}", measure_reach(program), at.elapsed().as_secs_f64());
+    }
     if std::env::var("SHARP_DCE").is_ok() {
         let at = std::time::Instant::now();
         module.run_passes("globaldce", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
