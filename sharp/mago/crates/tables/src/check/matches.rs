@@ -7,6 +7,7 @@ use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::NULL;
 use crate::types::Shape;
+use crate::types::TEXT;
 use crate::types::TypeId;
 
 /// One of the values a `match` can be asked to handle.
@@ -170,18 +171,23 @@ impl Checker<'_> {
     }
 
     /// Refuses a fixed text `pattern` tests a text against, spec section 24.
-    pub(super) fn selected_by_text(&mut self, pattern: At, held: TypeId) {
+    pub(super) fn selected_by_text(&mut self, pattern: At, matched: At, held: TypeId) {
         match self.kind(pattern) {
             NodeKind::PatternMatchArm
             | NodeKind::PatternMatchPatternArm
             | NodeKind::Pattern
             | NodeKind::BinaryPattern => {
                 for part in self.parts(pattern) {
-                    self.selected_by_text(part, held);
+                    self.selected_by_text(part, matched, held);
                 }
             }
-            NodeKind::LiteralString if self.selects(pattern, held, pattern) => {
-                self.found("invalid-operand", pattern);
+            NodeKind::LiteralString
+            | NodeKind::CompositeString
+            | NodeKind::PropertyAccess
+            | NodeKind::ConstantAccess
+                if self.types.without(held, NULL) == TEXT && self.fixed_by_itself(pattern) =>
+            {
+                self.selected(pattern, matched, Vec::new());
             }
             _ => {}
         }

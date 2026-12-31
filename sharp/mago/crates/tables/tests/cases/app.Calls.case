@@ -1,0 +1,34 @@
+namespace App;
+
+public class Calls // expect: too-wide-member, unused-class
+{
+    public void run(string text, List<string> list, bool flag) // expect: too-wide-member
+    {
+        const a = text == Calls.make("y"); // expect: invalid-operand
+        const b = text == Calls.bare();
+        const d = text == Calls.make(text);
+        const e = text == `a{1}b`; // expect: invalid-operand
+        const f = text == `a{Calls.PAID}`; // expect: invalid-operand
+        let g = "x";
+        if (flag) {
+            g = text;
+        }
+        const h = text == g;
+        let i = "x";
+        i = text;
+        const j = text == i;
+        let k = text;
+        k = "y";
+        const l = text == k; // expect: invalid-operand
+        const m = ["a", "b"];
+        const n = m.contains(text);
+        const o = m[0] == text; // expect: invalid-operand
+        const q = text == "a".trim().trim(); // expect: invalid-operand
+    }
+
+    public const string PAID = "paid"; // expect: too-wide-member
+
+    public static string make(string of) => of + "!"; // expect: too-wide-member
+
+    public static string bare() => "b"; // expect: too-wide-member
+}

@@ -1,0 +1,6 @@
+namespace App;
+
+public enum Tone: string
+{
+    case Dark = "dark";
+}

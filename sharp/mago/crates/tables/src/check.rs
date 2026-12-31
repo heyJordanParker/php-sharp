@@ -7,6 +7,7 @@ mod declared;
 mod effects;
 mod entity;
 mod externs;
+mod fixed;
 mod generics;
 mod inherit;
 mod initialization;
@@ -111,6 +112,8 @@ struct Atom {
 #[derive(Clone)]
 struct Locals {
     types: Vec<TypeId>,
+    /// Whether each local holds a text the code fixes, or a list of them.
+    fixed: Vec<u8>,
     /// The values each `int` local can hold, by the comparisons above.
     ranges: Vec<ranges::Range>,
     dead: bool,
@@ -238,7 +241,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         fits: HashMap::default(),
         short: HashMap::default(),
         locals: Vec::new(),
-        now: Locals { types: Vec::new(), ranges: Vec::new(), dead: false },
+        now: Locals { types: Vec::new(), fixed: Vec::new(), ranges: Vec::new(), dead: false },
         uses: Vec::new(),
         lambdas: 0,
         watched: Vec::new(),
@@ -961,6 +964,7 @@ impl Checker<'_> {
         self.either.clear();
         self.now.types.clear();
         self.now.ranges.clear();
+        self.now.fixed.clear();
         self.now.dead = false;
         self.known.clear();
         self.breaks.clear();
@@ -1280,6 +1284,7 @@ impl Checker<'_> {
             fixed: None,
         });
         self.now.types.push(now);
+        self.now.fixed.push(fixed::NOTHING);
         self.now.ranges.push(ranges::ALL);
     }
 
@@ -1294,6 +1299,7 @@ impl Checker<'_> {
         self.either.retain(|group| group.iter().all(|&local| local < count));
         self.now.types.truncate(count);
         self.now.ranges.truncate(count);
+        self.now.fixed.truncate(count);
     }
 
     fn merge(&mut self, other: &Locals) {
@@ -1305,10 +1311,17 @@ impl Checker<'_> {
             self.now.types.clone_from(&other.types);
             self.now.types.resize(count, ANY);
             self.now.ranges.clone_from(&other.ranges);
+            self.now.fixed.clone_from(&other.fixed);
+            self.now.fixed.resize(count, fixed::NOTHING);
             self.now.ranges.resize(count, ranges::ALL);
             self.now.dead = false;
 
             return;
+        }
+        for (mine, &theirs) in self.now.fixed.iter_mut().zip(&other.fixed) {
+            if *mine != theirs {
+                *mine = fixed::NOTHING;
+            }
         }
         for (mine, &theirs) in self.now.ranges.iter_mut().zip(&other.ranges) {
             *mine = (mine.0.min(theirs.0), mine.1.max(theirs.1));
@@ -1328,6 +1341,8 @@ impl Checker<'_> {
         self.now.types.extend(bound);
         self.now.types.resize(count, ANY);
         self.now.ranges.clone_from(&from.ranges);
+        self.now.fixed.clone_from(&from.fixed);
+        self.now.fixed.resize(count, fixed::NOTHING);
         self.now.ranges.resize(count, ranges::ALL);
         self.now.dead = from.dead;
     }
@@ -1632,31 +1647,6 @@ impl Checker<'_> {
         self.now.ranges[local] = ranges::ALL;
     }
 
-    /// Whether comparing `compared`, a value of `of`, with `fixed` picks one of a closed set of values by its text,
-    /// spec section 24, which a test and the standard library may.
-    fn selects(&mut self, compared: At, of: TypeId, fixed: At) -> bool {
-        let of = self.types.without(of, NULL);
-        // A member's name comes from the code, and is no data.
-        let member_name = self.kind(compared) == NodeKind::PropertyAccess
-            && self.parts(compared).last().is_some_and(|&one| self.text(self.name(one)) == b"name");
-
-        of == TEXT && self.fixed_text(fixed) && !member_name && !self.library(fixed.file) && !self.in_tests(fixed.file)
-    }
-
-    /// Whether `at` is a text written out whole.
-    fn fixed_text(&self, at: At) -> bool {
-        match self.kind(at) {
-            NodeKind::LiteralString => true,
-            NodeKind::CompositeString => self.parts(at).into_iter().all(|one| {
-                self.parts(one).into_iter().all(|part| {
-                    self.child(part, NodeKind::LiteralStringPart).is_some()
-                        || self.kind(part) == NodeKind::LiteralStringPart
-                })
-            }),
-            _ => false,
-        }
-    }
-
     fn condition(&mut self, at: At) {
         let value = self.value(at, BOOL);
         if !self.fits(value, BOOL) {
@@ -1851,6 +1841,10 @@ impl Checker<'_> {
         let origin = value.map_or(owned::Origin::Other, |value| self.origin(value));
         let from = value;
         let got = got.map_or(NEVER, |one| one.1);
+        let held = match (wanted, from) {
+            (None, Some(value)) => self.fixed_kind(value),
+            _ => fixed::NOTHING,
+        };
         let declared = wanted.unwrap_or(got);
         let Some(target) = target else {
             return;
@@ -2344,7 +2338,7 @@ impl Checker<'_> {
                 };
                 let of = self.value(matched, ANY);
                 for &arm in arms {
-                    self.selected_by_text(arm, of);
+                    self.selected_by_text(arm, matched, of);
                 }
                 self.exhaustive(at, matched, of, arms);
                 let before = self.now.clone();
@@ -2487,6 +2481,7 @@ impl Checker<'_> {
         if let Some(local) = local {
             if operator == b"=" {
                 self.now.types[local] = if self.fits(got, wanted) { got } else { wanted };
+                self.now.fixed[local] = self.fixed_kind(value);
             }
             self.assigned(local);
             if operator == b"=" {
@@ -2520,13 +2515,14 @@ impl Checker<'_> {
                 let left = self.value(first, ANY);
                 let right = self.value(second, ANY);
                 self.compared(at, left, b"==");
-                if [first, second].iter().all(|&one| self.kind(one) == NodeKind::LiteralInteger || self.fixed_text(one))
-                {
+                if [first, second].iter().all(|&one| {
+                    self.kind(one) == NodeKind::LiteralInteger
+                        || matches!(self.kind(one), NodeKind::LiteralString | NodeKind::CompositeString)
+                            && self.fixed_by_itself(one)
+                }) {
                     self.found_once("redundant-comparison", at);
                 }
-                if self.selects(first, left, second) || self.selects(second, right, first) {
-                    self.found("invalid-operand", at);
-                }
+                self.selects(at, (first, left), (second, right));
 
                 BOOL
             }
@@ -3243,6 +3239,7 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
+        self.search_selects(at, before, of, called, arguments);
         let found = self.find(of, called).or_else(|| self.extension(of, called));
         let Some((member, mut given)) = found.or_else(|| self.class_value(before, of, called)) else {
             self.loose(arguments);

@@ -73,7 +73,7 @@ impl Checker<'_> {
         }
     }
 
-    fn unwrapped(&self, mut at: At) -> At {
+    pub(super) fn unwrapped(&self, mut at: At) -> At {
         while self.kind(at) == NodeKind::Parenthesized
             && let Some(&inner) = self.parts(at).first()
         {

@@ -112,6 +112,8 @@ pub(super) enum Held {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    /// The methods each comparison with a text they compute calls, and the row that compares.
+    pub(super) fixed: Vec<(Vec<u32>, At)>,
     /// Each write that makes a new value from the old one in what existed before the method, with what holds it.
     pub(super) counts: Vec<(u32, At, Origin)>,
     /// What the method being checked has called, in the order it runs.
@@ -773,6 +775,11 @@ impl Checker<'_> {
         first.sort_unstable_by_key(|&(key, _)| key);
         for ((_, code), at) in first {
             self.found(code, at);
+        }
+        for (callees, at) in std::mem::take(&mut self.effects.fixed) {
+            if callees.iter().all(|&member| has.get(member as usize) != Some(&true)) {
+                self.found_once("invalid-operand", at);
+            }
         }
         let mut refused = HashSet::default();
         for (method, at, ran) in after {

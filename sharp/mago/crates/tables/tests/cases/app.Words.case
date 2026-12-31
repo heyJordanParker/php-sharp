@@ -1,0 +1,36 @@
+namespace App;
+
+public class Words // expect: too-wide-member, unused-class
+{
+    public const string PAID = "paid"; // expect: too-wide-member
+    public const string DUE = "du" + "e"; // expect: too-wide-member
+
+    public void run(string text, bool flag, List<string> list, string? maybe) // expect: too-wide-member
+    {
+        const a = text == Words.PAID; // expect: invalid-operand
+        const b = text == Tone.Dark.value; // expect: invalid-operand
+        const c = text == "a" + "b"; // expect: invalid-operand
+        const k = "x";
+        const d = text == k; // expect: invalid-operand
+        string m = "x";
+        const e = text == m;
+        let n = "x";
+        const f = text == n; // expect: invalid-operand
+        const g = text == this.prefix();
+        const h = text == this.word("y");
+        const i = text == this.word(text);
+        const l = text == (flag ? "a" : "b"); // expect: invalid-operand
+        const o = text == (maybe ?? "x");
+        const p = list.contains("paid"); // expect: invalid-operand
+        const q = list.contains(Words.PAID); // expect: invalid-operand
+        const r = ["a", "b"].contains(text); // expect: invalid-operand
+        const s = text.equals("x"); // expect: invalid-operand
+        const t = Words.PAID == text; // expect: invalid-operand
+        const v = text == ""; // expect: invalid-operand
+        const x = match (text) { Words.PAID => 1, default => 2 }; // expect: invalid-operand
+    }
+
+    private string prefix() => "pre";
+
+    private string word(string of) => of + "!";
+}
