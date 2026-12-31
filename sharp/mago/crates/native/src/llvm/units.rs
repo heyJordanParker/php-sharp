@@ -4,10 +4,7 @@
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::c_void;
 use std::path::Path;
-use std::thread::Scope;
-use std::thread::ScopedJoinHandle;
 
 use inkwell::GlobalVisibility;
 use inkwell::context::Context;
@@ -23,14 +20,11 @@ use super::machine;
 use super::trace;
 
 unsafe extern "C" {
-    fn sharp_split(
-        source: LLVMModuleRef,
-        most: usize,
-        least: usize,
-        outside: *const c_char,
-        ready: unsafe extern "C" fn(*mut c_void, usize, *const c_char, usize),
-        user: *mut c_void,
-    ) -> usize;
+    fn sharp_plan(source: LLVMModuleRef, most: usize, least: usize, outside: *const c_char) -> *mut Plan;
+    fn sharp_plan_units(plan: *const Plan) -> usize;
+    fn sharp_plan_free(plan: *mut Plan);
+    fn sharp_unit(plan: *const Plan, unit: usize, bytes: *mut *mut c_char, length: *mut usize) -> c_int;
+    fn sharp_unit_free(bytes: *mut c_char);
     fn sharp_archive(
         path: *const c_char,
         names: *const *const c_char,
@@ -40,6 +34,15 @@ unsafe extern "C" {
         darwin: c_int,
     ) -> c_int;
 }
+
+/// The units of a module, which split.cpp holds. Each unit is cut out of it by a thread of its own.
+#[repr(C)]
+struct Plan {
+    _private: [u8; 0],
+}
+
+// SAFETY: a plan is only read once it is made, and each thread cuts a unit of it in a context of its own.
+unsafe impl Sync for Plan {}
 
 /// How many instructions a unit holds at the least, so that a small program is one unit.
 const LEAST: usize = 100_000;
@@ -53,27 +56,27 @@ struct Written {
     functions: Vec<trace::Sampled>,
 }
 
-/// The threads of the units, as the split starts them.
-struct Starting<'scope, 'env> {
-    scope: &'scope Scope<'scope, 'env>,
-    running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
-    failed: Option<String>,
-}
-
-unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char, length: usize) {
-    // SAFETY: `user` is the `Starting` that `write` hands the split, which nothing else holds while the split runs.
-    let starting = unsafe { &mut *user.cast::<Starting<'_, '_>>() };
-    // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
-    let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
-    let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode)) {
-        Ok(handle) => starting.running.push(handle),
-        Err(error) => starting.failed = Some(error.to_string()),
+/// The bitcode of one unit, cut out of the plan.
+fn cut(plan: &Plan, unit: usize) -> Result<Vec<u8>, String> {
+    let mut bytes: *mut c_char = std::ptr::null_mut();
+    let mut length = 0;
+    // SAFETY: the plan is whole, and the call writes the buffer and its length.
+    let failed = unsafe { sharp_unit(plan, unit, &raw mut bytes, &raw mut length) };
+    if failed != 0 {
+        return Err(format!("LLVM can't cut unit {unit} out of the module."));
     }
+    // SAFETY: the buffer holds `length` bytes, until it is freed.
+    let held = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
+    // SAFETY: the buffer came from `sharp_unit`, and nothing reads it now.
+    unsafe { sharp_unit_free(bytes) };
+
+    Ok(held)
 }
 
 /// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8]) -> Result<Written, String> {
+fn compile(plan: &Plan, unit: usize) -> Result<Written, String> {
+    let bitcode = cut(plan, unit)?;
+    let bitcode = bitcode.as_slice();
     let (_, machine) = machine()?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
@@ -101,26 +104,26 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
 pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
-    let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, running: Vec::new(), failed: None };
-        // SAFETY: the module is whole and nothing else reads it while it splits.
-        let units = unsafe {
-            sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
-        };
-        // Each unit holds its own copy, so the module's memory is free for the units to use.
-        drop(module);
-        if units == 0 {
-            return Err("LLVM can't split the module into units.".to_owned());
+    // SAFETY: the module is whole and nothing else reads it while it is planned.
+    let plan = unsafe { sharp_plan(module.as_mut_ptr(), cores, LEAST, outside.as_ptr()) };
+    // Each unit is cut out of the plan's own copy, so the module's memory is free for the units to use.
+    drop(module);
+    if plan.is_null() {
+        return Err("LLVM can't split the module into units.".to_owned());
+    }
+    // SAFETY: the plan is made, and nothing frees it before the threads end.
+    let (units, held) = unsafe { (sharp_plan_units(plan), &*plan) };
+    let written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
+        let mut running = Vec::new();
+        for unit in 0..units {
+            let thread = std::thread::Builder::new().name(format!("native-unit-{unit}"));
+            running.push(thread.spawn_scoped(scope, move || compile(held, unit)).map_err(|error| error.to_string())?);
         }
-        if let Some(failed) = starting.failed {
-            return Err(failed);
-        }
-        starting
-            .running
-            .into_iter()
-            .map(|handle| handle.join().map_err(|_| "a unit's thread panicked".to_owned())?)
-            .collect()
-    })?;
+        running.into_iter().map(|handle| handle.join().map_err(|_| "a unit's thread panicked".to_owned())?).collect()
+    });
+    // SAFETY: each thread is joined, so nothing reads the plan.
+    unsafe { sharp_plan_free(plan) };
+    let mut written = written?;
 
     let (triple, machine) = machine()?;
     let context = Context::create();

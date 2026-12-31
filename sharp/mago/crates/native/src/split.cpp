@@ -2,17 +2,20 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -63,15 +66,27 @@ bool isDefinition(const GlobalValue &value) {
 
 } // namespace
 
-// Writes the bitcode of each unit to `ready`, one after the other, and gives how many units there are: as many as
-// there are `least` instructions in the module, and `most` at the most. A unit holds the definitions of its
-// functions, and of the globals that its functions use first. The one global named `outside`, which another module
-// defines, is a declaration in each. Gives 0 when it can't: when the module holds an alias.
-extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, const char *outside,
-                              void (*ready)(void *, size_t, const char *, size_t), void *user) {
+// The units of a module: which unit each of its functions and globals belongs to, and its bitcode, which each unit's
+// thread reads on its own.
+struct Plan {
+  SmallVector<char, 0> bitcode;
+  // The unit of each function and each global, in the order of the module, or `none` for what the module only
+  // declares and `drop` for the one global another module defines.
+  std::vector<uint8_t> functions;
+  std::vector<uint8_t> globals;
+  size_t units = 0;
+};
+
+constexpr uint8_t none = 255;
+constexpr uint8_t drop = 254;
+
+// Plans the units of the module: as many as there are `least` instructions in it, and `most` at the most. A unit holds
+// the definitions of its functions, and of the globals that its functions use first. The one global named `outside`,
+// which another module defines, is a declaration in each. Gives null when it can't: when the module holds an alias.
+extern "C" Plan *sharp_plan(LLVMModuleRef source, size_t most, size_t least, const char *outside) {
   Module &module = *unwrap(source);
   if (most == 0 || most > 64 || least == 0 || !module.alias_empty() || !module.ifunc_empty()) {
-    return 0;
+    return nullptr;
   }
   StringRef except(outside);
 
@@ -125,40 +140,94 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     promote(variable);
   }
 
-  for (size_t unit = 0; unit < units; unit++) {
-    ValueToValueMapTy map;
-    std::unique_ptr<Module> part = CloneModule(module, map, [&](const GlobalValue *value) {
-      auto at = home.find(value);
-      return at != home.end() && at->second == unit;
-    });
-    // What the unit declares and never uses is left out, with the information of the code it would name.
-    for (Function &function : make_early_inc_range(*part)) {
-      if (!function.isDeclaration()) {
-        continue;
-      }
-      if (function.use_empty() && !function.isIntrinsic()) {
-        function.eraseFromParent();
-      } else {
-        function.clearMetadata();
-      }
-    }
-    for (GlobalVariable &variable : make_early_inc_range(part->globals())) {
-      if (!variable.isDeclaration()) {
-        continue;
-      }
-      if (variable.use_empty()) {
-        variable.eraseFromParent();
-      } else {
-        variable.clearMetadata();
-      }
-    }
-    SmallVector<char, 0> bytes;
-    raw_svector_ostream stream(bytes);
-    WriteBitcodeToFile(*part, stream);
-    ready(user, unit, bytes.data(), bytes.size());
+  auto *plan = new Plan();
+  plan->units = units;
+  for (const Function &function : module) {
+    auto at = home.find(&function);
+    plan->functions.push_back(at == home.end() ? none : uint8_t(at->second));
   }
-  return units;
+  for (const GlobalVariable &variable : module.globals()) {
+    auto at = home.find(&variable);
+    plan->globals.push_back(at != home.end() ? uint8_t(at->second)
+                            : variable.hasInitializer() ? drop
+                                                        : none);
+  }
+  raw_svector_ostream stream(plan->bitcode);
+  WriteBitcodeToFile(module, stream);
+  return plan;
 }
+
+extern "C" size_t sharp_plan_units(const Plan *plan) { return plan->units; }
+
+extern "C" void sharp_plan_free(Plan *plan) { delete plan; }
+
+// Writes the bitcode of one unit into a buffer that `sharp_unit_free` frees, and gives 0, or 1 when it can't. The
+// unit is read from the module's bitcode in a context of its own, with no other unit's function bodies, so each unit
+// can be cut by a thread of its own.
+extern "C" int sharp_unit(const Plan *plan, size_t unit, char **bytes, size_t *length) {
+  LLVMContext context;
+  MemoryBufferRef buffer(StringRef(plan->bitcode.data(), plan->bitcode.size()), "module");
+  Expected<std::unique_ptr<Module>> read = getLazyBitcodeModule(buffer, context);
+  if (!read) {
+    consumeError(read.takeError());
+    return 1;
+  }
+  Module &part = **read;
+  size_t at = 0;
+  for (Function &function : part) {
+    uint8_t home = plan->functions[at++];
+    if (home == none || home == unit) {
+      continue;
+    }
+    function.setPersonalityFn(nullptr);
+    function.deleteBody();
+    function.setComdat(nullptr);
+  }
+  at = 0;
+  for (GlobalVariable &variable : part.globals()) {
+    uint8_t home = plan->globals[at++];
+    if (home == none || home == unit) {
+      continue;
+    }
+    variable.setInitializer(nullptr);
+    variable.setLinkage(GlobalValue::ExternalLinkage);
+    variable.setComdat(nullptr);
+  }
+  if (Error failed = part.materializeAll()) {
+    consumeError(std::move(failed));
+    return 1;
+  }
+  // What the unit declares and never uses is left out, with the information of the code it would name.
+  for (Function &function : make_early_inc_range(part)) {
+    if (!function.isDeclaration()) {
+      continue;
+    }
+    if (function.use_empty() && !function.isIntrinsic()) {
+      function.eraseFromParent();
+    } else {
+      function.clearMetadata();
+    }
+  }
+  for (GlobalVariable &variable : make_early_inc_range(part.globals())) {
+    if (!variable.isDeclaration()) {
+      continue;
+    }
+    if (variable.use_empty()) {
+      variable.eraseFromParent();
+    } else {
+      variable.clearMetadata();
+    }
+  }
+  SmallVector<char, 0> written;
+  raw_svector_ostream stream(written);
+  WriteBitcodeToFile(part, stream);
+  *bytes = static_cast<char *>(malloc(written.size()));
+  memcpy(*bytes, written.data(), written.size());
+  *length = written.size();
+  return 0;
+}
+
+extern "C" void sharp_unit_free(char *bytes) { free(bytes); }
 
 // Writes the archive at `path` of the objects, each as its name, its bytes and its length. Returns 0, or 1 when it
 // can't.
