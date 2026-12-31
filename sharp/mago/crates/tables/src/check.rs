@@ -967,7 +967,7 @@ impl Checker<'_> {
             (Shape::Class, Shape::Object) => true,
             (Shape::Class, Shape::Class | Shape::Iterable) => {
                 if from == to && self.types.all[value as usize].key == self.types.all[wanted as usize].key {
-                    return taken.iter().zip(asked.iter()).all(|(&one, &other)| self.fits(one, other));
+                    return self.arguments_fit(self.types.all[value as usize].key, taken, asked);
                 }
                 let (from, to) = (self.types.all[value as usize].key, self.types.all[wanted as usize].key);
                 if self.outside_is(from, to) {

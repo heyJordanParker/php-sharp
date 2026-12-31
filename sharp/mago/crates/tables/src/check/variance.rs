@@ -6,6 +6,7 @@ use super::Checker;
 use crate::declarations::Access;
 use crate::declarations::At;
 use crate::declarations::Sort;
+use crate::types::NEVER;
 use crate::types::Shape;
 use crate::types::TypeId;
 
@@ -48,6 +49,26 @@ impl Checker<'_> {
                 self.member_variance(class, member);
             }
         }
+    }
+
+    /// Whether an object of `class` with the type arguments `taken` is one with `asked`: an `out` argument widens,
+    /// an `in` argument narrows, and any other stays what it is.
+    pub(super) fn arguments_fit(&self, class: u32, taken: &[TypeId], asked: &[TypeId]) -> bool {
+        let ways = if taken == asked { Vec::new() } else { self.ways(class) };
+
+        taken.iter().zip(asked).enumerate().all(|(number, (&one, &other))| match ways.get(number) {
+            Some(Way::In) => self.fits(other, one),
+            // What names no type, or is not yet known, says nothing to hold the other side to.
+            Some(Way::Both)
+                if one != NEVER
+                    && !self.types.is_any(other)
+                    && self.types.shape(one) != Shape::Parameter
+                    && self.types.shape(other) != Shape::Parameter =>
+            {
+                self.fits(one, other) && self.fits(other, one)
+            }
+            _ => self.fits(one, other),
+        })
     }
 
     /// The way each type parameter of `class` may go, as its `out` or `in` says.

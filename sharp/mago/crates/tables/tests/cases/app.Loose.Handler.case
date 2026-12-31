@@ -1,0 +1,17 @@
+namespace App.Loose;
+
+public class Handler // expect: too-wide-member, unused-class
+{
+    public void go(Crate<Rootless> narrow, Sender<Object> any, Sender<Rootless> one) // expect: too-wide-member
+    {
+        this.wide(narrow); // expect: invalid-argument
+        this.sent(any);
+        this.anything(one); // expect: invalid-argument
+    }
+
+    private void wide(Crate<Object> held) {}
+
+    private void sent(Sender<Rootless> held) {}
+
+    private void anything(Sender<Object> held) {}
+}
