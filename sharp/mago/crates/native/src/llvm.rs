@@ -150,7 +150,9 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
+    eprintln!("STEP emit-begin {}", units::stamp());
     let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    eprintln!("STEP emit-end {}", units::stamp());
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {

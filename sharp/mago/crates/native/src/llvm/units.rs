@@ -72,13 +72,20 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     }
 }
 
+pub(super) fn stamp() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis())
+}
+
 /// Optimizes the unit, and writes its object.
 fn compile(bitcode: &[u8]) -> Result<Written, String> {
+    let at = stamp();
     let (_, machine) = machine()?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
+    let parsed = stamp();
     module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+    let optimized = stamp();
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
@@ -92,6 +99,14 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
         module.get_function(&function.name).is_some_and(|held| held.count_basic_blocks() > 0)
     };
     let functions = trace::read(object.as_slice())?.into_iter().filter(held).collect();
+    let done = stamp();
+    eprintln!(
+        "UNIT bytes={} start={at} parse={} passes={} codegen={} end={done}",
+        bitcode.len(),
+        parsed - at,
+        optimized - parsed,
+        done - optimized
+    );
 
     Ok(Written { object: object.as_slice().to_vec(), functions })
 }
@@ -100,6 +115,7 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
 /// thread each, and one more object holds the table, which says where the code of each is.
 pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
+    eprintln!("STEP split-begin {}", stamp());
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
         let mut starting = Starting { scope, running: Vec::new(), failed: None };
@@ -109,6 +125,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
         };
         // Each unit holds its own copy, so the module's memory is free for the units to use.
         drop(module);
+        eprintln!("STEP split-end {} units={units}", stamp());
         if units == 0 {
             return Err("LLVM can't split the module into units.".to_owned());
         }
@@ -122,6 +139,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
             .collect()
     })?;
 
+    eprintln!("STEP units-joined {}", stamp());
     let (triple, machine) = machine()?;
     let context = Context::create();
     let table = context.create_module("trace");
@@ -152,6 +170,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
             c_int::from(cfg!(target_os = "macos")),
         )
     };
+    eprintln!("STEP archive-end {}", stamp());
     if failed != 0 {
         return Err(format!("LLVM can't write the archive {}.", object.display()));
     }
