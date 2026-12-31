@@ -1091,6 +1091,21 @@ impl Checker<'_> {
         self.fixed_arguments.push(wanted);
     }
 
+    /// Refuses at `at` to index the union `of` once for each value of it that holds no elements.
+    fn index_refused(&mut self, of: TypeId, at: At) -> bool {
+        let arms = self.types.all[of as usize].arguments.clone();
+        let bad = arms.iter().filter(|&&one| one != NULL && one != FALSE && one != TEXT && self.scalar(one)).count();
+        let held =
+            |one: TypeId| matches!(self.types.shape(one), Shape::List | Shape::Map | Shape::Tuple | Shape::Class);
+        let code =
+            if arms.iter().any(|&one| held(one)) { "possibly-invalid-array-access" } else { "invalid-array-access" };
+        for _ in 0..bad {
+            self.found(code, at);
+        }
+
+        bad > 0
+    }
+
     fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
         // What is written `Any` says nothing of the value, so it goes only where `Any` does.
         if self.untyped(value) && !self.types.is_any(wanted) && !self.untyped(wanted) {
@@ -3216,6 +3231,11 @@ impl Checker<'_> {
                 if of == OBJECT {
                     self.value(parts[1], ANY);
                     self.found("possibly-invalid-array-access", at);
+
+                    return ANY;
+                }
+                if self.types.shape(of) == Shape::Union && self.index_refused(of, at) {
+                    self.value(parts[1], ANY);
 
                     return ANY;
                 }

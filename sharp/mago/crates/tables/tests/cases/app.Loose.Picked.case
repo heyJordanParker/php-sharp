@@ -1,0 +1,13 @@
+namespace App.Loose;
+
+public class Picked // expect: too-wide-member, unused-class
+{
+    public void go(int | List<int> a, bool | string b) // expect: too-wide-member
+    {
+        const x = a[0]; // expect: possibly-invalid-array-access
+        const y = b[0]; // expect: invalid-array-access
+        this.keep("{x}{y}");
+    }
+
+    private void keep(string v) {}
+}
