@@ -34,6 +34,11 @@ struct Recursions : llvm::PassInfoMixin<Recursions> {
   llvm::PreservedAnalyses run(llvm::Module &module, llvm::ModuleAnalysisManager &analyses);
 };
 
+// Gives each function with a loop that calculates with floats a copy for the processors that do more of them at once.
+struct WideLoops : llvm::PassInfoMixin<WideLoops> {
+  llvm::PreservedAnalyses run(llvm::Module &module, llvm::ModuleAnalysisManager &analyses);
+};
+
 // Has each division by a number that is written take as few instructions as the numbers it divides need.
 struct Divisions : llvm::PassInfoMixin<Divisions> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

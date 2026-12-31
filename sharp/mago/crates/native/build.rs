@@ -10,6 +10,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/forwards.cpp");
     println!("cargo::rerun-if-changed=src/merges.cpp");
     println!("cargo::rerun-if-changed=src/registers.cpp");
+    println!("cargo::rerun-if-changed=src/widths.cpp");
     println!("cargo::rerun-if-changed=src/loops.h");
     println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     #[cfg(feature = "llvm")]
@@ -36,6 +37,7 @@ fn lld() {
         .file("src/forwards.cpp")
         .file("src/merges.cpp")
         .file("src/registers.cpp")
+        .file("src/widths.cpp")
         .file("src/divisions.cpp")
         .compile("sharp-lld");
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());

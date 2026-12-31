@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7811,6 +7811,102 @@ true blue,green,red,red
 red 5 true
 OUTPUT
 echo "enums as numbers compare, print and are missing as their objects do"
+}
+
+float_widths() {
+# A function with floats in its loops runs the same on each processor
+cd "$project"
+"$sharp" new console float-widths-app
+cd float-widths-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private float weight(float value, int turn) => value * 1.5 + (float) turn / 3.0;
+
+    private float total(List<float> values, int most)
+    {
+        let sum = 0.0;
+        for (let index = 0; index < most; index++) {
+            sum += this.weight(values[index], index) * values[index];
+        }
+
+        return sum;
+    }
+
+    private List<float> grown(List<float> values, float by) => values.map((float value) => value * by + 0.1);
+
+    private float picked(List<float> values, List<int> places)
+    {
+        let sum = 0.0;
+        for (const place of places) {
+            sum += values[place] * 0.7;
+        }
+
+        return sum;
+    }
+
+    private float deep(List<float> values, int depth)
+    {
+        let sum = 0.0;
+        for (const value of values) {
+            sum += value / 7.0;
+        }
+
+        return depth == 0 ? sum : sum + this.deep(values, depth - 1) * 0.5;
+    }
+
+    public void main()
+    {
+        List<float> values = [];
+        List<int> places = [];
+        for (let index = 0; index < 37; index++) {
+            values.add((float) (index * 7919 % 101) / 3.0);
+            places.add(index * 5 % 37);
+        }
+        for (const most of [0, 1, 3, 4, 5, 8, 31, 37]) {
+            this.console.writeLine(`${this.total(values, most)}`);
+        }
+        this.console.writeLine(`${this.picked(values, places)} ${this.deep(values, 12)}`);
+        this.console.writeLine(this.grown(values, 1.1).slice(30, 37).map((float value) => `${value}`).join(" "));
+        try {
+            this.total(values, 38);
+        } catch (Throwable problem) {
+            this.console.writeLine(problem.getMessage());
+        }
+        places.add(99);
+        try {
+            this.picked(values, places);
+        } catch (Throwable problem) {
+            this.console.writeLine(problem.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/float-widths" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/float-widths" > float-widths.out
+diff - float-widths.out <<'OUTPUT'
+0
+0
+1423.6111111111
+1511.6111111111
+2201.1111111111
+3826.5555555556
+19094.833333333
+24757.111111111
+432.6 176.54987444196
+6.7 21.733333333333 36.766666666667 14.766666666667 29.8 7.8 22.833333333333
+Undefined array key 37
+Undefined array key 99
+OUTPUT
+echo "functions with floats in their loops calculate, call each other and throw"
 }
 
 cut_texts() {

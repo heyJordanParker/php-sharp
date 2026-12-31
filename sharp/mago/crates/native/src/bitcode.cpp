@@ -498,6 +498,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
+      passes.addPass(WideLoops());
     });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
       passes.addPass(MergedPhis());
