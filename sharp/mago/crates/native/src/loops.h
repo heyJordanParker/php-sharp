@@ -3,6 +3,9 @@
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/IR/PassManager.h"
 
+// The bytes of a list's object, which sharp/runtime lays out.
+constexpr uint64_t ListSize = 40;
+
 // Gives each innermost loop a copy without the checks that code before the loop can tell will pass.
 struct CheckedLoops : llvm::PassInfoMixin<CheckedLoops> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

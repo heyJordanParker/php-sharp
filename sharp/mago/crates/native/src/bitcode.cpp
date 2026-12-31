@@ -197,6 +197,8 @@ void describeMemory(Module &module) {
     if (function.getName().starts_with("sharp_list_roomy_")) {
       function.addRetAttr(Attribute::NoAlias);
       function.addRetAttr(Attribute::NonNull);
+      function.addRetAttr(Attribute::getWithDereferenceableBytes(context, ListSize));
+      function.addRetAttr(Attribute::getWithAlignment(context, Align(8)));
       function.setWillReturn();
     }
   if (Function *free = module.getFunction(Free)) {
@@ -216,6 +218,9 @@ void run(TargetMachine &target, Module &module, const PipelineTuningOptions &tun
   FunctionAnalysisManager functions;
   CGSCCAnalysisManager components;
   ModuleAnalysisManager modules;
+  // No thread sees another's object change: one that several hold has a copy made before a write. So a loop may keep what
+  // it writes to a new object in a register.
+  const ThreadModel::Model threads = std::exchange(target.Options.ThreadModel, ThreadModel::Single);
   PassBuilder builder(&target, tuning);
   builder.registerModuleAnalyses(modules);
   builder.registerCGSCCAnalyses(components);
@@ -223,6 +228,7 @@ void run(TargetMachine &target, Module &module, const PipelineTuningOptions &tun
   builder.registerLoopAnalyses(loops);
   builder.crossRegisterProxies(loops, functions, components, modules);
   passes(builder).run(module, modules);
+  target.Options.ThreadModel = threads;
 }
 
 // Writes the code that gives and takes back memory into each function that calls it.
@@ -458,13 +464,18 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       return refuse(Twine(path) + ": " + toString(std::move(failed)));
   describeMemory(module);
   askByName(module);
-  // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
-  static bool ordered = [] {
+  static bool set = [] {
     auto &options = cl::getRegisteredOptions();
-    auto found = options.find("force-ordered-reductions");
-    return found != options.end() && !found->second->addOccurrence(0, "force-ordered-reductions", "true");
+    auto give = [&](StringRef name, StringRef value) {
+      auto found = options.find(name);
+      return found != options.end() && !found->second->addOccurrence(0, name, value);
+    };
+    // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
+    bool ordered = give("force-ordered-reductions", "true");
+    // A loop that fills a list with the room for it gets a copy that never asks for more.
+    return give("unswitch-threshold", "500") && ordered;
   }();
-  (void)ordered;
+  (void)set;
   PipelineTuningOptions tuning;
   tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
   run(target, module, tuning, [](PassBuilder &builder) {

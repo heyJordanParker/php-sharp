@@ -58,9 +58,6 @@ using Found = std::optional<Range>;
 // The most instructions of a loop that is worth a second copy.
 constexpr unsigned Largest = 400;
 
-// The bytes of a list's object, which sharp/runtime lays out.
-constexpr uint64_t ListSize = 40;
-
 // What has to hold before the loop for its checks to pass, and which those are.
 class Plan {
 public:
