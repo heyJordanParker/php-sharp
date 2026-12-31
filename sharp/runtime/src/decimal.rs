@@ -5,14 +5,17 @@
 
 use std::cmp::Ordering;
 
-use num_bigint::BigInt;
-use num_bigint::Sign;
-
 use crate::math::RoundingMode;
 use crate::value::Text;
+use crate::whole::Lent;
+use crate::whole::Small;
+use crate::whole::Whole;
 
 /// The most digits a number has here, all of which fit in an `i128`.
 const DIGITS: usize = 37;
+
+/// The greatest number of as many digits.
+const MOST: u128 = 10u128.pow(DIGITS as u32) - 1;
 
 /// What the last digits of a number are worth, by how many they are.
 const fn power(digits: u32) -> Option<i128> {
@@ -42,7 +45,24 @@ pub(crate) struct Decimal {
 pub(crate) enum Number {
     Few(Decimal),
     /// The number `value / 10^scale` of more digits.
-    Many(BigInt, u32),
+    Many(Whole, u32),
+}
+
+/// The integer of a [`Number`], which reads that of one with more digits where it is.
+enum Value<'number> {
+    Few(Small),
+    Lent(&'number Whole),
+    Made(Whole),
+}
+
+impl Value<'_> {
+    fn lent(&self) -> Lent<'_> {
+        match self {
+            Self::Few(few) => few.lent(),
+            Self::Lent(many) => many.lent(),
+            Self::Made(many) => many.lent(),
+        }
+    }
 }
 
 impl Number {
@@ -59,12 +79,12 @@ impl Number {
         let scale = point.map_or(0, |point| text.len() - point - 1);
         let digits: Vec<u8> = text.iter().copied().filter(|byte| *byte != b'.').collect();
 
-        Some(Self::many(BigInt::parse_bytes(&digits, 10)?, u32::try_from(scale).ok()?))
+        Some(Self::many(Whole::read(&digits)?, u32::try_from(scale).ok()?))
     }
 
     /// The number, as one of few digits where it is.
-    fn many(value: BigInt, scale: u32) -> Self {
-        let few = i128::try_from(&value).ok().and_then(|value| Decimal::within(value, scale));
+    fn many(value: Whole, scale: u32) -> Self {
+        let few = value.within(MOST).and_then(|value| Decimal::within(value, scale));
 
         few.map_or(Self::Many(value, scale), Self::Few)
     }
@@ -76,19 +96,19 @@ impl Number {
         }
     }
 
-    fn value(&self) -> BigInt {
+    fn value(&self) -> Value<'_> {
         match self {
-            Self::Few(few) => BigInt::from(few.value),
-            Self::Many(value, _) => value.clone(),
+            Self::Few(few) => Value::Few(Small::of(few.value)),
+            Self::Many(value, _) => Value::Lent(value),
         }
     }
 
     /// Both as integers with as many decimals.
-    fn aligned(&self, other: &Self) -> (BigInt, BigInt, u32) {
+    fn aligned<'number>(&'number self, other: &'number Self) -> (Value<'number>, Value<'number>, u32) {
         let scale = self.scale().max(other.scale());
-        let raised = |number: &Self| match scale - number.scale() {
+        let raised = |number: &'number Self| match scale - number.scale() {
             0 => number.value(),
-            missing => number.value() * BigInt::from(10).pow(missing),
+            missing => Value::Made(number.value().lent().times(Whole::power_of_ten(missing).lent())),
         };
 
         (raised(self), raised(other), scale)
@@ -97,47 +117,40 @@ impl Number {
     pub(crate) fn plus(&self, other: &Self) -> Self {
         let (one, other, scale) = self.aligned(other);
 
-        Self::many(one + other, scale)
+        Self::many(one.lent().plus(other.lent()), scale)
     }
 
     pub(crate) fn minus(&self, other: &Self) -> Self {
         let (one, other, scale) = self.aligned(other);
 
-        Self::many(one - other, scale)
+        Self::many(one.lent().plus(other.lent().negated()), scale)
     }
 
     pub(crate) fn times(&self, other: &Self) -> Option<Self> {
         let scale = self.scale().checked_add(other.scale())?;
-        let product = match (self, other) {
-            (Self::Many(many, _), Self::Few(few)) | (Self::Few(few), Self::Many(many, _)) => many * few.value,
-            (one, other) => one.value() * other.value(),
-        };
 
-        Some(Self::many(product, scale))
+        Some(Self::many(self.value().lent().times(other.value().lent()), scale))
     }
 
     /// The quotient with `scale` decimals, and none of those after them, or none for a divisor of zero.
     pub(crate) fn over(&self, divisor: &Self, scale: u32) -> Option<Self> {
         let (one, other, _) = self.aligned(divisor);
-        let raised = if scale == 0 { one } else { one * BigInt::from(10).pow(scale) };
+        let raised = if scale == 0 { one } else { Value::Made(one.lent().times(Whole::power_of_ten(scale).lent())) };
 
-        Some(Self::many(raised.checked_div(&other)?, scale))
+        Some(Self::many(raised.lent().over(other.lent())?, scale))
     }
 
     /// What is left of the number after as many whole divisors as it holds, or none for a divisor of zero.
     pub(crate) fn rest(&self, divisor: &Self) -> Option<Self> {
         let (one, other, scale) = self.aligned(divisor);
-        if other.sign() == Sign::NoSign {
-            return None;
-        }
 
-        Some(Self::many(one % other, scale))
+        Some(Self::many(one.lent().rest(other.lent())?, scale))
     }
 
     pub(crate) fn order(&self, other: &Self) -> Ordering {
         let (one, other, _) = self.aligned(other);
 
-        one.cmp(&other)
+        one.lent().cmp(&other.lent())
     }
 
     pub(crate) fn text(&self) -> Text {
@@ -145,13 +158,13 @@ impl Number {
             Self::Few(few) => return few.text(),
             Self::Many(value, scale) => (value, *scale as usize),
         };
-        let digits = value.magnitude().to_string();
+        let digits = value.digits();
         let mut written = Vec::with_capacity(digits.len() + 2);
-        if value.sign() == Sign::Minus {
+        if value.is_below() {
             written.push(b'-');
         }
         written.resize(written.len() + (scale + 1).saturating_sub(digits.len()), b'0');
-        written.extend_from_slice(digits.as_bytes());
+        written.extend_from_slice(&digits);
         if scale > 0 {
             written.insert(written.len() - scale, b'.');
         }
@@ -313,9 +326,7 @@ impl Decimal {
     }
 
     fn within(value: i128, scale: u32) -> Option<Self> {
-        const MOST: u128 = 10u128.pow(DIGITS as u32);
-
-        (value.unsigned_abs() < MOST && scale as usize <= DIGITS).then_some(Self { value, scale })
+        (value.unsigned_abs() <= MOST && scale as usize <= DIGITS).then_some(Self { value, scale })
     }
 
     pub(crate) fn plus(self, other: Self) -> Option<Self> {

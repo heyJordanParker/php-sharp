@@ -152,14 +152,29 @@ fn few(text: &Text) -> Option<Decimal> {
 
 /// Calls `of` with two numbers of any size.
 fn of_any<T>(first: &Text, second: &Text, of: impl Fn(&Number, &Number) -> Option<T>) -> Option<T> {
-    let read = |text: &Text| match text.few() {
-        Some(few) => Some(Number::Few(few)),
-        None if text.number().is_some() => None,
-        None => Number::read(text),
+    let (one, other);
+    let first = match first.number() {
+        Some(held) => held,
+        None => {
+            one = number_of(first)?;
+            &one
+        }
     };
-    let (one, other) = (read(first), read(second));
+    let second = match second.number() {
+        Some(held) => held,
+        None => {
+            other = number_of(second)?;
+            &other
+        }
+    };
 
-    of(one.as_ref().or_else(|| first.number())?, other.as_ref().or_else(|| second.number())?)
+    of(first, second)
+}
+
+/// The number of a text that holds few digits, or that reads as one.
+#[inline]
+fn number_of(text: &Text) -> Option<Number> {
+    text.few().map(Number::Few).or_else(|| Number::read(text))
 }
 
 /// The decimals of a number.
@@ -184,7 +199,7 @@ fn canonical(text: &Text) -> Option<Text> {
     }
 
     // Each use of the number would read the digits again.
-    Some(Decimal::read(text).map_or_else(|| text.clone(), |few| Text::of_number(Number::Few(few))))
+    Some(Number::read(text).map_or_else(|| text.clone(), Text::of_number))
 }
 
 /// The answer of a `BcMath\Number`, which compiled code holds as its canonical text, or null where it throws.
