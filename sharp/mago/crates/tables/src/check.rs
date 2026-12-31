@@ -173,6 +173,8 @@ struct Checker<'tables> {
     /// The type parameters of the call being read that an argument has fixed, as a type argument of a class that
     /// stays what it is.
     fixed_arguments: Vec<TypeId>,
+    /// Whether an argument is being learned from, which fixes what a type that stays holds.
+    exact: bool,
     /// The plain PHP functions and methods whose result a caller must use.
     must_use: Vec<u32>,
     /// Whether the body is one that runs on no object: a static method's or a law's.
@@ -291,6 +293,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         condition_at: None,
         written_arguments: Vec::new(),
         fixed_arguments: Vec::new(),
+        exact: false,
         must_use: Vec::new(),
         no_this: false,
         generator: false,
@@ -1066,7 +1069,7 @@ impl Checker<'_> {
                 _ => 0,
             };
             for (number, (&one, &other)) in asked.iter().zip(taken.iter()).enumerate() {
-                if ways != 0 && self.types.shape(one) == Shape::Parameter && self.stays(ways, number) {
+                if self.exact && ways != 0 && self.types.shape(one) == Shape::Parameter && self.stays(ways, number) {
                     self.bind_exactly(one, other, given);
                 } else {
                     self.learn(one, other, given);
@@ -4691,7 +4694,9 @@ impl Checker<'_> {
             };
             let variable = self.types.make(Shape::Variable, (member << 8) | slot as u32, &[]);
             given.push((variable, written));
+            self.exact = true;
             self.learn(parameter, got, given);
+            self.exact = false;
             // A method's own type parameter is writable unless `readonly` is written before it.
             let declared = &self.types.all[parameter as usize];
             let ours = (self.declarations.members[member as usize].at.file as usize) < self.tables.files.len();
