@@ -118,7 +118,7 @@ impl Checker<'_> {
         for class in 1..self.declarations.classes.len() as u32 {
             let row = &self.declarations.classes[class as usize];
             let (kind, at) = (row.kind, row.at);
-            if matches!(kind, NodeKind::Interface | NodeKind::Extension)
+            if matches!(kind, NodeKind::Interface | NodeKind::Extension | NodeKind::EnumCase)
                 || at.file as usize >= self.tables.files.len()
                 || self.open(class)
             {

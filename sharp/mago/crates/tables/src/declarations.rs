@@ -399,7 +399,7 @@ impl Declarations {
             let number = self.classes.len() as u32;
             let mut members = HashMap::default();
             if let Some(list) = child(tables, item, NodeKind::FunctionLikeParameterList) {
-                for one in children(tables, list).collect::<Vec<_>>() {
+                for one in children(tables, list) {
                     let called = variable(tables, one);
                     let mut member = Self::blank(number, called, Sort::Property, one);
                     member.hint = child(tables, one, NodeKind::Hint);
@@ -415,7 +415,8 @@ impl Declarations {
                 above: vec![named],
                 members: HashMap::default(),
                 receiver: 0,
-                outer: number,
+                // What a case's block names, the machine names.
+                outer: machine,
                 attributes: Vec::new(),
                 internal,
             });
