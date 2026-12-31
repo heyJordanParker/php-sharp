@@ -148,7 +148,7 @@ pub fn preg_match_from<'subject>(
         // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
         let count = unsafe { search.run(offset, search.first) };
         // SAFETY: the match above filled the data from `subject`.
-        unsafe { regex.found(search.data, count, search.subject, warn) }
+        unsafe { regex.found(search.data, count, subject.chars_bytes(), warn) }
     }))
 }
 
@@ -168,7 +168,7 @@ pub fn preg_match_all_from<'subject>(
         return noted(Err(PregError::Internal));
     }
 
-    noted(MATCHER.with(|matcher| regex.all(regex.search_from(matcher, subject, offset), offset)))
+    noted(MATCHER.with(|matcher| regex.all(regex.search_from(matcher, subject, offset), subject.chars_bytes(), offset)))
 }
 
 /// The name of each group of a pattern that compiles, the whole match among them, by its number.
@@ -212,7 +212,7 @@ pub fn preg_match_all<'subject>(
 ) -> Result<Vec<Matches<'subject>>, PregError> {
     let regex = noted(cached("preg_match_all", pattern, warn))?;
 
-    noted(MATCHER.with(|matcher| regex.all(regex.search(matcher, subject), 0)))
+    noted(MATCHER.with(|matcher| regex.all(regex.search(matcher, subject), subject, 0)))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
@@ -570,8 +570,12 @@ impl Regex {
         unsafe { self.found(search.data, count, subject, warn) }
     }
 
-    fn all<'subject>(&self, search: Search<'subject>, start: usize) -> Result<Vec<Matches<'subject>>, PregError> {
-        let subject = search.subject;
+    fn all<'subject>(
+        &self,
+        search: Search<'_>,
+        subject: &'subject [u8],
+        start: usize,
+    ) -> Result<Vec<Matches<'subject>>, PregError> {
         let mut sets = Vec::new();
         self.each_match(search, (start, -1), |offsets, data| {
             // SAFETY: the data holds the match `offsets` came from.
