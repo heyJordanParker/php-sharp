@@ -1940,6 +1940,7 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
+        tracing::debug!("RESTHASH {:?}", rest.field_hashes());
         let mut rest_bytes = key.to_vec();
         rest_bytes.extend(encode_part(&rest)?);
         let mut tree = Tree::new();
