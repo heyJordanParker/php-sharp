@@ -2576,7 +2576,18 @@ impl Checker<'_> {
             NodeKind::Return => {
                 match parts.first() {
                     Some(&returned) => {
+                        let reached = !self.now.dead;
                         let value = self.value(returned, self.returns);
+                        // What a call that never returns gives is nothing to hand on.
+                        if reached
+                            && value == NEVER
+                            && matches!(
+                                self.kind(self.unwrapped(returned)),
+                                NodeKind::MethodCall | NodeKind::StaticMethodCall | NodeKind::FunctionCall
+                            )
+                        {
+                            self.found("never-return", returned);
+                        }
                         if let Some(all) = self.lambda {
                             self.lambda = Some(self.types.unite(all, value));
                         } else if self.generator && self.types.shape(self.returns) == Shape::Iterable {
