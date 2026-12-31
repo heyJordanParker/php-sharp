@@ -1,0 +1,17 @@
+namespace App.Loose;
+
+public class Shapes // expect: too-wide-member, unused-class
+{
+    public void all(List<int> list, int n, Shapes other) // expect: too-wide-member
+    {
+        const a = [other: 1]; // expect: invalid-array-element-key
+        const b = [...n]; // expect: invalid-array-element
+        const c = (int) other; // expect: invalid-operand
+        const d = list is null; // expect: impossible-type-comparison, redundant-comparison
+        const e = n == null; // expect: impossible-null-type-comparison, redundant-comparison
+        const [s, t] = n; // expect: invalid-destructuring-source
+        this.use(a, b, c, d, e, s, t);
+    }
+
+    private void use(Any? ...all) {}
+}
