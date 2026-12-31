@@ -14,6 +14,8 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -164,7 +166,14 @@ extern "C" void sharp_plan_free(Plan *plan) { delete plan; }
 // Writes the bitcode of one unit into a buffer that `sharp_unit_free` frees, and gives 0, or 1 when it can't. The
 // unit is read from the module's bitcode in a context of its own, with no other unit's function bodies, so each unit
 // can be cut by a thread of its own.
+static double cpu() {
+  timespec at;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &at);
+  return double(at.tv_sec) + double(at.tv_nsec) / 1e9;
+}
+
 extern "C" int sharp_unit(const Plan *plan, size_t unit, char **bytes, size_t *length) {
+  double t0 = cpu();
   LLVMContext context;
   MemoryBufferRef buffer(StringRef(plan->bitcode.data(), plan->bitcode.size()), "module");
   Expected<std::unique_ptr<Module>> read = getLazyBitcodeModule(buffer, context);
@@ -173,6 +182,7 @@ extern "C" int sharp_unit(const Plan *plan, size_t unit, char **bytes, size_t *l
     return 1;
   }
   Module &part = **read;
+  double t1 = cpu();
   size_t at = 0;
   for (Function &function : part) {
     uint8_t home = plan->functions[at++];
@@ -193,10 +203,12 @@ extern "C" int sharp_unit(const Plan *plan, size_t unit, char **bytes, size_t *l
     variable.setLinkage(GlobalValue::ExternalLinkage);
     variable.setComdat(nullptr);
   }
+  double t2 = cpu();
   if (Error failed = part.materializeAll()) {
     consumeError(std::move(failed));
     return 1;
   }
+  double t3 = cpu();
   // What the unit declares and never uses is left out, with the information of the code it would name.
   for (Function &function : make_early_inc_range(part)) {
     if (!function.isDeclaration()) {
@@ -218,9 +230,12 @@ extern "C" int sharp_unit(const Plan *plan, size_t unit, char **bytes, size_t *l
       variable.clearMetadata();
     }
   }
+  double t4 = cpu();
   SmallVector<char, 0> written;
   raw_svector_ostream stream(written);
   WriteBitcodeToFile(part, stream);
+  double t5 = cpu();
+  fprintf(stderr, "CUT %zu parse=%.2f strip=%.2f materialize=%.2f erase=%.2f write=%.2f total=%.2f\n", unit, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, t5 - t0);
   *bytes = static_cast<char *>(malloc(written.size()));
   memcpy(*bytes, written.data(), written.size());
   *length = written.size();
