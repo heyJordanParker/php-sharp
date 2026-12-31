@@ -255,7 +255,9 @@ impl Checker<'_> {
         if above.is_empty() {
             // A replaced member keeps its parent's name, and PHP#'s own are written in camel case.
             let written = self.text(name);
-            if sort == Sort::Method && !written.starts_with(b"__") && !mago_casing::is_camel_case(written) {
+            // An operator's name is no word.
+            let word = written.first().is_some_and(u8::is_ascii_alphabetic) && !written.starts_with(b"operator");
+            if sort == Sort::Method && word && !mago_casing::is_camel_case(written) {
                 self.found("method-name-case", at);
             }
 
@@ -307,9 +309,7 @@ impl Checker<'_> {
                     self.found("incompatible-readonly-modifier", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);
-                // A field that replaces a member is refused already, and its type goes with it.
-                let field = self.declarations.members[member as usize].field && !overrides;
-                if !field && (!self.fits(mine, theirs) || changes && !self.fits(theirs, mine)) {
+                if !self.fits(mine, theirs) || changes && !self.fits(theirs, mine) {
                     self.found("incompatible-property-type", at);
                 }
             }
