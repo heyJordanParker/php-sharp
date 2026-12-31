@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+public class Frond : Stem // expect: missing-template-parameter, too-wide-member, unused-class
+{
+    public override int? score { get; set; } = 1; // expect: incompatible-property-type
+    public override int only { get; set; } = 1; // expect: incompatible-readonly-modifier
+    public int count { get; set; } = 1; // expect: incompatible-static-modifier, missing-override-attribute, override-final-property
+}

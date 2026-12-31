@@ -1,0 +1,10 @@
+namespace App.Kin;
+
+public interface Labelled // expect: too-wide-member
+{
+    const int LIMIT = 1;
+
+    string label { get; }
+
+    int size { get; set; }
+}

@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+public interface Headed // expect: too-wide-member
+{
+    const int LIMIT = 2;
+
+    string title() => "x";
+}

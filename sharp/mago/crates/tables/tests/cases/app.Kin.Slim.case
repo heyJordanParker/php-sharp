@@ -1,0 +1,10 @@
+namespace App.Kin;
+
+public class Slim : Labelled // expect: too-wide-member, unused-class
+{
+    private const int LIMIT = 1; // expect: incompatible-constant-visibility
+
+    public int label => 1; // expect: incompatible-property-type
+
+    private int size { get; set; } = 1; // expect: incompatible-property-access, unused-property
+}

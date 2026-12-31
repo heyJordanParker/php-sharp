@@ -1,0 +1,10 @@
+namespace App.Kin;
+
+public class Dual : Labelled, Headed, Subtitled // expect: ambiguous-inherited-member, too-wide-member, unused-class
+{
+    public int LIMIT = 3;
+
+    public string label => "a";
+
+    public int size { get => 1; }
+}
