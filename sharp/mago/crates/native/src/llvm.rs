@@ -98,6 +98,7 @@ mod last;
 mod lasting;
 mod layouts;
 mod lengths;
+mod lettered;
 mod letters;
 mod loops;
 mod made;

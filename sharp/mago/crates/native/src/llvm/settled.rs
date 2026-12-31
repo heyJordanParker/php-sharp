@@ -32,8 +32,14 @@ use crate::mir::Type;
 const THIS: Local = Local(0);
 
 /// sharp/runtime's functions that make a list of what a text holds.
-const MADE: [&str; 5] =
-    ["sharp_text_code_points", "sharp_mb_str_split", "sharp_byte_values", "sharp_str_split", "sharp_explode"];
+const MADE: [&str; 6] = [
+    "sharp_text_code_points",
+    super::lettered::LETTERS,
+    "sharp_mb_str_split",
+    "sharp_byte_values",
+    "sharp_str_split",
+    "sharp_explode",
+];
 
 /// What is known of the program's fields.
 #[derive(Default)]

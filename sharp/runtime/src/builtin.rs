@@ -1020,6 +1020,17 @@ mod text {
         }
     }
 
+    /// The number of each character of the text, as [`sharp_letter_next`] gives it.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_letters(text: Taken) -> List<i64> {
+        if text.is_ascii() {
+            return List::beside(text.len(), text.iter().map(|&byte| i64::from(byte) | (1 << 32)));
+        }
+        let characters = split(&text, 1, b"UTF-8");
+
+        List::beside(characters.len(), characters.iter().map(|character| sharp_letter_of(character.clone())))
+    }
+
     /// The code point of each character, or null for a text that is not UTF-8.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_code_points(text: Taken) -> Option<List<i64>> {

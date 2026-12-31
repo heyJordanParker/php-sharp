@@ -274,12 +274,12 @@ impl Laid<'_> {
     /// Follows every value of the program.
     fn find(&mut self) {
         let program = self.program;
-        let mut starts = self.started();
-        let mut reached = self.reached(starts.clone());
+        let mut starts = started(program);
+        let mut reached = self::reached(program, &self.runs, starts.clone());
         let shows = program.worker.is_some() || reached.iter().any(|at| shows_objects(&program.functions[*at]));
         if shows {
             starts.extend(program.classes.iter().filter_map(|class| class.writes).map(|function| function.0));
-            reached = self.reached(starts.clone());
+            reached = self::reached(program, &self.runs, starts.clone());
         }
         for function in starts {
             self.leaves_function(function);
@@ -294,35 +294,6 @@ impl Laid<'_> {
             self.at = at;
             self.statements(&program.functions[at].body);
         }
-    }
-
-    /// The functions that code outside of the program's own runs.
-    fn started(&self) -> Vec<usize> {
-        let by_key = self.program.classes.iter().filter_map(|class| class.keyed).flat_map(|keyed| [keyed.0, keyed.1]);
-        let by_thread = self.program.worker.iter().flat_map(|worker| [worker.start, worker.stop]);
-
-        by_key.chain(by_thread).chain([self.program.main]).map(|function| function.0).collect()
-    }
-
-    /// The functions that these can run, themselves or through others. No other one ever runs.
-    fn reached(&self, starts: Vec<usize>) -> BTreeSet<usize> {
-        let mut reached: BTreeSet<usize> = starts.iter().copied().collect();
-        let mut waiting = starts;
-        while let Some(at) = waiting.pop() {
-            let mut calls = Vec::new();
-            borrow::each_in(&self.program.functions[at].body, &mut |node| match node {
-                borrow::Node::Expression(
-                    Expression::Call(called, _) | Expression::New(_, called, _) | Expression::Parallel(called, ..),
-                ) => calls.push(called.0),
-                borrow::Node::Expression(Expression::Invoke(slot, ..)) => {
-                    calls.extend(self.runs.get(*slot).into_iter().flatten());
-                }
-                _ => {}
-            });
-            waiting.extend(calls.into_iter().filter(|called| reached.insert(*called)));
-        }
-
-        reached
     }
 
     fn leaves_function(&mut self, function: usize) {
@@ -912,6 +883,42 @@ impl Laid<'_> {
             Place::Element(outer, _) => self.held_by(self.form_of(outer)?),
         }
     }
+}
+
+/// The functions that code outside of the program's own runs.
+fn started(program: &Program) -> Vec<usize> {
+    let by_key = program.classes.iter().filter_map(|class| class.keyed).flat_map(|keyed| [keyed.0, keyed.1]);
+    let by_thread = program.worker.iter().flat_map(|worker| [worker.start, worker.stop]);
+
+    by_key.chain(by_thread).chain([program.main]).map(|function| function.0).collect()
+}
+
+/// The functions that these can run, themselves or through others. No other one ever runs.
+fn reached(program: &Program, runs: &[BTreeSet<usize>], starts: Vec<usize>) -> BTreeSet<usize> {
+    let mut reached: BTreeSet<usize> = starts.iter().copied().collect();
+    let mut waiting = starts;
+    while let Some(at) = waiting.pop() {
+        let mut calls = Vec::new();
+        borrow::each_in(&program.functions[at].body, &mut |node| match node {
+            borrow::Node::Expression(
+                Expression::Call(called, _) | Expression::New(_, called, _) | Expression::Parallel(called, ..),
+            ) => calls.push(called.0),
+            borrow::Node::Expression(Expression::Invoke(slot, ..)) => {
+                calls.extend(runs.get(*slot).into_iter().flatten());
+            }
+            _ => {}
+        });
+        waiting.extend(calls.into_iter().filter(|called| reached.insert(*called)));
+    }
+
+    reached
+}
+
+/// Whether code of the program that runs hands an object to code that sees a value of any type.
+pub(super) fn shows(program: &Program) -> bool {
+    let reached = self::reached(program, &known::run_by_slot(program), started(program));
+
+    program.worker.is_some() || reached.iter().any(|at| shows_objects(&program.functions[*at]))
 }
 
 /// Whether some code of the function may look at the fields of an object it knows no class of.

@@ -24,6 +24,7 @@ use super::borrow::each_written;
 use super::borrow::is_quiet;
 use super::borrow::without_site;
 use super::layouts;
+use super::lettered;
 use super::value_type;
 use crate::mir::Binary;
 use crate::mir::Expression;
@@ -74,6 +75,7 @@ fn number(text: &[u8]) -> Option<i64> {
 
 pub(super) fn with_letters(mut program: Program) -> Program {
     let known = Known::of(&program);
+    lettered::with_lettered(&mut program, &known);
     for function in &mut program.functions {
         let mut locals = std::mem::take(&mut function.locals);
         walk::statements(&mut function.body, &mut Characters { known: &known, locals: &mut locals });
@@ -89,10 +91,12 @@ pub(super) fn with_letters(mut program: Program) -> Program {
 
 /// The functions of the library that ask what a character is, or make one.
 #[derive(Default)]
-struct Known {
+pub(super) struct Known {
     /// Each that asks whether every character is of a class, with the class as a pattern writes it.
     asks: HashMap<usize, Vec<u8>>,
     character: Option<usize>,
+    /// The one that gives the characters of a text.
+    pub characters: Option<usize>,
     repeat: Option<usize>,
     parse: Option<usize>,
     unwraps: Vec<usize>,
@@ -112,6 +116,7 @@ impl Known {
             };
             match function.name.as_slice() {
                 b"Int::toCharacter" if runs("sharp_mb_chr") => known.character = Some(id),
+                b"StringMembers::characters" if runs("sharp_mb_str_split") => known.characters = Some(id),
                 b"StringMembers::repeat" if runs("sharp_str_repeat") => known.repeat = Some(id),
                 b"Int::parse" => known.parse = Some(id),
                 b"Result::unwrap" if function.returns == Some(Type::Int) => known.unwraps.push(id),
@@ -129,6 +134,26 @@ impl Known {
 
         known
     }
+
+    /// Whether the function asks its first argument what character it is, or repeats it.
+    pub(super) fn asks_one(&self, called: FunctionId) -> bool {
+        self.asks.get(&called.0).is_some_and(|class| is_of(class, &Expression::Int(0)).is_some())
+            || Some(called.0) == self.repeat
+    }
+
+    pub(super) fn unwraps_one(&self, called: FunctionId) -> bool {
+        self.unwraps.contains(&called.0)
+    }
+
+    pub(super) fn parses(&self, called: FunctionId) -> bool {
+        Some(called.0) == self.parse
+    }
+}
+
+/// Has the expression ask the number that the local holds, where it reads the character as the local's text.
+pub(super) fn with_number(found: &mut Expression, letter: Local, known: &Known, locals: &mut Vec<Type>) {
+    let letters = std::iter::once((letter, Uses::default())).collect();
+    walk::expression(found, &mut Numbers { letters: &letters, places: Vec::new(), known, locals });
 }
 
 fn compare(operator: Binary, one: &Expression, other: i64) -> Expression {
