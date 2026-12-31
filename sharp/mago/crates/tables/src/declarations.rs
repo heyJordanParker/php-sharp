@@ -399,7 +399,8 @@ impl Declarations {
             let number = self.classes.len() as u32;
             let mut members = HashMap::default();
             if let Some(list) = child(tables, item, NodeKind::FunctionLikeParameterList) {
-                for one in children(tables, list) {
+                let fields: Vec<At> = children(tables, list).collect();
+                for one in fields {
                     let called = variable(tables, one);
                     let mut member = Self::blank(number, called, Sort::Property, one);
                     member.hint = child(tables, one, NodeKind::Hint);
