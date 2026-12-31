@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Arms // expect: unused-class
+public class Arms // expect: too-wide-member, unused-class
 {
     public int all(int n) // expect: too-wide-member
     {
@@ -24,7 +24,7 @@ public class Arms // expect: unused-class
         match (n) {
             1 => {
                 total = n * 2;
-                total == 2; // expect: unused-statement
+                total; // expect: unused-statement
             },
             default => {
                 total = "a"; // expect: invalid-local-assignment-value

@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Sums // expect: unused-class
+public class Sums // expect: too-wide-member, unused-class
 {
     public static int total(int n) => n; // expect: too-wide-member
 
