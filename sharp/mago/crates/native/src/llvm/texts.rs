@@ -16,6 +16,7 @@ use super::memory::Memory;
 use crate::characters;
 use crate::mir::Expression;
 use crate::mir::Local;
+use crate::views;
 use crate::walk::Node;
 use crate::walk::each;
 
@@ -289,6 +290,51 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         })
     }
 
+    /// Whether working out the end of a range writes nothing but the local that holds it.
+    fn is_counted_in(&self, end: &Expression) -> bool {
+        match end {
+            Expression::Assign(_, value) => self.is_quiet(value),
+            end => self.is_quiet(end),
+        }
+    }
+
+    /// The bytes of the part of a text where the condition says that it is there, and else those of the text the call
+    /// gives, which is kept: where they start, and how many there are with what is known of them.
+    fn view(
+        &mut self,
+        condition: &'body Expression,
+        part: &'body Expression,
+        called: &'body Expression,
+    ) -> Result<[BasicValueEnum<'context>; 2], Failure> {
+        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
+        let condition = self.condition(condition)?;
+        let (yes, no, after) = (self.block("part"), self.block("other"), self.block("after"));
+        self.builder.build_conditional_branch(condition, yes, no)?;
+        self.builder.position_at_end(yes);
+        let Some([start, length]) = self.in_place(part)? else {
+            return Err(Failure::new("a part is not read in place"));
+        };
+        let length = self.builder.build_or(length.into_int_value(), integer.const_int(KNOWN, false), "")?;
+        let read = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(no);
+        let given = self.value(called)?;
+        let [bytes, word] = self.known_words(given.into_pointer_value())?;
+        let bytes = self.builder.build_int_to_ptr(bytes.into_int_value(), pointer, "")?;
+        let made = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let start_at = self.builder.build_phi(pointer, "")?;
+        start_at.add_incoming(&[(&start, read), (&bytes, made)]);
+        let length_of = self.builder.build_phi(integer, "")?;
+        length_of.add_incoming(&[(&length, read), (&word, made)]);
+        let held = self.builder.build_phi(pointer, "")?;
+        held.add_incoming(&[(&pointer.const_null(), read), (&given, made)]);
+        self.keep(held.as_basic_value());
+
+        Ok([start_at.as_basic_value(), length_of.as_basic_value()])
+    }
+
     /// Whether both texts hold the same bytes, where those of one are read in place.
     pub(super) fn equals_in_place(
         &mut self,
@@ -416,6 +462,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::IntToText(number) => self.is_quiet(number),
             Expression::Runtime(characters::WRITTEN, _, taken) => self.is_quiet(&taken[0]),
             leaf if let Some((number, _)) = padded(leaf) => self.is_quiet(number),
+            leaf if let Some((condition, ..)) = views::view_of(leaf) => {
+                matches!(condition, Expression::Runtime(_, _, taken) if taken.iter().all(|taken| self.is_counted_in(taken)))
+            }
             leaf => reads(leaf) || self.is_quiet(leaf),
         });
         for leaf in leaves {
@@ -430,6 +479,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             if let Expression::Runtime(characters::WRITTEN, _, taken) = leaf {
                 let number = self.value(&taken[0])?.into_int_value();
                 values.push(Value::Bytes(self.character_bytes(number)?));
+                continue;
+            }
+            if let Some((condition, part, called)) = views::view_of(leaf) {
+                values.push(Value::Bytes(self.view(condition, part, called)?));
                 continue;
             }
             if let Some([start, length]) = self.in_place(leaf)? {

@@ -28,6 +28,9 @@ use crate::walk::parts;
 /// The runtime's text of a character that a number holds.
 pub(crate) const WRITTEN: &str = "sharp_text_of_character";
 
+/// The runtime's number of the character that a loop over a text is at.
+pub(crate) const WALKED: &str = "sharp_text_character_of";
+
 /// The most places that make a text of a character again, for a local that holds the number.
 const MADE_AGAIN: usize = 1;
 
@@ -58,7 +61,8 @@ pub(crate) fn hold(program: &mut Program) {
 fn reads_characters(function: &Function) -> bool {
     let mut reads = false;
     each_in(&function.body, &mut |node| {
-        reads |= matches!(node, Node::Expression(Expression::Runtime("sharp_text_letter", ..)));
+        reads |=
+            matches!(node, Node::Expression(Expression::Runtime("sharp_text_letter" | "sharp_text_character_end", ..)));
     });
 
     reads
@@ -68,11 +72,13 @@ impl Characters {
     /// The function with each local that can hold a character as a number holding it so, and the parameter too, or none
     /// where the parameter can't.
     fn changed(&mut self, function: Function, parameter: Option<Local>) -> Option<Function> {
+        let ends = ends(&function);
         let mut held = candidates(&function);
         held.extend(parameter);
         loop {
             let mut copy = function.clone();
-            let mut writer = Writer { all: self, held: &held, made: HashMap::default(), refused: HashSet::default() };
+            let (made, refused) = (HashMap::default(), HashSet::default());
+            let mut writer = Writer { all: self, held: &held, ends: &ends, made, refused };
             for statement in &mut copy.body {
                 writer.statement(statement);
             }
@@ -134,6 +140,20 @@ fn most(local: Local, parameter: Option<Local>) -> usize {
     if Some(local) == parameter { 0 } else { MADE_AGAIN }
 }
 
+/// The locals that hold where a character ends that a loop over a text is at.
+fn ends(function: &Function) -> HashSet<Local> {
+    let (mut found, mut others) = (HashSet::default(), Vec::new());
+    each_in(&function.body, &mut |node| match node {
+        Node::Statement(Statement::Set(local, Expression::Runtime("sharp_text_character_end", ..))) => {
+            _ = found.insert(*local);
+        }
+        node => changed_by(node, &mut |local| others.push(local)),
+    });
+    found.retain(|local| !others.contains(local));
+
+    found
+}
+
 /// The locals that only statements and plain assignments write.
 fn candidates(function: &Function) -> HashSet<Local> {
     let mut writes = vec![0isize; function.locals.len()];
@@ -176,6 +196,7 @@ fn number_of(literal: &[u8]) -> i64 {
 struct Writer<'all> {
     all: &'all mut Characters,
     held: &'all HashSet<Local>,
+    ends: &'all HashSet<Local>,
     /// How often a text is made of each local.
     made: HashMap<Local, usize>,
     /// The locals that are given what is no character.
@@ -221,6 +242,9 @@ impl Writer<'_> {
         match value {
             Expression::Local(local) | Expression::Assign(local, _) => self.held.contains(local),
             Expression::Runtime("sharp_text_letter", ..) => true,
+            Expression::Runtime("sharp_text_part", _, taken) => {
+                matches!(taken.as_slice(), [_, _, Expression::Local(end)] if self.ends.contains(end))
+            }
             Expression::At(_, value) | Expression::Then(_, value) => self.is_character(value),
             Expression::Conditional(_, one, other) => {
                 let throws = |value: &Expression| matches!(bare(value), Expression::Throw(..));
@@ -236,7 +260,8 @@ impl Writer<'_> {
     fn number(&mut self, value: &mut Expression) {
         match value {
             Expression::Runtime(symbol, kind, taken) => {
-                (*symbol, *kind) = ("sharp_text_character_at", Type::Int);
+                let is_walked = *symbol == "sharp_text_part";
+                (*symbol, *kind) = (if is_walked { WALKED } else { "sharp_text_character_at" }, Type::Int);
                 for taken in taken {
                     self.text(taken);
                 }
@@ -307,6 +332,11 @@ impl Writer<'_> {
                 let text = taken.pop().unwrap_or(Expression::Null(Type::Text));
                 *expression = Expression::Binary(Binary::Equal, Type::Text, Box::new(number), Box::new(text));
                 self.asked(expression, "sharp_text_has_character");
+            }
+            // Nobody reads what the first gives.
+            Expression::Then(first, value) if self.is_character(first) => {
+                self.number(first);
+                self.text(value);
             }
             Expression::Runtime(symbol @ "sharp_text_kinds", _, taken) if self.is_character(&taken[0]) => {
                 *symbol = "sharp_text_character_kinds";

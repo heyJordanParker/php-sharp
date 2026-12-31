@@ -6,6 +6,7 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::types::BasicType;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
@@ -15,6 +16,7 @@ use super::Failure;
 use super::Writer;
 use super::borrow::changed_by;
 use super::memory::Memory;
+use crate::characters;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
@@ -25,7 +27,7 @@ use crate::walk::each_in;
 /// The slots of where the bytes of each such local's text start, and of how many there are.
 pub(super) type Measured<'context> = HashMap<usize, [PointerValue<'context>; 2]>;
 
-const CUTS: [&str; 3] = ["sharp_text_character_end", "sharp_text_part", "sharp_text_after"];
+const CUTS: [&str; 4] = ["sharp_text_character_end", "sharp_text_part", "sharp_text_after", characters::WALKED];
 
 /// The locals that a loop cuts and that only one statement writes.
 fn cut(function: &Function) -> Vec<usize> {
@@ -146,19 +148,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(is_letter, letter, part)?;
         self.builder.position_at_end(letter);
         let byte = self.byte_at(start, first)?;
-        let single = self.letter(byte)?;
+        let is_number = symbol == characters::WALKED;
+        let single: BasicValueEnum<'context> = if is_number {
+            self.builder.build_int_z_extend(byte, integer, "")?.into()
+        } else {
+            self.letter(byte)?.into()
+        };
         self.builder.build_unconditional_branch(after)?;
         let single_end = self.current()?;
         self.builder.position_at_end(part);
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let signature = pointer.fn_type(&[pointer.into(), integer.into(), integer.into()], false);
-        let cuts = self.runtime_function("sharp_text_part", signature);
+        let signature = single.get_type().fn_type(&[pointer.into(), integer.into(), integer.into()], false);
+        let cuts = self.runtime_function(symbol, signature);
         let (text, _) = self.glance(text)?;
         let several = self.called(cuts, &[text.into(), first.into(), second.into()])?;
         self.builder.build_unconditional_branch(after)?;
         let several_end = self.current()?;
         self.builder.position_at_end(after);
-        let held = self.builder.build_phi(pointer, "")?;
+        let held = self.builder.build_phi(single.get_type(), "")?;
         held.add_incoming(&[(&single, single_end), (&several, several_end)]);
 
         Ok(Some(held.as_basic_value()))

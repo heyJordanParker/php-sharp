@@ -16,13 +16,8 @@ use crate::take::stripped;
 
 /// Has each statement of the program that puts characters into a text, or takes some out, do so in the text.
 pub(crate) fn splice(program: &mut Program) {
-    let named = |name: &[u8]| -> Vec<bool> {
-        let ends = |function: &Function| function.name == name;
-
-        program.functions.iter().map(ends).collect()
-    };
-    let library = Library { part: named(b"StringMembers::substring"), length: named(b"StringMembers::length") };
-    if !library.part.contains(&true) {
+    let library = Library::of(program);
+    if !library.takes_parts() {
         return;
     }
     for function in &mut program.functions {
@@ -32,7 +27,7 @@ pub(crate) fn splice(program: &mut Program) {
 }
 
 /// Which functions are the library's `substring` and `length`.
-struct Library {
+pub(crate) struct Library {
     part: Vec<bool>,
     length: Vec<bool>,
 }
@@ -137,6 +132,25 @@ fn joined<'body>(value: &'body Expression, parts: &mut Vec<&'body Expression>) {
 }
 
 impl Library {
+    pub(crate) fn of(program: &Program) -> Self {
+        let named = |name: &[u8]| -> Vec<bool> {
+            let ends = |function: &Function| function.name == name;
+
+            program.functions.iter().map(ends).collect()
+        };
+
+        Self { part: named(b"StringMembers::substring"), length: named(b"StringMembers::length") }
+    }
+
+    /// Whether the program takes a part of a text anywhere.
+    pub(crate) fn takes_parts(&self) -> bool {
+        self.part.contains(&true)
+    }
+
+    pub(crate) fn is_part(&self, function: usize) -> bool {
+        self.part[function]
+    }
+
     /// From where to where the expression takes characters of the text, to its end where the second is none.
     fn part_of(&self, expression: &Expression, text: &Expression) -> Option<(Expression, Option<Expression>)> {
         let Expression::Call(called, arguments) = expression else {

@@ -6,6 +6,7 @@
 #[cfg(feature = "llvm")]
 mod asked;
 mod builtins;
+#[cfg(feature = "llvm")]
 mod characters;
 #[cfg(feature = "llvm")]
 mod choices;
@@ -53,6 +54,8 @@ mod splice;
 mod sums;
 #[cfg(feature = "llvm")]
 mod take;
+#[cfg(feature = "llvm")]
+mod views;
 mod walk;
 pub mod web;
 

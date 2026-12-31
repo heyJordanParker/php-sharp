@@ -1421,26 +1421,33 @@ pub unsafe extern "C" fn sharp_text_append_one(text: Text, start: *const u8, wor
     let length = (word & LENGTH) as usize;
     let total = before + length;
     let kept = known & word & UTF8_ASCII;
+    if text.holders() != 1 || length > MANY {
+        // SAFETY: the caller's contract above.
+        return unsafe { append_with_room(text, start, word) };
+    }
     // SAFETY: nobody else holds the text that changes. One that ends in its bytes has zeros up to the end of the last
     // word, and only a text with a buffer has the table.
     unsafe {
-        if text.holders() != 1 || length > MANY {
-            return append_with_room(text, start, word);
-        }
         // This calls nothing, so it saves no register.
-        let room = if known & GROWN == 0 { before.next_multiple_of(8) } else { room_of(before) };
-        if known & APART == 0 && total <= room {
-            let object = text.0.0.cast::<Object<Bytes>>();
-            copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
-            (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept | known & GROWN) };
+        if known & APART != 0 {
+            if std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+                let held = &mut text.0.0.cast::<Object<Buffered>>().as_mut().body;
+                if held.capacity >= total {
+                    copy(start, held.apart.start.as_ptr().add(before), length);
+                    held.apart.bytes = Bytes { word: AtomicU64::new(total as u64 | APART | kept) };
 
-            return text;
-        }
-        if let Some((held, total)) = text.buffer_with_room(length) {
-            copy(start, held.apart.start.as_ptr().add(before), length);
-            held.apart.bytes = Bytes { word: AtomicU64::new(total as u64 | APART | kept) };
+                    return text;
+                }
+            }
+        } else {
+            let room = if known & GROWN == 0 { before.next_multiple_of(8) } else { room_of(before) };
+            if total <= room {
+                let object = text.0.0.cast::<Object<Bytes>>();
+                copy(start, object.add(1).cast::<u8>().as_ptr().add(before), length);
+                (*object.as_ptr()).body = Bytes { word: AtomicU64::new(total as u64 | kept | known & GROWN) };
 
-            return text;
+                return text;
+            }
         }
         append_with_room(text, start, word)
     }
@@ -1643,6 +1650,12 @@ fn character_bytes(held: &[u8; 8]) -> &[u8] {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_at(letters: ManuallyDrop<Text>, index: i64) -> i64 {
     letters.character(index as usize).into()
+}
+
+/// The bytes of the character between the two places of the text, as a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_of(text: ManuallyDrop<Text>, start: i64, end: i64) -> i64 {
+    text[start as usize..end as usize].iter().rev().fold(0, |number, byte| (number << 8) | i64::from(*byte))
 }
 
 /// Whether the text is the character whose bytes the number holds.
