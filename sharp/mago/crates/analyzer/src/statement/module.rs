@@ -1201,9 +1201,11 @@ pub(crate) fn analyze_imports(context: &mut Context<'_, '_>, metadata: &ModuleMe
     }
 }
 
-/// Spec section 23: the error of each import whose namespace leads back to the importing file's, directly or through
-/// other namespaces, a parent and its child among them, as Go refuses every import cycle between packages. The edges
-/// are the project's imports, and the namespace is the unit. The codebase's population finds each cycle once,
+/// Spec section 23: the error of each import that closes a cycle between namespaces.
+///
+/// An import closes a cycle when its namespace leads back to the importing file's, directly or through other
+/// namespaces, a parent and its child among them, as Go refuses every import cycle between packages. The edges are the
+/// project's imports, and the namespace is the unit. The codebase's population finds each cycle once,
 /// [`CodebaseMetadata::import_cycles`], and each error names the namespaces of the cycle, the other file's import that
 /// closes it, and the two ways out. A cycle is a fact of the whole project, so the caller makes these errors afresh
 /// with each report, and no file's analysis holds one.
