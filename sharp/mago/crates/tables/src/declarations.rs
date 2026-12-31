@@ -48,6 +48,8 @@ pub struct Parameter {
     pub hint: Option<At>,
     pub default: bool,
     pub variadic: bool,
+    /// Whether plain PHP takes it by reference.
+    pub by_reference: bool,
     /// The type it takes, once a call or the body asks.
     pub taken: Option<TypeId>,
 }
@@ -601,6 +603,7 @@ fn parameters(tables: &mut Tables, list: At) -> Box<[Parameter]> {
             hint: child(tables, one, NodeKind::Hint),
             default: child(tables, one, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
             variadic: name(tables, one) != 0,
+            by_reference: false,
             taken: None,
         });
     }

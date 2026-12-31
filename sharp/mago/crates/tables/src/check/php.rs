@@ -348,6 +348,7 @@ impl Checker<'_> {
                     hint: None,
                     default: one.flags.has_default(),
                     variadic: one.flags.is_variadic(),
+                    by_reference: one.flags.is_by_reference(),
                     taken: None,
                 }
             })

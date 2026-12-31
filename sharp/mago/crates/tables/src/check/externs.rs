@@ -118,6 +118,7 @@ impl Checker<'_> {
                 hint: None,
                 default: self.child(parameter, NodeKind::FunctionLikeParameterDefaultValue).is_some(),
                 variadic,
+                by_reference: false,
                 taken: Some(taken),
             });
         }

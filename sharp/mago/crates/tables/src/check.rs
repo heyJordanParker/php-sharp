@@ -2776,6 +2776,12 @@ impl Checker<'_> {
                     self.selected_by_text(arm, matched, of);
                 }
                 self.exhaustive(at, matched, of, arms);
+                let lone = arms.iter().all(|&arm| {
+                    self.parts(arm).iter().all(|&inner| self.kind(inner) == NodeKind::PatternMatchDefaultArm)
+                });
+                if lone && !arms.is_empty() {
+                    self.found("match-expression-only-default-arm", at);
+                }
                 let before = self.now.clone();
                 let mut all = NEVER;
                 for &arm in arms {
@@ -3679,6 +3685,11 @@ impl Checker<'_> {
             };
             had[slot] = true;
             let mut parameter = self.parameter_of(member, slot);
+            let placed =
+                matches!(self.kind(value), NodeKind::ConstantAccess | NodeKind::PropertyAccess | NodeKind::ArrayAccess);
+            if self.declarations.members[member as usize].parameters[slot].by_reference && !placed {
+                self.found("invalid-pass-by-reference", value);
+            }
             // A variadic parameter takes one element at a time, or a whole list that is spread.
             let spread = self.name(argument) != 0 && self.kind(argument) == NodeKind::PositionalArgument;
             if self.declarations.members[member as usize].parameters[slot].variadic && !spread {
