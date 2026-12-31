@@ -4325,7 +4325,7 @@ impl Checker<'_> {
         let owner = &self.declarations.members[member as usize];
         let sort = owner.sort;
         let through_class = named && matches!(self.kind(before), NodeKind::ConstantAccess | NodeKind::GenericClass);
-        let written = owner.at;
+        let (written, is_static) = (owner.at, owner.is_static);
         let interface = through_class
             && self.types.shape(of) == Shape::Class
             && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Interface;
@@ -4337,7 +4337,7 @@ impl Checker<'_> {
         }
         if interface && sort == Sort::Method {
             self.found("static-access-on-interface", at);
-        } else if through_class && sort == Sort::Method && !owner.is_static && self.find(of, called).is_some() {
+        } else if through_class && sort == Sort::Method && !is_static && self.find(of, called).is_some() {
             self.found("invalid-static-method-access", at);
         }
         self.reach(member, false, at, "invalid-method-access");
