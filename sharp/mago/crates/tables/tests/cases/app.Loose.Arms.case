@@ -25,6 +25,7 @@ public class Arms // expect: too-wide-member, unused-class
             1 => {
                 total = n * 2;
                 total; // expect: unused-statement
+                total == 2; // expect: unused-statement
             },
             default => {
                 total = "a"; // expect: invalid-local-assignment-value

@@ -2433,14 +2433,21 @@ impl Checker<'_> {
             | NodeKind::ArrowFunction
             | NodeKind::Closure
             | NodeKind::Array => true,
+            // `??`, `&&` and `||` may run their right side for what it does.
             NodeKind::Binary => {
                 let parts = self.parts(at);
                 parts.len() == 3
-                    && self.text(self.name(parts[1])) == b"??"
-                    && matches!(
-                        self.kind(parts[2]),
-                        NodeKind::ConstantAccess | NodeKind::Literal | NodeKind::LiteralString
-                    )
+                    && !(matches!(self.text(self.name(parts[1])), b"??" | b"&&" | b"||" | b"and" | b"or")
+                        && matches!(
+                            self.kind(self.unwrapped(parts[2])),
+                            NodeKind::MethodCall
+                                | NodeKind::NullSafeMethodCall
+                                | NodeKind::StaticMethodCall
+                                | NodeKind::FunctionCall
+                                | NodeKind::Assignment
+                                | NodeKind::Instantiation
+                                | NodeKind::Throw
+                        ))
             }
             _ => false,
         }
