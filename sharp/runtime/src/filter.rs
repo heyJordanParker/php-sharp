@@ -141,11 +141,12 @@ pub fn float(text: &[u8], flags: i64, decimal: u8, thousands: &[u8]) -> Option<f
 /// Whether `filter_var` with `FILTER_VALIDATE_IP` answers `text` under its flags.
 #[must_use]
 pub fn ip(text: &[u8], flags: i64) -> bool {
-    let six = text.contains(&b':');
-    if (flags & (IPV4 | IPV6) == IPV4 && six) || (flags & (IPV4 | IPV6) == IPV6 && !six) {
+    // Only an address of IPv4 holds no `:`, so the one that is read first needs no search for it.
+    let four = ipv4(text);
+    if !four && !ipv6(text) {
         return false;
     }
-    if !(if six { ipv6(text) } else { ipv4(text) }) {
+    if (flags & (IPV4 | IPV6) == IPV4 && !four) || (flags & (IPV4 | IPV6) == IPV6 && four) {
         return false;
     }
     if flags & (GLOBAL_RANGE | NO_PRIV_RANGE | NO_RES_RANGE) == 0 {
@@ -253,30 +254,26 @@ pub fn percent_encoded(text: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn ipv4(text: &[u8]) -> bool {
-    let (mut dots, mut digits, mut value) = (0, 0, 0u32);
-    for &byte in text {
-        match byte {
-            b'0'..=b'9' => {
-                // A leading 0 would write an octal number, which no address holds.
-                if digits > 0 && value == 0 {
-                    return false;
-                }
-                value = value * 10 + u32::from(byte - b'0');
-                digits += 1;
-                if value > 255 {
-                    return false;
-                }
-            }
-            b'.' if digits > 0 => {
-                dots += 1;
-                digits = 0;
-                value = 0;
-            }
-            _ => return false,
+    let mut rest = text;
+    for octet in 0..4 {
+        if octet > 0 {
+            let [b'.', after @ ..] = rest else {
+                return false;
+            };
+            rest = after;
         }
+        // An octet is 0 to 255, with no 0 before it, which would write an octal number.
+        rest = match rest {
+            [b'2', b'5', b'0'..=b'5', after @ ..]
+            | [b'2', b'0'..=b'4', b'0'..=b'9', after @ ..]
+            | [b'1', b'0'..=b'9', b'0'..=b'9', after @ ..]
+            | [b'1'..=b'9', b'0'..=b'9', after @ ..]
+            | [b'0'..=b'9', after @ ..] => after,
+            _ => return false,
+        };
     }
 
-    dots == 3 && digits > 0
+    rest.is_empty()
 }
 
 /// _php_filter_validate_ipv6.

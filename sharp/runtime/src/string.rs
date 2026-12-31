@@ -293,6 +293,7 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
 
 /// PHP's `chr`: the byte of `value`, which wraps around outside 0 to 255, with a warning.
 #[must_use]
+#[inline]
 pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
     if !(0..=255).contains(&value) {
         warn(&format!(

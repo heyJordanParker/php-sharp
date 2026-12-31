@@ -440,8 +440,8 @@ fn main() {
     for (size, data) in [("short", &b"a,b,c"[..]), ("long", commas.as_slice())] {
         answered!("explode", size, |v| joined(&v.unwrap()), string::explode(b",", black_box(data), i64::MAX));
     }
-    for (size, value) in [("short", 65), ("long", 1089)] {
-        answered!("chr", size, |v| vec![v], string::chr(black_box(value) % 256, &mut |_| {}));
+    for (size, value) in [("short", 65i64), ("long", 1089)] {
+        answered!("chr", size, |v| vec![v], string::chr(black_box(value).rem_euclid(256), &mut |_| {}));
     }
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
         answered!("bccomp", size, |v| text(v.unwrap()), bcmath::bccomp(black_box(one.as_bytes()), two.as_bytes(), 2));

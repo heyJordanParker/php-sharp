@@ -1,3 +1,6 @@
+use std::net::Ipv4Addr;
+use std::str::FromStr;
+
 use sharp_runtime::filter::boolean;
 use sharp_runtime::filter::email;
 use sharp_runtime::filter::hostname;
@@ -29,6 +32,26 @@ fn ip_takes_both_versions_of_an_address() {
     }
     for invalid in ["", "1.2.3", "1.2.3.4.5", "256.1.1.1", "01.2.3.4", ":1", "1::2::3", "12345::", "1:2:3:4:5:6:7"] {
         assert!(!ip(invalid.as_bytes(), 0), "{invalid}");
+    }
+}
+
+#[test]
+fn ip_reads_an_address_of_ipv4_as_the_standard_library_does() {
+    let octets =
+        ["", "0", "00", "05", "1", "9", "10", "99", "100", "199", "200", "249", "250", "255", "256", "300", "1a"];
+    for first in octets {
+        for last in octets {
+            for text in [
+                format!("{first}.1.2.{last}"),
+                format!("1.{first}.{last}.2"),
+                format!("{first}.{last}.1"),
+                format!("1.2.3.{first}.{last}"),
+                format!("1.2.3.{first}{last}"),
+                format!("1..2.{first}.{last}"),
+            ] {
+                assert_eq!(ip(text.as_bytes(), 0), Ipv4Addr::from_str(&text).is_ok(), "{text}");
+            }
+        }
     }
 }
 
