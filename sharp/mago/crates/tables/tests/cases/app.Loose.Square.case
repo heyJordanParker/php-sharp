@@ -2,6 +2,8 @@ namespace App.Loose;
 
 public class Square : Shape // expect: too-wide-member, unused-class
 {
+    public override int sides { get; set; } = 4;
+
     public override void draw()
     {
         super.draw(); // expect: abstract-super-call

@@ -305,7 +305,9 @@ impl Checker<'_> {
                 if self.width(member) < self.width(replaced) || unwritable {
                     self.found("incompatible-property-access", at);
                 }
-                if !interface && (mine == Some(false)) != (theirs == Some(false)) {
+                // An abstract property stores nothing, so it is not readonly.
+                let stored = !self.modified(one_at, b"abstract");
+                if !interface && (mine == Some(false)) != (stored && theirs == Some(false)) {
                     self.found("incompatible-readonly-modifier", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);
