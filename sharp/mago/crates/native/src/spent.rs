@@ -11,6 +11,7 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::take::bare;
+use crate::take::bare_mut;
 use crate::walk::Node;
 use crate::walk::blocks;
 use crate::walk::each_in;
@@ -23,7 +24,7 @@ pub(crate) fn spend(program: &mut Program) {
     for function in &mut program.functions {
         let mut uses = Uses { reads: vec![0; function.locals.len()], writes: vec![0; function.locals.len()] };
         each_in(&function.body, &mut |node| uses.node(node));
-        block(&mut function.body, &uses);
+        block(&mut function.body, &mut uses, function.parameters, &function.locals);
     }
 }
 
@@ -57,9 +58,11 @@ impl Uses {
     }
 }
 
-fn block(statements: &mut [Statement], uses: &Uses) {
+fn block(statements: &mut Vec<Statement>, uses: &mut Uses, parameters: usize, locals: &[Type]) {
+    hand_on(statements, uses, parameters, locals);
+    leave_missing(statements, uses, locals);
     for at in 0..statements.len() {
-        blocks(&mut statements[at], &mut |statements| block(statements, uses));
+        blocks(&mut statements[at], &mut |statements| block(statements, uses, parameters, locals));
         let (before, after) = statements.split_at_mut(at);
         let Some(Statement::Loop { condition, body, step, test_first: true }) = after.first_mut() else {
             continue;
@@ -68,8 +71,8 @@ fn block(statements: &mut [Statement], uses: &Uses) {
             continue;
         };
         // Its count and the element are what reads it, and each index comes once.
-        let is_read_once = uses.reads[list.0] == 2 && uses.writes[list.0] == 1;
-        if !is_read_once || uses.writes[index.0] != 2 || !is_next(step, index) || !is_made(before, list) {
+        let is_read_once = uses.reads[list.0] == 2;
+        if !is_read_once || uses.writes[index.0] != 2 || !is_next(step, index) || !is_made(before, list, uses) {
             continue;
         }
         for statement in body {
@@ -83,6 +86,59 @@ fn block(statements: &mut [Statement], uses: &Uses) {
                 *value = Expression::Take(Box::new(Place::Local(list)), turn, None, *of);
             }
         }
+    }
+}
+
+/// Has the local that a list ends up in take it at once, where another only holds it until then.
+fn hand_on(statements: &mut Vec<Statement>, uses: &Uses, parameters: usize, locals: &[Type]) {
+    let mut at = 0;
+    while at < statements.len() {
+        if let Statement::Set(to, value) = &statements[at]
+            && let Expression::Local(from) = *bare(value)
+            && from.0 >= parameters
+            && locals[from.0] == locals[to.0]
+            && [(uses.reads[from.0], uses.writes[from.0]), (1, uses.writes[to.0])] == [(1, 1); 2]
+            && let to = *to
+            && let Some(Statement::Set(held, _)) =
+                statements[..at].iter_mut().find(|one| matches!(one, Statement::Set(set, _) if *set == from))
+        {
+            *held = to;
+            statements.remove(at);
+        } else {
+            at += 1;
+        }
+    }
+}
+
+/// Sets a list that has another in its place where it is missing, as `made() ?? []`, with no second local that holds it.
+fn leave_missing(statements: &mut Vec<Statement>, uses: &mut Uses, locals: &[Type]) {
+    let mut at = 0;
+    while at < statements.len() {
+        if let Statement::Set(list, value) = &mut statements[at]
+            && matches!(locals[list.0], Type::List(_))
+            && uses.writes[list.0] == 1
+            && let Expression::Conditional(missing, other, held) = bare_mut(value)
+            && let Expression::IsNull(assigned) = bare_mut(missing)
+            && let Expression::Assign(first, made) = bare_mut(assigned)
+            && *bare(held) == Expression::Local(*first)
+            && locals[first.0] == locals[list.0]
+            && uses.reads[first.0] == 1
+            && uses.writes[first.0] == 1
+        {
+            let (list, made) = (*list, std::mem::replace(made.as_mut(), Expression::Int(0)));
+            let other = std::mem::replace(other.as_mut(), Expression::Int(0));
+            uses.reads[first.0] = 0;
+            uses.writes[first.0] = 0;
+            uses.writes[list.0] = 2;
+            let missing = Statement::If {
+                condition: Expression::IsNull(Box::new(Expression::Local(list))),
+                then: vec![Statement::Set(list, other)],
+                otherwise: Vec::new(),
+            };
+            statements.splice(at..=at, [Statement::Set(list, made), missing]);
+            at += 1;
+        }
+        at += 1;
     }
 }
 
@@ -116,12 +172,23 @@ fn is_next(step: &[Statement], index: Local) -> bool {
     *to == index && *bare(one) == Expression::Local(index) && *bare(other) == Expression::Int(1)
 }
 
-/// Whether the statements before the loop give the local a list that a call made.
-fn is_made(before: &[Statement], list: Local) -> bool {
-    let set = before.iter().rev().take(2).find_map(|statement| match statement {
-        Statement::Set(local, value) if *local == list => Some(value),
-        _ => None,
-    });
+/// Whether the statements before the loop give the local a list that a call made, or one that is new in its place.
+fn is_made(before: &[Statement], list: Local, uses: &Uses) -> bool {
+    let is_call = |value: &Expression| matches!(bare(value), Expression::Call(..) | Expression::Runtime(..));
+    let Some(set) = before.iter().rposition(|one| matches!(one, Statement::Set(local, _) if *local == list)) else {
+        return false;
+    };
+    let Statement::Set(_, value) = &before[set] else {
+        return false;
+    };
+    let is_new = match before.get(set + 1) {
+        Some(Statement::If { condition: Expression::IsNull(missing), then, .. })
+            if **missing == Expression::Local(list) =>
+        {
+            matches!(then.as_slice(), [Statement::Set(_, Expression::List(..))])
+        }
+        _ => false,
+    };
 
-    set.is_some_and(|value| matches!(bare(value), Expression::Call(..) | Expression::Runtime(..)))
+    is_call(value) && uses.writes[list.0] == 1 + usize::from(is_new)
 }

@@ -559,7 +559,7 @@ pub(crate) fn bare(mut expression: &Expression) -> &Expression {
     expression
 }
 
-fn bare_mut(mut expression: &mut Expression) -> &mut Expression {
+pub(crate) fn bare_mut(mut expression: &mut Expression) -> &mut Expression {
     while let Expression::At(_, inner) = expression {
         expression = inner;
     }
