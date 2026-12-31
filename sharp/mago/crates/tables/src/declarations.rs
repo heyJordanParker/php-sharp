@@ -1,5 +1,7 @@
 //! The classes and members the rows declare. A type hint stays a row until something asks for its type.
 
+use std::collections::hash_map::Entry;
+
 use mago_hash::HashMap;
 
 use mago_syntax::cst::NodeKind;
@@ -135,6 +137,8 @@ pub struct Declarations {
     pub imported: Vec<(At, Name)>,
     /// The methods of extensions, by their name.
     pub extensions: HashMap<Name, Vec<u32>>,
+    /// Each declaration of a name that one before it declares, which keeps the name.
+    pub repeated: Vec<At>,
 }
 
 /// The children of the row `of` in its file.
@@ -345,7 +349,12 @@ impl Declarations {
                 class.members.insert(called, member);
             }
         }
-        self.by_name.insert(full, number);
+        match self.by_name.entry(full) {
+            Entry::Occupied(_) => self.repeated.push(at),
+            Entry::Vacant(free) => {
+                free.insert(number);
+            }
+        }
         self.classes[number as usize] = class;
     }
 

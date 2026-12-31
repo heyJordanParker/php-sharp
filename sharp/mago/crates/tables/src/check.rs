@@ -240,6 +240,9 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         renamed: Vec::new(),
         report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
     };
+    for at in std::mem::take(&mut checker.declarations.repeated) {
+        checker.found("duplicate-definition", at);
+    }
     checker.record_reaches();
     checker.root_namespaces();
     checker.externs();

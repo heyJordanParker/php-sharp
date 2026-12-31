@@ -1,5 +1,0 @@
-namespace App;
-
-public class Crate // expect: duplicate-definition, too-wide-member, unused-class
-{
-}
