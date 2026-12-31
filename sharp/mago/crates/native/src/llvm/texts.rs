@@ -16,6 +16,7 @@ use super::memory::Memory;
 use crate::characters;
 use crate::mir::Expression;
 use crate::mir::Local;
+use crate::mir::Statement;
 use crate::views;
 use crate::walk::Node;
 use crate::walk::each;
@@ -564,7 +565,9 @@ fn writes(part: &Expression, local: Local) -> bool {
     let mut found = false;
     each(part, &mut |node| {
         super::borrow::changed_by(node, &mut |changed| found |= changed == local);
-        found |= matches!(node, Node::Statement(_));
+        // What stands before a part of a function that the caller took over only sets locals.
+        found |= matches!(node, Node::Statement(statement)
+            if !matches!(statement, Statement::Set(..) | Statement::Evaluate(_) | Statement::Inline(_)));
     });
 
     found
