@@ -1360,6 +1360,54 @@ impl Checker<'_> {
         }
     }
 
+    /// Refuses a `using` local whose block has nothing to dispose.
+    fn disposes(&mut self, parts: &[At]) {
+        let value = parts
+            .iter()
+            .copied()
+            .find(|&one| !matches!(self.kind(one), NodeKind::Hint | NodeKind::LocalTarget | NodeKind::Modifier));
+        let (Some(value), Some(&held)) = (value, self.now.types.last()) else {
+            return;
+        };
+        if held != ANY && held != NEVER && !self.is_a(held, b"Sharp\\Disposable") {
+            self.found("using-not-disposable", value);
+        }
+    }
+
+    /// Refuses at `named` an object of an effect class, which only a module binding creates.
+    fn effect_object(&mut self, class: u32, at: At, named: At) {
+        let mut all = self.ancestors(class);
+        all.push(class);
+        let effect = all.into_iter().any(|one| {
+            let declared = self.declarations.classes[one as usize].at;
+
+            self.is_effect_class(one)
+                && (declared.file as usize) < self.tables.files.len()
+                && !self.modified(declared, b"abstract")
+        });
+        let bound = effect
+            && (0..at.row).any(|row| {
+                let one = At { file: at.file, row };
+
+                self.kind(one) == NodeKind::Module && self.tables.files[at.file as usize][row as usize].end > at.row
+            });
+        if effect && !bound {
+            self.found("effect-object-outside-module", named);
+        }
+    }
+
+    /// Refuses at `at` a method read as a value when its `when` must be shown at each call.
+    fn conditioned_value(&mut self, member: u32, at: At) {
+        let declared = &self.declarations.members[member as usize];
+        let (sort, written) = (declared.sort, declared.at);
+        if sort == Sort::Method
+            && (written.file as usize) < self.tables.files.len()
+            && self.condition_of(written).is_some()
+        {
+            self.found("unshown-condition", at);
+        }
+    }
+
     /// Refuses the constructor `member` that `at` names as a value: `new` alone calls it.
     fn constructor_value(&mut self, member: u32, at: At) {
         let declared = self.declarations.members[member as usize].at;
@@ -2159,7 +2207,7 @@ impl Checker<'_> {
                     if self.does_nothing(one) {
                         self.found("unused-statement", one);
                     }
-                    if self.is_result(held) {
+                    if self.is_a(held, b"Sharp\\Result") {
                         self.found("discarded-result", one);
                     }
                     if self.run(held) != held {
@@ -2172,6 +2220,9 @@ impl Checker<'_> {
             NodeKind::LocalDeclaration => {
                 let constant = self.text(self.name(at)) == b"const";
                 self.declaration(&parts, constant);
+                if self.text(self.name(at)) == b"using" {
+                    self.disposes(&parts);
+                }
             }
             NodeKind::Return => {
                 match parts.first() {
@@ -3486,16 +3537,16 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether every value of `of` is a `Result`, whose failure a caller handles.
-    fn is_result(&mut self, of: TypeId) -> bool {
+    /// Whether every value of `of` is an object of the class or interface `name`.
+    fn is_a(&mut self, of: TypeId, name: &[u8]) -> bool {
         match self.types.shape(of) {
-            Shape::Union => self.types.all[of as usize].arguments.clone().into_iter().all(|one| self.is_result(one)),
+            Shape::Union => self.types.all[of as usize].arguments.clone().into_iter().all(|one| self.is_a(one, name)),
             Shape::Class => {
                 let class = self.types.all[of as usize].key;
                 let mut all = self.ancestors(class);
                 all.push(class);
 
-                all.into_iter().any(|one| self.text(self.declarations.classes[one as usize].name) == b"Sharp\\Result")
+                all.into_iter().any(|one| self.text(self.declarations.classes[one as usize].name) == name)
             }
             _ => false,
         }
@@ -3770,6 +3821,7 @@ impl Checker<'_> {
 
             return self.unknown("a property of another type");
         };
+        self.conditioned_value(member, at);
         if named {
             self.constructor_value(member, at);
         }
@@ -3934,7 +3986,8 @@ impl Checker<'_> {
             }
             let reached = !self.now.dead;
             let mut got = self.value(value, wanted);
-            if reached && got == NEVER {
+            // What throws gives the argument nothing, and neither does a call of a method that returns nothing.
+            if reached && got == NEVER || got == VOID {
                 self.found("no-value", value);
             }
             // A class value never changes, so `Class.of` reads a readonly object and gives a writable class.
@@ -4468,6 +4521,7 @@ impl Checker<'_> {
             return self.unknown("a construction of an undeclared class");
         };
         self.makes(class, at);
+        self.effect_object(class, at, written_class.unwrap_or(at));
         let mut given = Given::new();
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
