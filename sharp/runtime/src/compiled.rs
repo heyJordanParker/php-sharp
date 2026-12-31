@@ -739,7 +739,7 @@ pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
 /// Whether an `int` holds the `float` as it is.
 fn whole(float: f64) -> bool {
     // 2^63 is the first `float` past `i64::MAX`.
-    float.fract() == 0.0 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float)
+    float.fract() == 0.0 && (i64::MIN as f64..-(i64::MIN as f64)).contains(&float)
 }
 
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
