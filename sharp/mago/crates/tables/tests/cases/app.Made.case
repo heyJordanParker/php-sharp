@@ -1,0 +1,36 @@
+namespace App;
+
+public class Made // expect: too-wide-member, unused-class
+{
+    private int a; // expect: uninitialized-property
+    private int b;
+    private int c; // expect: uninitialized-property
+    private int d;
+    private int e; // expect: uninitialized-property
+
+    public Made(int n)
+    {
+        if (n == 1) {
+            this.a = 1;
+        }
+        if (n == 2) {
+            this.b = 1;
+        } else {
+            this.b = 2;
+        }
+        try {
+            this.c = 1;
+        } catch (Throwable error) {
+        }
+        if (n == 3) {
+            throw new InvalidOperationException("x");
+        } else {
+            this.d = n;
+        }
+        for (int i = 0; i < n; i++) {
+            this.e = i;
+        }
+    }
+
+    public int sum() => this.a + this.b + this.c + this.d + this.e; // expect: too-wide-member
+}

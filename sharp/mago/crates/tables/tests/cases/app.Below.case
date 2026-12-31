@@ -1,0 +1,5 @@
+namespace App;
+
+public class Below : Above // expect: too-wide-member, uninitialized-property, unused-class
+{
+}

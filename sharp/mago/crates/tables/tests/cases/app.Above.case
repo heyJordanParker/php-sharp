@@ -1,0 +1,8 @@
+namespace App;
+
+public class Above // expect: too-wide-member
+{
+    protected int q; // expect: uninitialized-property
+
+    public int read() => this.q; // expect: too-wide-member
+}

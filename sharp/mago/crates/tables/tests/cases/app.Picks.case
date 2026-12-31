@@ -1,0 +1,11 @@
+namespace App;
+
+public class Picks // expect: too-wide-member, unused-class
+{
+    public int pick(string word) => match (word) { // expect: too-wide-member
+        "on" => 1, // expect: invalid-operand
+        default => 2,
+    };
+
+    public bool same(string word) => word == "on" || "off" != word; // expect: invalid-operand, invalid-operand, too-wide-member
+}
