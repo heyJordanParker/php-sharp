@@ -1,0 +1,8 @@
+namespace App;
+
+internal enum Expression
+{
+    case Number(int value);
+    case Name(string name);
+    case Binary(Sign sign, Expression left, Expression right);
+}

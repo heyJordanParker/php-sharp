@@ -1,0 +1,146 @@
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.Collections.SortedMap;
+
+internal class Lists
+{
+    private List<int> numbers(int count)
+    {
+        List<int> numbers = [];
+        let seed = 1;
+        for (let index = 0; index < count; index++) {
+            seed = seed * 16807 % 2147483647;
+            numbers.add(seed);
+        }
+
+        return numbers;
+    }
+
+    internal int grouped()
+    {
+        let sum = 0;
+        for (const [key, held] of this.numbers(500000).groupBy((int number) => number % 1000)) {
+            sum += key * held.count();
+        }
+
+        return sum;
+    }
+
+    internal int distinct() =>
+        this.numbers(500000)
+            .map((int number) => number % 100000)
+            .distinct()
+            .count();
+
+    internal int chunked()
+    {
+        let sum = 0;
+        for (const chunk of this.numbers(1000000).chunked(10)) {
+            sum += chunk[0];
+        }
+
+        return sum;
+    }
+
+    internal int zipped()
+    {
+        const numbers = this.numbers(1000000);
+        let sum = 0;
+        for (const [one, other] of numbers.zip(numbers.reversed())) {
+            sum += one ^ other;
+        }
+
+        return sum;
+    }
+
+    internal int folded()
+    {
+        const numbers = this.numbers(1000000);
+        let sum = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            sum += numbers.fold(turn, (int total, int number) => (total * 31 + number) % 1000003);
+        }
+
+        return sum;
+    }
+
+    internal int contained()
+    {
+        const numbers = this.numbers(2000);
+        let count = 0;
+        for (let number = 0; number < 5000; number++) {
+            if (numbers.contains(number * 100000)) {
+                count++;
+            }
+            count += numbers.indexOf(number) ?? 1;
+        }
+
+        return count;
+    }
+
+    internal int inserted()
+    {
+        List<int> list = [];
+        for (let index = 0; index < 20000; index++) {
+            list.insert(list.count() / 2, index);
+        }
+        let sum = 0;
+        while (list.isNotEmpty()) {
+            sum += list.removeAt(list.count() / 2) * list.count() % 7;
+        }
+
+        return sum;
+    }
+
+    internal int reversed()
+    {
+        let list = this.numbers(1000000);
+        for (let turn = 0; turn < 10; turn++) {
+            list = list.reversed();
+        }
+
+        return list[5];
+    }
+
+    internal int queue()
+    {
+        const queue = new PriorityQueue<int, int>();
+        for (const number of this.numbers(200000)) {
+            queue.enqueue(number, number % 100000);
+        }
+        let sum = 0;
+        let place = 0;
+        while (!queue.isEmpty()) {
+            place++;
+            sum += queue.dequeue() % 100000 * (place % 7);
+        }
+
+        return sum;
+    }
+
+    internal int sortedMap()
+    {
+        const map = new SortedMap<int, int>();
+        for (const number of this.numbers(20000)) {
+            map.set(number % 50000, number);
+        }
+        let sum = 0;
+        for (const [key, value] of map) {
+            sum += key ^ value;
+        }
+        for (let key = 0; key < 50000; key++) {
+            sum += map.floor(key) ?? 0;
+        }
+
+        return sum;
+    }
+
+    internal int sets()
+    {
+        const one = this.numbers(200000).map((int number) => number % 50000).toSet();
+        const other = this.numbers(100000).map((int number) => number % 70000).toSet();
+
+        return one.union(other).count() + one.intersect(other).count() * 3 + one.subtract(other).count() * 7;
+    }
+}

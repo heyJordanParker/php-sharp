@@ -9,7 +9,8 @@ unsafe extern "C" {
     fn sharp_memcmp(a: *const c_void, b: *const c_void, length: usize) -> i32;
 }
 
-const LENGTHS: [usize; 16] = [0, 1, 3, 8, 16, 63, 64, 65, 200, 1000, 2047, 2048, 2049, 4096, 0x0001_0000, 5_000_000];
+const LENGTHS: [usize; 21] =
+    [0, 1, 3, 8, 16, 63, 64, 65, 200, 511, 512, 513, 640, 1000, 2047, 2048, 2049, 4096, 8192, 0x0001_0000, 5_000_000];
 
 fn pattern(length: usize) -> Vec<u8> {
     (0..length).map(|at| (at % 251) as u8).collect()
@@ -42,7 +43,7 @@ fn copies_and_fills_write_their_bytes_and_no_other() {
 #[test]
 fn a_move_between_overlapping_bytes_keeps_what_was_there() {
     for length in LENGTHS {
-        for distance in [1, 7, 8, 64, 2048] {
+        for distance in [1, 7, 8, 64, 300, 2048] {
             for (from, to) in [(0, distance), (distance, 0)] {
                 let mut bytes = pattern(length + distance);
                 let mut expected = bytes.clone();

@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<string> text(int lines, int skip)
+    {
+        List<string> written = [];
+        let seed = 17;
+        for (let line = 0; line < lines; line++) {
+            seed = seed * 16807 % 2147483647;
+            if (line % skip != 0) {
+                written.add(`line ${seed % 700} of the ${seed % 13} file`);
+            }
+        }
+
+        return written;
+    }
+
+    public ExitCode main()
+    {
+        const changes = new Diff(this.text(3000, 7), this.text(3000, 11)).changes();
+        let added = 0;
+        let removed = 0;
+        for (const change of changes) {
+            match (change) {
+                Change.Added(string line) => {
+                    added += line.length();
+                },
+                Change.Removed(string line) => {
+                    removed += line.length();
+                },
+                Change.Kept(string line) => {},
+            }
+        }
+        this.console.writeLine(`${changes.count()} ${added} ${removed}`);
+        for (const change of changes.slice(0, 12)) {
+            this.console.writeLine(change.toString());
+        }
+
+        return ExitCode.success;
+    }
+}

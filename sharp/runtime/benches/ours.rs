@@ -320,7 +320,7 @@ fn main() {
             "preg_match_all",
             size,
             |v| joined(&v.unwrap().iter().map(|set| set.groups[1].value.unwrap()).collect::<Vec<_>>()),
-            pcre::preg_match_all(br"/(\w+)!/", black_box(data), &mut |_| {})
+            pcre::preg_match_all(br"/(\w+)!/", black_box(data), &mut |_| {}, |found| found)
         );
         let words: Vec<&[u8]> = data.split(|&byte| byte == b' ').collect();
         answered!(

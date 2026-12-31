@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.Collections.SortedMap;
+import Sharp.Collections.SortedSet;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const free = new SortedSet<Seat>();
+        for (let row = 0; row < 60; row++) {
+            for (let number = 0; number < 40; number++) {
+                free.add(new Seat(row, number));
+            }
+        }
+        const sold = new SortedMap<int, string>();
+        let seed = 8;
+        let refused = 0;
+        for (let order = 0; order < 40000; order++) {
+            seed = seed * 16807 % 2147483647;
+            const wanted = new Seat(seed % 60, seed / 64 % 40);
+            if (seed % 3 == 0) {
+                if (sold.floor(seed % 40000) is int earlier) {
+                    sold.remove(earlier);
+                    free.add(wanted);
+                }
+            } else if (free.ceiling(wanted) is Seat seat) {
+                free.remove(seat);
+                sold[order] = `${seat.row}/${seat.number}`;
+            } else {
+                refused++;
+            }
+        }
+        this.console.writeLine(`${free.count()} free, ${sold.count()} sold, ${refused} refused`);
+        this.console.writeLine(free.toList().slice(0, 4).map((Seat seat) => `${seat.row}/${seat.number}`).join(" "));
+        this.console.writeLine(sold.values().slice(0, 4).join(" "));
+    }
+}

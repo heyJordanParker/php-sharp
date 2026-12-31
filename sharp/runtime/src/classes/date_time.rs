@@ -111,13 +111,19 @@ impl Drop for Span {
     }
 }
 
+/// The classes' names, which what only writes an object reads with no class.
+const NAME: &[u8] = b"DateTime";
+const IMMUTABLE_NAME: &[u8] = b"DateTimeImmutable";
+const ZONE_NAME: &[u8] = b"DateTimeZone";
+const INTERVAL_NAME: &[u8] = b"DateInterval";
+
 static TABLE: Table = Table::built_in::<Moment>();
 static IMMUTABLE_TABLE: Table = Table::built_in::<Moment>();
 static ZONE_TABLE: Table = Table::built_in::<Moment>();
 static INTERVAL_TABLE: Table = Table::built_in::<Span>();
 
 pub(crate) static CLASS: BuiltIn = BuiltIn {
-    name: b"DateTime",
+    name: NAME,
     table: &TABLE,
     make: construct,
     methods: &[
@@ -147,7 +153,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
 };
 
 pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
-    name: b"DateTimeImmutable",
+    name: IMMUTABLE_NAME,
     table: &IMMUTABLE_TABLE,
     make: construct_immutable,
     methods: CLASS.methods,
@@ -161,7 +167,7 @@ pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
 };
 
 pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
-    name: b"DateTimeZone",
+    name: ZONE_NAME,
     table: &ZONE_TABLE,
     make: construct_zone,
     methods: &[(b"getName", get_name), (b"__serialize", serialized), (b"__unserialize", unserialized)],
@@ -169,7 +175,7 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
 };
 
 pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
-    name: b"DateInterval",
+    name: INTERVAL_NAME,
     table: &INTERVAL_TABLE,
     make: construct_interval,
     methods: &[(b"format", format_interval), (b"__serialize", serialized), (b"__unserialize", unserialized)],
@@ -193,9 +199,9 @@ pub(crate) type Written = (&'static [u8], Vec<(&'static [u8], Mixed)>);
 /// What `var_dump`, `serialize` and their like write of a date, a zone or an interval, or none for any other object.
 pub(crate) fn properties(object: &Reference) -> Option<Written> {
     if let Some(span) = object.held_by::<Span>(&INTERVAL_TABLE) {
-        return Some((INTERVAL_CLASS.name, interval_properties(span)));
+        return Some((INTERVAL_NAME, interval_properties(span)));
     }
-    for (class, table) in [(&CLASS, &TABLE), (&IMMUTABLE_CLASS, &IMMUTABLE_TABLE), (&ZONE_CLASS, &ZONE_TABLE)] {
+    for (class, table) in [(NAME, &TABLE), (IMMUTABLE_NAME, &IMMUTABLE_TABLE), (ZONE_NAME, &ZONE_TABLE)] {
         let Some(held) = object.held_by::<Moment>(table) else {
             continue;
         };
@@ -204,8 +210,8 @@ pub(crate) fn properties(object: &Reference) -> Option<Written> {
             (b"timezone_type".as_slice(), Mixed::Int(time.kind.into())),
             (b"timezone".as_slice(), Mixed::String(Text::new(time.name.clone().into_bytes()))),
         ];
-        if class.name == ZONE_CLASS.name {
-            return Some((class.name, zone.into()));
+        if class == ZONE_NAME {
+            return Some((class, zone.into()));
         }
         let at = (time.timestamp, time.microsecond);
         let offset = (time.offset, time.summer);
@@ -213,7 +219,7 @@ pub(crate) fn properties(object: &Reference) -> Option<Written> {
         let mut properties = vec![(b"date".as_slice(), Mixed::String(Text::new(date)))];
         properties.extend(zone);
 
-        return Some((class.name, properties));
+        return Some((class, properties));
     }
 
     None
@@ -221,7 +227,7 @@ pub(crate) fn properties(object: &Reference) -> Option<Written> {
 
 /// Whether the class is one whose properties `properties` gives.
 pub(crate) fn properties_of(class: &[u8]) -> bool {
-    [&CLASS, &IMMUTABLE_CLASS, &ZONE_CLASS, &INTERVAL_CLASS].iter().any(|held| held.name == class)
+    [NAME, IMMUTABLE_NAME, ZONE_NAME, INTERVAL_NAME].contains(&class)
 }
 
 fn interval_properties(span: &Span) -> Vec<(&'static [u8], Mixed)> {

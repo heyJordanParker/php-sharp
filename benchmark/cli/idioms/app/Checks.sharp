@@ -1,0 +1,131 @@
+namespace App;
+
+internal class Checks
+{
+    internal int flood()
+    {
+        Set<Spot> seen = [];
+        List<Spot> queue = [new Spot(0, 0)];
+        List<[int, int]> ways = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        while (queue.isNotEmpty()) {
+            const spot = queue.removeFirst();
+            for (const [right, down] of ways) {
+                const next = spot.moved(right, down);
+                if (next.x < 0 || next.y < 0 || next.x > 120 || next.y > 120 || next.x * next.y % 7 == 3) {
+                    continue;
+                }
+                if (seen.add(next)) {
+                    queue.add(next);
+                }
+            }
+        }
+
+        return seen.count();
+    }
+
+    internal int keyed()
+    {
+        Map<string, int> steps = [:];
+        for (let x = 0; x < 200; x++) {
+            for (let y = 0; y < 200; y++) {
+                const left = steps[`${x - 1},${y}`] ?? 0;
+                const up = steps[`${x},${y - 1}`] ?? 1;
+                steps[`${x},${y}`] = (left + up) % 1000007;
+            }
+        }
+
+        return steps.values().last();
+    }
+
+    internal int shapes()
+    {
+        List<Shape> shapes = [];
+        for (let shape = 0; shape < 3000; shape++) {
+            const size = (float) (shape % 10 + 1);
+            shapes.add(match (shape % 3) {
+                0 => new Circle(size),
+                1 => new Box(size, size + 1.0),
+                default => new Triangle(size, 2.0),
+            });
+        }
+        let total = 0.0;
+        for (let turn = 0; turn < 100; turn++) {
+            for (const shape of shapes) {
+                total += shape.area();
+            }
+        }
+
+        return (int) total;
+    }
+
+    private int half(int number)
+    {
+        if (number % 2 == 1) {
+            throw new InvalidOperationException(`${number} is odd`);
+        }
+
+        return number / 2;
+    }
+
+    internal int thrown()
+    {
+        let sum = 0;
+        for (let number = 0; number < 40000; number++) {
+            try {
+                sum += this.half(number);
+            } catch (InvalidOperationException problem) {
+                sum += problem.getMessage().length();
+            }
+        }
+
+        return sum;
+    }
+
+    internal int updated()
+    {
+        List<Spot> spots = [];
+        for (let spot = 0; spot < 1000; spot++) {
+            spots.add(new Spot(spot, 0));
+        }
+        for (let turn = 0; turn < 200; turn++) {
+            for (let at = 0; at < spots.count(); at++) {
+                spots[at] = spots[at].moved(1, at % 3);
+            }
+        }
+
+        return spots.sumOf((Spot spot) => spot.x * 3 + spot.y);
+    }
+
+    internal int piped()
+    {
+        List<Function<int(int)>> steps = [
+            (int number) => number + 3,
+            (int number) => number * 7 % 1009,
+            (int number) => number ^ 5,
+        ];
+        let sum = 0;
+        for (let number = 0; number < 100000; number++) {
+            let value = number;
+            for (const step of steps) {
+                value = step(value);
+            }
+            sum += value;
+        }
+
+        return sum;
+    }
+
+    internal int front()
+    {
+        List<int> recent = [];
+        let sum = 0;
+        for (let number = 0; number < 40000; number++) {
+            recent.insert(0, number);
+            if (recent.count() > 50) {
+                sum += recent.removeLast();
+            }
+        }
+
+        return sum;
+    }
+}

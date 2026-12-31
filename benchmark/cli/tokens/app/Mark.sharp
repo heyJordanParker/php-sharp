@@ -1,0 +1,10 @@
+namespace App;
+
+internal enum Mark : string
+{
+    case Line = "\n";
+    case Underscore = "_";
+    case Hash = "#";
+    case Quote = "\"";
+    case Point = ".";
+}

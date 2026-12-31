@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Step> steps = [
+            Step.Load(0),
+            Step.Push(3000000),
+            Step.Less,
+            Step.JumpUnless(16),
+            Step.Load(1),
+            Step.Push(31),
+            Step.Multiply,
+            Step.Load(0),
+            Step.Add,
+            Step.Push(1000003),
+            Step.Remainder,
+            Step.Store(1),
+            Step.Load(0),
+            Step.Push(1),
+            Step.Add,
+            Step.Jump(17),
+            Step.Halt,
+            Step.Store(0),
+            Step.Jump(0),
+        ];
+        this.console.writeLine(`${new Machine().run(steps)}`);
+
+        return ExitCode.success;
+    }
+}

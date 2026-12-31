@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -305,6 +305,10 @@ pub trait App: Send + Sync + 'static {
         false
     }
 
+    /// Starts or stops counting the process's instructions, as `SHARP_PERF_WINDOW` says, around each request of the
+    /// window.
+    fn count(&self, _counting: bool) {}
+
     /// Answers `request` on the calling worker, and gives `end` the status, the header lines, each `name: value` and a
     /// line break, and what of the body no [`flush`] sent.
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8]));
@@ -334,6 +338,50 @@ impl<F: Fn(&Request<'_>) -> Response + Send + Sync + 'static> App for F {
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let response = self(request);
         end(c_int::from(response.status), &response.headers, &response.body);
+    }
+}
+
+/// The requests sharp-perf counts, from `SHARP_PERF_WINDOW=<warmup>:<requests>`: the server skips `warmup` requests, then
+/// starts and stops the app's counting around each of the next `requests`, from the read of a request's head to the end
+/// of its response, so a worker's wait for the next one falls outside. A process without the variable pays one branch
+/// a request.
+struct Window {
+    warmup: u64,
+    requests: u64,
+}
+
+static WINDOW: OnceLock<Window> = OnceLock::new();
+static SERVED: AtomicU64 = AtomicU64::new(0);
+
+impl Window {
+    /// The window `SHARP_PERF_WINDOW` names, none when it is unset.
+    fn read() -> Result<Option<Window>, String> {
+        std::env::var_os("SHARP_PERF_WINDOW").map(|value| Window::parse(&value.to_string_lossy())).transpose()
+    }
+
+    fn parse(value: &str) -> Result<Window, String> {
+        let window = value.split_once(':').and_then(|(warmup, requests)| {
+            Some(Window { warmup: warmup.parse().ok()?, requests: requests.parse().ok()? })
+        });
+        window.ok_or_else(|| format!("SHARP_PERF_WINDOW={value} is no <warmup>:<requests>, such as 200:3000"))
+    }
+
+    /// Starts the app's counting when this request is in the window, and says whether it did.
+    fn open() -> bool {
+        let Some(window) = WINDOW.get() else { return false };
+        let served = SERVED.fetch_add(1, Ordering::Relaxed);
+        let inside = served >= window.warmup && served - window.warmup < window.requests;
+        if inside {
+            app().count(true);
+        }
+        inside
+    }
+
+    /// Stops the counting `open` started.
+    fn close(opened: bool) {
+        if opened {
+            app().count(false);
+        }
     }
 }
 
@@ -1493,8 +1541,40 @@ async fn read_by(
     transport: &Transport,
     buffer: &mut Vec<u8>,
     deadline: tokio::time::Instant,
+    timer: &mut Timer,
 ) -> std::io::Result<Option<usize>> {
-    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
+    let mut reading = std::pin::pin!(read_more(transport, buffer));
+
+    std::future::poll_fn(|context| match reading.as_mut().poll(context) {
+        Poll::Ready(read) => Poll::Ready(read.map(Some)),
+        Poll::Pending => timer.poll(deadline, context).map(|()| Ok(None)),
+    })
+    .await
+}
+
+/// A connection's one timer. Most deadlines only move later, so it stays set for an earlier one, and is set again as
+/// that one passes: a request then takes none of the timers' lock.
+struct Timer(Pin<Box<tokio::time::Sleep>>);
+
+impl Timer {
+    fn new(deadline: tokio::time::Instant) -> Self {
+        Self(Box::pin(tokio::time::sleep_until(deadline)))
+    }
+
+    /// Whether `deadline` passed. The task wakes once it does.
+    fn poll(&mut self, deadline: tokio::time::Instant, context: &mut Context<'_>) -> Poll<()> {
+        if self.0.deadline() > deadline {
+            self.0.as_mut().reset(deadline);
+        }
+        while self.0.as_mut().poll(context).is_ready() {
+            if self.0.deadline() >= deadline {
+                return Poll::Ready(());
+            }
+            self.0.as_mut().reset(deadline);
+        }
+
+        Poll::Pending
+    }
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
@@ -1676,9 +1756,17 @@ fn file_response(file: &Path, content_type: &str, request: &Head, head_only: boo
 /// close doesn't reset the connection before the peer reads the refusal.
 async fn refuse(transport: &Transport, status: StatusCode) {
     if write_all(transport, &refusal(status)).await.is_ok() {
-        let mut drained = [0; 16 * 1024];
-        while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
+        drain(transport);
     }
+}
+
+/// Reads what the peer already sent. The room for it is on the stack of a refusal alone, as it would be on that of each
+/// request in [`refuse`].
+#[cold]
+#[inline(never)]
+fn drain(transport: &Transport) {
+    let mut drained = [0; 16 * 1024];
+    while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
 }
 
 /// A request ready to run, as the connection that read it holds it.
@@ -1926,6 +2014,22 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
     }
 }
 
+/// A connection's TLS handshake. What it holds is no part of every other connection, and is made on no other's stack.
+#[inline(never)]
+fn handshake(config: Arc<rustls::ServerConfig>, stream: TcpStream) -> Pin<Box<tokio_rustls::Accept<TcpStream>>> {
+    Box::pin(tokio_rustls::TlsAcceptor::from(config).accept(stream))
+}
+
+/// [`http2`], which is no part of every other connection as [`handshake`] is none.
+#[inline(never)]
+fn http2_boxed<'connection>(
+    stream: tokio_rustls::server::TlsStream<TcpStream>,
+    peer: &'connection Peer,
+    generation: &'connection Arc<Generation>,
+) -> Pin<Box<impl Future<Output = std::io::Result<()>> + 'connection>> {
+    Box::pin(http2(stream, peer, generation))
+}
+
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
 /// engine reads a form body whole as the request starts: past `max-request-body-size` it gets 413 and the app never runs. The bytes a
 /// response's writes left unsent go out before the next request is read. Each read waits until its stage's deadline:
@@ -1943,13 +2047,12 @@ async fn connection(
 ) -> std::io::Result<()> {
     let transport = match tls {
         Some(config) => {
-            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await else {
                 return Ok(());
             };
             let accepted = accepted?;
             if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
-                return http2(accepted, peer, generation).await;
+                return http2_boxed(accepted, peer, generation).await;
             }
             let (stream, mut session) = accepted.into_inner();
             // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
@@ -1972,23 +2075,29 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
+    let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
+    // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
+    // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
+    let mut waits = false;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            let mut closing = std::pin::pin!(generation.closing.notified());
-            closing.as_mut().enable();
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
             let read = std::future::poll_fn(|context| {
-                while closing.as_mut().poll(context).is_ready() {
+                while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
                         return std::task::Poll::Ready(None);
                     }
                     closing.set(generation.closing.notified());
                     closing.as_mut().enable();
+                    waits = false;
                 }
+                waits = true;
                 reading.as_mut().poll(context).map(Some)
             })
             .await;
@@ -1998,6 +2107,7 @@ async fn connection(
                 Some(_) => {}
             }
         }
+        let counted = Window::open();
         let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
         loop {
             match parse(&buffer, &mut head) {
@@ -2016,7 +2126,7 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline).await? {
+            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2040,7 +2150,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -2059,7 +2169,7 @@ async fn connection(
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2085,7 +2195,7 @@ async fn connection(
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2153,6 +2263,7 @@ async fn connection(
             }
         };
         answered = true;
+        Window::close(counted);
         if !keep_alive || generation.closing() {
             return Ok(());
         }
@@ -2572,10 +2683,19 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     }
 }
 
+/// Grows the process's table of descriptors to hold a thousand. The kernel grows it in steps, and each step of a process
+/// with threads waits milliseconds for every processor, which the workers' loops would each start behind.
+fn make_room_for_descriptors() {
+    // SAFETY: a copy of standard error at a number no descriptor has, closed at once. Where the limit is lower or
+    // standard error is closed, it makes none, and close refuses it.
+    unsafe { libc::close(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 1000)) };
+}
+
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
 /// caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
+    make_room_for_descriptors();
     let signals = replace::signals();
     // SAFETY: the set is initialized.
     let blocked = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut()) };
@@ -2641,6 +2761,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     let Serving { listen, public, builds } = serving;
     APP.get_or_init(|| served);
     let settings = SETTINGS.get_or_init(|| settings);
+    match Window::read() {
+        Ok(Some(window)) => {
+            WINDOW.get_or_init(|| window);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("php-http: {error}");
+            return ExitCode::from(2);
+        }
+    }
     let address = listen.unwrap_or_else(|| settings.listen.clone());
     let Ok(address) = address.parse::<SocketAddr>() else {
         eprintln!("php-http: {address} is no address to listen on, such as 127.0.0.1:8080");
@@ -2768,6 +2898,16 @@ mod tests {
     fn paused(test: impl Future<Output = ()>) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build();
         runtime.expect("a runtime").block_on(test);
+    }
+
+    #[test]
+    fn the_perf_window_is_a_warmup_and_a_count_of_requests() {
+        let window = Window::parse("200:3000").expect("a window");
+        assert_eq!((window.warmup, window.requests), (200, 3000));
+        for value in ["200", "a:3", "200:", ""] {
+            let error = Window::parse(value).err().expect("no window");
+            assert!(error.contains("no <warmup>:<requests>"), "{error}");
+        }
     }
 
     #[test]
@@ -3063,6 +3203,14 @@ mod tests {
         }
     }
 
+    /// Copies `from` to `to` in a child process, as a deploy writes a new file. The test process never opens `to` for
+    /// writing, so no thread of a sibling test can fork a child that inherits that descriptor, which would make
+    /// starting `to` fail with "Text file busy" until the child execs.
+    fn copied(from: &Path, to: &Path) {
+        let status = std::process::Command::new("cp").arg(from).arg(to).status().expect("cp starts");
+        assert!(status.success(), "cp copies {} to {}", from.display(), to.display());
+    }
+
     #[test]
     fn a_replaced_file_keeps_every_request() {
         // 1,000 connections are past the 256 files macOS lets a process open by default, which its children inherit.
@@ -3077,7 +3225,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the app's folder");
         let file = folder.join("app");
         let binary = std::env::current_exe().expect("this binary");
-        std::fs::copy(&binary, &file).expect("the app's file");
+        copied(&binary, &file);
         let (mut app, _output, address) =
             serving(&file, "tests::serves_as_a_replaceable_app", (REPLACEABLE, "1".as_ref()));
         let (status, before, first) = get(&address);
@@ -3090,7 +3238,7 @@ mod tests {
         // The kernel hands connections out in order, so once this one is answered the worker holds all 1,000.
         assert_eq!(get(&address).1, before);
 
-        std::fs::copy(&binary, folder.join("new")).expect("the new file");
+        copied(&binary, &folder.join("new"));
         std::fs::rename(folder.join("new"), &file).expect("the file is replaced");
         let ceiling = Instant::now() + Duration::from_secs(30);
         let after = loop {

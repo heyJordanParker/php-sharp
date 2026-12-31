@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Iterable<int> readings(int count)
+    {
+        let seed = 30;
+        for (let index = 0; index < count; index++) {
+            seed = seed * 16807 % 2147483647;
+            yield seed % 200;
+        }
+    }
+
+    public void main()
+    {
+        const warm = this.readings(200000)
+            .filter((int value) => value % 7 != 0)
+            .map((int value) => value * 9 / 5 + 32)
+            .take(150000)
+            .toList();
+        this.console.writeLine(`${warm.count()} ${warm.sumOf((int value) => value)}`);
+        const means = warm.windowed(8).map((List<int> window) => window.sumOf((int value) => value) / 8);
+        this.console.writeLine(`${means.max()} ${means.min()}`);
+        const [high, low] = warm.partition((int value) => value > 200);
+        this.console.writeLine(`${high.count()} ${low.count()}`);
+        const pairs = high.zip(low).map(([int, int] pair) => pair[0] - pair[1]);
+        this.console.writeLine(`${pairs.count()} ${pairs.fold(0, (int sum, int one) => (sum * 7 + one) % 10007)}`);
+        const chunks = warm.chunked(100).map((List<int> chunk) => chunk.sortedBy((int value) => value)[50]);
+        this.console.writeLine(`${chunks.count()} ${chunks.distinct().count()} ${chunks.toSet().count()}`);
+        this.console.writeLine(`${warm.any((int value) => value == 33)} ${warm.all((int value) => value < 400)}`);
+    }
+}

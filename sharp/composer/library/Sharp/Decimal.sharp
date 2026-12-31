@@ -32,22 +32,22 @@ public struct Decimal : string
             : Result.Err(new ParseError(["": `Decimal.parse: "${text}" is not a decimal number, such as "-12.50"`]));
 
     private static Decimal? read(string text) =>
-        global.preg_match("/\\A[+-]?[0-9]+(?:\\.[0-9]+)?\\z/", text) == 1 && global.is_numeric(text)
-            ? Decimal.from(new Number(text))
-            : null;
+        Decimal.isWritten(text) ? Decimal.from(Decimal.numberOf(text)) : null;
+
+    private static bool isWritten(string text) => global.preg_match("/\\A[+-]?[0-9]+(?:\\.[0-9]+)?\\z/", text) == 1;
 
     public static Decimal of(int value) => Decimal.from(new Number(value));
 
     public int scale => this.number.scale;
 
     public static Decimal operator +(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).add(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).add(Decimal.numberOf(b.text)));
 
     public static Decimal operator -(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).sub(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).sub(Decimal.numberOf(b.text)));
 
     public static Decimal operator *(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).mul(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).mul(Decimal.numberOf(b.text)));
 
     public static int operator <=>(Decimal a, Decimal b) =>
         Decimal.trimmed(a.text) == Decimal.trimmed(b.text)

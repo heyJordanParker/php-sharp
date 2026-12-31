@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Link<T>
+{
+    internal Link<T>? next { get; set; } = null;
+
+    internal Link(
+        internal T value { get; },
+    ) {}
+}

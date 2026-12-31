@@ -1,0 +1,55 @@
+namespace App;
+
+internal class Packer
+{
+    public Packer(
+        private List<Item> items,
+        private int room,
+    ) {}
+
+    internal List<Item> chosen()
+    {
+        List<List<int>> best = [this.empty()];
+        for (const item of this.items) {
+            const before = best.last();
+            List<int> row = [];
+            for (let room = 0; room <= this.room; room++) {
+                const without = before[room];
+                if (item.weight > room) {
+                    row.add(without);
+                    continue;
+                }
+                const with = before[room - item.weight] + item.worth;
+                row.add(with > without ? with : without);
+            }
+            best.add(row);
+        }
+
+        return this.traced(best);
+    }
+
+    private List<int> empty()
+    {
+        List<int> row = [];
+        for (let room = 0; room <= this.room; room++) {
+            row.add(0);
+        }
+
+        return row;
+    }
+
+    private List<Item> traced(List<List<int>> best)
+    {
+        List<Item> chosen = [];
+        let room = this.room;
+        for (let index = this.items.count(); index > 0; index--) {
+            if (best[index][room] != best[index - 1][room]) {
+                const item = this.items[index - 1];
+                chosen.add(item);
+                room -= item.weight;
+            }
+        }
+
+        return chosen.reversed();
+    }
+}

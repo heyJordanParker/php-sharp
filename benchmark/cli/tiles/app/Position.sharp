@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Position
+{
+    internal Position(
+        internal string tiles { get; },
+        internal int empty { get; },
+        internal int steps { get; },
+    ) {}
+}

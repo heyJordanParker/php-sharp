@@ -175,7 +175,9 @@ public effect class SystemFiles : Files
 
     private static void local(string path, string member)
     {
-        if (global.preg_match("~^[a-z][a-z0-9+.-]*://~i", path) == 1) {
+        const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const scheme = global.strspn(path, letters) > 0 ? global.strspn(path, `${letters}0123456789+.-`) : 0;
+        if (scheme > 0 && global.substr(path, scheme, 3) == "://") {
             throw new ArgumentException(`${member}: "${path}" is a URL, and Files reads only files`);
         }
     }

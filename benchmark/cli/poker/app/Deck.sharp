@@ -1,0 +1,30 @@
+namespace App;
+
+internal class Deck
+{
+    private List<Card> cards = [];
+
+    private int seed = 7;
+
+    public Deck()
+    {
+        for (const suit of Suit.cases()) {
+            for (let rank = 2; rank <= 14; rank++) {
+                this.cards.add(new Card(rank, suit));
+            }
+        }
+    }
+
+    internal void shuffle()
+    {
+        for (let index = this.cards.count() - 1; index > 0; index--) {
+            this.seed = this.seed * 16807 % 2147483647;
+            const other = this.seed % (index + 1);
+            const held = this.cards[index];
+            this.cards[index] = this.cards[other];
+            this.cards[other] = held;
+        }
+    }
+
+    internal List<Hand> deal() => this.cards.slice(0, 50).chunked(5).map((List<Card> cards) => new Hand(cards));
+}

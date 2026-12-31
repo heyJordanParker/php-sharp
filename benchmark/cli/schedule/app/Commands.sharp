@@ -1,0 +1,63 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Time.Date;
+import Sharp.Time.Weekday;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private bool isFree(Date day, Set<Date> holidays) =>
+        day.weekday == Weekday.Saturday || day.weekday == Weekday.Sunday || holidays.contains(day);
+
+    private List<Shift> shifts(Set<Date> holidays)
+    {
+        List<Shift> shifts = [];
+        let day = new Date(2020, 1, 1);
+        const end = new Date(2030, 1, 1);
+        let turn = 0;
+        while (day < end) {
+            if (!this.isFree(day, holidays)) {
+                for (let place = 0; place < 8; place++) {
+                    shifts.add(new Shift(`worker ${turn % 23}`, day, 6 + turn % 4));
+                    turn++;
+                }
+            }
+            day = day.plusDays(1);
+        }
+
+        return shifts;
+    }
+
+    public void main()
+    {
+        Set<Date> holidays = [];
+        for (let year = 2020; year < 2030; year++) {
+            holidays.add(new Date(year, 1, 1));
+            holidays.add(new Date(year, 5, 1));
+            holidays.add(new Date(year, 12, 25));
+        }
+        const shifts = this.shifts(holidays);
+        Map<string, int> months = [:];
+        for (const shift of shifts) {
+            const month = `${shift.day.year}-${`${shift.day.month}`.padStart(2, "0")}`;
+            months[month] = (months[month] ?? 0) + shift.hours;
+        }
+        const busiest = months.toList().sortedByDescending(([string, int] entry) => entry[1]).slice(0, 3);
+        for (const [month, hours] of busiest) {
+            this.console.writeLine(`${month}: ${hours} hours`);
+        }
+        const groups = shifts.groupBy((Shift shift) => shift.worker);
+        for (const [worker, own] of groups) {
+            let gap = 0;
+            for (let index = 1; index < own.count(); index++) {
+                gap = Math.max(gap, own[index - 1].day.daysUntil(own[index].day));
+            }
+            const last = own.last().day.toString();
+            this.console.writeLine(`${worker}: ${own.sumOf((Shift shift) => shift.hours)} hours, ${gap} days off, until ${last}`);
+        }
+    }
+}

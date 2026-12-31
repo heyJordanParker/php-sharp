@@ -1,0 +1,50 @@
+namespace App;
+
+internal class Staff
+{
+    public Staff(
+        private List<Person> people,
+    ) {}
+
+    internal List<string> teams() => this
+        .people
+        .groupBy((Person person) => person.team)
+        .toList()
+        .map(([string, List<Person>] group) => {
+            const [team, people] = group;
+            const total = people.sumOf((Person person) => person.salary);
+            const oldest = people.maxBy((Person person) => person.age);
+
+            return `${team}: ${people.count()} people, ${(total / (float) people.count()).round(2)} on average, oldest ${oldest.name}`;
+        })
+        .sortedBy((string line) => line);
+
+    internal List<Person> raised(int age, float percent) => this
+        .people
+        .map((Person person) => person.age > age ? person.raised(percent) : person);
+
+    internal List<Person> best(int count) => this
+        .people
+        .sortedBy((Person person) => [-person.salary, person.name])
+        .slice(0, count);
+
+    internal List<string> skills()
+    {
+        Map<string, int> counts = [:];
+        for (const skill of this.people.flatMap((Person person) => person.skills)) {
+            counts[skill] = (counts[skill] ?? 0) + 1;
+        }
+
+        return counts
+            .toList()
+            .sortedByDescending(([string, int] entry) => entry[1])
+            .map(([string, int] entry) => `${entry[0]} ${entry[1]}`);
+    }
+
+    internal [int, int] split(float salary)
+    {
+        const [above, below] = this.people.partition((Person person) => person.salary >= salary);
+
+        return [above.count(), below.count()];
+    }
+}

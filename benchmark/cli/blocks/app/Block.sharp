@@ -1,0 +1,19 @@
+namespace App;
+
+import Sharp.Security.Hash;
+
+internal struct Block
+{
+    internal string hash { get; }
+
+    internal Block(
+        internal int number { get; },
+        internal string before { get; },
+        internal List<string> moves { get; },
+        internal int nonce { get; },
+    ) {
+        this.hash = Hash.sha256(`${number} ${before} ${moves.join(";")} ${nonce}`.toBytes());
+    }
+
+    internal bool isMined(int zeros) => this.hash.startsWith("0".repeat(zeros));
+}

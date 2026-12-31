@@ -1,0 +1,23 @@
+namespace App;
+
+internal struct Cell
+{
+    internal Cell(
+        internal int row { get; },
+        internal int column { get; },
+    ) {}
+
+    internal List<Cell> neighbours()
+    {
+        List<Cell> cells = [];
+        for (let row = this.row - 1; row <= this.row + 1; row++) {
+            for (let column = this.column - 1; column <= this.column + 1; column++) {
+                if (row != this.row || column != this.column) {
+                    cells.add(new Cell(row, column));
+                }
+            }
+        }
+
+        return cells;
+    }
+}

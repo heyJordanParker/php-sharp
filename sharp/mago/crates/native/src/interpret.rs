@@ -459,7 +459,10 @@ enum Instruction {
     LineValue {
         from: Register,
     },
-    EndLine,
+    /// Writes the line, with a newline where it ends one.
+    EndLine {
+        breaks: bool,
+    },
     /// The `string`s of the `count` registers from `first`, one after another.
     Join {
         to: Register,
@@ -2048,8 +2051,10 @@ fn turns(
                     line.extend_from_slice(word!(from).to_string().as_bytes());
                 }
                 Instruction::LineValue { from } => line.extend_from_slice(&compiled::text(&value!(from))),
-                Instruction::EndLine => {
-                    line.push(b'\n');
+                Instruction::EndLine { breaks } => {
+                    if breaks {
+                        line.push(b'\n');
+                    }
                     output.write_all(&line).map_err(|_| Fault::Output)?;
                     line.clear();
                 }

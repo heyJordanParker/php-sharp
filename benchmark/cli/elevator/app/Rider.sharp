@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Rider
+{
+    internal Rider(
+        internal int from { get; },
+        internal int to { get; },
+        internal int since { get; },
+    ) {}
+}

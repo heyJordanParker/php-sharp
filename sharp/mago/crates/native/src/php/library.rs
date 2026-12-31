@@ -11,8 +11,8 @@ use super::writes_argument;
 use crate::front::Unsupported;
 use crate::mir;
 
-/// Each row of the table: the function's name, the arguments it writes and reads first, and `caller` where its answer
-/// depends on the class that calls it.
+/// Each row of the table: the function's name, the arguments it writes and reads first, `caller` where its answer
+/// depends on the class that calls it, and `alone` where the runtime has a function that runs it with no table.
 const ROWS: &str = include_str!("../../../../../runtime/rows.txt");
 
 /// The functions that find a class or a function by its name, which the program then declares.
@@ -48,6 +48,15 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
 
         Some((place, (written, read), parts.next() == Some("caller")))
     })
+}
+
+/// The runtime's function that runs the row of the number with no table, so the program links no other row.
+#[cfg(feature = "llvm")]
+pub(crate) fn row_alone(number: i64) -> Option<String> {
+    let line = ROWS.lines().nth(usize::try_from(number / 2).ok()?)?;
+    let (name, said) = line.split_once(' ')?;
+
+    said.ends_with(" alone").then(|| format!("sharp_row_{name}"))
 }
 
 /// The number of the row that answers a call of `name` with `arguments` arguments from what it is passed alone, where

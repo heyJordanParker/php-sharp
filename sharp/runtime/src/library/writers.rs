@@ -996,7 +996,9 @@ fn preg_replace(arguments: &mut [Mixed]) -> Given {
 
     in_subjects(arguments, (2, 4), |subject| {
         replaced_in_turn(subject, &pairs, |(pattern, replacement), text| {
-            Ok(pcre::preg_replace(pattern, replacement, text, limit, &mut names::warn).ok())
+            Ok(pcre::preg_replace(pattern, replacement, text, limit, &mut names::warn)
+                .ok()
+                .map(|(text, count)| (text.into_owned(), count)))
         })
     })
 }

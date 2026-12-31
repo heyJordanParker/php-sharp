@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.Time.Date;
+
+internal class Bank
+{
+    private List<Account> accounts = [];
+
+    internal int refused { get; private set; } = 0;
+
+    internal void open(Account account)
+    {
+        this.accounts.add(account);
+    }
+
+    internal void transfer(int from, int to, int amount, Date day)
+    {
+        try {
+            this.accounts[from].withdraw(amount, day);
+            this.accounts[to].deposit(amount, day);
+        } catch (InvalidOperationException exception) {
+            this.refused++;
+        }
+    }
+
+    internal void month(Date day)
+    {
+        for (const account of this.accounts) {
+            const interest = account.interest(30);
+            if (interest > 0) {
+                account.deposit(interest, day);
+            }
+        }
+    }
+
+    internal int total => this.accounts.sumOf((Account account) => account.balance);
+
+    internal Map<int, int> months()
+    {
+        Map<int, int> months = [:];
+        for (const account of this.accounts) {
+            for (const entry of account.entries) {
+                if (entry.amount > 0) {
+                    const month = entry.day.year * 100 + entry.day.month;
+                    months[month] = (months[month] ?? 0) + entry.amount;
+                }
+            }
+        }
+
+        return months;
+    }
+}

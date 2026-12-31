@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.Encoding.Json;
+
+internal class Users
+{
+    private Map<int, User> users = [:];
+
+    internal string create(string body)
+    {
+        const read = Json.parse<User>(body);
+
+        return match (read) {
+            Result.Ok(User user) => this.kept(user),
+            Result.Err(ParseError error) => Json.encode(["error": error.message]),
+        };
+    }
+
+    private string kept(User user)
+    {
+        this.users[user.id] = user;
+
+        return Json.encode(user);
+    }
+
+    internal string page(Role role, int from, int count)
+    {
+        const found = this.users.values().filter((User user) => user.role == role);
+        Map<string, int> tags = [:];
+        for (const user of found) {
+            for (const tag of user.tags) {
+                tags[tag] = (tags[tag] ?? 0) + 1;
+            }
+        }
+
+        return Json.encode(new Page(found.count(), found.slice(from, Math.min(from + count, found.count())), tags));
+    }
+}

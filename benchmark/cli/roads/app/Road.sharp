@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct Road
+{
+    public Road(
+        internal int to { get; },
+        internal int length { get; },
+    ) {}
+}

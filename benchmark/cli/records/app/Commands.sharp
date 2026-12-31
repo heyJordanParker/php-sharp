@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        let seed = 7;
+        for (let id = 0; id < 300000; id++) {
+            seed = seed * 16807 % 2147483647;
+            lines.add(`${id},city ${seed % 500},${seed % 10000},${seed % 7}`);
+        }
+        List<Sale> sales = [];
+        for (const line of lines) {
+            const parts = line.split(",");
+            sales.add(new Sale(Int.parse(parts[0]).unwrap(), parts[1], Int.parse(parts[2]).unwrap(), Int.parse(parts[3]).unwrap()));
+        }
+        const sorted = sales.sortedByDescending(sale => sale.amount);
+        Map<string, Total> totals = [:];
+        for (const sale of sorted) {
+            const total = totals.get(sale.city);
+            if (total == null) {
+                totals[sale.city] = new Total(sale.city, sale.amount, sale.amount);
+            } else {
+                total.add(sale.amount);
+            }
+        }
+        const best = totals.values().toList().sortedBy(total => total.city).filter(total => total.most > 9990);
+        for (const total of best.slice(0, 5)) {
+            this.console.writeLine(`${total.city} ${total.sum} ${total.most}`);
+        }
+        this.console.writeLine(`${best.count()} ${sorted[0].id} ${sorted.sumOf(sale => sale.weekday)}`);
+
+        return ExitCode.success;
+    }
+}

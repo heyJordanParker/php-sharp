@@ -1,12 +1,22 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the parts of one read or copy are safe for one reason")]
+
+mod typed;
+
 use crate::value::no_object_key;
+use crate::value::push_int;
 use std::borrow::Borrow;
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::ptr;
+use std::rc::Rc;
+
+use foldhash::fast::RandomState;
 
 use crate::any::boxed;
-use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -15,6 +25,7 @@ use crate::names;
 use crate::names::Visibility;
 use crate::number;
 use crate::parallel;
+use crate::record::elements;
 use crate::secret;
 use crate::secret::Refusal;
 use crate::value::Key;
@@ -100,8 +111,18 @@ impl JsonError {
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
     let out = Vec::with_capacity(128);
-    let mut encoder =
-        Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None, open: Vec::new() };
+    let mut encoder = Encoder {
+        out,
+        flags,
+        indent,
+        depth,
+        level: 0,
+        nonfinite_null: false,
+        seal: None,
+        open: Vec::new(),
+        keys: Vec::new(),
+        last: None,
+    };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -111,8 +132,18 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
     let out = Vec::with_capacity(128);
-    let mut encoder =
-        Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, seal: None, open: Vec::new() };
+    let mut encoder = Encoder {
+        out,
+        flags,
+        indent,
+        depth: DEPTH,
+        level: 0,
+        nonfinite_null: true,
+        seal: None,
+        open: Vec::new(),
+        keys: Vec::new(),
+        last: None,
+    };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -135,6 +166,8 @@ pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
         nonfinite_null: true,
         seal: None,
         open: Vec::new(),
+        keys: Vec::new(),
+        last: None,
     };
 
     encoder.stored(value)
@@ -202,6 +235,8 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
         nonfinite_null: true,
         seal: None,
         open: Vec::new(),
+        keys: Vec::new(),
+        last: None,
     };
     encoder.canonical(value);
 
@@ -411,6 +446,33 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
     Ok(unsafe { boxed(at, field.shape.get()) })
 }
 
+/// The keys of a class's fields as they are written, each with what follows it.
+type Keys = Rc<[Box<[u8]>]>;
+
+/// The fields of a class whose objects are written field by field with nothing left out.
+type Members = Rc<[PlainMember]>;
+
+thread_local! {
+    /// The fields of each class the thread wrote an object of, by the flags they were written with. A class's description
+    /// is a constant of the program.
+    static MEMBERS: RefCell<HashMap<(*const Described, u32), Option<Members>, RandomState>> = RefCell::default();
+}
+
+struct PlainMember {
+    /// What stands before the value: the `{` or the `,`, and the key with its `:`.
+    before: Box<[u8]>,
+    offset: usize,
+    kind: MemberKind,
+}
+
+#[derive(Clone, Copy)]
+enum MemberKind {
+    Int,
+    Float,
+    Text,
+    Other(&'static [u8]),
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -422,6 +484,10 @@ struct Encoder {
     seal: Option<&'static [u8]>,
     /// The objects of PHP classes being written, which none of them is written inside again.
     open: Vec<Reference>,
+    /// Each class an object of was written, with its fields' keys as they are written.
+    keys: Vec<(*const Described, Keys)>,
+    /// The class an object of was written last, with its fields where they are all plain.
+    last: Option<(*const Described, Option<Members>)>,
 }
 
 impl Encoder {
@@ -544,7 +610,7 @@ impl Encoder {
             Mixed::Null => self.out.extend_from_slice(b"null"),
             Mixed::Bool(true) => self.out.extend_from_slice(b"true"),
             Mixed::Bool(false) => self.out.extend_from_slice(b"false"),
-            Mixed::Int(int) => self.out.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
+            Mixed::Int(int) => self.int(*int),
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => {
@@ -569,18 +635,195 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held).or_else(|| date_time::array(held)) {
-                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
-                None => self.object_of(held)?,
-            },
+            Mixed::Object(held) => self.object(held)?,
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 
         Ok(())
     }
 
+    fn object(&mut self, object: &Reference) -> Result<(), JsonError> {
+        if object.described().is_some() {
+            return self.object_of(object);
+        }
+        match std_class::properties(object).or_else(|| names::date(object)) {
+            Some(properties) => self.entries(false, properties.len(), properties.iter()),
+            None => self.object_of(object),
+        }
+    }
+
+    /// Writes the value of the shape at `at` where it lies, as [`Encoder::value`] writes what [`boxed`] makes of it.
+    ///
+    /// # Safety
+    ///
+    /// As [`boxed`].
+    #[expect(clippy::cast_ptr_alignment, reason = "the shape says that a value of the type is there")]
+    unsafe fn shaped(&mut self, at: *const u8, shape: &[u8]) -> Result<(), JsonError> {
+        match shape {
+            [b'?', held @ (b'i' | b'f' | b'b')] => {
+                // SAFETY: the flag follows the value, and is one byte.
+                let there = unsafe { at.add(if *held == b'b' { 1 } else { 8 }).read() } != 0;
+                if there {
+                    // SAFETY: the value starts the `T?`.
+                    return unsafe { self.shaped(at, std::slice::from_ref(held)) };
+                }
+                put(&mut self.out, b"null");
+            }
+            [b'?', b's' | b'o' | b'L', ..] => {
+                // SAFETY: a counted `T?` is the pointer a `T` is, null for none.
+                if unsafe { at.cast::<usize>().read() } != 0 {
+                    // SAFETY: as above.
+                    return unsafe { self.shaped(at, &shape[1..]) };
+                }
+                put(&mut self.out, b"null");
+            }
+            // SAFETY: an `int` is an `i64`.
+            [b'i'] => self.int(unsafe { at.cast::<i64>().read() }),
+            // SAFETY: a `float` is an `f64`.
+            [b'f'] => self.float(unsafe { at.cast::<f64>().read() })?,
+            // SAFETY: a `bool` is one byte.
+            [b'b'] => put(&mut self.out, if unsafe { at.read() } != 0 { b"true" } else { b"false" }),
+            // SAFETY: a `string` is a `Text`, which the caller holds.
+            [b's'] => self.string(&unsafe { at.cast::<ManuallyDrop<Text>>().read() })?,
+            // SAFETY: an object is a `Reference`, which the caller holds.
+            [b'o'] => self.object(&*unsafe { at.cast::<ManuallyDrop<Reference>>().read() })?,
+            [b'L', element @ ..] => {
+                // SAFETY: a `List` holds each element as its shape says.
+                let (start, count, size) = unsafe { elements(at, element) };
+                if self.flags & FORCE_OBJECT != 0 {
+                    // SAFETY: as above.
+                    return self.value(&unsafe { boxed(at, shape) });
+                }
+                if self.level >= self.depth {
+                    return Err(JsonError::Depth);
+                }
+                self.out.push(b'[');
+                if count > 0 {
+                    self.level += 1;
+                    for index in 0..count {
+                        if index > 0 {
+                            self.out.push(b',');
+                        }
+                        self.line();
+                        // SAFETY: the list has an element at the index.
+                        unsafe { self.shaped(start.add(index * size), element) }?;
+                    }
+                    self.level -= 1;
+                    self.line();
+                }
+                self.out.push(b']');
+            }
+            // SAFETY: the caller's contract above.
+            _ => return self.value(&unsafe { boxed(at, shape) }),
+        }
+
+        Ok(())
+    }
+
+    fn int(&mut self, int: i64) {
+        push_int(&mut self.out, int);
+    }
+
+    /// The keys of the class's fields as they are written, each with what follows it.
+    fn keys_of(&mut self, class: &Described, fields: &[DescribedField]) -> Result<Keys, JsonError> {
+        if let Some((_, keys)) = self.keys.iter().find(|(known, _)| ptr::eq(*known, class)) {
+            return Ok(Rc::clone(keys));
+        }
+        let out = std::mem::take(&mut self.out);
+        let mut keys = Vec::with_capacity(fields.len());
+        for field in fields {
+            self.out.clear();
+            self.string(field.key.get())?;
+            self.out.extend_from_slice(if self.indent > 0 { b": " } else { b":" });
+            keys.push(self.out.as_slice().into());
+        }
+        self.out = out;
+        let keys: Keys = keys.into();
+        self.keys.push((class, Rc::clone(&keys)));
+
+        Ok(keys)
+    }
+
+    /// The fields of the class, where each is written as it lies and nothing is written beside them.
+    fn plain_members(&mut self, class: &'static Described) -> Result<Option<Members>, JsonError> {
+        if self.indent > 0 {
+            return Ok(None);
+        }
+        if let Some((last, members)) = &self.last
+            && ptr::eq(*last, class)
+        {
+            return Ok(members.clone());
+        }
+        let known = MEMBERS.with_borrow(|known| known.get(&(ptr::from_ref(class), self.flags)).cloned());
+        let members = match known {
+            Some(members) => members,
+            None => self.members_of(class)?,
+        };
+        self.last = Some((class, members.clone()));
+
+        Ok(members)
+    }
+
+    /// Works out what [`Self::plain_members`] gives, and keeps it for the thread.
+    fn members_of(&mut self, class: &'static Described) -> Result<Option<Members>, JsonError> {
+        // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let is_plain = class.writes.is_none() && class.value == 0 && class.tag_key.get().is_empty();
+        let are_plain =
+            |field: &DescribedField| field.read.is_none() && field.omits_null == 0 && field.path.length == 0;
+        let members = if is_plain && !fields.is_empty() && fields.iter().all(are_plain) {
+            let keys = self.keys_of(class, fields)?;
+            let members = fields.iter().zip(&*keys).enumerate().map(|(at, (field, key))| PlainMember {
+                before: [if at == 0 { b"{" } else { b"," }, &**key].concat().into(),
+                offset: field.offset,
+                kind: match field.shape.get() {
+                    b"i" => MemberKind::Int,
+                    b"f" => MemberKind::Float,
+                    b"s" => MemberKind::Text,
+                    shape => MemberKind::Other(shape),
+                },
+            });
+
+            Some(members.collect())
+        } else {
+            None
+        };
+        MEMBERS.with_borrow_mut(|known| known.insert((ptr::from_ref(class), self.flags), members.clone()));
+
+        Ok(members)
+    }
+
+    /// Writes the fields of the object, whose class has these.
+    #[expect(clippy::cast_ptr_alignment, reason = "the shape says that a value of the type is there")]
+    fn plain_object(&mut self, object: &Reference, members: &[PlainMember]) -> Result<(), JsonError> {
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.level += 1;
+        for member in members {
+            put(&mut self.out, &member.before);
+            // SAFETY: the offset is of a slot the object has, which holds a value of the field's shape.
+            unsafe {
+                let at = object.object().cast::<u8>().add(member.offset);
+                match member.kind {
+                    MemberKind::Int => self.int(at.cast::<i64>().read()),
+                    MemberKind::Float => self.float(at.cast::<f64>().read())?,
+                    MemberKind::Text => self.string(&at.cast::<ManuallyDrop<Text>>().read())?,
+                    MemberKind::Other(shape) => self.shaped(at, shape)?,
+                }
+            }
+        }
+        self.level -= 1;
+        self.out.push(b'}');
+
+        Ok(())
+    }
+
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
         let Some(class) = object.described() else { return self.declared(object) };
+        if let Some(members) = self.plain_members(class)? {
+            return self.plain_object(object, &members);
+        }
         // A thread of a run reads the description whose functions count atomically.
         let class = if parallel::running() {
             // SAFETY: compiled code writes `shared` as a description of the same class, which is a constant.
@@ -618,12 +861,19 @@ impl Encoder {
             self.key(&mut written, class.tag_key.get())?;
             self.string(class.tag.get())?;
         }
-        for field in fields {
+        let keys = self.keys_of(class, fields)?;
+        for (field, key) in fields.iter().zip(&*keys) {
+            if field.read.is_none() && field.omits_null == 0 && field.path.length == 0 {
+                self.next(&mut written, key);
+                // SAFETY: the offset is of a slot the object has, which holds a value of the field's shape.
+                unsafe { self.shaped(object.object().cast::<u8>().add(field.offset), field.shape.get()) }?;
+                continue;
+            }
             let value = field_of(object, field)?;
             if field.omits_null != 0 && matches!(value, Mixed::Null) {
                 continue;
             }
-            self.key(&mut written, field.key.get())?;
+            self.next(&mut written, key);
             let outer = self.seal;
             if !field.path.get().is_empty() {
                 self.seal = Some(field.path.get());
@@ -654,8 +904,18 @@ impl Encoder {
         let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
         let out = Vec::with_capacity(128);
         let seal = self.seal;
-        let mut stored =
-            Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal, open: Vec::new() };
+        let mut stored = Encoder {
+            out,
+            flags,
+            indent: 0,
+            depth: DEPTH,
+            level: 0,
+            nonfinite_null: true,
+            seal,
+            open: Vec::new(),
+            keys: Vec::new(),
+            last: None,
+        };
         stored.value(value)?;
         let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
 
@@ -678,8 +938,7 @@ impl Encoder {
 
     fn open_object(&mut self, object: &Reference, value: &Mixed) -> Result<(), JsonError> {
         if names::is_a(value, b"JsonSerializable") {
-            let class = names::class_of(value, b"");
-            let given = names::invoke_method(b"jsonSerialize", vec![value.clone()], &class);
+            let given = names::answer(b"jsonSerialize", value);
             // An object that gives itself writes its properties.
             if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
                 return self.value(&given);
@@ -701,6 +960,16 @@ impl Encoder {
             .collect();
 
         self.entries(false, public.len(), public.into_iter())
+    }
+
+    /// Starts the member of a JSON object under `key`, which is written with what follows it.
+    fn next(&mut self, written: &mut bool, key: &[u8]) {
+        if *written {
+            self.out.push(b',');
+        }
+        *written = true;
+        self.line();
+        put(&mut self.out, key);
     }
 
     /// Starts the member of a JSON object under `key`.
@@ -738,7 +1007,7 @@ impl Encoder {
             } else {
                 written
             };
-            self.out.extend_from_slice(kept);
+            put(&mut self.out, kept);
 
             return Ok(());
         }
@@ -820,8 +1089,9 @@ impl Encoder {
 
     fn string(&mut self, text: &[u8]) -> Result<(), JsonError> {
         if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
+            self.out.reserve(text.len() + 2);
             self.out.push(b'"');
-            self.out.extend_from_slice(text);
+            put(&mut self.out, text);
             self.out.push(b'"');
 
             return Ok(());
@@ -895,6 +1165,43 @@ impl Encoder {
         for shift in [12, 8, 4, 0] {
             self.out.push(digits[usize::from((unit >> shift) & 0xF)]);
         }
+    }
+}
+
+/// Adds the bytes. Most of what JSON is made of is short, which this copies with no call.
+#[inline(always)]
+fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+    let length = bytes.len();
+    if length > 32 {
+        return out.extend_from_slice(bytes);
+    }
+    out.reserve(length);
+    let from = bytes.as_ptr();
+    // SAFETY: there is room for `length` bytes, and each copy stays within them: one from the start and one that ends
+    // where they do, which meet or overlap.
+    unsafe {
+        let to = out.as_mut_ptr().add(out.len());
+        match length {
+            16.. => {
+                ptr::copy_nonoverlapping(from, to, 16);
+                ptr::copy_nonoverlapping(from.add(length - 16), to.add(length - 16), 16);
+            }
+            8.. => {
+                ptr::copy_nonoverlapping(from, to, 8);
+                ptr::copy_nonoverlapping(from.add(length - 8), to.add(length - 8), 8);
+            }
+            4.. => {
+                ptr::copy_nonoverlapping(from, to, 4);
+                ptr::copy_nonoverlapping(from.add(length - 4), to.add(length - 4), 4);
+            }
+            1.. => {
+                to.write(from.read());
+                to.add(length / 2).write(from.add(length / 2).read());
+                to.add(length - 1).write(from.add(length - 1).read());
+            }
+            _ => {}
+        }
+        out.set_len(out.len() + length);
     }
 }
 

@@ -1,0 +1,16 @@
+namespace App;
+
+internal class Operation : Node
+{
+    public Operation(
+        private int sign,
+        private Node left,
+        private Node right,
+    ) {}
+
+    public int value() => match (this.sign) {
+        43 => this.left.value() + this.right.value(),
+        45 => this.left.value() - this.right.value(),
+        default => this.left.value() * this.right.value(),
+    };
+}

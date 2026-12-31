@@ -353,7 +353,7 @@ pub struct Given {
 }
 
 impl Given {
-    fn of(value: Mixed) -> Self {
+    pub(crate) fn of(value: Mixed) -> Self {
         let [word, tag] = value.into_slot();
         Self { word, tag }
     }

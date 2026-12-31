@@ -1,0 +1,67 @@
+namespace App;
+
+internal class Lexer
+{
+    private List<string> letters;
+
+    private int at = 0;
+
+    private int line = 1;
+
+    internal Lexer(string source)
+    {
+        this.letters = source.characters();
+    }
+
+    internal List<Token> tokens()
+    {
+        List<Token> tokens = [];
+        while (this.at < this.letters.count()) {
+            const letter = this.letters[this.at];
+            const mark = Mark.tryFrom(letter);
+            if (mark == Mark.Line) {
+                this.line++;
+                this.at++;
+            } else if (letter.isWhitespace()) {
+                this.at++;
+            } else if (letter.isLetter() || mark == Mark.Underscore) {
+                tokens.add(this.token(Kind.Name, (string next) => next.isLetterOrDigit() || Mark.tryFrom(next) == Mark.Underscore));
+            } else if (letter.isDigit()) {
+                tokens.add(this.token(Kind.Number, (string next) => next.isDigit() || Mark.tryFrom(next) == Mark.Point));
+            } else if (mark == Mark.Hash) {
+                tokens.add(this.token(Kind.Comment, (string next) => Mark.tryFrom(next) != Mark.Line));
+            } else if (mark == Mark.Quote) {
+                tokens.add(this.quoted());
+            } else {
+                tokens.add(new Token(Kind.Sign, letter, this.line));
+                this.at++;
+            }
+        }
+
+        return tokens;
+    }
+
+    private Token token(Kind kind, Function<bool(string)> goesOn)
+    {
+        let text = "";
+        while (this.at < this.letters.count() && goesOn(this.letters[this.at])) {
+            text += this.letters[this.at];
+            this.at++;
+        }
+
+        return new Token(kind, text, this.line);
+    }
+
+    private Token quoted()
+    {
+        let text = "";
+        this.at++;
+        while (this.at < this.letters.count() && Mark.tryFrom(this.letters[this.at]) != Mark.Quote) {
+            text += this.letters[this.at];
+            this.at++;
+        }
+        this.at++;
+
+        return new Token(Kind.Text, text, this.line);
+    }
+}

@@ -40,14 +40,41 @@ impl<'context> Counting<'context, '_> {
         for (index, kind) in (first..).zip(fields.iter().copied()) {
             if kind == Type::Mixed {
                 self.visit_any(&builder, visit, object, held, index, call, given)?;
-            } else if kind.is_counted() {
-                let slot = builder.build_struct_gep(object, held, index, "")?;
-                builder.build_indirect_call(each, call, &[slot.into(), given.into()], "")?;
+            } else {
+                for (slot, _) in self.references(&builder, object, held, index, kind)? {
+                    builder.build_indirect_call(each, call, &[slot.into(), given.into()], "")?;
+                }
             }
         }
         builder.build_return(None)?;
 
         Ok(visit.as_global_value().as_pointer_value())
+    }
+
+    /// The slot of each counted reference in the field, with its type: the field's own, or those of the fields it holds.
+    pub(super) fn references(
+        &self,
+        builder: &Builder<'context>,
+        object: StructType<'context>,
+        held: PointerValue<'context>,
+        index: u32,
+        kind: Type,
+    ) -> Result<Vec<(PointerValue<'context>, Type)>, Failure> {
+        if !kind.is_counted() {
+            return Ok(Vec::new());
+        }
+        let slot = builder.build_struct_gep(object, held, index, "")?;
+        let Type::Struct(flat) = kind else {
+            return Ok(vec![(slot, kind)]);
+        };
+        let outer = value_type(self.context, kind).into_struct_type();
+        let fields = outer.get_field_type_at_index(0).ok_or(Failure::new("fields of no type"))?.into_struct_type();
+        let mut found = Vec::new();
+        for (index, kind) in (0..).zip(flat.fields) {
+            found.extend(self.references(builder, fields, slot, index, *kind)?);
+        }
+
+        Ok(found)
     }
 
     /// Visits the object the value of any type in the field holds, if it holds one: past a `string`'s tag, the first

@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const words = ["over ", "the ", "bridge ", "and ", "back ", "again "];
+        const editor = new Editor();
+        let seed = 4;
+        for (let step = 0; step < 60000; step++) {
+            seed = seed * 16807 % 2147483647;
+            const length = editor.text.length();
+            const at = length == 0 ? 0 : seed / 16 % length;
+            match (seed % 10) {
+                0 or 1 or 2 or 3 => editor.run(Edit.Typed(at, words[seed / 1024 % 6])),
+                4 or 5 => editor.run(editor.cut(at, Math.min(6, length - at))),
+                6 => editor.run(editor.moved(at)),
+                7 or 8 => editor.undo(),
+                default => editor.redo(),
+            }
+        }
+        this.console.writeLine(`${editor.steps} steps, ${editor.text.length()} letters`);
+        this.console.writeLine(editor.text.substring(0, 60));
+    }
+}

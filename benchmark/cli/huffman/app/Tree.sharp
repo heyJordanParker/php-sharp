@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Tree
+{
+    case Leaf(string letter);
+    case Fork(Tree left, Tree right);
+}

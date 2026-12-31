@@ -1,0 +1,48 @@
+namespace App;
+
+internal class Finder
+{
+    private Map<string, List<Posting>> postings = [:];
+
+    private List<int> lengths = [];
+
+    internal int words => this.postings.count();
+
+    private List<string> wordsOf(string text) =>
+        text.lowercase().split(" ").map((string word) => word.trim(".,!?")).filter((string word) => word.length() > 2);
+
+    internal void add(string text)
+    {
+        const page = this.lengths.count();
+        const words = this.wordsOf(text);
+        Map<string, int> counts = [:];
+        for (const word of words) {
+            counts[word] = (counts[word] ?? 0) + 1;
+        }
+        for (const [word, times] of counts) {
+            let found = this.postings[word] ?? [];
+            found.add(new Posting(page, times));
+            this.postings[word] = found;
+        }
+        this.lengths.add(words.count());
+    }
+
+    internal List<Found> find(string query, int limit)
+    {
+        Map<int, float> scores = [:];
+        for (const word of this.wordsOf(query)) {
+            const found = this.postings[word] ?? [];
+            const weight = Math.log((float) (this.lengths.count() + 1) / (float) (found.count() + 1));
+            for (const posting of found) {
+                const share = (float) posting.times / (float) this.lengths[posting.page];
+                scores[posting.page] = (scores[posting.page] ?? 0.0) + share * weight;
+            }
+        }
+        List<Found> found = [];
+        for (const [page, score] of scores) {
+            found.add(new Found(page, score));
+        }
+
+        return found.sortedByDescending((Found one) => one.score).slice(0, limit);
+    }
+}

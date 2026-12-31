@@ -3,7 +3,6 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
-use crate::value::no_object_key;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
@@ -810,7 +809,9 @@ pub fn float_of(value: &Mixed) -> f64 {
 /// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
-    let mut held: Vec<Vec<u8>> = Vec::new();
+    // Two names in lowercase differ in more than their case.
+    let mut held: Vec<Text> = Vec::new();
+    let is_lower = values.strings().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
     for (name, value) in values.strings() {
@@ -820,10 +821,13 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         if breaks(&value) {
             return refusal(&[b"HttpRequest: the value of the header \"", &name, b"\" holds a line break"]);
         }
+        if is_lower {
+            continue;
+        }
         if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
             return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
         }
-        held.push(name.to_vec());
+        held.push(name);
     }
 
     Text::new(Vec::new())
@@ -970,16 +974,36 @@ pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
     object.addr() as i64
 }
 
-/// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
+/// The `Map` an `HttpHeaders` holds, as a value of any type: each header of `values` under its name in lowercase, so
+/// `values` itself where each name is.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
-    let mut table = Array::new();
-    for (name, value) in values.strings() {
-        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
-    }
-    let [word, tag] = Mixed::Array(table).into_slot();
+    let table = if values.strings().any(|(name, _)| name.iter().any(u8::is_ascii_uppercase)) {
+        let mut table = Keyed::new(true);
+        for (name, value) in values.strings() {
+            table.put(Key::Text(name.in_case(false)), Mixed::String(value).into_slot());
+        }
+
+        table
+    } else {
+        Keyed::clone(&values)
+    };
+    let [word, tag] = Mixed::Map(table).into_slot();
 
     Words { word, tag }
+}
+
+/// The table [`sharp_headers`] made.
+///
+/// # Safety
+///
+/// `table` points at the two words of an `Any`.
+unsafe fn headers(table: *const Slot) -> Option<Keyed> {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*table }) {
+        Mixed::Map(table) => Some(table),
+        _ => None,
+    }
 }
 
 /// The value of the header `name`, written in any case, or null.
@@ -990,13 +1014,7 @@ pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Text>) -> Option<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return None;
-    };
-    match table.get(&Key::Text(Text::new(name.to_ascii_lowercase()))) {
-        Some(Mixed::String(value)) => Some(value),
-        _ => None,
-    }
+    unsafe { headers(table) }?.string(&Key::Text(name.in_case(false)))
 }
 
 /// The name of each header of the table, in its order.
@@ -1007,17 +1025,9 @@ pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Tex
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return List::new(Vec::new());
-    };
-    let names = table.iter().map(|(key, _)| match key {
-        Key::Text(name) => name,
-        // PHP keys a name such as `1` by its number.
-        Key::Word(word) => Text::new(word.to_string().into_bytes()),
-        Key::Object(_) => no_object_key(),
-    });
+    let table = unsafe { headers(table) };
 
-    List::new(names.collect())
+    List::new(table.iter().flat_map(Keyed::strings).map(|(name, _)| name).collect())
 }
 
 /// The value of each header of the table, in its order.
@@ -1028,15 +1038,9 @@ pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return List::new(Vec::new());
-    };
-    let values = table.iter().filter_map(|(_, value)| match value {
-        Mixed::String(value) => Some(value),
-        _ => None,
-    });
+    let table = unsafe { headers(table) };
 
-    List::new(values.collect())
+    List::new(table.iter().flat_map(Keyed::strings).map(|(_, value)| value).collect())
 }
 
 /// The hash of a struct that declares none, which takes one part more of its value.

@@ -1,0 +1,73 @@
+namespace App;
+
+internal class Building
+{
+    private List<List<Rider>> waiting = [];
+
+    private int seed = 31;
+
+    private int time = 0;
+
+    private int waited = 0;
+
+    private int carried = 0;
+
+    public Building(
+        private Car car,
+        private int floors,
+    ) {
+        for (let floor = 0; floor < floors; floor++) {
+            this.waiting.add([]);
+        }
+    }
+
+    private int drawn(int most)
+    {
+        this.seed = this.seed * 16807 % 2147483647;
+
+        return this.seed % most;
+    }
+
+    private void arrive()
+    {
+        const from = this.drawn(this.floors);
+        const to = this.drawn(this.floors);
+        if (from != to) {
+            this.waiting[from].add(new Rider(from, to, this.time));
+        }
+    }
+
+    private void open()
+    {
+        const floor = this.car.floor;
+        const [leaving, staying] = this.car.riders.partition((Rider rider) => rider.to == floor);
+        for (const rider of leaving) {
+            this.waited += this.time - rider.since;
+            this.carried++;
+        }
+        List<Rider> riders = staying;
+        List<Rider> left = [];
+        for (const rider of this.waiting[floor]) {
+            if (riders.count() < this.car.room) {
+                riders.add(rider);
+            } else {
+                left.add(rider);
+            }
+        }
+        this.waiting[floor] = left;
+        this.car.riders = riders;
+    }
+
+    internal string run(int steps)
+    {
+        for (let step = 0; step < steps; step++) {
+            if (this.drawn(3) == 0) {
+                this.arrive();
+            }
+            this.time += this.car.moved(this.waiting) + 1;
+            this.open();
+        }
+
+        return `${this.carried} carried in ${this.time}, ${(this.waited / this.carried)} each`;
+    }
+}

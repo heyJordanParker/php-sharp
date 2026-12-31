@@ -1,0 +1,16 @@
+namespace Sharp.Internal;
+
+public static class Digits
+{
+    public static int? at(string text, int start, int count)
+    {
+        const digits = global.substr(text, start, count);
+
+        return global.strlen(digits) == count && Digits.from(text, start) >= count ? global.intval(digits, 10) : null;
+    }
+
+    public static int from(string text, int start) => global.strspn(text, "0123456789", start);
+
+    public static bool isMarked(string text, int at, string mark) =>
+        global.strlen(text) > at && global.substr(text, at, 1) == mark;
+}
