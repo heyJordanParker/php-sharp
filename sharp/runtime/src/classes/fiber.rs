@@ -197,8 +197,13 @@ unsafe fn method(
     Words::new(answer(&object, fiber(&object), values))
 }
 
+/// Where the function a fiber's stack starts at is, which a walk of that stack ends at.
+pub(crate) fn first_function() -> usize {
+    run as *const () as usize
+}
+
 /// Runs the fiber's call on its own stack, then leaves the stack for good.
-pub(crate) unsafe extern "C" fn run(entered: Transfer) -> ! {
+unsafe extern "C" fn run(entered: Transfer) -> ! {
     // SAFETY: the first switch passes the fiber, which its place in `RUNNING` holds.
     let this = unsafe { &*entered.data.cast::<Fiber>() };
     this.context.set(entered.context);
