@@ -108,14 +108,14 @@ pub struct Answers {
 }
 
 /// The class table of the whole run, which every file's answers name members and types of.
-pub struct Classes<'a> {
-    pub tables: &'a Tables,
-    pub declarations: &'a Declarations,
-    pub types: &'a Types,
+pub struct Classes<'run> {
+    pub tables: &'run Tables,
+    pub declarations: &'run Declarations,
+    pub types: &'run Types,
 }
 
 /// Compiles one file, from its answers.
-pub type Compile<'a> = dyn FnMut(u32, Answers, &Classes<'_>) + 'a;
+pub type Compile<'run> = dyn FnMut(u32, Answers, &Classes<'_>) + 'run;
 
 pub struct Report {
     pub bodies: usize,
