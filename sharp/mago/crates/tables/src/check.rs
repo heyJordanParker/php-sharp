@@ -1403,7 +1403,7 @@ impl Checker<'_> {
                 if self.types.is_any(of) || self.types.holds(of, NULL) {
                     return None;
                 }
-                if self.fits(of, wanted) {
+                if self.always_is(of, wanted) {
                     return Some(true);
                 }
                 // No value is of two of these at once.
@@ -1524,7 +1524,13 @@ impl Checker<'_> {
             let current = self.now.types[local];
             if atom.test >> 32 == 1 {
                 let wanted = atom.test as u32;
-                self.now.types[local] = if atom.holds { wanted } else { self.types.without(current, wanted) };
+                // No value is of two of these at once, so a test for the other leaves nothing.
+                let plain = |one: TypeId| matches!(one, BOOL | INT | FLOAT | TEXT);
+                self.now.types[local] = match atom.holds {
+                    true if plain(current) && plain(wanted) && current != wanted => NEVER,
+                    true => wanted,
+                    false => self.types.without(current, wanted),
+                };
             } else if atom.test != u64::MAX {
                 let tested = match self.text(atom.test as u32) {
                     b"null" => NULL,
@@ -2672,16 +2678,21 @@ impl Checker<'_> {
     /// What `as` at `at` gives of a value of `of`: the value itself when each is a `wanted`, and else null where it is
     /// none.
     fn cast(&mut self, at: At, of: TypeId, wanted: TypeId) -> TypeId {
-        let held = self.types.without(of, NULL);
-        if self.types.is_any(held) || held == NEVER || !self.fits(held, wanted) {
-            return self.types.unite(wanted, NULL);
-        }
-        if self.types.holds(of, NULL) {
+        if self.types.holds(of, NULL) || !self.always_is(of, wanted) {
             return self.types.unite(wanted, NULL);
         }
         self.found("redundant-type-comparison", at);
 
         wanted
+    }
+
+    /// Whether every value of `of`, which holds no null, is a `wanted`, where a running program can tell: a type
+    /// parameter or a collection's element type is not one.
+    fn always_is(&mut self, of: TypeId, wanted: TypeId) -> bool {
+        let told = matches!(wanted, BOOL | INT | FLOAT | TEXT)
+            || self.types.shape(wanted) == Shape::Class && self.types.all[wanted as usize].arguments.is_empty();
+
+        told && of != NEVER && !self.types.is_any(of) && self.fits(of, wanted)
     }
 
     /// Refuses a `??` or `??=` at `at` whose left side `left` is never null. A `Map` key may be missing, and a `List`
