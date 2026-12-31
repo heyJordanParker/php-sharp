@@ -3058,6 +3058,23 @@ impl Checker<'_> {
         self.text(short).to_vec()
     }
 
+    /// Refuses `new` of a class that makes no object.
+    fn makes(&mut self, class: u32, at: At) {
+        let declared = &self.declarations.classes[class as usize];
+        let (kind, declared_at) = (declared.kind, declared.at);
+        match kind {
+            NodeKind::Interface => self.found("interface-instantiation", at),
+            NodeKind::Enum => self.found("enum-instantiation", at),
+            NodeKind::Class if (declared_at.file as usize) < self.tables.files.len() => {
+                if self.modified(declared_at, b"abstract") {
+                    self.found("abstract-instantiation", at);
+                }
+            }
+            NodeKind::Class if self.outside_abstract(class) => self.found("abstract-instantiation", at),
+            _ => {}
+        }
+    }
+
     fn instantiation(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
         let arguments = self.child(at, NodeKind::ArgumentList);
         let written = parts
@@ -3079,9 +3096,13 @@ impl Checker<'_> {
             self.loose(arguments);
 
             self.initializer(at, ANY, &Given::new());
+            if let Some(named) = written.filter(|&one| self.kind(one) == NodeKind::Identifier) {
+                self.found_over("non-existent-class-like", named);
+            }
 
             return self.unknown("a construction of an undeclared class");
         };
+        self.makes(class, at);
         let mut given = Given::new();
         if let Some(list) = self.child(at, NodeKind::TypeArgumentList) {
             for (number, hint) in self.parts(list).into_iter().enumerate() {
