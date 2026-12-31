@@ -1,56 +1,57 @@
-# Many-to-many relations and compile-time checks for entity lists
+# Explicit many-to-many relations and build-time checks for all entity lists
 
 ## Request
 
-Support EF Core 10 many-to-many skip-navigations and one-to-many by convention in `Sharp.Data`, and refuse unmapped entity `List<T>` properties at build time so no relation silently drops rows.
+Support explicit many-to-many skip-navigations in `Sharp.Data` and refuse every undeclared or invalid entity `List<T>` at build time so there is one explicit way to declare each relation and zero silent data loss.
 
 ## Related requests
 
-- `Sharp.Data` entity mapping in `lower/mapping.rs`, `DbContext`, and `sharp migrations add`.
+- `Sharp.Data` entity mapping in `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs`, `sharp/mago/crates/analyzer/src/expression/call/entity_type.rs`, `DbContext`, and `sharp migrations add`.
 
 ## Problem
 
-1. Declaring a many-to-many pair (`Post` with `List<Label> labels`, `Label` with `List<Post> posts`) or a one-to-many `List<Book> books` without `[InverseProperty]` passes `sharp build`, silently drops related rows on `saveChanges`, and throws `Post.labels is no relation.` at runtime on `include`.
-2. `[InverseProperty]` does not validate at compile time that the named property exists and is a valid inverse navigation.
+1. Declaring an entity `List<T>` without `[InverseProperty]` (whether intended as one-to-many or many-to-many) passes `sharp build`, silently drops related rows on `saveChanges`, and throws `Post.labels is no relation.` at runtime on `include`.
+2. `[InverseProperty]` does not validate at compile time that the named property exists and is a single-entity reference back to the declaring entity.
+3. Relying on implicit "by convention" inference for inverse properties or join-table names creates hidden magic and multiple ways to write the same relation.
 
 ## Why
 
-Silent data loss on save and runtime-only errors violate PHP#'s build-time guarantee, and real apps need standard EF Core 10 one-to-many and many-to-many relations without forcing boilerplate join entities for every pivot table.
+PHP# aims to make the correct way to write code the only way. Requiring an explicit attribute on every entity `List<T>` and checking every relation target at compile time eliminates silent drops and hidden conventions across the whole relation system.
 
 ## Goal
 
-Every entity `List<T>` is either mapped cleanly at compile time (one-to-many by convention/inverse or many-to-many via join table) or refused by the build with an actionable error.
+Every entity `List<T>` has exactly one explicit, compiler-checked declaration (`[InverseProperty]`, `[JoinTable]`, or `[ToJson]`), and any undeclared or invalid entity list is refused at build time with a message naming what to write.
 
 ## Current state
 
-`entity_mapping` in `lower/mapping.rs` only maps a `List<T>` when `[InverseProperty]` is present, silently skips all other entity lists, and never checks that `[InverseProperty]` points to a reference property. `Sharp.Data/Precedent.md` lists many-to-many under `Left out`.
+`entity_mapping` in `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs` only maps a `List<T>` when `[InverseProperty]` is present and silently skips all other entity lists. `check_entity_type_argument` in `entity_type.rs` checks `[Table]`, keys, `[ToJson]`, and `[ForeignKey]`, but never checks `List<Entity>` or `[InverseProperty]`. `Sharp.Data/Precedent.md` lists many-to-many under `Left out`.
 
 ## Root cause
 
-`entity_mapping` treated unannotated entity lists as non-relations instead of resolving EF Core conventions or refusing unmapped lists, and omitted skip-navigation support.
+`check_entity_type_argument` omitted validation for entity `List<T>` properties and `[InverseProperty]` targets, and `Sharp.Data` lacked an explicit many-to-many mapping attribute.
 
 ## Solution
 
-Follow Entity Framework Core 10's relation mapping rules:
+Adopt EF Core 10's skip-navigation model with PHP#'s explicit-declaration deviation (recorded in `Sharp.Data/Precedent.md`, matching how PHP# already uses explicit `[ToJson]` and `[ForeignKey]` attributes rather than implicit conventions):
 
-1. **One-to-many by convention:** When entity `A` has `List<B>` and entity `B` has a single reference property of type `A` (or `A?`), map the one-to-many relation automatically without requiring `[InverseProperty]`.
-2. **Many-to-many skip-navigations (moves out of `Left out` in `Sharp.Data/Precedent.md`):**
-   - When entity `A` has `List<B>` and entity `B` has `List<A>` (and no single-reference inverse is named), map it as a many-to-many skip-navigation backed by a join table (default name: alphabetically ordered `<tableA>_<tableB>`, or explicit `[JoinTable("name")]` for existing tables, with composite primary key `(<fkA>, <fkB>)` and foreign keys to both tables).
-   - `DbContext.include` loads the related `List<B>` through the join table.
-   - `DbContext.saveChanges` inserts and deletes join-table rows as items are added to or removed from the list.
-   - `sharp migrations add` generates the join table with composite primary key and foreign keys.
-3. **Compile-time refusal of unmapped or ambiguous entity lists:**
-   - If an entity declares `List<T>` where `T` is an entity class and neither one-to-many nor many-to-many resolves unambiguously (or `[InverseProperty]` names a missing/wrong-typed property), the build refuses it with a clear diagnostic instead of silently dropping data.
+1. **One explicit declaration for every `List<T>` where `T` is an entity (zero "by convention" guessing):**
+   - **`[InverseProperty(nameof(Child.parent))]`** for one-to-many: `check_entity_type_argument` verifies that `Child.parent` exists on `Child` and is a single reference to the declaring entity (or nullable reference).
+   - **`[JoinTable("post_labels")]`** for many-to-many skip-navigation (moves many-to-many out of `Left out` in `Sharp.Data/Precedent.md`): explicitly names the join table (no implicit alphabetical table-name guessing). If both `Post.labels` and `Label.posts` declare `[JoinTable]`, the build verifies they name the same table. `DbContext.include`, `saveChanges`, and `sharp migrations add` load, insert/delete, and migrate the join table with composite primary key and foreign keys to both tables.
+   - **`[ToJson]`** for JSON-serialized list columns.
+   - **No attribute (or conflicting attributes) on `List<Entity>`:** refused at build time with an error naming `[InverseProperty]`, `[JoinTable]`, or `[ToJson]`.
+2. **Whole relation system check in `entity_type.rs`:**
+   - Every `[ForeignKey]` (existing) and every `List<Entity>` / `[InverseProperty]` / `[JoinTable]` (new) is validated in `check_entity_type_argument`, so no relation can pass `sharp build` and fail at runtime on `include` or silently drop rows on `saveChanges`.
 
 ## Ways
 
 - **CURRENT (silently skip unannotated entity lists):** Drops data on save and throws at runtime on `include`. Rejected.
-- **Refuse many-to-many at compile time only (keep join-entity boilerplate):** Stops silent data loss, but forces every pivot table to become an explicit join class even when it carries no payload columns. Rejected.
-- **EF Core 10 one-to-many convention + many-to-many skip-navigations + compile-time refusal of unmapped lists (picked):** Matches `Sharp.Data`'s EF Core 10 precedent, supports existing pivot tables via `[JoinTable]`, and makes silent relation drops impossible at compile time.
+- **Shape A (EF Core implicit "by convention" for one-to-many and alphabetical join-table names):** Works without attributes, but introduces hidden naming conventions and two ways to write the same relation. Rejected.
+- **Shape B (refuse many-to-many at build time, keep explicit join entity classes only):** Stops silent drops, but forces boilerplate join classes for every payload-free pivot table. Rejected.
+- **Shape C (100% explicit attributes `[InverseProperty]` / `[JoinTable("name")]` / `[ToJson]` + compile-time refusal of every undeclared or invalid entity list, picked):** Gives one explicit, compiler-checked way for every relation, eliminates silent data loss and hidden conventions, and supports existing pivot tables directly via `[JoinTable]`.
 
 ## User's perspective
 
-A developer declares `List<Label> labels` on `Post` and `List<Post> posts` on `Label`, loads them with `include(p => p.labels)`, adds/removes links and calls `saveChanges`, and gets a compile error if an entity list cannot be mapped.
+A developer declares `[JoinTable("post_labels")]` on `Post.labels` and `Label.posts` (or `[InverseProperty(nameof(Comment.post))]` for one-to-many), loads them with `include`, saves changes cleanly, and gets an immediate build error telling them what to write if they forget the attribute or name the wrong property.
 
 ## UX
 
@@ -58,12 +59,16 @@ A developer declares `List<Label> labels` on `Post` and `List<Post> posts` on `L
 internal class Post
 {
     public int id { get; set; }
+
+    [JoinTable("post_labels")]
     public late List<Label> labels { get; set; }
 }
 
 internal class Label
 {
     public int id { get; set; }
+
+    [JoinTable("post_labels")]
     public late List<Post> posts { get; set; }
 }
 
@@ -72,7 +77,7 @@ const posts = await db.posts.include(p => p.labels).toList();
 
 ## Architecture
 
-`lower/mapping.rs` resolves one-to-many by convention, resolves symmetric `List<T>` pairs as skip-navigations (recording join table and FK metadata in `EntityModel`), validates `[InverseProperty]`, and emits a compile error for any unmapped or ambiguous entity list. `DbContext` (`include` and `saveChanges`) and `sharp migrations add` read the skip-navigation metadata to query, mutate, and migrate join tables.
+`sharp/mago/crates/analyzer/src/expression/call/entity_type.rs` validates every `List<Entity>`, `[InverseProperty]`, and `[JoinTable]` at compile time. `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs` emits explicit skip-navigation metadata for `[JoinTable]` lists into `__sharpMapping()`. `DbContext` (`include` and `saveChanges`) and `sharp migrations add` consume that metadata to query, update, and migrate join tables.
 
 ## Sharp.Data, `sharp/composer/library/Sharp/Data`
 
@@ -142,17 +147,18 @@ Owned by `sharp/mago` (entity mapping lowering) and `sharp/composer/library/Shar
 ## Verification
 
 1. Failing-first compile tests:
-   - Unmapped entity `List<T>` (no matching inverse on `T`) is refused at build time.
-   - Invalid `[InverseProperty]` pointing at a missing or wrong-typed property is refused at build time.
-   - One-to-many `List<Book>` without `[InverseProperty]` maps by convention when `Book` has a single `Author` reference.
+   - Unannotated entity `List<T>` (both one-to-many without `[InverseProperty]` and many-to-many without `[JoinTable]`) is refused at build time with a message naming `[InverseProperty]`, `[JoinTable]`, or `[ToJson]`.
+   - Invalid `[InverseProperty]` pointing at a missing or non-reference property (including another `List<T>`) is refused at build time.
+   - Mismatched `[JoinTable]` names on two sides of a many-to-many pair are refused at build time.
 2. Failing-first runtime tests on PostgreSQL, MySQL, and SQLite:
-   - `aManyToManyListLoads`: create `Post` and `Label`, link via `post.labels`, `saveChanges`, reload with `include(p => p.labels)`, verify links load, remove a link and save, verify link is removed.
+   - `aManyToManyListLoads`: create `Post` and `Label` with `[JoinTable("post_labels")]`, link via `post.labels`, `saveChanges`, reload with `include(p => p.labels)`, verify links load, remove a link and save, verify link is removed.
 
 ## Done when
 
-1. Compile-time checks refuse unmapped/invalid entity lists and map one-to-many by convention.
+1. Compile-time checks in `entity_type.rs` refuse every unannotated or invalid entity list (zero "by convention" inference).
 2. `aManyToManyListLoads` passes on PostgreSQL, MySQL, and SQLite.
 
 ## Revisions
 
 - 1: First revision.
+- 2: Removed all "by convention" inference (both one-to-many and implicit alphabetical join-table names); every entity `List<T>` must explicitly declare `[InverseProperty]`, `[JoinTable("name")]`, or `[ToJson]`, validated across the whole relation system in `entity_type.rs`.
