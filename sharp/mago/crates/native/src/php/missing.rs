@@ -44,9 +44,13 @@ impl<'program> Front<'program> {
             let held = &self.classes[at];
             let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
 
-            // A class or an interface of the program is declared by the program, and no file.
+            // A class or an interface of the program is declared by the program, and no file, and so is the trait of
+            // an interface's default bodies.
             let of_program = |name: &[u8]| {
-                self.outside.classes.contains(&name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
+                let name = name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase();
+                let interface = name.strip_suffix(b"\\defaults").unwrap_or(&name).to_vec();
+
+                self.outside.classes.contains(&name) || self.outside.classes.contains(&interface)
             };
 
             above.find(|name| self.class_named(name).is_none() && !of_program(name)).and_then(|name| of_a_package(name))
