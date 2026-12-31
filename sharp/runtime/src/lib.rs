@@ -31,6 +31,7 @@ pub mod date;
 pub mod decimal;
 pub mod defined;
 pub mod destructors;
+mod digits;
 mod email;
 pub mod ending;
 pub mod file;

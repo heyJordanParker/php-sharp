@@ -14,9 +14,12 @@ use num_bigint::Sign;
 
 use crate::bcmath;
 use crate::bcmath::Few;
+use crate::digits;
+use crate::digits::Digits;
 use crate::math::RoundingMode;
-use crate::value::Body;
+use crate::value::Elements;
 use crate::value::Header;
+use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
 use crate::value::body_of;
@@ -49,18 +52,10 @@ pub struct Decimal {
     tag: u64,
 }
 
-/// A number of more digits than a word holds.
-struct Large {
-    digits: BigInt,
-    scale: usize,
-}
-
-impl Body for Large {}
-
 /// The digits of a number, and how many of them stand after the point.
 enum Read<'number> {
     Few(i64, u32),
-    Large(&'number Large),
+    Large(Digits<'number>),
 }
 
 impl Decimal {
@@ -86,7 +81,25 @@ impl Decimal {
         {
             return few;
         }
-        let object = ManuallyDrop::new(Reference::new(Large { digits, scale }));
+
+        Self::large(digits::kept(&digits, scale))
+    }
+
+    /// The number of an object that is just made, which a word holds in place of it where it can.
+    fn made(object: List<i64>) -> Self {
+        let made = Digits::of(&object);
+        if let Some(digits) = made.word()
+            && let Ok(scale) = u32::try_from(made.scale)
+            && let Some(few) = Self::few(digits, scale)
+        {
+            return few;
+        }
+
+        Self::large(object)
+    }
+
+    fn large(object: List<i64>) -> Self {
+        let object = ManuallyDrop::new(object.into_reference());
 
         Self { word: object.object_pointer().expose_provenance().get() as u64, tag: LARGE }
     }
@@ -98,15 +111,15 @@ impl Decimal {
 
             return Read::Few(word >> SCALE_BITS, (self.word & ((1 << SCALE_BITS) - 1)) as u32);
         }
-        // SAFETY: the word of any other number is the address of an object of a `Large`, which its holder keeps and
-        // nothing changes.
-        Read::Large(unsafe { body_of(self.object()) })
+        // SAFETY: the word of any other number is the address of a list of its words, which its holder keeps and nothing
+        // changes.
+        Read::Large(Digits::of(unsafe { body_of::<Elements<i64>>(self.object()) }))
     }
 
     fn parts(&self) -> (Cow<'_, BigInt>, usize) {
         match self.read() {
             Read::Few(digits, scale) => (Cow::Owned(BigInt::from(digits)), scale as usize),
-            Read::Large(large) => (Cow::Borrowed(&large.digits), large.scale),
+            Read::Large(large) => (Cow::Owned(large.whole()), large.scale),
         }
     }
 
@@ -133,9 +146,7 @@ impl Decimal {
         if let (Read::Large(first), Read::Large(second)) = (self.read(), other.read())
             && first.scale == second.scale
         {
-            let (first, second, scale) = (&first.digits, &second.digits, first.scale);
-
-            return Self::of(if negated { first - second } else { first + second }, scale);
+            return Self::made(first.plus(if negated { second.negated() } else { second }));
         }
         let (first, second, scale) = self.aligned(other);
         let sum = if negated { &*first - &*second } else { &*first + &*second };
@@ -154,10 +165,12 @@ impl Decimal {
                     .unwrap_or_else(|| Self::of(BigInt::from(i128::from(first) * i128::from(second)), scale as usize))
             }
             (Read::Large(large), Read::Few(few, scale)) | (Read::Few(few, scale), Read::Large(large)) => {
-                Self::of(&large.digits * few, large.scale + scale as usize)
+                Self::made(large.times(few, large.scale + scale as usize))
             }
             (Read::Large(first), Read::Large(second)) => {
-                Self::of(&first.digits * &second.digits, first.scale + second.scale)
+                let scale = first.scale + second.scale;
+
+                first.times_all(second).map_or_else(|| Self::of(first.whole() * second.whole(), scale), Self::made)
             }
         }
     }
@@ -271,6 +284,11 @@ impl Decimal {
                 return first.cmp(&second);
             }
         }
+        if let (Read::Large(first), Read::Large(second)) = (self.read(), other.read())
+            && first.scale == second.scale
+        {
+            return first.compare(second);
+        }
         let (first, second, _) = self.aligned(other);
 
         first.cmp(&second)
@@ -279,9 +297,10 @@ impl Decimal {
     fn text(&self) -> Text {
         match self.read() {
             Read::Few(digits, scale) => Few::of(digits, scale).written(Text::copied),
-            Read::Large(Large { digits, scale }) => {
+            Read::Large(large) => {
+                let (digits, scale) = (large.whole(), large.scale);
                 let mut text = digits.magnitude().to_string();
-                if *scale > 0 {
+                if scale > 0 {
                     let missing = (scale + 1).saturating_sub(text.len());
                     text.insert_str(0, &"0".repeat(missing));
                     text.insert(text.len() - scale, '.');

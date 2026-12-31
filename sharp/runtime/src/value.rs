@@ -2585,6 +2585,25 @@ impl<T: Element> List<T> {
         Some(Self(Reference(object.cast()), PhantomData))
     }
 
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
+    /// The list of the first of up to `count` elements that `write` writes, as many as it says, in the memory of its
+    /// object.
+    pub(crate) fn written(count: usize, write: impl FnOnce(&mut [MaybeUninit<T>]) -> usize) -> Self {
+        let Some(list) = Self::with_room(count, usize::MAX) else {
+            return Self::new(Vec::new());
+        };
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, and nothing else names this one.
+        let elements = unsafe { &mut list.0.0.cast::<Object<Elements<T>>>().as_mut().body };
+        // SAFETY: there is room for `count` elements from the start on.
+        let room = unsafe { std::slice::from_raw_parts_mut(elements.start.as_ptr().cast::<MaybeUninit<T>>(), count) };
+        elements.length = write(room);
+
+        list
+    }
+
     /// The list of the `count` elements that `elements` gives, in the memory of its object where they are few.
     pub(crate) fn beside(count: usize, elements: impl Iterator<Item = T>) -> Self {
         let Some((object, start)) = Self::room_beside(count) else {
