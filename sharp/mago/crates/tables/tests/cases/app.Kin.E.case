@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Base;
+
+public class E : Base // expect: too-wide-member, unused-class
+{
+    public override void make() {} // expect: incompatible-static-modifier
+}

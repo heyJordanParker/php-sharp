@@ -1,0 +1,7 @@
+namespace App.Kin;
+
+public enum N : int // expect: too-wide-member, unused-class
+{
+    case One = 1;
+    case Two = 1; // expect: duplicate-enum-case-value
+}

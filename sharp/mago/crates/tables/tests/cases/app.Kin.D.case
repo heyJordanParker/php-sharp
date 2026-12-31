@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Base;
+
+public class D : Base // expect: too-wide-member, unused-class
+{
+    private void run(int count) {} // expect: incompatible-visibility, missing-override-attribute
+}

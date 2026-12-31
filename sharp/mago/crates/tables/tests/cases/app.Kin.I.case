@@ -1,0 +1,11 @@
+namespace App.Kin;
+
+import Vendor.Loose;
+
+public class I // expect: too-wide-member, unused-class
+{
+    public void run() // expect: too-wide-member
+    {
+        const a = new Loose(); // expect: missing-extern, trait-instantiation
+    }
+}

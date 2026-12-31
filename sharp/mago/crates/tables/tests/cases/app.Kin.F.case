@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Base;
+
+public class F : Base // expect: too-wide-member, unused-class
+{
+    public override void kept() {} // expect: override-final-method
+}

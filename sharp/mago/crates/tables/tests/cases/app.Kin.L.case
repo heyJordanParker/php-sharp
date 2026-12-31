@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Built;
+
+public class L : Built // expect: too-wide-member, unused-class
+{
+    public L() {} // expect: missing-super-call
+}

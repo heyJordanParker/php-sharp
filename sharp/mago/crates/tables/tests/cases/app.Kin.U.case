@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Base;
+
+public class U : Base // expect: too-wide-member, unused-class
+{
+    public override void run(string count) {} // expect: incompatible-parameter-type
+}

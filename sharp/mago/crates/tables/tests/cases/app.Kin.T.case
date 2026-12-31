@@ -1,0 +1,7 @@
+namespace App.Kin;
+
+public class T // expect: too-wide-member, unused-class
+{
+    public const int LIMIT = "a"; // expect: invalid-constant-value, too-wide-member
+    public const List<int> MANY = [1, "b"]; // expect: invalid-constant-value, too-wide-member
+}

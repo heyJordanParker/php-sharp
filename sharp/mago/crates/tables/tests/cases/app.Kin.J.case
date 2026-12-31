@@ -1,0 +1,5 @@
+namespace App.Kin;
+
+import Vendor.Kind;
+
+public class J : Kind {} // expect: invalid-implement, too-wide-member, unused-class

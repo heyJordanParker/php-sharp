@@ -1,0 +1,5 @@
+namespace App.Kin;
+
+import Vendor.Frozen;
+
+public class K : Frozen {} // expect: invalid-extend, too-wide-member, unused-class

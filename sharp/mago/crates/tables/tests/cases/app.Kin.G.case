@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Base;
+
+public class G : Base // expect: too-wide-member, unused-class
+{
+    public int name { get; set; } = 1; // expect: incompatible-property-type, missing-override-attribute
+}

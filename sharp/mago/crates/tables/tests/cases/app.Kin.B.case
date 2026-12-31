@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+import Vendor.Speaks;
+
+public class B : Speaks // expect: too-wide-member, unused-class
+{
+    public void speak(string text) {} // expect: incompatible-parameter-name
+}

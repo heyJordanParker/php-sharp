@@ -1,0 +1,14 @@
+namespace App.Kin;
+
+public class V // expect: too-wide-member, unused-class
+{
+    public void run(int n) // expect: too-wide-member
+    {
+        const a = [1, 2, 1: 3]; // expect: duplicate-array-key
+        const b = ["a": 1, "a": 2]; // expect: duplicate-array-key
+        const c = (string) [1]; // expect: invalid-operand
+        const d = (int) n;
+        const e = `a ${[1]}`; // expect: invalid-operand
+        throw n; // expect: invalid-throw
+    }
+}

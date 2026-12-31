@@ -1,0 +1,5 @@
+namespace App.Kin;
+
+import Vendor.Sealed;
+
+public class A : Sealed {} // expect: extend-final-class, too-wide-member, unused-class

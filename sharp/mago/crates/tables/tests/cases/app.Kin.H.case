@@ -1,0 +1,5 @@
+namespace App.Kin;
+
+import Vendor.Loose;
+
+public class H : Loose {} // expect: too-wide-member, unused-class
