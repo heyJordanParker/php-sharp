@@ -3165,8 +3165,13 @@ impl Checker<'_> {
                         held
                     }
                     Shape::Tuple if self.kind(parts[1]) == NodeKind::LiteralInteger => {
-                        let number =
-                            std::str::from_utf8(self.text(self.name(parts[1]))).ok().and_then(|n| n.parse().ok());
+                        let number = std::str::from_utf8(self.text(self.name(parts[1])))
+                            .ok()
+                            .and_then(|n| n.parse::<usize>().ok());
+                        if !quiet && number.is_some_and(|number| number >= self.types.all[of as usize].arguments.len())
+                        {
+                            self.found("undefined-int-array-index", at);
+                        }
 
                         number.map_or(ANY, |number| self.types.argument(of, number))
                     }
