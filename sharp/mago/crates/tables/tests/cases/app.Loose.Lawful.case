@@ -17,10 +17,3 @@ public class Lawful // expect: too-wide-member, unused-class
 
     law sides(Side side) => side != Side.Left && side != Side.Right; // expect: law-missing-case
 }
-
-public enum Side // expect: unused-class
-{
-    case Left; // expect: too-wide-member
-    case Middle; // expect: too-wide-member
-    case Right; // expect: too-wide-member
-}

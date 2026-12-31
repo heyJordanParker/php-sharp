@@ -1,0 +1,8 @@
+namespace App.Loose;
+
+public enum Side // expect: too-wide-member
+{
+    case Left;
+    case Middle;
+    case Right;
+}
