@@ -168,10 +168,11 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
-/// Writes `program` to `object`, an archive of the objects of its units, each optimized with what it calls of the
-/// `runtime` archive it links, where that has its bitcode beside it. The archive's `main` calls the program's and returns
-/// its exit code. It gives whether a panic can end the program where it stands, as nothing walks its stack or goes on
-/// after a panic.
+/// Writes `program` to `object`, an archive of the objects of its units.
+///
+/// Each unit is optimized with what it calls of the `runtime` archive it links, where that has its bitcode beside it.
+/// The archive's `main` calls the program's and returns its exit code. It gives whether a panic can end the program
+/// where it stands, as nothing walks its stack or goes on after a panic.
 ///
 /// # Errors
 ///

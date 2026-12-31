@@ -133,10 +133,9 @@ fn from_one(edges: &[Vec<(usize, bool)>], from: usize) -> Vec<bool> {
     seen
 }
 
-/// The fields code writes once something else can hold their object.
+/// What code writes once something else can hold its object.
 pub(super) struct Changed {
-    fields: BTreeSet<(usize, usize)>,
-    /// Those of them a write can close a cycle at.
+    /// The fields a write can close a cycle at.
     closing: BTreeSet<(usize, usize)>,
     /// The classes a constructor hands `this` of out.
     classes: BTreeSet<usize>,
@@ -181,7 +180,7 @@ impl Changed {
             leaks.extend(more);
         }
         let harmless = Harmless::of(classes, functions, &leaks);
-        let (mut fields, mut closing) = (BTreeSet::new(), BTreeSet::new());
+        let mut closing = BTreeSet::new();
         for (id, function) in functions.iter().enumerate() {
             let constructs = constructors.contains(&id);
             each_in(&function.body, &mut |node| {
@@ -205,9 +204,8 @@ impl Changed {
                     }
                 }
                 if !harmless.has(node) && !takes_out(node) {
-                    closing.extend(&written);
+                    closing.extend(written);
                 }
-                fields.extend(written);
             });
         }
         // Code names a field by the class it knows its object as.
@@ -215,16 +213,13 @@ impl Changed {
             let (one, other) = (&classes[one], &classes[other]);
             one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
         };
-        let [fields, closing] = [fields, closing].map(|written| {
-            let named = |&(class, field): &(usize, usize)| {
-                (0..classes.len()).filter(move |&other| related(class, other)).map(move |other| (other, field))
-            };
-
-            written.iter().flat_map(named).collect()
-        });
+        let named = |&(class, field): &(usize, usize)| {
+            (0..classes.len()).filter(move |&other| related(class, other)).map(move |other| (other, field))
+        };
+        let closing = closing.iter().flat_map(named).collect();
         let classes = made.into_iter().filter(|(_, constructor)| leaks.contains(constructor)).map(|(class, _)| class);
 
-        Self { fields, closing, classes: classes.collect() }
+        Self { closing, classes: classes.collect() }
     }
 
     fn field(&self, class: usize, field: usize) -> bool {
