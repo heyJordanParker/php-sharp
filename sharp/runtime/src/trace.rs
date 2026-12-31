@@ -54,6 +54,8 @@ pub struct Level {
 }
 
 struct Traced {
+    /// Where the program's `main` starts, at whose frame a walk of the stack ends.
+    main: usize,
     /// Each function's code, ordered by where it starts.
     functions: Vec<&'static Function>,
     sites: &'static [Site],
@@ -70,9 +72,9 @@ static TRACED: OnceLock<Traced> = OnceLock::new();
 ///
 /// # Safety
 ///
-/// `table` is null, or points at a table whose parts live as long as the program.
+/// `table` is null, or points at a table whose parts live as long as the program. `main` is the program's own `main`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_trace_table(table: *const Table) {
+pub unsafe extern "C" fn sharp_trace_table(table: *const Table, main: *const u8) {
     // SAFETY: the caller's contract above.
     let Some(table) = (unsafe { table.as_ref() }) else {
         return;
@@ -89,7 +91,7 @@ pub unsafe extern "C" fn sharp_trace_table(table: *const Table) {
         unsafe { std::slice::from_raw_parts(table.sites, table.sites_count as usize) }
     };
 
-    let _ = TRACED.set(Traced { functions, sites });
+    let _ = TRACED.set(Traced { main: main as usize, functions, sites });
 }
 
 #[repr(C)]
@@ -102,9 +104,6 @@ unsafe extern "C" {
     fn _Unwind_GetIP(context: *mut Context) -> usize;
     /// Where the frame's function starts, which the walk has already read from the unwind table.
     fn _Unwind_GetRegionStart(context: *mut Context) -> usize;
-    /// The program's own `main`.
-    #[link_name = "main"]
-    fn program_main();
 }
 
 /// `_URC_END_OF_STACK`, which ends a walk.
@@ -118,17 +117,23 @@ pub(crate) fn entered(work: &mut dyn FnMut()) {
     std::hint::black_box(&work);
 }
 
+/// The frames a walk of the stack has found, and where the program's `main` starts.
+struct Walk {
+    main: usize,
+    frames: Vec<(usize, usize)>,
+}
+
 unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
-    // SAFETY: `passed` is the list `levels` gives.
-    let frames = unsafe { &mut *passed.cast::<Vec<(usize, usize)>>() };
+    // SAFETY: `passed` is the walk `levels` gives.
+    let walk = unsafe { &mut *passed.cast::<Walk>() };
     // SAFETY: `context` is the frame the unwinder is at.
     let address = unsafe { _Unwind_GetIP(context) };
     // SAFETY: as above.
     let function = unsafe { _Unwind_GetRegionStart(context) };
-    frames.push((address, function));
+    walk.frames.push((address, function));
     // Past `main` stands only the process's start, and past a fiber's first function only the start of its stack. Both
     // have no unwind table, so the unwinder would read every table of the program to look for one.
-    let first = [program_main as *const () as usize, fiber::first_function()];
+    let first = [walk.main, fiber::first_function()];
 
     if first.contains(&function) { END_OF_STACK } else { 0 }
 }
@@ -138,12 +143,12 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
 #[must_use]
 pub fn levels() -> Option<Vec<Option<Level>>> {
     let traced = TRACED.get()?;
-    let mut frames: Vec<(usize, usize)> = Vec::new();
-    // SAFETY: `each` reads `passed` as the list it is.
-    unsafe { _Unwind_Backtrace(each, (&raw mut frames).cast()) };
+    let mut walk = Walk { main: traced.main, frames: Vec::new() };
+    // SAFETY: `each` reads `passed` as the walk it is.
+    unsafe { _Unwind_Backtrace(each, (&raw mut walk).cast()) };
 
     let mut levels = Vec::new();
-    for (address, function) in frames {
+    for (address, function) in walk.frames {
         // A frame holds where its call returns to, one past the call.
         let call = address.saturating_sub(1);
         if function == entered as *const () as usize {

@@ -996,9 +996,9 @@ fn keep_arguments<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
     let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
-    let takes = context.void_type().fn_type(&[pointer.into()], false);
+    let takes = context.void_type().fn_type(&[pointer.into(), pointer.into()], false);
     let handed = module.add_function("sharp_trace_table", takes, None);
-    builder.build_call(handed, &[table.into()], "")?;
+    builder.build_call(handed, &[table.into(), main.as_global_value().as_pointer_value().into()], "")?;
 
     Ok(())
 }
