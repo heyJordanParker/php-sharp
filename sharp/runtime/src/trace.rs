@@ -129,7 +129,7 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     let function =
         unsafe { _Unwind_FindEnclosingFunction(std::ptr::without_provenance_mut(address.saturating_sub(1))) };
 
-    let first = [program_main as *const () as usize, fiber::run as *const () as usize];
+    let first = [program_main as *const () as usize, fiber::first_function()];
 
     if first.contains(&function.addr()) { END_OF_STACK } else { 0 }
 }
