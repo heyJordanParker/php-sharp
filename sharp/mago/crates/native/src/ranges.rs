@@ -102,23 +102,14 @@ impl Ranges {
 
     /// What is known of the operator's result, which is nothing for one that this never saw run.
     pub(crate) fn sure(&self, operator: &Expression) -> Sure {
-        if std::env::var_os("NO_SURE").is_some() {
-            return Sure::NOTHING;
-        }
         self.sure.get(&std::ptr::from_ref(operator)).copied().unwrap_or(Sure::NOTHING)
     }
 
     pub(crate) fn parameter(&self, function: usize, index: usize) -> Range {
-        if std::env::var_os("NO_PARAMS").is_some() {
-            return Range::ALL;
-        }
         self.parameters.get(function).and_then(|held| held.get(index)).copied().unwrap_or(Range::ALL)
     }
 
     pub(crate) fn field(&self, class: usize, index: usize) -> Range {
-        if std::env::var_os("NO_FIELDS").is_some() {
-            return Range::ALL;
-        }
         self.fields.get(class).and_then(|held| held.get(index)).copied().unwrap_or(Range::ALL)
     }
 }
