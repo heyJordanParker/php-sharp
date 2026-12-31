@@ -308,6 +308,16 @@ fn a_typeof_that_is_compared_or_passed_reads_its_type() {
 }
 
 #[test]
+fn an_extensions_type_parameters_come_before_its_methods_own() {
+    let read = tested(
+        "}\n\npublic static class Members\n{\n    extension<T>(List<T> items)\n    {\n        \
+         public bool held<TOther>(Any value) => value is List<T> || value is List<TOther>;\n    }",
+    );
+
+    assert_eq!(read, pairs(&[("List<T>", "List<#0>"), ("List<TOther>", "List<#1>")]));
+}
+
+#[test]
 fn a_case_of_a_generic_enum_reads_the_type_arguments_of_the_value() {
     let read = tested(
         "public bool m(Choice<int> v)\n{\n    return v is Choice.Done d;\n}\n}\n\n\

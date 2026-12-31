@@ -2,6 +2,7 @@
 //! full dotted name, a class's type parameter as `$` and its place, and a method's as `#` and its place.
 
 use super::Classes;
+use crate::NodeKind;
 use crate::types::INTERSECTION;
 use crate::types::MIXED;
 use crate::types::NULL;
@@ -75,8 +76,18 @@ impl Classes<'_> {
 
                 format!("Function<{result}({}){uses}>", parts(1))
             }
-            Shape::Parameter if made.key & 0x8000_0000 == 0 => format!("#{}", made.key & 0xff),
-            Shape::Parameter => format!("${}", made.key & 0xff),
+            // An extension's type parameters are those of each of its methods, before the method's own.
+            Shape::Parameter if made.key & 0x8000_0000 == 0 => {
+                let member = self.declarations.members.get((made.key >> 8) as usize);
+                let before = member.map_or(0, |member| self.extended(member.class).unwrap_or(0));
+
+                format!("#{}", before + (made.key & 0xff) as usize)
+            }
+            Shape::Parameter => {
+                let sigil = if self.extended((made.key & 0x7fff_ffff) >> 8).is_some() { '#' } else { '$' };
+
+                format!("{sigil}{}", made.key & 0xff)
+            }
             Shape::Union => {
                 let nullable = made.arguments.contains(&NULL);
                 // An intersection stands in parentheses inside a union or a nullable type.
@@ -107,6 +118,13 @@ impl Classes<'_> {
         let name = self.declarations.classes.get(class as usize)?.name;
 
         Some(String::from_utf8_lossy(self.tables.names.text(name)).replace('\\', "."))
+    }
+
+    /// The count of type parameters `class` writes, when it is an extension.
+    fn extended(&self, class: u32) -> Option<usize> {
+        let declared = self.declarations.classes.get(class as usize)?;
+
+        (declared.kind == NodeKind::Extension).then_some(declared.parameters.len())
     }
 
     fn is_class_value(&self, class: u32) -> bool {
