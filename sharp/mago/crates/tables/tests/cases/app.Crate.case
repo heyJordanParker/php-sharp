@@ -1,0 +1,5 @@
+namespace App;
+
+public class Crate // expect: too-wide-member, unused-class
+{
+}
