@@ -3,6 +3,7 @@
 //! It types every expression, follows the branches, and asks every rule of a node when it stands on it. What it can't type is `Any`, counted with its reason, so no rule fires on it.
 
 mod access;
+mod behaviors;
 mod comparisons;
 mod decided;
 mod declared;
@@ -340,6 +341,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.unused_members();
     checker.uninitialized_properties();
     checker.variances();
+    checker.behaviors();
     checker.written_declarations();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();

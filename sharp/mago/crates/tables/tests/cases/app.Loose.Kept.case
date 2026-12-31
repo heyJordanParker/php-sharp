@@ -118,4 +118,6 @@ public class Kept // expect: too-wide-member, unused-class
     {
         this.use(one);
     }
+
+    public string named { get; set; } via Numbered = ""; // expect: invalid-property-behavior, too-wide-member
 }

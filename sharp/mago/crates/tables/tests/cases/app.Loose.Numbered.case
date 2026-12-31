@@ -1,0 +1,16 @@
+namespace App.Loose;
+
+import Sharp.Behavior;
+
+public class Numbered : Behavior<int> // expect: too-wide-member
+{
+    public int get(int value)
+    {
+        return value;
+    }
+
+    public int set(int value)
+    {
+        return value;
+    }
+}
