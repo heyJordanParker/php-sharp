@@ -23,7 +23,7 @@ public class Kept
 
     void plain() {}
 
-    public int thrown(int? size)
+    public int thrown(int? size) // expect: rejected-nullable-parameter
     {
         const held = size ?? throw new Exception("No size."); // expect: php-exception-name
         const second = match (held) { 1 => 2, default => throw new Exception("Too big.") }; // expect: php-exception-name
