@@ -1,0 +1,9 @@
+namespace App.Loose;
+
+public class Lettered // expect: too-wide-member, unused-class
+{
+    public string at(string text) // expect: too-wide-member
+    {
+        return text["x"]; // expect: invalid-array-index
+    }
+}

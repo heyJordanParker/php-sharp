@@ -3129,7 +3129,13 @@ impl Checker<'_> {
                     }
                     Shape::Text => {
                         let index = self.value(parts[1], INT);
-                        self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
+                        // A key that is no number is no position in a text at all.
+                        let code = if self.fits(index, INT) || self.types.holds(index, NULL) {
+                            "mismatched-array-index"
+                        } else {
+                            "invalid-array-index"
+                        };
+                        self.take(index, INT, parts[1], code, "mismatched-array-index");
 
                         TEXT
                     }
