@@ -600,9 +600,8 @@ impl Checker<'_> {
             return;
         }
         let written = self.text(self.name(at));
-        eprintln!("UNDECLARED {}", String::from_utf8_lossy(written));
         // The standard library's namespaces are reached by their own names.
-        if !written.starts_with(b"Sharp\\") && written != b"Internal" {
+        if !written.split(|&one| one == b'\\').any(|part| part == b"Sharp" || part == b"Internal") {
             self.found_over("non-existent-class-like", at);
         }
     }
@@ -2355,7 +2354,9 @@ impl Checker<'_> {
                     return self.unknown("a class as a value");
                 }
                 if self.text(short).first().is_some_and(u8::is_ascii_uppercase) {
-                    self.undeclared(at);
+                    if let Some(&named) = parts.first() {
+                        self.undeclared(named);
+                    }
 
                     return self.unknown("a class the sources do not declare");
                 }
