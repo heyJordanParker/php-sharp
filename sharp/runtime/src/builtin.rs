@@ -681,6 +681,12 @@ mod text {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
     }
 
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_is_in_database(name: Taken) -> bool {
+        crate::date::timezone_identifiers_list(true).iter().any(|known| known.as_bytes() == &**name)
+            && sharp_zone_has_rules(name)
+    }
+
     /// Whether the encoding is UTF-8 and each character of the text is one byte, so its places are those of its bytes.
     #[inline]
     fn one_byte_each(text: &Text, encoding: &Text) -> bool {
@@ -2133,12 +2139,15 @@ pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_digits_at(text: ManuallyDrop<Text>, start: i64, count: i64) -> MaybeInt {
     let digits = text.get(start as usize..(start + count) as usize);
-    let Some(digits) = digits.filter(|digits| digits.iter().all(u8::is_ascii_digit)) else {
-        return MaybeInt { int: 0, there: false };
-    };
-    let int = digits.iter().fold(0i64, |int, digit| int.wrapping_mul(10).wrapping_add(i64::from(digit - b'0')));
+    let int = digits.and_then(|digits| {
+        digits.iter().try_fold(0i64, |int, byte| {
+            let digit = byte.wrapping_sub(b'0');
 
-    MaybeInt { int, there: true }
+            (digit <= 9).then(|| int.wrapping_mul(10).wrapping_add(i64::from(digit)))
+        })
+    });
+
+    MaybeInt { int: int.unwrap_or_default(), there: int.is_some() }
 }
 
 /// `Digits.from`: how many digits stand from `start` on.

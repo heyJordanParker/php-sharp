@@ -55,6 +55,7 @@ use crate::flat;
 use crate::fuse;
 use crate::given;
 use crate::greatest;
+use crate::joined;
 use crate::letters;
 use crate::link::MACOS;
 use crate::live::BY_NAME;
@@ -276,6 +277,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     slices::slice(&mut program);
     choices::branch(&mut program);
     splice::splice(&mut program);
+    joined::join(&mut program);
     extend::extend(&mut program);
     spent::spend(&mut program);
     take::take(&mut program);

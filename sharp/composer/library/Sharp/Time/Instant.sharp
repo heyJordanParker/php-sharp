@@ -132,12 +132,13 @@ public struct Instant : string
 
     internal static int offsetSeconds(string text)
     {
-        if (global.str_ends_with(text, "Z")) {
+        const length = global.strlen(text);
+        if (Digits.isMarked(text, length - 1, "Z")) {
             return 0;
         }
         const seconds =
-            Int.parse(global.substr(text, -5, 2)).unwrap() * 3600 + Int.parse(global.substr(text, -2)).unwrap() * 60;
+            (Digits.at(text, length - 5, 2) ?? 0) * 3600 + (Digits.at(text, length - 2, 2) ?? 0) * 60;
 
-        return global.substr(text, -6, 1) == "-" ? -seconds : seconds;
+        return Digits.isMarked(text, length - 6, "-") ? -seconds : seconds;
     }
 }

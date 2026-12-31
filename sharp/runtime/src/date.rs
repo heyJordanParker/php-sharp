@@ -324,7 +324,9 @@ impl Told {
 
 thread_local! {
     /// Each name this thread has asked of, read once.
-    static NAMED: RefCell<HashMap<Box<[u8]>, Named, RandomState>> = RefCell::default();
+    static NAMED: RefCell<HashMap<&'static [u8], &'static Named, RandomState>> = RefCell::default();
+    /// The name asked of last, which the next is most often again.
+    static LAST: RefCell<Option<(Text, &'static Named)>> = const { RefCell::new(None) };
 }
 
 fn read(name: &[u8]) -> Option<Named> {
@@ -343,19 +345,29 @@ fn read(name: &[u8]) -> Option<Named> {
 
 /// PHP's `new DateTimeZone($name)` at `timestamp`, or none where the name says no zone.
 #[must_use]
-pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
+pub fn zone_of(name: &Text, timestamp: i64) -> Option<ZoneAt> {
     // The zone most programs ask of, whose answer its name says.
-    if name == b"UTC" {
+    if **name == *b"UTC" {
         return Some(ZoneAt { offset: 0, rules: true, changes: false });
     }
-    if let Some(zone) = NAMED.with_borrow(|kept| kept.get(name).map(|named| named.at(timestamp))) {
-        return Some(zone);
+    let is_last = |(last, _): &&(Text, &'static Named)| last.same_object(name) || last.same(name);
+    if let Some(named) = LAST.with_borrow(|last| last.as_ref().filter(is_last).map(|(_, named)| *named)) {
+        return Some(named.at(timestamp));
     }
-    let named = read(name)?;
-    let zone = named.at(timestamp);
-    NAMED.with_borrow_mut(|kept| kept.insert(name.into(), named));
+    let known = NAMED.with_borrow(|kept| kept.get(&**name).copied());
+    let named = match known {
+        Some(known) => known,
+        None => {
+            // The thread keeps each name it asks of.
+            let named: &Named = Box::leak(Box::new(read(name)?));
+            NAMED.with_borrow_mut(|kept| kept.insert(Vec::leak(name.to_vec()), named));
 
-    Some(zone)
+            named
+        }
+    };
+    LAST.set(Some((name.clone(), named)));
+
+    Some(named.at(timestamp))
 }
 
 impl Named {

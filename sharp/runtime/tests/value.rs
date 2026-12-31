@@ -1,3 +1,4 @@
+use sharp_runtime::builtin::sharp_int_padded;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::value::Closure;
 use sharp_runtime::value::Held;
@@ -40,6 +41,20 @@ fn texts_join_into_one_of_their_own() {
     let [joined, same] = [joined, same].map(|text| ManuallyDrop::new(Some(text)));
     assert!(sharp_text_equals(joined.clone(), same.clone()));
     drop([joined, same].map(ManuallyDrop::into_inner));
+}
+
+#[test]
+fn a_part_with_zeros_before_it_is_the_text_the_runtime_makes_of_it() {
+    for value in [0, 7, 42, 99, 100, 12345, i64::MAX, -1, -42, i64::MIN] {
+        for width in 1..=18 {
+            let parts = [[value.cast_unsigned(), u64::MAX - width], [value.cast_unsigned(), u64::MAX]];
+            // SAFETY: the array holds its parts.
+            let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
+            let mut expected = sharp_int_padded(value, width.cast_signed()).to_vec();
+            expected.extend_from_slice(value.to_string().as_bytes());
+            assert_eq!(&*joined, &*expected, "{value} {width}");
+        }
+    }
 }
 
 #[test]

@@ -27,6 +27,8 @@ mod greatest;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 #[cfg(feature = "llvm")]
+mod joined;
+#[cfg(feature = "llvm")]
 mod letters;
 mod live;
 pub mod mir;

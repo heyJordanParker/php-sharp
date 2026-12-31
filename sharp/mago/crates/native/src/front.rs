@@ -7615,6 +7615,7 @@ impl<'program, 'check> Front<'program, 'check> {
             b"offsetSeconds" => Some(("sharp_zone_offset", Type::Int)),
             b"changes" => Some(("sharp_zone_changes", Type::Bool)),
             b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
+            b"isInDatabase" => Some(("sharp_zone_is_in_database", Type::Bool)),
             _ => None,
         };
         let zone = zone.filter(|_| owner == b"TimeZone");

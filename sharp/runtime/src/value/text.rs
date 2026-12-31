@@ -591,7 +591,7 @@ impl Text {
     }
 
     /// Whether both are holders of one object.
-    pub(super) fn same_object(&self, other: &Self) -> bool {
+    pub(crate) fn same_object(&self, other: &Self) -> bool {
         self.0.same(&other.0)
     }
 
@@ -1128,8 +1128,18 @@ type Part = [u64; 2];
 /// What a part has in place of a length where it is an `int`.
 const INT: u64 = u64::MAX;
 
+/// The most digits that an `int` is written with zeros up to as a part, whose width [`INT`] is less by.
+const PADDED: u64 = 18;
+
 fn length_of([word, length]: Part) -> usize {
-    if length == INT { digits_of(word.cast_signed()) } else { (length & LENGTH) as usize }
+    if length < INT - PADDED { (length & LENGTH) as usize } else { number_length(word.cast_signed(), INT - length) }
+}
+
+/// How many bytes the `int` takes in decimal with zeros before it, up to `width` digits.
+#[inline]
+fn number_length(value: i64, width: u64) -> usize {
+    // A number below zero has its sign after the zeros.
+    if value < 0 { digits_of(value) + width.saturating_sub(1) as usize } else { digits_of(value).max(width as usize) }
 }
 
 /// What is known of a few bytes, which are looked at.
@@ -1163,6 +1173,8 @@ unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
         unsafe {
             if part[1] == INT {
                 write_int(part[0].cast_signed(), length, to);
+            } else if part[1] >= INT - PADDED {
+                write_padded(part[0].cast_signed(), length, to);
             } else {
                 copy(part[0] as *const u8, to, length);
             }
@@ -1196,6 +1208,29 @@ unsafe fn write_int(value: i64, length: usize, to: *mut u8) {
             to.write(b'-');
         }
         write_digits(value.unsigned_abs(), to.add(length));
+    }
+}
+
+/// Writes the `int` in decimal at the end of `length` bytes from `to`, and zeros before it.
+///
+/// # Safety
+///
+/// `length` is what [`number_length`] gives, and there is room for as many bytes.
+#[inline]
+unsafe fn write_padded(value: i64, length: usize, to: *mut u8) {
+    // SAFETY: the number has no more digits than there are places before its end.
+    unsafe {
+        if length == 2 && value >= 0 {
+            to.cast::<[u8; 2]>().write(PAIRS[value as usize]);
+            return;
+        }
+        for at in 0..length {
+            to.add(at).write(b'0');
+        }
+        write_digits(value.unsigned_abs(), to.add(length));
+        if value < 0 {
+            to.add(length - digits_of(value)).write(b'-');
+        }
     }
 }
 
@@ -1286,7 +1321,7 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
         return text;
     }
     let own = text.as_ptr_range();
-    let within = parts.iter().any(|part| part[1] != INT && own.contains(&(part[0] as *const u8)));
+    let within = parts.iter().any(|part| part[1] < INT - PADDED && own.contains(&(part[0] as *const u8)));
     // A text added to itself is read as it grows, so another holder keeps it as it is.
     let _kept = within.then(|| text.clone());
 

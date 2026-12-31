@@ -21,6 +21,9 @@ use crate::walk::each;
 /// What a part has in place of a length where it is an `int`, as sharp/runtime reads it.
 const INT: u64 = u64::MAX;
 
+/// The most digits that a number is written with zeros up to as a part, whose width [`INT`] is less by.
+const WIDE: i64 = 18;
+
 /// The bits of the word of a `string` that a part takes beside its length.
 const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 
@@ -39,6 +42,8 @@ enum Value<'context> {
     /// Where the bytes start, and how many there are with what is known of them.
     Bytes([BasicValueEnum<'context>; 2]),
     Int(BasicValueEnum<'context>),
+    /// An `int` with zeros before it, up to as many digits.
+    Padded(BasicValueEnum<'context>, u64),
 }
 
 /// The parts that a text in a slot grows by.
@@ -367,11 +372,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             |leaf: &Expression| matches!(leaf, Expression::Text(_) | Expression::Runtime("sharp_text_part", ..));
         let glances = leaves.iter().all(|leaf| match leaf {
             Expression::IntToText(number) => self.is_quiet(number),
+            leaf if let Some((number, _)) = padded(leaf) => self.is_quiet(number),
             leaf => reads(leaf) || self.is_quiet(leaf),
         });
         for leaf in leaves {
             if let Expression::IntToText(number) = leaf {
                 values.push(Value::Int(self.value(number)?));
+                continue;
+            }
+            if let Some((number, width)) = padded(leaf) {
+                values.push(Value::Padded(self.value(number)?, width));
                 continue;
             }
             if let Some([start, length]) = self.in_place(leaf)? {
@@ -400,6 +410,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     words.extend([start.into(), length]);
                 }
                 Value::Int(value) => words.extend([value, integer.const_int(INT, false).into()]),
+                Value::Padded(value, width) => words.extend([value, integer.const_int(INT - width, false).into()]),
             }
         }
 
@@ -414,6 +425,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             count: integer.const_int(values.len() as u64, false).into(),
             owned,
         })
+    }
+}
+
+/// The number that the part writes with zeros before it, and up to how many digits.
+fn padded(part: &Expression) -> Option<(&Expression, u64)> {
+    let Expression::Runtime("sharp_int_padded", _, taken) = part else {
+        return None;
+    };
+    match taken.as_slice() {
+        [number, Expression::Int(width @ 1..=WIDE)] => Some((number, width.unsigned_abs())),
+        _ => None,
     }
 }
 
