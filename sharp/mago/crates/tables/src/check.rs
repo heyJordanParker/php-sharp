@@ -150,7 +150,7 @@ struct Checker<'tables> {
     /// The condition of the `if` or loop being read.
     condition_at: Option<At>,
     /// The type parameters that calls still open have written arguments for.
-    stated: Vec<TypeId>,
+    written_arguments: Vec<TypeId>,
     /// Whether a written type argument's bound is being read.
     bounding: bool,
     /// The built-ins, and each plain PHP class and function taken in so far.
