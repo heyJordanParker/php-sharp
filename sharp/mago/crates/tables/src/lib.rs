@@ -179,8 +179,8 @@ impl<'arena> Reader<'_, 'arena> {
     fn node(&mut self, node: Node<'_, 'arena>) {
         let kind = node.kind();
 
-        // `super` as a value is a keyword alone, so it is the one keyword with a row: what follows it names its member.
-        if let Node::Expression(Expression::Parent(keyword)) = node {
+        // `super` and `Self` as values are keywords alone, so they are the keywords with a row.
+        if let Node::Expression(Expression::Parent(keyword) | Expression::Self_(keyword)) = node {
             let row = self.tables.reading.len();
             let name = self.source(keyword);
             self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: row as u32 + 1 });

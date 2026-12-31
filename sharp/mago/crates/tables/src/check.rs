@@ -1294,6 +1294,15 @@ impl Checker<'_> {
         false
     }
 
+    /// Refuses `new Self.name(…)` of a constructor a class below need not declare.
+    fn built_as_self(&mut self, class: u32, constructor: u32, at: At) {
+        let declared = self.declarations.classes[class as usize].at;
+        let written = self.declarations.members[constructor as usize].at;
+        if !self.modified(declared, b"final") && !self.modified(written, b"required") {
+            self.found("unsafe-instantiation", at);
+        }
+    }
+
     /// Whether `held` is an object with no text: its class declares no `toString()`.
     fn textless(&mut self, held: TypeId) -> bool {
         if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
@@ -4622,7 +4631,9 @@ impl Checker<'_> {
             .first()
             .copied()
             .filter(|&one| matches!(self.kind(one), NodeKind::Identifier | NodeKind::ConstantAccess));
+        let own = parts.first().is_some_and(|&one| self.kind(one) == NodeKind::Keyword && !self.is_super(one));
         let class = match written {
+            _ if own => Some(self.class),
             Some(named) => {
                 let full = self.name(named);
                 self.class_named(full, named)
@@ -4680,6 +4691,9 @@ impl Checker<'_> {
         let externed = self.externed(called, b"__construct");
         match self.find(instance, named) {
             Some((constructor, _)) => {
+                if own {
+                    self.built_as_self(class, constructor, at);
+                }
                 self.needs_line(constructor, at);
                 self.given(constructor, arguments, &mut given, at);
                 let takes = self.takes(arguments);

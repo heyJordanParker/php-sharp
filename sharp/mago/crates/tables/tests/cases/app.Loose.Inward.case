@@ -7,4 +7,8 @@ public class Inward<in T : Object> // expect: too-wide-member, unused-class
     public T? get() => this.held; // expect: invalid-template-parameter, too-wide-member
 
     public void put(T value) => this.held = value; // expect: too-wide-member
+
+    public Inward.make() {} // expect: too-wide-member
+
+    public static Inward<T> of() => new Self.make(); // expect: unsafe-instantiation, too-wide-member
 }
