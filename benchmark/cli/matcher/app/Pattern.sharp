@@ -32,11 +32,11 @@ internal class Pattern
     }
 
     private bool takes(Piece piece, string letter) => match (piece) {
-        Piece.Letter(string wanted) => wanted == letter,
-        Piece.Every => true,
-        Piece.OneOf(string letters, bool negated) => letters.contains(letter) != negated,
-        Piece.Repeated(Piece inner, int least) => this.takes(inner, letter),
-    };
+            Piece.Letter(string wanted) => wanted == letter,
+            Piece.Every => true,
+            Piece.OneOf(string letters, bool negated) => letters.contains(letter) != negated,
+            Piece.Repeated(Piece inner, int least) => this.takes(inner, letter),
+        };
 
     private int? end(List<string> letters, int at, int piece)
     {

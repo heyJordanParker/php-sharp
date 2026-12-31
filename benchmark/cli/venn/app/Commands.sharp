@@ -38,11 +38,19 @@ public class Commands
         const either = three.union(five);
         this.console.writeLine(`${both.count()} ${either.count()} ${three.subtract(five).count()}`);
         this.console.writeLine(`${both.isSubsetOf(three)} ${either.isSubsetOf(three)}`);
-        this.console.writeLine(`${either.sumOf((int number) => number)} ${either.filter((int number) => number % 7 == 0).count()}`);
+        this.console.writeLine(
+            `${either.sumOf((int number) => number)} ${either.filter((int number) => number % 7 == 0).count()}`,
+        );
         const first = this.words(3, 30000);
         const second = this.words(8, 30000);
         const shared = first.intersect(second);
         this.console.writeLine(`${first.count()} ${second.count()} ${shared.count()} ${first.union(second).count()}`);
-        this.console.writeLine(shared.toList().sortedBy((string word) => word).slice(0, 4).join(" "));
+        this.console.writeLine(
+            shared
+                .toList()
+                .sortedBy((string word) => word)
+                .slice(0, 4)
+                .join(" "),
+        );
     }
 }

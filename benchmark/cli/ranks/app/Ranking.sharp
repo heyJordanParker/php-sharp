@@ -32,13 +32,17 @@ internal class Ranking
     }
 
     internal List<Score> best(int count) =>
-        this.scores.values().sortedWith((Score one, Score other) => {
-            if (one.points != other.points) {
-                return other.points - one.points;
-            }
+        this
+            .scores
+            .values()
+            .sortedWith((Score one, Score other) => {
+                if (one.points != other.points) {
+                    return other.points - one.points;
+                }
 
-            return one.player.compareTo(other.player);
-        }).slice(0, count);
+                return one.player.compareTo(other.player);
+            })
+            .slice(0, count);
 
     internal int level(string player) => (this.scores[player]?.points ?? 0) / 100;
 

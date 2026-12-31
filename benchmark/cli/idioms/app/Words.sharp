@@ -31,10 +31,11 @@ internal class Words
     {
         let sum = 0;
         for (let word = 0; word < 20000; word++) {
-            const title = `the old bridge over river ${word}`
-                .split(" ")
-                .map((string part) => part.substring(0, 1).uppercase() + part.substring(1))
-                .join(" ");
+            const title =
+                `the old bridge over river ${word}`
+                    .split(" ")
+                    .map((string part) => part.substring(0, 1).uppercase() + part.substring(1))
+                    .join(" ");
             sum += title.length();
         }
 
@@ -61,11 +62,12 @@ internal class Words
         for (let person = 0; person < 20000; person++) {
             people.add([`name ${person * 7919 % 5000}`, person * 31 % 90]);
         }
-        const sorted = people.sortedWith(([string, int] one, [string, int] other) => {
-            const names = one[0].compareTo(other[0]);
+        const sorted =
+            people.sortedWith(([string, int] one, [string, int] other) => {
+                const names = one[0].compareTo(other[0]);
 
-            return names == 0 ? one[1] - other[1] : names;
-        });
+                return names == 0 ? one[1] - other[1] : names;
+            });
 
         return sorted[777][1] * 1000 + sorted[7777][1];
     }

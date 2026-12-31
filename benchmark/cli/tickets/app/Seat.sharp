@@ -7,8 +7,7 @@ internal struct Seat
         internal int number { get; },
     ) {}
 
-    public static int operator <=>(Seat a, Seat b) =>
-        a.row == b.row ? a.number <=> b.number : a.row <=> b.row;
+    public static int operator <=>(Seat a, Seat b) => a.row == b.row ? a.number <=> b.number : a.row <=> b.row;
 
     public static bool operator ==(Seat a, Seat b) => a.row == b.row && a.number == b.number;
 

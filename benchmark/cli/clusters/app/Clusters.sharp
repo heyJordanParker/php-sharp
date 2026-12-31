@@ -2,10 +2,15 @@ namespace App;
 
 internal class Clusters
 {
-    internal List<Point> centers { get; private set; }
+    internal List<Point> centers {
+        get;
+        private set;
+    }
 
-    public Clusters(private List<Point> points, int count)
-    {
+    public Clusters(
+        private List<Point> points,
+        int count,
+    ) {
         this.centers = points.slice(0, count);
     }
 

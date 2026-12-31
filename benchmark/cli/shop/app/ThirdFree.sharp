@@ -6,8 +6,8 @@ internal class ThirdFree : Discount
         private string category,
     ) {}
 
-    public int off(Order order) => order
-        .lines
-        .filter((Line line) => line.product.category == this.category)
-        .sumOf((Line line) => line.quantity.floorDiv(3) * line.product.price);
+    public int off(Order order) =>
+        order.lines.filter((Line line) => line.product.category == this.category).sumOf(
+            (Line line) => line.quantity.floorDiv(3) * line.product.price,
+        );
 }

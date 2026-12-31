@@ -19,7 +19,8 @@ public class Commands
             const month = this.padded(seed % 12 + 1);
             const day = this.padded(seed % 28 + 1);
             const cents = this.padded(seed % 100);
-            text += `${id},2026-${month}-${day}, Customer ${seed % 2000} ,${products[seed % 7]},${seed % 9 + 1},${seed % 500}.${cents}\n`;
+            text += `${id},2026-${month}-${day}, Customer ${seed % 2000} ,${products[seed % 7]},${seed % 9 + 1},${seed
+                % 500}.${cents}\n`;
         }
 
         return text + "broken line\n";
@@ -44,7 +45,9 @@ public class Commands
         this.console.writeLine(`${customers.count()} customers, ${refused} refused`);
         const best = customers.toList().sortedByDescending(([string, Totals] entry) => entry[1].revenue);
         for (const [customer, totals] of best.slice(0, 10)) {
-            this.console.writeLine(`${customer.padEnd(16)} ${`${totals.orders}`.padStart(6)} ${totals.revenue.toString().padStart(12)}`);
+            this.console.writeLine(
+                `${customer.padEnd(16)} ${`${totals.orders}`.padStart(6)} ${totals.revenue.toString().padStart(12)}`,
+            );
         }
         for (const [month, totals] of months.toList().sortedBy(([string, Totals] entry) => entry[0])) {
             this.console.writeLine(`${month} ${totals.pieces} ${totals.revenue.toString()}`);

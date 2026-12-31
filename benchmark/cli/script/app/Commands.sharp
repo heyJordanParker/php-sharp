@@ -11,16 +11,17 @@ public class Commands
 
     public ExitCode main()
     {
-        const source = [
-            "total = 0;",
-            "turn = 1;",
-            "while turn < 400000 {",
-            "    if turn % 3 == 0 { total = total + turn * 2; } else { total = total - (turn % 5); }",
-            "    turn = turn + 1;",
-            "}",
-            "print total;",
-            "print turn / 7;",
-        ].join("\n");
+        const source =
+            [
+                "total = 0;",
+                "turn = 1;",
+                "while turn < 400000 {",
+                "    if turn % 3 == 0 { total = total + turn * 2; } else { total = total - (turn % 5); }",
+                "    turn = turn + 1;",
+                "}",
+                "print total;",
+                "print turn / 7;",
+            ].join("\n");
         const program = new Parser(new Lexer(source).tokens()).program();
         const machine = new Machine();
         machine.run(program);

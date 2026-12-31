@@ -19,11 +19,13 @@ public class Commands
 
     public void main()
     {
-        const warm = this.readings(200000)
-            .filter((int value) => value % 7 != 0)
-            .map((int value) => value * 9 / 5 + 32)
-            .take(150000)
-            .toList();
+        const warm =
+            this
+                .readings(200000)
+                .filter((int value) => value % 7 != 0)
+                .map((int value) => value * 9 / 5 + 32)
+                .take(150000)
+                .toList();
         this.console.writeLine(`${warm.count()} ${warm.sumOf((int value) => value)}`);
         const means = warm.windowed(8).map((List<int> window) => window.sumOf((int value) => value) / 8);
         this.console.writeLine(`${means.max()} ${means.min()}`);

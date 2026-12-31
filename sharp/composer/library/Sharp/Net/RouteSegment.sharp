@@ -7,15 +7,27 @@ import Sharp.Text.Regex;
 internal final class RouteSegment
 {
     /// The field the segment fills, and null where the segment is text.
-    internal string? name { get; private set; }
+    internal string? name {
+        get;
+        private set;
+    }
 
-    internal bool isOptional { get; private set; } = false;
+    internal bool isOptional {
+        get;
+        private set;
+    } = false;
 
     /// Whether `{**name}` takes the rest of the path.
-    internal bool isRest { get; private set; } = false;
+    internal bool isRest {
+        get;
+        private set;
+    } = false;
 
     /// Whether what `{name:constraint}` writes after the `:` is no `regex(pattern)` that compiles.
-    internal bool isRefused { get; private set; } = false;
+    internal bool isRefused {
+        get;
+        private set;
+    } = false;
 
     private Regex? pattern = null;
 
@@ -75,12 +87,12 @@ internal final class RouteSegment
     internal bool takes(string text)
     {
         const isRead = match (this.value) {
-            RouteValue.Text => true,
-            RouteValue.Int => Int.parse(text).ok() is not null,
-            RouteValue.Float => Float.parse(text).ok() is not null,
-            RouteValue.Bool => text == "true" || text == "false",
-            RouteValue.EnumCase => this.cases.contains(text),
-        };
+                RouteValue.Text => true,
+                RouteValue.Int => Int.parse(text).ok() is not null,
+                RouteValue.Float => Float.parse(text).ok() is not null,
+                RouteValue.Bool => text == "true" || text == "false",
+                RouteValue.EnumCase => this.cases.contains(text),
+            };
 
         return isRead && (this.pattern?.matches(text) ?? true);
     }

@@ -6,7 +6,10 @@ internal class Bank
 {
     private List<Account> accounts = [];
 
-    internal int refused { get; private set; } = 0;
+    internal int refused {
+        get;
+        private set;
+    } = 0;
 
     internal void open(Account account)
     {

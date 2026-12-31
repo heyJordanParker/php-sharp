@@ -23,7 +23,8 @@ public class Commands
             seed = seed * 16807 % 2147483647;
             time += seed % 3;
             const status = seed % 50 == 0 ? 500 : seed % 17 == 0 ? 404 : 200;
-            text += `10.0.${seed % 4}.${seed % 250} [${new Instant(time).toString()}] "${methods[seed % 4]} ${paths[seed % 6]} HTTP/1.1" ${status} ${seed % 9000 + 200} ${seed % 1200}ms\n`;
+            text += `10.0.${seed % 4}.${seed % 250} [${new Instant(time).toString()}] "${methods[seed % 4]} ${paths[seed
+     % 6]} HTTP/1.1" ${status} ${seed % 9000 + 200} ${seed % 1200}ms\n`;
         }
 
         return text + "not a line of the log\n";

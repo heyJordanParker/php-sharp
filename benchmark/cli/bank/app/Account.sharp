@@ -4,9 +4,15 @@ import Sharp.Time.Date;
 
 internal abstract class Account
 {
-    internal int balance { get; private set; } = 0;
+    internal int balance {
+        get;
+        private set;
+    } = 0;
 
-    internal List<Entry> entries { get; private set; } = [];
+    internal List<Entry> entries {
+        get;
+        private set;
+    } = [];
 
     protected Account(
         internal string owner { get; },

@@ -4,15 +4,17 @@ internal class Solver
 {
     private List<int> cells;
 
-    internal int tries { get; private set; } = 0;
+    internal int tries {
+        get;
+        private set;
+    } = 0;
 
     public Solver(string puzzle)
     {
         this.cells = puzzle.characters().map((string sign) => Int.parse(sign).ok() ?? 0);
     }
 
-    internal string? solved() =>
-        this.fill() ? this.cells.map((int digit) => `${digit}`).join("") : null;
+    internal string? solved() => this.fill() ? this.cells.map((int digit) => `${digit}`).join("") : null;
 
     /// Fills the empty cell that the fewest digits fit, and takes the digit back where the rest can't be filled.
     private bool fill()

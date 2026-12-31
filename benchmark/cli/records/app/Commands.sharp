@@ -20,7 +20,14 @@ public class Commands
         List<Sale> sales = [];
         for (const line of lines) {
             const parts = line.split(",");
-            sales.add(new Sale(Int.parse(parts[0]).unwrap(), parts[1], Int.parse(parts[2]).unwrap(), Int.parse(parts[3]).unwrap()));
+            sales.add(
+                new Sale(
+                    Int.parse(parts[0]).unwrap(),
+                    parts[1],
+                    Int.parse(parts[2]).unwrap(),
+                    Int.parse(parts[3]).unwrap(),
+                ),
+            );
         }
         const sorted = sales.sortedByDescending(sale => sale.amount);
         Map<string, Total> totals = [:];
@@ -32,7 +39,12 @@ public class Commands
                 total.add(sale.amount);
             }
         }
-        const best = totals.values().toList().sortedBy(total => total.city).filter(total => total.most > 9990);
+        const best =
+            totals
+                .values()
+                .toList()
+                .sortedBy(total => total.city)
+                .filter(total => total.most > 9990);
         for (const total of best.slice(0, 5)) {
             this.console.writeLine(`${total.city} ${total.sum} ${total.most}`);
         }

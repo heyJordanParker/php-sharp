@@ -2,7 +2,12 @@ namespace App;
 
 internal class Transfer : Movement
 {
-    public Transfer(string item, int amount, private string from, private string to) : super(item, amount) {}
+    public Transfer(
+        string item,
+        int amount,
+        private string from,
+        private string to,
+    ) : super(item, amount) {}
 
     internal override void apply(Warehouse warehouse)
     {

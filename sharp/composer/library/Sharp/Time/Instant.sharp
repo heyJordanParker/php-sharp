@@ -56,10 +56,10 @@ public struct Instant : string
         const seconds = epochSeconds.mod(86400);
 
         return Date.padded(seconds / 3600, 2)
-            + ":"
-            + Date.padded(seconds.mod(3600) / 60, 2)
-            + ":"
-            + Date.padded(seconds.mod(60), 2);
+        + ":"
+        + Date.padded(seconds.mod(3600) / 60, 2)
+        + ":"
+        + Date.padded(seconds.mod(60), 2);
     }
 
     public string toHttpDate()
@@ -122,12 +122,12 @@ public struct Instant : string
         }
 
         return (Digits.isMarked(text, start, "+") || Digits.isMarked(text, start, "-"))
-            && global.strlen(text) == start + 6
-            && Digits.isMarked(text, start + 3, ":")
-            && Digits.at(text, start + 1, 2) is int hours
-            && Digits.at(text, start + 4, 2) is int minutes
-            && hours <= 18
-            && minutes <= 59;
+        && global.strlen(text) == start + 6
+        && Digits.isMarked(text, start + 3, ":")
+        && Digits.at(text, start + 1, 2) is int hours
+        && Digits.at(text, start + 4, 2) is int minutes
+        && hours <= 18
+        && minutes <= 59;
     }
 
     internal static int offsetSeconds(string text)
@@ -136,8 +136,7 @@ public struct Instant : string
         if (Digits.isMarked(text, length - 1, "Z")) {
             return 0;
         }
-        const seconds =
-            (Digits.at(text, length - 5, 2) ?? 0) * 3600 + (Digits.at(text, length - 2, 2) ?? 0) * 60;
+        const seconds = (Digits.at(text, length - 5, 2) ?? 0) * 3600 + (Digits.at(text, length - 2, 2) ?? 0) * 60;
 
         return Digits.isMarked(text, length - 6, "-") ? -seconds : seconds;
     }

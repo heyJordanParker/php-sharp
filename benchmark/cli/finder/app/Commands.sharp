@@ -10,7 +10,21 @@ public class Commands
 
     public void main()
     {
-        const words = ["Harbour", "lantern", "of", "window,", "river", "the", "Copper", "garden.", "a", "winter", "signal", "paper!"];
+        const words =
+            [
+                "Harbour",
+                "lantern",
+                "of",
+                "window,",
+                "river",
+                "the",
+                "Copper",
+                "garden.",
+                "a",
+                "winter",
+                "signal",
+                "paper!",
+            ];
         const finder = new Finder();
         let seed = 3;
         for (let page = 0; page < 4000; page++) {
@@ -29,7 +43,9 @@ public class Commands
                 sum += one.score;
             }
             if (turn % 100 == 0) {
-                this.console.writeLine(found.slice(0, 3).map((Found one) => `${one.page} ${one.score.round(4)}`).join(", "));
+                this.console.writeLine(found.slice(0, 3).map((Found one) => `${one.page} ${one.score.round(4)}`).join(
+                    ", ",
+                ));
             }
         }
         this.console.writeLine(`${sum.round(4)}`);

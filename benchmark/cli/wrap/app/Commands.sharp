@@ -67,6 +67,8 @@ public class Commands
         }
         const page = pages.join("\n\n");
         this.console.writeLine(pages[7]);
-        this.console.writeLine(`${page.lines().count()} lines, ${page.length()} letters, ${page.uppercase().indexOf("ÉVENING") ?? -1}`);
+        this.console.writeLine(
+            `${page.lines().count()} lines, ${page.length()} letters, ${page.uppercase().indexOf("ÉVENING") ?? -1}`,
+        );
     }
 }

@@ -42,7 +42,11 @@ internal class Squeezer
     private int shared(int from, int at)
     {
         let length = 0;
-        while (at + length < this.bytes.count() && this.bytes[from + length] == this.bytes[at + length] && length < 255) {
+        while (
+            at + length < this.bytes.count()
+            && this.bytes[from + length] == this.bytes[at + length]
+            && length < 255
+        ) {
             length++;
         }
 

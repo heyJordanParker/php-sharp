@@ -12,7 +12,10 @@ internal class Scrubber
 
     private Regex request = Regex.parse("/^(GET|POST) (\\S+) (\\d{3})/").unwrap();
 
-    internal Map<string, int> codes { get; private set; } = [:];
+    internal Map<string, int> codes {
+        get;
+        private set;
+    } = [:];
 
     internal string clean(string line)
     {

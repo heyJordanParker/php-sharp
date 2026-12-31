@@ -12,6 +12,5 @@ internal struct Account
 
     internal bool pays(int amount) => this.isOpen && this.balance + this.limit >= amount;
 
-    internal Account changed(int amount) =>
-        this with { balance: this.balance + amount, moves: this.moves + 1 };
+    internal Account changed(int amount) => this with { balance: this.balance + amount, moves: this.moves + 1 };
 }

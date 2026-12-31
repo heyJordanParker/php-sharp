@@ -8,12 +8,16 @@ public class Commands
         private Console console,
     ) {}
 
-    private string escaped(string text) =>
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    private string escaped(string text) => text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
 
     private string shown(Entry entry)
     {
-        const tags = entry.tags.distinct().map((string tag) => `<li>${tag}</li>`).join("");
+        const tags =
+            entry
+                .tags
+                .distinct()
+                .map((string tag) => `<li>${tag}</li>`)
+                .join("");
 
         return `<article id="${entry.number}"><h2>${this.escaped(entry.title)}</h2><ul>${tags}</ul></article>`;
     }

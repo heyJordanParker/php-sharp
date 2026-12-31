@@ -8,9 +8,9 @@ internal enum Problem
     case OutOfRange(Field field, int least, int most);
 
     internal string text() => match (this) {
-        Problem.Missing(Field field) => `${field.value} is missing`,
-        Problem.TooLong(Field field, int most) => `${field.value} has more than ${most} letters`,
-        Problem.NoNumber(Field field, string given) => `${field.value} is no number: ${given}`,
-        Problem.OutOfRange(Field field, int least, int most) => `${field.value} is not from ${least} to ${most}`,
-    };
+            Problem.Missing(Field field) => `${field.value} is missing`,
+            Problem.TooLong(Field field, int most) => `${field.value} has more than ${most} letters`,
+            Problem.NoNumber(Field field, string given) => `${field.value} is no number: ${given}`,
+            Problem.OutOfRange(Field field, int least, int most) => `${field.value} is not from ${least} to ${most}`,
+        };
 }

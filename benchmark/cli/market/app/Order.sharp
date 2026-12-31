@@ -6,7 +6,10 @@ internal class Order
         internal int id { get; },
         internal Side side { get; },
         internal int price { get; },
-        internal int left { get; private set; },
+        internal int left {
+            get;
+            private set;
+        },
     ) {}
 
     internal void fill(int quantity)

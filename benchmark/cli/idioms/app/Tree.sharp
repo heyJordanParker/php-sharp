@@ -2,7 +2,10 @@ namespace App;
 
 internal class Tree
 {
-    internal List<Tree> children { get; private set; } = [];
+    internal List<Tree> children {
+        get;
+        private set;
+    } = [];
 
     public Tree(
         internal string name { get; },

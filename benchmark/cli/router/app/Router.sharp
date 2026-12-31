@@ -13,6 +13,5 @@ internal class Router
 
     internal Match? find(string method, string path) => this.methods[method]?.find(Router.parts(path));
 
-    private static List<string> parts(string path) =>
-        path.split("/").filter((string part) => !part.isEmpty());
+    private static List<string> parts(string path) => path.split("/").filter((string part) => !part.isEmpty());
 }

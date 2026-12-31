@@ -23,7 +23,12 @@ public class Commands
             const price = 1000 + seed % 97 - (side == Side.Buy ? 10 : 0);
             market.place(new Order(id, side, price, seed % 40 + 1));
         }
-        const largest = volumes.all.toList().sortedByDescending(([int, int] entry) => entry[1]).slice(0, 5);
+        const largest =
+            volumes
+                .all
+                .toList()
+                .sortedByDescending(([int, int] entry) => entry[1])
+                .slice(0, 5);
         this.console.writeLine(`${turnover.sum} ${market.waiting} ${volumes.all.count()}`);
         for (const [price, volume] of largest) {
             this.console.writeLine(`${price} ${volume}`);

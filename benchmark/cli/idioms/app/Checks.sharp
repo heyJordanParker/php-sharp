@@ -98,11 +98,12 @@ internal class Checks
 
     internal int piped()
     {
-        List<Function<int(int)>> steps = [
-            (int number) => number + 3,
-            (int number) => number * 7 % 1009,
-            (int number) => number ^ 5,
-        ];
+        List<Function<int(int)>> steps =
+            [
+                (int number) => number + 3,
+                (int number) => number * 7 % 1009,
+                (int number) => number ^ 5,
+            ];
         let sum = 0;
         for (let number = 0; number < 100000; number++) {
             let value = number;

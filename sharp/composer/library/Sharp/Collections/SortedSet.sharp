@@ -36,9 +36,7 @@ public class SortedSet<T> : Iterable<T>
             return this.toList().first(matches);
         }
 
-        return this.isEmpty()
-            ? throw new InvalidOperationException("The set is empty.")
-            : this.sorted.blocks.first();
+        return this.isEmpty() ? throw new InvalidOperationException("The set is empty.") : this.sorted.blocks.first();
     }
 
     public T? firstOrNull(Function<bool(T)> predicate) => this.toList().firstOrNull(predicate);

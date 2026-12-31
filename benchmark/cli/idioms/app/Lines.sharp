@@ -85,8 +85,12 @@ internal class Lines
         let sum = 0;
         for (let turn = 0; turn < 3000; turn++) {
             const text = `attack at dawn ${turn}`;
-            const shifted = text.codePoints().map((int code) => code >= 97 && code <= 122 ? (code - 97 + 3) % 26 + 97 : code)
-                .map((int code) => code.toCharacter()).join("");
+            const shifted =
+                text
+                    .codePoints()
+                    .map((int code) => code >= 97 && code <= 122 ? (code - 97 + 3) % 26 + 97 : code)
+                    .map((int code) => code.toCharacter())
+                    .join("");
             sum += shifted.length() + (shifted.indexOf("d") ?? 0);
         }
 

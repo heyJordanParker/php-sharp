@@ -10,9 +10,11 @@ public class Commands
 
     public void main()
     {
-        const jobs = new Heap<Job>(
-            (Job one, Job other) => one.priority > other.priority || one.priority == other.priority && one.due < other.due,
-        );
+        const jobs =
+            new Heap<Job>(
+                (Job one, Job other) => one.priority > other.priority
+                || one.priority == other.priority && one.due < other.due,
+            );
         let seed = 91;
         let late = 0;
         let last = "";

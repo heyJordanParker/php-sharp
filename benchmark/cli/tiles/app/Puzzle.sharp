@@ -4,7 +4,10 @@ import Sharp.Collections.PriorityQueue;
 
 internal class Puzzle
 {
-    internal int seen { get; private set; } = 0;
+    internal int seen {
+        get;
+        private set;
+    } = 0;
 
     private List<[int, int]> ways = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 
@@ -31,10 +34,10 @@ internal class Puzzle
         const last = one < other ? other : one;
 
         return tiles.substring(0, first)
-            + tiles.substring(last, last + 1)
-            + tiles.substring(first + 1, last)
-            + tiles.substring(first, first + 1)
-            + tiles.substring(last + 1);
+        + tiles.substring(last, last + 1)
+        + tiles.substring(first + 1, last)
+        + tiles.substring(first, first + 1)
+        + tiles.substring(last + 1);
     }
 
     internal int? solve(string start)

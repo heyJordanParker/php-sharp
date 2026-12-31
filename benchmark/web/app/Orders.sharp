@@ -14,8 +14,10 @@ public class Orders
         return orders;
     }
 
-    private Order order(int id) =>
-        new Order(id, `Customer ${id}`, (float) id * 1.25, id % 2 == 0, ["lamp", `chair ${id}`]);
+    private Order order(int id) => new Order(id, `Customer ${id}`, (float) id * 1.25, id % 2 == 0, [
+            "lamp",
+            `chair ${id}`,
+        ]);
 
     internal HttpResponse all() => HttpResponse.json(this.orders(100));
 

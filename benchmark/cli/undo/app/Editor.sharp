@@ -8,7 +8,10 @@ internal class Editor
 
     private int cursor = 0;
 
-    internal string text { get; private set; } = "";
+    internal string text {
+        get;
+        private set;
+    } = "";
 
     internal int steps => this.done.count;
 
@@ -40,10 +43,10 @@ internal class Editor
     internal Edit moved(int to) => Edit.Moved(this.cursor, to);
 
     private Edit turned(Edit edit) => match (edit) {
-        Edit.Typed(int at, string text) => Edit.Cut(at, text),
-        Edit.Cut(int at, string text) => Edit.Typed(at, text),
-        Edit.Moved(int from, int to) => Edit.Moved(to, from),
-    };
+            Edit.Typed(int at, string text) => Edit.Cut(at, text),
+            Edit.Cut(int at, string text) => Edit.Typed(at, text),
+            Edit.Moved(int from, int to) => Edit.Moved(to, from),
+        };
 
     private void apply(Edit edit)
     {

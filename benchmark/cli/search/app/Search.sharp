@@ -4,7 +4,10 @@ internal class Search
 {
     private Branch? root = null;
 
-    internal int size { get; private set; } = 0;
+    internal int size {
+        get;
+        private set;
+    } = 0;
 
     internal void put(int key, int value)
     {

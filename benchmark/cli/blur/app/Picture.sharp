@@ -45,7 +45,8 @@ internal class Picture
     }
 
     internal float brightness() =>
-        this.rows.sumOf((List<float> row) => row.sumOf((float light) => light)) / (this.rows.count() * this.rows[0].count());
+        this.rows.sumOf((List<float> row) => row.sumOf((float light) => light))
+            / (this.rows.count() * this.rows[0].count());
 
     internal float at(int x, int y) => this.rows[y][x];
 }

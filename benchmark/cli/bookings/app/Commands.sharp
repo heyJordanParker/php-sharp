@@ -18,7 +18,9 @@ public class Commands
             seed = (seed * 1103515245 + 12345) % 2147483648;
             const from = start.plusDays(seed / 64 % 700);
             const until = from.plusDays(seed / 512 % 9);
-            lines.add(`room ${seed % 200};${from};${index % 50 == 0 ? "2025-02-30" : until.toString()};${seed % 4 + 1}`);
+            lines.add(
+                `room ${seed % 200};${from};${index % 50 == 0 ? "2025-02-30" : until.toString()};${seed % 4 + 1}`,
+            );
         }
 
         return lines;

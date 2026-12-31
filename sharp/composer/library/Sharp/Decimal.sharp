@@ -31,8 +31,7 @@ public struct Decimal : string
             ? Result.Ok(value)
             : Result.Err(new ParseError(["": `Decimal.parse: "${text}" is not a decimal number, such as "-12.50"`]));
 
-    private static Decimal? read(string text) =>
-        Decimal.isWritten(text) ? Decimal.from(Decimal.numberOf(text)) : null;
+    private static Decimal? read(string text) => Decimal.isWritten(text) ? Decimal.from(Decimal.numberOf(text)) : null;
 
     private static bool isWritten(string text) => global.preg_match("/\\A[+-]?[0-9]+(?:\\.[0-9]+)?\\z/", text) == 1;
 

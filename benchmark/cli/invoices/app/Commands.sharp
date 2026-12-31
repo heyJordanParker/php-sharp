@@ -37,11 +37,12 @@ public class Commands
             revenue = revenue + total;
             customers[invoice.customer] = (customers[invoice.customer] ?? Decimal.of(0)) + total;
         }
-        const best = customers
-            .toList()
-            .sortedBy(([string, Decimal] entry) => entry[1])
-            .reversed()
-            .slice(0, 5);
+        const best =
+            customers
+                .toList()
+                .sortedBy(([string, Decimal] entry) => entry[1])
+                .reversed()
+                .slice(0, 5);
         for (const [customer, total] of best) {
             this.console.writeLine(`${customer}: ${total}`);
         }

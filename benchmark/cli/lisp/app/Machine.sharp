@@ -2,15 +2,18 @@ namespace App;
 
 internal class Machine
 {
-    internal int calls { get; private set; } = 0;
+    internal int calls {
+        get;
+        private set;
+    } = 0;
 
     internal Value run(Value code, Scope scope) => match (code) {
-        Value.Number(int value) => code,
-        Value.Symbol(string name) => scope.read(name),
-        Value.Items(List<Value> items) => this.form(items, scope),
-        Value.Lambda(List<string> parameters, Value body, Scope own) => code,
-        Value.Nothing => code,
-    };
+            Value.Number(int value) => code,
+            Value.Symbol(string name) => scope.read(name),
+            Value.Items(List<Value> items) => this.form(items, scope),
+            Value.Lambda(List<string> parameters, Value body, Scope own) => code,
+            Value.Nothing => code,
+        };
 
     private Value form(List<Value> items, Scope scope)
     {
@@ -45,14 +48,14 @@ internal class Machine
     }
 
     private Value special(Word word, List<Value> items, Scope scope) => match (word) {
-        Word.Define => this.defined(items, scope),
-        Word.Lambda => this.lambda(items, scope),
-        Word.If => this.run(this.number(items[1], scope) != 0 ? items[2] : items[3], scope),
-        Word.Plus => Value.Number(this.number(items[1], scope) + this.number(items[2], scope)),
-        Word.Minus => Value.Number(this.number(items[1], scope) - this.number(items[2], scope)),
-        Word.Times => Value.Number(this.number(items[1], scope) * this.number(items[2], scope) % 1000003),
-        Word.Less => Value.Number(this.number(items[1], scope) < this.number(items[2], scope) ? 1 : 0),
-    };
+            Word.Define => this.defined(items, scope),
+            Word.Lambda => this.lambda(items, scope),
+            Word.If => this.run(this.number(items[1], scope) != 0 ? items[2] : items[3], scope),
+            Word.Plus => Value.Number(this.number(items[1], scope) + this.number(items[2], scope)),
+            Word.Minus => Value.Number(this.number(items[1], scope) - this.number(items[2], scope)),
+            Word.Times => Value.Number(this.number(items[1], scope) * this.number(items[2], scope) % 1000003),
+            Word.Less => Value.Number(this.number(items[1], scope) < this.number(items[2], scope) ? 1 : 0),
+        };
 
     private int number(Value code, Scope scope)
     {

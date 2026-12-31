@@ -11,7 +11,21 @@ public class Commands
 
     private string document(int sections)
     {
-        const words = ["the", "release", "keeps *every* order", "a **bold** claim", "`read()` & `write()`", "see [the guide](https://shop.test/guide?a=1&b=2)", "1 < 2", "customers", "and", "\"quoted\" text", "with", "few parts"];
+        const words =
+            [
+                "the",
+                "release",
+                "keeps *every* order",
+                "a **bold** claim",
+                "`read()` & `write()`",
+                "see [the guide](https://shop.test/guide?a=1&b=2)",
+                "1 < 2",
+                "customers",
+                "and",
+                "\"quoted\" text",
+                "with",
+                "few parts",
+            ];
         List<string> lines = [];
         let seed = 11;
         for (let section = 1; section <= sections; section++) {
@@ -44,7 +58,12 @@ public class Commands
     {
         const source = this.document(4000);
         const page = new Renderer(source).render();
-        const headings = page.html.split("\n").filter((string line) => line.startsWith("<h2")).count();
+        const headings =
+            page
+                .html
+                .split("\n")
+                .filter((string line) => line.startsWith("<h2"))
+                .count();
         this.console.writeLine(`${source.length()} ${page.html.length()} ${headings} ${page.links}`);
         this.console.writeLine(page.html.split("\n").slice(0, 24).join("\n"));
 

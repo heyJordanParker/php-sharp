@@ -37,7 +37,13 @@ public class Commands
             }
         }
         this.console.writeLine(`${free.count()} free, ${sold.count()} sold, ${refused} refused`);
-        this.console.writeLine(free.toList().slice(0, 4).map((Seat seat) => `${seat.row}/${seat.number}`).join(" "));
+        this.console.writeLine(
+            free
+                .toList()
+                .slice(0, 4)
+                .map((Seat seat) => `${seat.row}/${seat.number}`)
+                .join(" "),
+        );
         this.console.writeLine(sold.values().slice(0, 4).join(" "));
     }
 }

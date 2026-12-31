@@ -49,12 +49,13 @@ internal class Form
 
     internal Result<Signup, Refused> signup()
     {
-        const signup = new Signup(
-            this.text(Field.Name, 20),
-            this.number(Field.Age, 18, 120),
-            this.number(Field.Seats, 1, 8),
-            this.fields[Field.Note] ?? null,
-        );
+        const signup =
+            new Signup(
+                this.text(Field.Name, 20),
+                this.number(Field.Age, 18, 120),
+                this.number(Field.Seats, 1, 8),
+                this.fields[Field.Note] ?? null,
+            );
 
         return this.problems.isEmpty() ? Result.Ok(signup) : Result.Err(new Refused(this.problems));
     }

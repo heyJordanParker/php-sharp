@@ -18,13 +18,20 @@ public class Commands
         for (let index = 0; index < 24; index += 2) {
             factors[`sensor ${index}`] = 1.0 + (float) index / 10.0;
         }
-        List<Stage> stages = [new Clip(2.0, 95.0), new Smooth(5), new Scale(factors), new Clip(10.0, 180.0), new Smooth(3)];
+        List<Stage> stages =
+            [new Clip(2.0, 95.0), new Smooth(5), new Scale(factors), new Clip(10.0, 180.0), new Smooth(3)];
         for (const stage of stages) {
             readings = stage.run(readings);
-            this.console.writeLine(`${readings.count()} ${readings.sumOf((Reading reading) => reading.value).round(3)}`);
+            this.console.writeLine(
+                `${readings.count()} ${readings.sumOf((Reading reading) => reading.value).round(3)}`,
+            );
         }
-        const highest = readings.groupBy((Reading reading) => reading.sensor).map((List<Reading> group) =>
-            `${group[0].sensor} ${group.maxBy((Reading reading) => reading.value).value.round(2)}`);
+        const highest =
+            readings.groupBy((Reading reading) => reading.sensor).map(
+                (List<
+                    Reading
+                > group) => `${group[0].sensor} ${group.maxBy((Reading reading) => reading.value).value.round(2)}`,
+            );
         this.console.writeLine(highest.slice(0, 4).join(", "));
     }
 }

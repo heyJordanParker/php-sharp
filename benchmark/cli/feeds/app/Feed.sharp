@@ -23,7 +23,12 @@ internal class Feed
             for (let tag = this.drawn(4); tag > 0; tag--) {
                 tags.add(words[this.drawn(9)].lowercase());
             }
-            yield new Entry(number, `${words[this.drawn(9)]} & ${words[this.drawn(9)]} <${number}>`, tags, this.drawn(3) == 0);
+            yield new Entry(
+                number,
+                `${words[this.drawn(9)]} & ${words[this.drawn(9)]} <${number}>`,
+                tags,
+                this.drawn(3) == 0,
+            );
         }
     }
 

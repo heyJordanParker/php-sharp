@@ -88,12 +88,11 @@ internal class Data
         }
         let sum = 0;
         for (let turn = 0; turn < 10; turn++) {
-            sum +=
-                numbers
-                    .filter((int number) => number % 3 == turn % 3)
-                    .map((int number) => number * 2)
-                    .filter((int number) => number > 1000)
-                    .fold(0, (int total, int number) => total + number);
+            sum += numbers
+                .filter((int number) => number % 3 == turn % 3)
+                .map((int number) => number * 2)
+                .filter((int number) => number > 1000)
+                .fold(0, (int total, int number) => total + number);
         }
 
         return sum;

@@ -39,9 +39,9 @@ internal class Coder
     }
 
     private static int weight(Tree tree, Map<string, int> counts) => match (tree) {
-        Tree.Leaf(string letter) => counts[letter] ?? 0,
-        Tree.Fork(Tree left, Tree right) => Coder.weight(left, counts) + Coder.weight(right, counts),
-    };
+            Tree.Leaf(string letter) => counts[letter] ?? 0,
+            Tree.Fork(Tree left, Tree right) => Coder.weight(left, counts) + Coder.weight(right, counts),
+        };
 
     private void name(Tree tree, string code)
     {
@@ -56,8 +56,7 @@ internal class Coder
         }
     }
 
-    internal string encode(string text) =>
-        text.characters().map((string letter) => this.codes[letter] ?? "").join("");
+    internal string encode(string text) => text.characters().map((string letter) => this.codes[letter] ?? "").join("");
 
     internal string decode(string bits)
     {

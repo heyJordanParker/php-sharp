@@ -4,11 +4,20 @@ import Sharp.Decimal;
 
 internal class Totals
 {
-    internal int orders { get; private set; } = 0;
+    internal int orders {
+        get;
+        private set;
+    } = 0;
 
-    internal int pieces { get; private set; } = 0;
+    internal int pieces {
+        get;
+        private set;
+    } = 0;
 
-    internal Decimal revenue { get; private set; } = Decimal.of(0);
+    internal Decimal revenue {
+        get;
+        private set;
+    } = Decimal.of(0);
 
     internal void add(Order order)
     {

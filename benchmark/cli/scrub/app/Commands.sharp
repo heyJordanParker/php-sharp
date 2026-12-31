@@ -9,11 +9,11 @@ public class Commands
     ) {}
 
     private string line(int index) => match (index % 4) {
-        0 => `GET /orders/${index} 200 from 10.0.${index % 256}.${index % 200} in ${index % 90} ms`,
-        1 => `POST /login ${index % 3 == 0 ? 401 : 302} for user${index}@shop.example.com`,
-        2 => `payment with ${1000 + index % 9000}-1234-5678-${1000 + index % 777} accepted`,
-        default => `worker ${index % 16} finished job ${index} without a word`,
-    };
+            0 => `GET /orders/${index} 200 from 10.0.${index % 256}.${index % 200} in ${index % 90} ms`,
+            1 => `POST /login ${index % 3 == 0 ? 401 : 302} for user${index}@shop.example.com`,
+            2 => `payment with ${1000 + index % 9000}-1234-5678-${1000 + index % 777} accepted`,
+            default => `worker ${index % 16} finished job ${index} without a word`,
+        };
 
     public void main()
     {

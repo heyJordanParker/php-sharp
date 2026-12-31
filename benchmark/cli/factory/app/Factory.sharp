@@ -14,9 +14,15 @@ internal class Factory
 
     private int seed = 7;
 
-    internal int longest { get; private set; } = 0;
+    internal int longest {
+        get;
+        private set;
+    } = 0;
 
-    internal int now { get; private set; } = 0;
+    internal int now {
+        get;
+        private set;
+    } = 0;
 
     internal Factory(
         internal List<Machine> machines { get; },

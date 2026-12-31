@@ -2,7 +2,11 @@ namespace App;
 
 internal class Delivery : Movement
 {
-    public Delivery(string item, int amount, private string shelf) : super(item, amount) {}
+    public Delivery(
+        string item,
+        int amount,
+        private string shelf,
+    ) : super(item, amount) {}
 
     internal override void apply(Warehouse warehouse)
     {

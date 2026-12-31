@@ -26,12 +26,12 @@ public class Commands
         for (let index = 0; index < 200000; index++) {
             const name = names[index % names.count()];
             const path = match (index % 5) {
-                0 => `/${name}`,
-                1 => `/${name}/${index}`,
-                2 => `/${name}/${index}/comments/${index % 100}`,
-                3 => `/${name}/${index}/files/report-${index % 30}/versions/${index % 7}`,
-                default => `/${name}/${index}/nothing`,
-            };
+                    0 => `/${name}`,
+                    1 => `/${name}/${index}`,
+                    2 => `/${name}/${index}/comments/${index % 100}`,
+                    3 => `/${name}/${index}/files/report-${index % 30}/versions/${index % 7}`,
+                    default => `/${name}/${index}/nothing`,
+                };
             if (router.find(index % 11 == 0 ? "POST" : "GET", path) is Match found) {
                 hits[found.handler] = (hits[found.handler] ?? 0) + 1;
                 for (const [key, value] of found.parameters) {

@@ -42,6 +42,8 @@ public class Commands
             values.add(seed / 64 % 90 + 1);
         }
         const knapsack = new Knapsack(weights, values);
-        this.console.writeLine(`${knapsack.best(0, 1000)} of ${values.sumOf((int value) => value)}, ${knapsack.states} states`);
+        this.console.writeLine(
+            `${knapsack.best(0, 1000)} of ${values.sumOf((int value) => value)}, ${knapsack.states} states`,
+        );
     }
 }

@@ -4,7 +4,10 @@ internal class Chain<T>
 {
     private Link<T>? first = null;
 
-    internal int count { get; private set; } = 0;
+    internal int count {
+        get;
+        private set;
+    } = 0;
 
     internal void push(T value)
     {

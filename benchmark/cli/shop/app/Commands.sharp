@@ -29,8 +29,14 @@ public class Commands
             }
             paid.add(shop.pay(shop.order(id, `customer ${seed % 5000}`, codes)));
         }
-        this.console.writeLine(`${paid.sumOf((int cents) => cents)} ${paid.max()} ${shop.refused} ${shop.spent.count()}`);
-        for (const [customer, spent] of shop.spent.toList().sortedByDescending(([string, int] entry) => entry[1]).slice(0, 10)) {
+        this.console.writeLine(
+            `${paid.sumOf((int cents) => cents)} ${paid.max()} ${shop.refused} ${shop.spent.count()}`,
+        );
+        for (const [customer, spent] of shop
+            .spent
+            .toList()
+            .sortedByDescending(([string, int] entry) => entry[1])
+            .slice(0, 10)) {
             this.console.writeLine(`${customer}: ${spent}`);
         }
         for (const category of categories) {

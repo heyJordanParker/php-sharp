@@ -8,7 +8,10 @@ public final class Blocks<T>
 
     private const int FEW = 64;
 
-    public List<List<T>> lists { get; private set; } = [[]];
+    public List<List<T>> lists {
+        get;
+        private set;
+    } = [[]];
 
     private int length = 0;
 

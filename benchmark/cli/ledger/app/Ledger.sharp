@@ -4,7 +4,10 @@ internal class Ledger
 {
     private Map<string, Account> accounts = [:];
 
-    internal int refused { get; private set; } = 0;
+    internal int refused {
+        get;
+        private set;
+    } = 0;
 
     internal void apply(Event change)
     {
@@ -49,7 +52,15 @@ internal class Ledger
     }
 
     internal List<Account> richest(int count) =>
-        this.accounts.sortedBy((Account account) => account.balance).reversed().slice(0, count);
+        this
+            .accounts
+            .sortedBy((Account account) => account.balance)
+            .reversed()
+            .slice(0, count);
 
-    internal int openCount => this.accounts.values().filter((Account account) => account.isOpen).count();
+    internal int openCount => this
+        .accounts
+        .values()
+        .filter((Account account) => account.isOpen)
+        .count();
 }

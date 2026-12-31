@@ -6,11 +6,17 @@ internal class Shop
 
     private List<Discount> discounts = [];
 
-    internal Map<string, int> spent { get; private set; } = [:];
+    internal Map<string, int> spent {
+        get;
+        private set;
+    } = [:];
 
     private Map<string, int> sold = [:];
 
-    internal int refused { get; private set; } = 0;
+    internal int refused {
+        get;
+        private set;
+    } = 0;
 
     internal void offer(Product product)
     {

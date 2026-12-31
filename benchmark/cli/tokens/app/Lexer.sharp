@@ -25,9 +25,15 @@ internal class Lexer
             } else if (letter.isWhitespace()) {
                 this.at++;
             } else if (letter.isLetter() || mark == Mark.Underscore) {
-                tokens.add(this.token(Kind.Name, (string next) => next.isLetterOrDigit() || Mark.tryFrom(next) == Mark.Underscore));
+                tokens.add(this.token(
+                    Kind.Name,
+                    (string next) => next.isLetterOrDigit() || Mark.tryFrom(next) == Mark.Underscore,
+                ));
             } else if (letter.isDigit()) {
-                tokens.add(this.token(Kind.Number, (string next) => next.isDigit() || Mark.tryFrom(next) == Mark.Point));
+                tokens.add(this.token(
+                    Kind.Number,
+                    (string next) => next.isDigit() || Mark.tryFrom(next) == Mark.Point,
+                ));
             } else if (mark == Mark.Hash) {
                 tokens.add(this.token(Kind.Comment, (string next) => Mark.tryFrom(next) != Mark.Line));
             } else if (mark == Mark.Quote) {

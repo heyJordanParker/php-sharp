@@ -8,8 +8,9 @@ internal class Board
 
     internal int visited { get; set; } = 0;
 
-    public Board(private Colour turn)
-    {
+    public Board(
+        private Colour turn,
+    ) {
         for (let square = 0; square < 64; square++) {
             this.squares.add(null);
         }
@@ -22,12 +23,12 @@ internal class Board
     }
 
     private static Piece officer(int file, Colour colour) => match (file) {
-        0 or 7 => Piece.Rook(colour),
-        1 or 6 => Piece.Knight(colour),
-        2 or 5 => Piece.Bishop(colour),
-        3 => Piece.Queen(colour),
-        default => Piece.King(colour),
-    };
+            0 or 7 => Piece.Rook(colour),
+            1 or 6 => Piece.Knight(colour),
+            2 or 5 => Piece.Bishop(colour),
+            3 => Piece.Queen(colour),
+            default => Piece.King(colour),
+        };
 
     private List<Move> moves()
     {
@@ -39,11 +40,23 @@ internal class Board
             }
             match (piece) {
                 Piece.Pawn(Colour colour) => this.pawn(at),
-                Piece.Knight(Colour colour) => this.steps(at, [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]], 1),
+                Piece.Knight(Colour colour) => this.steps(
+                    at,
+                    [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]],
+                    1,
+                ),
                 Piece.Bishop(Colour colour) => this.steps(at, [[1, 1], [1, -1], [-1, 1], [-1, -1]], 7),
                 Piece.Rook(Colour colour) => this.steps(at, [[1, 0], [-1, 0], [0, 1], [0, -1]], 7),
-                Piece.Queen(Colour colour) => this.steps(at, [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]], 7),
-                Piece.King(Colour colour) => this.steps(at, [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]], 1),
+                Piece.Queen(Colour colour) => this.steps(
+                    at,
+                    [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]],
+                    7,
+                ),
+                Piece.King(Colour colour) => this.steps(
+                    at,
+                    [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]],
+                    1,
+                ),
             }
         }
 

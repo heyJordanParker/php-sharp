@@ -26,7 +26,10 @@ public class Commands
             const key = `${date.year}-${date.month} ${person}`;
             turns[key] = (turns[key] ?? 0) + 1;
         }
-        this.console.writeLine(`${working} days, ${turns.count()} turns, ${turns[people.map((string person) => `2021-3 ${person}`)[3]] ?? 0}`);
+        this.console.writeLine(
+            `${working} days, ${turns.count()} turns, ${turns[people.map((string person) => `2021-3 ${person}`)[3]]
+     ?? 0}`,
+        );
         List<string> due = [];
         for (let month = 0; month < 1200; month++) {
             due.add(start.plusMonths(month).toString());

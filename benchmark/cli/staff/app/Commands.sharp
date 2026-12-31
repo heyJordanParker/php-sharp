@@ -19,14 +19,16 @@ public class Commands
         let seed = 9;
         for (let id = 1; id <= count; id++) {
             seed = seed * 16807 % 2147483647;
-            people.add(new Person(
-                id,
-                `${first[seed % 7]} ${last[seed % 5]} ${seed % 1000}`,
-                teams[seed % 6],
-                seed % 45 + 20,
-                (float) (seed % 9000) + 2500.5,
-                [skills[seed % 7], skills[seed % 11 % 7]],
-            ));
+            people.add(
+                new Person(
+                    id,
+                    `${first[seed % 7]} ${last[seed % 5]} ${seed % 1000}`,
+                    teams[seed % 6],
+                    seed % 45 + 20,
+                    (float) (seed % 9000) + 2500.5,
+                    [skills[seed % 7], skills[seed % 11 % 7]],
+                ),
+            );
         }
 
         return people;

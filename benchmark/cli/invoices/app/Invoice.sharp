@@ -2,7 +2,10 @@ namespace App;
 
 internal class Invoice
 {
-    internal List<Line> lines { get; private set; } = [];
+    internal List<Line> lines {
+        get;
+        private set;
+    } = [];
 
     internal Invoice(
         internal int number { get; },

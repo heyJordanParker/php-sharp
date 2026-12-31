@@ -26,5 +26,10 @@ internal class Deck
         }
     }
 
-    internal List<Hand> deal() => this.cards.slice(0, 50).chunked(5).map((List<Card> cards) => new Hand(cards));
+    internal List<Hand> deal() =>
+        this
+            .cards
+            .slice(0, 50)
+            .chunked(5)
+            .map((List<Card> cards) => new Hand(cards));
 }

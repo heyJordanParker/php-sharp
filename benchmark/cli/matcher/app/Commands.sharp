@@ -24,7 +24,14 @@ public class Commands
     public void main()
     {
         const text = this.text(12000);
-        for (const source of ["[0123456789]+", "[^ ]+@[^ ]+", "or.er", "s[^ ]*s to", "l[aeiou]mps", "t[^ ]*-[0123456789]"]) {
+        for (const source of [
+            "[0123456789]+",
+            "[^ ]+@[^ ]+",
+            "or.er",
+            "s[^ ]*s to",
+            "l[aeiou]mps",
+            "t[^ ]*-[0123456789]",
+        ]) {
             this.console.writeLine(`${source}: ${new Pattern(source).matches(text)}`);
         }
     }

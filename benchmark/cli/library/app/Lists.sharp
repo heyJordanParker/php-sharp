@@ -28,7 +28,8 @@ internal class Lists
     }
 
     internal int distinct() =>
-        this.numbers(500000)
+        this
+            .numbers(500000)
             .map((int number) => number % 100000)
             .distinct()
             .count();

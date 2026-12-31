@@ -2,11 +2,20 @@ namespace App;
 
 internal class Branch
 {
-    internal Map<string, Branch> next { get; private set; } = [:];
+    internal Map<string, Branch> next {
+        get;
+        private set;
+    } = [:];
 
-    internal int words { get; private set; } = 0;
+    internal int words {
+        get;
+        private set;
+    } = 0;
 
-    internal bool isWord { get; private set; } = false;
+    internal bool isWord {
+        get;
+        private set;
+    } = false;
 
     internal void add(string word)
     {

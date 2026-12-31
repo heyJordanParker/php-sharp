@@ -8,8 +8,12 @@ internal class Hand
 
     internal Rank rank()
     {
-        const counts = this.cards.groupBy((Card card) => card.rank).map((List<Card> same) => same.count())
-            .sortedByDescending((int count) => count);
+        const counts =
+            this
+                .cards
+                .groupBy((Card card) => card.rank)
+                .map((List<Card> same) => same.count())
+                .sortedByDescending((int count) => count);
         const isFlush = this.cards.all((Card card) => card.suit == this.cards[0].suit);
         const isStraight = this.isStraight();
 

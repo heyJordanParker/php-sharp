@@ -53,11 +53,7 @@ internal class Packer
         let orders = 0;
         for (const [index, item] of rest.entries()) {
             if (placed.isEmpty() || placed.last().weight + item.weight <= limit) {
-                orders += this.placed(
-                    [...placed, item],
-                    [...rest.slice(0, index), ...rest.slice(index + 1)],
-                    limit,
-                );
+                orders += this.placed([...placed, item], [...rest.slice(0, index), ...rest.slice(index + 1)], limit);
             }
         }
 

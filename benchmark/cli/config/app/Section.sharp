@@ -2,7 +2,10 @@ namespace App;
 
 internal class Section
 {
-    internal Map<string, Setting> settings { get; private set; } = [:];
+    internal Map<string, Setting> settings {
+        get;
+        private set;
+    } = [:];
 
     public Section(
         internal string name { get; },

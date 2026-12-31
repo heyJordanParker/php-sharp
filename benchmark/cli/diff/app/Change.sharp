@@ -7,8 +7,8 @@ internal enum Change
     case Removed(string line);
 
     public string toString() => match (this) {
-        Change.Kept(string line) => `  ${line}`,
-        Change.Added(string line) => `+ ${line}`,
-        Change.Removed(string line) => `- ${line}`,
-    };
+            Change.Kept(string line) => `  ${line}`,
+            Change.Added(string line) => `+ ${line}`,
+            Change.Removed(string line) => `- ${line}`,
+        };
 }

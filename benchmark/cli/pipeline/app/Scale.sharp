@@ -7,5 +7,7 @@ internal class Scale : Stage
     ) {}
 
     public List<Reading> run(List<Reading> readings) =>
-        readings.map((Reading reading) => reading with { value: reading.value * (this.factors[reading.sensor] ?? 1.0) });
+        readings.map(
+            (Reading reading) => reading with { value: reading.value * (this.factors[reading.sensor] ?? 1.0) },
+        );
 }

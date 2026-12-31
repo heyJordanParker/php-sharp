@@ -2,7 +2,10 @@ namespace App;
 
 internal class Volumes : Listener
 {
-    internal Map<int, int> all { get; private set; } = [:];
+    internal Map<int, int> all {
+        get;
+        private set;
+    } = [:];
 
     public void traded(Trade trade)
     {

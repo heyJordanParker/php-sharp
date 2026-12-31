@@ -16,10 +16,11 @@ public class Commands
             sheet.set(`B${row}`, Formula.Product(Formula.Reference(`A${row}`), Formula.Number(1.21)));
             const before = row == 1 ? Formula.Number(0.0) : Formula.Reference(`C${row - 1}`);
             sheet.set(`C${row}`, Formula.Sum([before, Formula.Reference(`B${row}`), Formula.Number(-0.5)]));
-            sheet.set(
-                `D${row}`,
-                Formula.Largest([Formula.Reference(`A${row}`), Formula.Reference(`B${row / 2 + 1}`), Formula.Number(3.0)]),
-            );
+            sheet.set(`D${row}`, Formula.Largest([
+                Formula.Reference(`A${row}`),
+                Formula.Reference(`B${row / 2 + 1}`),
+                Formula.Number(3.0),
+            ]));
         }
 
         return sheet;
@@ -37,6 +38,10 @@ public class Commands
             }
         }
         this.console.writeLine(`${total.format(3, ".", "")} ${sheet.worked}`);
-        this.console.writeLine(`${sheet.value("C1000").format(4, ".", "")} ${sheet.value("D500").format(4, ".", "")} ${sheet.value("Z9").format(1)}`);
+        this.console.writeLine(
+            `${sheet.value("C1000").format(4, ".", "")} ${sheet.value("D500").format(4, ".", "")} ${sheet.value(
+     "Z9",
+ ).format(1)}`,
+        );
     }
 }
