@@ -3333,7 +3333,14 @@ impl Checker<'_> {
         // Another file's walk may type a default or a constant of a file already handed over.
         if let Some(kept) = self.handed.get(&at.file) {
             if kept.get(at.row as usize).copied().unwrap_or(NEVER) == NEVER && value != NEVER {
-                eprintln!("lost {:?}", self.kind(at) as u32);
+                let parent =
+                    (0..at.row).rev().find(|&row| self.tables.files[at.file as usize][row as usize].end > at.row);
+                let parent = parent.map(|row| self.kind(At { file: at.file, row }));
+                eprintln!(
+                    "lost {:?} in {parent:?} own={}",
+                    self.kind(at),
+                    at.file == self.declarations.classes[self.class as usize].at.file
+                );
             }
             return;
         }
