@@ -838,7 +838,9 @@ impl Checker<'_> {
     /// Whether a value of `value` goes where `wanted` is taken.
     fn fits(&mut self, value: TypeId, wanted: TypeId) -> bool {
         let follows = |of: TypeId| matches!(self.types.shape(of), Shape::Conditional | Shape::Variable);
-        if value == wanted || value == NEVER || self.types.is_any(value) || follows(value) || follows(wanted) {
+        // What is written `Any` goes only where `Any` does, inside a collection as well.
+        let loose = self.types.is_any(value) && value != MIXED;
+        if value == wanted || value == NEVER || loose || follows(value) || follows(wanted) {
             return true;
         }
         // A readonly value goes only where `readonly` is written, spec section 13. A union goes member by member.
@@ -1025,11 +1027,38 @@ impl Checker<'_> {
             if code == "invalid-return-statement" && self.falsable(value) && self.fits(truthy, wanted) {
                 self.found("falsable-return-statement", at);
             }
+            let code = self.refused_as(value, wanted, code);
             self.found(code, at);
         }
         let note = format!("{} into {}", self.describe(value), self.describe(wanted));
         if let Some(found) = self.report.found.last_mut() {
             found.note = note.into();
+        }
+    }
+
+    /// The code for a `value` that doesn't fit `wanted`, which says how near it comes where an argument or a return
+    /// takes it.
+    fn refused_as(&mut self, value: TypeId, wanted: TypeId, code: &'static str) -> &'static str {
+        let argument = code == "invalid-argument";
+        if !argument && code != "invalid-return-statement" {
+            return code;
+        }
+        if argument && self.types.shape(value) == Shape::Union {
+            let members = self.types.all[value as usize].arguments.clone();
+            if members.iter().any(|&one| self.fits(one, wanted)) {
+                return "possibly-invalid-argument";
+            }
+        }
+        // A class above the one asked for, as it is or inside a collection.
+        let nested = self.types.shape(value) != Shape::Class;
+        if !self.fits(wanted, value) || !matches!(self.types.shape(wanted), Shape::Class | Shape::List) {
+            return code;
+        }
+        match (argument, nested) {
+            (true, false) => "less-specific-argument",
+            (true, true) => "less-specific-nested-argument-type",
+            (false, false) => "less-specific-return-statement",
+            (false, true) => "less-specific-nested-return-statement",
         }
     }
 
