@@ -207,10 +207,11 @@ pub struct Class {
 }
 
 impl Class {
-    /// The name its functions start with. A class of a file that does more than declare has marks after it.
+    /// The name its functions start with. A class of a file that does more than declare has that file after a mark,
+    /// which no function's name has. The mark of a declaration a statement binds is part of both names.
     #[must_use]
     pub fn spelled(&self) -> &[u8] {
-        self.name.split(|byte| matches!(byte, 1 | 2)).next().unwrap_or_default()
+        self.name.split(|byte| *byte == 2).next().unwrap_or_default()
     }
 }
 
