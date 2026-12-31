@@ -38,6 +38,8 @@ const METHODS: [&[u8]; 8] = [b"current", b"key", b"next", b"rewind", b"valid", b
 #[derive(Default)]
 pub(super) struct Suspension {
     pub at: usize,
+    /// The parameters the call that made the generator gave nothing.
+    pub gaps: u64,
     /// Each open `try`: where it goes on, and the register that takes what it catches.
     pub tries: Vec<(usize, Register)>,
     /// What `throw` gives, which the function throws where it waits.
@@ -89,6 +91,7 @@ struct Waiting {
     values: Vec<Mixed>,
     words: Vec<i64>,
     tries: Vec<(usize, Register)>,
+    gaps: u64,
     /// The register the value `send` gives goes in.
     into: Register,
     dropped: u32,
@@ -114,9 +117,9 @@ fn declared() -> u32 {
 }
 
 /// The generator a call of the function gives.
-pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>) -> Mixed {
+pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>, gaps: u64) -> Mixed {
     let waiting =
-        Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX };
+        Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX, gaps };
     let generator = Generator {
         written: Some(Rc::clone(written)),
         function,
@@ -218,7 +221,7 @@ impl Generator {
         let mut words = std::mem::take(&mut waiting.words);
         words.resize(code.words, 0);
         let tries = std::mem::take(&mut waiting.tries);
-        let mut suspension = Suspension { at: waiting.at, tries, thrown, paused: None };
+        let mut suspension = Suspension { at: waiting.at, gaps: waiting.gaps, tries, thrown, paused: None };
         let nothing = Mixed::Null;
         let returned = run_frames(
             &written,

@@ -19,7 +19,8 @@ struct Parameter<'signature> {
 ///
 /// `signature` holds what is called, then a line for each parameter: its name, anything, and whether it has a default,
 /// between tabs.
-pub(crate) fn ordered(signature: &[u8], arguments: &Array) -> Option<Array> {
+#[must_use]
+pub fn ordered(signature: &[u8], arguments: &Array) -> Option<Array> {
     let mut lines = signature.split(|&byte| byte == b'\n');
     let called = String::from_utf8_lossy(lines.next().unwrap_or_default()).into_owned();
     let parameters: Vec<Parameter<'_>> = lines

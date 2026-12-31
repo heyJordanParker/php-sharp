@@ -22,7 +22,47 @@ use crate::mir::Type;
 /// run code, in the order the call wrote them, where it wrote them out of order.
 type Placed<'argument> = (Vec<Option<&'argument Expression<'argument>>>, Vec<usize>);
 
+/// Whether a call names an argument.
+pub(super) fn names_one(arguments: &[Argument<'_>]) -> bool {
+    arguments.iter().any(|argument| matches!(argument, Argument::Named(_)))
+}
+
+/// What is called, then a line for each parameter: its name, and whether a call may give it nothing, as
+/// `sharp_runtime::spread::ordered` reads them.
+pub(super) fn signature(called: &[u8], list: &FunctionLikeParameterList<'_>) -> Vec<u8> {
+    let parameters = list.parameters.iter().map(|parameter| {
+        let gathers = parameter.ellipsis.is_some();
+        let name = [if gathers { b"...".as_slice() } else { b"" }, parameter.variable.name].concat();
+
+        (name, gathers || parameter.default_value.is_some())
+    });
+
+    lines(called, parameters)
+}
+
+/// The same of what a closure takes, whose names already say which one gathers.
+pub(super) fn taken_signature(called: &[u8], taken: &[mir::Taken]) -> Vec<u8> {
+    lines(called, taken.iter().map(|one| (one.name.clone(), one.default.is_some())))
+}
+
+fn lines(called: &[u8], parameters: impl Iterator<Item = (Vec<u8>, bool)>) -> Vec<u8> {
+    let mut signature = called.to_vec();
+    for (name, optional) in parameters {
+        signature.push(b'\n');
+        signature.extend_from_slice(&name);
+        signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
+    }
+
+    signature
+}
+
 impl Front<'_> {
+    /// Whether the runtime puts the call's arguments in order: one spreads, or a text names one, whose call knows no
+    /// parameters before it runs.
+    pub(super) fn ordered_by_name(&self, arguments: &[Argument<'_>]) -> bool {
+        spreads(arguments) || self.script && names_one(arguments)
+    }
+
     /// What the function holds the parameter as: an array of the arguments left over, for a variadic one.
     pub(super) fn parameter_kind(&self, parameter: &FunctionLikeParameter<'_>) -> Result<Kind, Unsupported> {
         if parameter.ampersand.is_some() {
@@ -357,19 +397,10 @@ impl Front<'_> {
         // Whether what it calls reads its arguments, and so is told them.
         counts: bool,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let mut signature = written.to_vec();
-        for parameter in list.parameters.iter() {
-            if parameter.ampersand.is_some() {
-                return self.refuse(node, "A spread argument into a parameter by reference");
-            }
-            signature.push(b'\n');
-            if parameter.ellipsis.is_some() {
-                signature.extend_from_slice(b"...");
-            }
-            signature.extend_from_slice(parameter.variable.name);
-            let optional = parameter.default_value.is_some() || parameter.ellipsis.is_some();
-            signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
+        if list.parameters.iter().any(|parameter| parameter.ampersand.is_some()) {
+            return self.refuse(node, "A spread argument into a parameter by reference");
         }
+        let signature = signature(written, list);
         let spread = self.spread_arguments(body, arguments)?;
         // What is spread is read for the parameters' order, and again to tell a function that reads its arguments.
         let held = body.temporary((Type::Array, None));

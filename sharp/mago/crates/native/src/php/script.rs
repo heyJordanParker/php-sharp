@@ -20,6 +20,7 @@ use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Function;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
@@ -134,6 +135,8 @@ pub struct Script {
     pub listed: Vec<Listed>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
+    /// What each function and method takes of a call by name: its class, or nothing, its name and its signature.
+    pub signatures: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
     pub variables: Vec<(Vec<u8>, mir::Local)>,
     /// Those of them held by reference, by the local that holds the shared value the text leaves.
@@ -421,12 +424,20 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let later_functions = front.later_functions.clone().into_iter();
     let later_functions =
         later_functions.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    let mut signatures: Vec<_> = front
+        .functions
+        .iter()
+        .map(|held| {
+            let name = held.name.value;
+            (Vec::new(), name.to_vec(), super::parameters::signature(name, &held.parameter_list))
+        })
+        .collect();
     let (attributes, built) = front.written_attributes(statements, top)?;
     let declared: Vec<_> = declared.into_iter().chain(built).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
     let (mut made, mut methods) = (Vec::new(), Vec::new());
     for class in (0..front.classes.len()).filter(|&class| class != top) {
-        front.declare_class(class, &mut made, &mut methods)?;
+        front.declare_class(class, &mut made, &mut methods, &mut signatures)?;
     }
     let held = front.classes.iter().take(top).filter(|held| held.unit == 0 && held.is_trait);
     let traits = held.map(|held| held.full.to_vec()).collect();
@@ -436,13 +447,14 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     }
     let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
-    for lambda::Lambda { class, invoke, .. } in std::mem::take(&mut front.lambdas) {
+    for lambda::Lambda { class, invoke, taken: lambda_taken, .. } in std::mem::take(&mut front.lambdas) {
         let Some(held) = classes.get(class.0) else {
             continue;
         };
         made.push((class, None, Vec::new(), Vec::new()));
         let name = b"__invoke".to_vec();
         let declared_by = held.name.clone();
+        signatures.push((declared_by.clone(), name.clone(), super::parameters::taken_signature(&name, &lambda_taken)));
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
     }
     let caught = std::mem::take(&mut front.caught);
@@ -464,6 +476,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         traits,
         listed,
         methods,
+        signatures,
         variables,
         shared,
         caught,
@@ -644,6 +657,7 @@ impl<'program> Front<'program> {
         class: usize,
         made: &mut Vec<Made>,
         methods: &mut Vec<Declaring>,
+        signatures: &mut Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
         // A class written in place of a built-in one is the text's to declare where no program compiled it.
@@ -681,6 +695,9 @@ impl<'program> Front<'program> {
                     Modifier::Protected(_) => Some(1),
                     _ => None,
                 });
+                let written = self.method_written(holder, held);
+                let taken = super::parameters::signature(&written, &held.parameter_list);
+                signatures.push((self.classes[class].full.to_vec(), name.to_vec(), taken));
                 methods.push(Declaring {
                     class: id,
                     name: name.to_vec(),
@@ -1268,6 +1285,13 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         let class = full_name(unit, class);
+        if self.ordered_by_name(call.argument_list.arguments.as_slice()) {
+            let name = [class, b"::", method.value].concat();
+            let callee = super::boxed(mir::Type::Text, mir::Expression::Text(name));
+            let ordered = self.spread_call(body, callee, call.argument_list.arguments.as_slice())?;
+
+            return Ok(Some((ordered, Some((mir::Type::Mixed, None)))));
+        }
         let arguments: Vec<_> = call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
         let (called, kind) = self.named_call(body, "sharp_call_static", &[class, method.value], &arguments)?;
 
@@ -1395,10 +1419,13 @@ impl<'program> Front<'program> {
             }
             if parameter.ampersand.is_some() {
                 // The register the argument comes in, which the shared value is made from once every parameter has one.
-                references.push((position, parameter, body.temporary((mir::Type::Mixed, None))));
+                let incoming = body.temporary((mir::Type::Mixed, None));
+                self.left_out(body, parameter, incoming, position, (mir::Type::Mixed, None), statements)?;
+                references.push((position, parameter, incoming));
                 continue;
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
+            self.left_out(body, parameter, local, position, (mir::Type::Mixed, None), statements)?;
             if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
                 let told = super::told_argument(of, parameter, position);
                 let classes = self.script_classes(parameter.hint.as_ref())?;
@@ -1431,6 +1458,36 @@ impl<'program> Front<'program> {
         }
 
         Ok(arguments)
+    }
+
+    /// Has the parameter of a text's function take its default where the call gives it nothing.
+    pub(super) fn left_out(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        local: mir::Local,
+        position: usize,
+        kind: Kind,
+        statements: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        // What is compiled takes its defaults from its signature.
+        let Some(default) = parameter.default_value.as_ref().filter(|_| self.script) else {
+            return Ok(());
+        };
+        let value = self.value_as(body, default.value, kind, super::UNTOLD)?;
+        // A method holds a parameter by reference as a shared value.
+        let value = if body.locals[local.0] == mir::Type::Object && kind.0 != mir::Type::Object {
+            Self::referenced_default(value, kind.0)
+        } else {
+            value
+        };
+        let place = |at: usize| mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+        let held = vec![place(local.0), place(position)];
+        let condition = mir::Expression::Runtime("sharp_left_out", mir::Type::Bool, held);
+        let then = vec![mir::Statement::Set(local, value)];
+        statements.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+
+        Ok(())
     }
 
     /// A function the script declares, whose parameters and result hold values of any type, each checked against the
