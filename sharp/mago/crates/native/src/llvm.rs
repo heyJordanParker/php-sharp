@@ -1159,7 +1159,11 @@ fn emit<'context>(
 }
 
 /// Has the program's objects that only hold each other be freed.
-fn turn_cycles_on(context: &Context, module: &Module<'_>, builder: &Builder<'_>) -> Result<(), Failure> {
+fn turn_cycles_on<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+) -> Result<(), Failure> {
     let nothing = context.void_type().fn_type(&[], false);
     builder.build_call(module.add_function("sharp_cycles", nothing, None), &[], "")?;
 
