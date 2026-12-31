@@ -50,6 +50,11 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
     })
 }
 
+/// Whether PHP's own function of the name is one of the table's.
+pub(super) fn is_library(name: &[u8]) -> bool {
+    row(name).is_some()
+}
+
 /// The number of the row that answers a call of `name` with `arguments` arguments from what it is passed alone, where
 /// its answer doesn't depend on the class that calls it, and a bit for each argument it writes. A row that writes one
 /// gives a list of its answer and then each argument as it left it.

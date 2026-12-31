@@ -640,6 +640,46 @@ class Xml
     Ok(())
 }
 
+/// A polyfill declares each function PHP lacks, and PHP runs its own where it has one.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_runs_php_s_own_function_over_a_polyfill() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+if (!function_exists('mb_substr')) {
+    function mb_substr($string, $start, $length = null)
+    {
+        return 'polyfill';
+    }
+}
+
+if (!function_exists('no_such_function')) {
+    function no_such_function()
+    {
+        return 'declared';
+    }
+}
+
+final class Polyfilled
+{
+    public static function run(int $turns): int
+    {
+        echo mb_substr('abc', 1), ' ', no_such_function(), PHP_EOL;
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Polyfilled.php", source)], b"Polyfilled", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "bc declared\n0\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {
