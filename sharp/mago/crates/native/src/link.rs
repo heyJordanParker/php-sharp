@@ -106,7 +106,6 @@ pub fn link(
                     "-syslibroot".to_owned(),
                     text(sdk),
                     "-dead_strip".to_owned(),
-                    "-no_exported_symbols".to_owned(),
                 ])
                 .chain(["-o".to_owned(), text(executable), text(object), text(runtime)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
