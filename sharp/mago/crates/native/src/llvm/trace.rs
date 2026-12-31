@@ -42,7 +42,7 @@ pub(super) struct Traces<'context> {
 }
 
 #[derive(Debug)]
-struct Listed {
+pub(super) struct Listed {
     name: Vec<u8>,
     file: String,
     instance: bool,
@@ -111,90 +111,111 @@ impl<'context> Traces<'context> {
         self.builder.finalize();
     }
 
-    /// Writes the table of the code in `object`, the module's own, into `module`.
-    pub(super) fn write(
-        &self,
-        context: &'context Context,
-        module: &Module<'context>,
-        object: &[u8],
-    ) -> Result<(), String> {
-        let parsed = object::File::parse(object).map_err(|error| error.to_string())?;
-        let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
-        let sections = gimli::DwarfSections::load(|id: gimli::SectionId| -> Result<Vec<u8>, String> {
-            // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
-            parsed.section_by_name(id.name()).map_or_else(|| Ok(Vec::new()), |section| relocated(&parsed, &section))
-        })?;
-        let code = Code::read(&parsed, &sections, endian)?;
-        let integer = context.i64_type();
-        let pointer = context.ptr_type(AddressSpace::default());
-        let number = |value: u64| integer.const_int(value, false);
-        let mut texts: HashMap<Vec<u8>, PointerValue<'context>> = HashMap::default();
-        let mut text = |bytes: &[u8]| {
-            *texts.entry(bytes.to_vec()).or_insert_with(|| {
-                let held = context.const_string(bytes, false);
-                private(module, held.get_type().into(), &held).as_pointer_value()
-            })
-        };
-        let mut sites: Vec<StructValue<'context>> = Vec::new();
-        let mut kept: HashMap<(String, u32, u64), u64> = HashMap::default();
-        let mut functions: Vec<StructValue<'context>> = Vec::new();
-        for (name, start, length) in &code.functions {
-            let Some(declared) = module.get_function(name) else {
-                continue;
-            };
-            let mut rows: Vec<StructValue<'context>> = Vec::new();
-            let mut last = None;
-            for (offset, levels) in code.rows(*start, *length)? {
-                // The outermost first, as each inner site names the one around it.
-                let mut outer = 0;
-                for (function, line) in levels.into_iter().rev() {
-                    let held = self.listed.borrow();
-                    let Some(listed) = held.get(&function) else {
-                        continue;
-                    };
-                    outer = *kept.entry((function.clone(), line, outer)).or_insert_with(|| {
-                        let (name, file) = (listed.name.as_slice(), listed.file.as_bytes());
-                        let held = [
-                            text(name).into(),
-                            number(name.len() as u64).into(),
-                            text(file).into(),
-                            number(file.len() as u64).into(),
-                            number(line.into()).into(),
-                            number(listed.instance.into()).into(),
-                            number(outer).into(),
-                        ];
-                        sites.push(context.const_struct(&held, false));
-                        sites.len() as u64
-                    });
-                }
-                if last != Some(outer) {
-                    last = Some(outer);
-                    let held = [number(offset).into(), number(outer).into()];
-                    rows.push(context.const_struct(&held, false));
-                }
-            }
-            if rows.is_empty() {
-                continue;
-            }
-            let (rows, count) = array(context, module, &rows);
-            let start = declared.as_global_value().as_pointer_value();
-            let held = [start.into(), number(*length).into(), rows.into(), number(count).into()];
-            functions.push(context.const_struct(&held, false));
-        }
-        if functions.is_empty() {
-            return Ok(());
-        }
-        let (functions, count) = array(context, module, &functions);
-        let (sites, sites_count) =
-            if sites.is_empty() { (pointer.const_null(), 0) } else { array(context, module, &sites) };
-        let held = [functions.into(), number(count).into(), sites.into(), number(sites_count).into()];
-        let table = context.const_struct(&held, false);
-        let table = private(module, table.get_type().into(), &table);
-        let global = module.get_global(TABLE).ok_or("the module holds no place for its table")?;
-        global.set_initializer(&table.as_pointer_value());
-
-        Ok(())
+    /// What the table says of each function, once the builder is done with its debug information.
+    pub(super) fn into_listed(self) -> HashMap<String, Listed> {
+        self.listed.into_inner()
     }
+}
+
+/// A function of an object as its debug information says: its name, its length, and the lines of its code.
+pub(super) struct Sampled {
+    pub(super) name: String,
+    length: u64,
+    rows: Rows,
+}
+
+/// What the debug information of `object` says of each function it holds.
+pub(super) fn read(object: &[u8]) -> Result<Vec<Sampled>, String> {
+    let parsed = object::File::parse(object).map_err(|error| error.to_string())?;
+    let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
+    let sections = gimli::DwarfSections::load(|id: gimli::SectionId| -> Result<Vec<u8>, String> {
+        // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
+        parsed.section_by_name(id.name()).map_or_else(|| Ok(Vec::new()), |section| relocated(&parsed, &section))
+    })?;
+    let code = Code::read(&parsed, &sections, endian)?;
+
+    code.functions
+        .iter()
+        .map(|(name, start, length)| {
+            Ok(Sampled { name: name.clone(), length: *length, rows: code.rows(*start, *length)? })
+        })
+        .collect()
+}
+
+/// Writes the table of the functions `samples` hold into `module`, which defines the global `main` loads it from.
+pub(super) fn write<'context>(
+    listed: &HashMap<String, Listed>,
+    context: &'context Context,
+    module: &Module<'context>,
+    samples: &[Sampled],
+) -> Result<(), String> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let number = |value: u64| integer.const_int(value, false);
+    let global = module.add_global(pointer, None, TABLE);
+    global.set_initializer(&pointer.const_null());
+    let mut texts: HashMap<Vec<u8>, PointerValue<'context>> = HashMap::default();
+    let mut text = |bytes: &[u8]| {
+        *texts.entry(bytes.to_vec()).or_insert_with(|| {
+            let held = context.const_string(bytes, false);
+            private(module, held.get_type().into(), &held).as_pointer_value()
+        })
+    };
+    let mut sites: Vec<StructValue<'context>> = Vec::new();
+    let mut kept: HashMap<(String, u32, u64), u64> = HashMap::default();
+    let mut functions: Vec<StructValue<'context>> = Vec::new();
+    for sample in samples {
+        let mut rows: Vec<StructValue<'context>> = Vec::new();
+        let mut last = None;
+        for (offset, levels) in &sample.rows {
+            // The outermost first, as each inner site names the one around it.
+            let mut outer = 0;
+            for (function, line) in levels.iter().rev() {
+                let Some(shown) = listed.get(function) else {
+                    continue;
+                };
+                outer = *kept.entry((function.clone(), *line, outer)).or_insert_with(|| {
+                    let (name, file) = (shown.name.as_slice(), shown.file.as_bytes());
+                    let held = [
+                        text(name).into(),
+                        number(name.len() as u64).into(),
+                        text(file).into(),
+                        number(file.len() as u64).into(),
+                        number((*line).into()).into(),
+                        number(shown.instance.into()).into(),
+                        number(outer).into(),
+                    ];
+                    sites.push(context.const_struct(&held, false));
+                    sites.len() as u64
+                });
+            }
+            if last != Some(outer) {
+                last = Some(outer);
+                let held = [number(*offset).into(), number(outer).into()];
+                rows.push(context.const_struct(&held, false));
+            }
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let (rows, count) = array(context, module, &rows);
+        let declared = module.add_function(&sample.name, context.void_type().fn_type(&[], false), None);
+        let start = declared.as_global_value().as_pointer_value();
+        let held = [start.into(), number(sample.length).into(), rows.into(), number(count).into()];
+        functions.push(context.const_struct(&held, false));
+    }
+    if functions.is_empty() {
+        return Ok(());
+    }
+    let (functions, count) = array(context, module, &functions);
+    let (sites, sites_count) =
+        if sites.is_empty() { (pointer.const_null(), 0) } else { array(context, module, &sites) };
+    let held = [functions.into(), number(count).into(), sites.into(), number(sites_count).into()];
+    let table = context.const_struct(&held, false);
+    let table = private(module, table.get_type().into(), &table);
+    global.set_initializer(&table.as_pointer_value());
+
+    Ok(())
 }
 
 fn private<'context>(

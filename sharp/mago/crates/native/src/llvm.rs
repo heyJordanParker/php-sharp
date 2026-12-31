@@ -1,4 +1,4 @@
-//! Writes a middle form program as one object file for this machine.
+//! Writes a middle form program as the objects of its units for this machine, in one archive.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -22,9 +22,7 @@ use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::CodeModel;
-use inkwell::targets::FileType;
 use inkwell::targets::InitializationConfig;
 use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
@@ -80,6 +78,7 @@ mod keys;
 mod layouts;
 mod parse;
 mod trace;
+mod units;
 mod web;
 
 pub use layouts::Measured;
@@ -106,7 +105,8 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
-/// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
+/// Writes `program` to `object`, an archive of the objects of its units, each optimized at `-O2`. The archive's
+/// `main` calls the program's and returns its exit code.
 ///
 /// # Errors
 ///
@@ -156,13 +156,8 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
-    let passes = PassBuilderOptions::create();
-    module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
-    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
-    let written =
-        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
-    traces.write(&context, &module, written.as_slice())?;
-    machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
+
+    units::write(module, &traces.into_listed(), object)
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
@@ -404,6 +399,9 @@ fn emit<'context>(
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
             fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
+                Some(CaseValue::Int(value)) if *kind == Type::Bool => {
+                    context.bool_type().const_int(u64::from(*value != 0), false).into()
+                }
                 Some(CaseValue::Int(value)) => context.i64_type().const_int(value.cast_unsigned(), false).into(),
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
