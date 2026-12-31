@@ -4,8 +4,9 @@
 Usage, in the image sharp/docker/run starts:
   benchmark/beside_rust.py <sharp> <libraries> [--rounds N] [--json <file>] [<program>...]
 
-<sharp> is a `sharp` with the native compiler, and <libraries> the folder of libsharp_runtime.a. The twin is built with
-`cargo build --release`. The two take turns, so a load on the machine reaches both. A program whose output differs from
+<sharp> is a `sharp` with the native compiler, and <libraries> the folder sharp/bin/native-release fills. A
+libsharp_runtime.a from elsewhere has no libsharp_runtime.bc beside it, so a program calls what it would inline. The twin
+is built with `cargo build --release`. The two take turns, so a load on the machine reaches both. A program whose output differs from
 its twin's stops the run. CPU time is user and system time, the least of the rounds. Instructions are those perf counts in
 user mode, and memory is the largest resident set, the least of the rounds. The last line is the geometric mean of the
 ratios, where below 1 is less than Rust.

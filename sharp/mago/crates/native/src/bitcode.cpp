@@ -34,6 +34,9 @@
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/SplitModule.h"
+
+#include <thread>
 
 using namespace llvm;
 
@@ -216,19 +219,62 @@ ModulePassManager takeMemoryIn(Module &module) {
   return passes;
 }
 
+// How many objects each runtime is written as, each by a thread of its own.
+constexpr unsigned Objects = 12;
+
+// Writes the module as the objects `name`.0.o and on, and gives why it can't, or nothing.
+std::string writeObjects(const TargetMachine &target, Module &module, const std::string &name) {
+  std::vector<SmallVector<char, 0>> parts;
+  SplitModule(module, Objects, [&](std::unique_ptr<Module> part) {
+    raw_svector_ostream written(parts.emplace_back());
+    WriteBitcodeToFile(*part, written);
+  });
+  std::vector<std::string> refused(parts.size());
+  auto write = [&](size_t at) {
+    std::string path = name + "." + std::to_string(at) + ".o";
+    LLVMContext context;
+    auto part = parseBitcodeFile(MemoryBufferRef(StringRef(parts[at].data(), parts[at].size()), path), context);
+    if (!part) {
+      refused[at] = path + ": " + toString(part.takeError());
+      return;
+    }
+    std::unique_ptr<TargetMachine> own(target.getTarget().createTargetMachine(
+        target.getTargetTriple(), target.getTargetCPU(), target.getTargetFeatureString(), target.Options,
+        target.getRelocationModel(), std::nullopt, target.getOptLevel()));
+    // lld drops the table of what a function does as it unwinds with the function only where the two are tied together,
+    // which GNU's assembler can't say before 2.36. LLVM writes the object itself.
+    const_cast<MCAsmInfo &>(own->getMCAsmInfo()).setBinutilsVersion({2, 36});
+    std::error_code failed;
+    raw_fd_ostream out(path, failed, sys::fs::OF_None);
+    legacy::PassManager passes;
+    if (failed)
+      refused[at] = path + ": " + failed.message();
+    else if (own->addPassesToEmitFile(passes, out, nullptr, CodeGenFileType::ObjectFile))
+      refused[at] = "LLVM writes no object for this machine";
+    else
+      passes.run(**part);
+  };
+  std::vector<std::thread> threads;
+  for (size_t at = 0; at < parts.size(); at++)
+    threads.emplace_back(write, at);
+  for (std::thread &thread : threads)
+    thread.join();
+  for (const std::string &why : refused)
+    if (!why.empty())
+      return why;
+  return "";
+}
+
 } // namespace
 
-// Splits the bitcode at `path` into the object at `object`, which holds all of it, the one at `ending`, which holds all of
-// it for a program no panic goes through, and the bitcode at `inlined`, which holds what programs take in. It gives null,
-// or a message LLVMDisposeMessage frees.
-extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *path, const char *object,
-                                     const char *ending, const char *inlined) {
+// Splits the bitcode at `path` into files of the folder `folder`: the objects `whole`, which hold all of it, those named
+// `ending`, which hold all of it for a program no panic goes through, and the bitcode `inlined.bc`, which holds what
+// programs take in. It gives null, or a message LLVMDisposeMessage frees.
+extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *path, const char *folder) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   target.Options.FunctionSections = true;
   target.Options.DataSections = true;
-  // lld drops the table of what a function does as it unwinds with the function only where the two are tied together,
-  // which GNU's assembler can't say before 2.36. LLVM writes the object itself.
-  const_cast<MCAsmInfo &>(target.getMCAsmInfo()).setBinutilsVersion({2, 36});
+  const std::string into = std::string(folder) + "/";
   LLVMContext context;
   auto file = MemoryBuffer::getFile(path);
   if (!file)
@@ -251,20 +297,14 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
 
   if (!listNoCalls(module))
     return refuse("Rust's library has no list of calls to leave out of a panic");
-  std::error_code failed;
-  for (const char *written : {object, ending}) {
+  for (const char *written : {"whole", "ending"}) {
     // The code generator changes the module, so it writes a copy.
     auto copy = CloneModule(module);
-    if (written == ending && !endAllAtPanics(*copy))
+    if (written == StringRef("ending") && !endAllAtPanics(*copy))
       return refuse("Rust's library has no start of a panic to end the program at");
     run(target, *copy, PipelineTuningOptions(), [&](PassBuilder &) { return takeMemoryIn(*copy); });
-    raw_fd_ostream out(written, failed, sys::fs::OF_None);
-    if (failed)
-      return refuse(Twine(written) + ": " + failed.message());
-    legacy::PassManager passes;
-    if (target.addPassesToEmitFile(passes, out, nullptr, CodeGenFileType::ObjectFile))
-      return refuse("LLVM writes no object for this machine");
-    passes.run(*copy);
+    if (std::string why = writeObjects(target, *copy, into + written); !why.empty())
+      return refuse(why);
   }
 
   for (const char *list : {"llvm.used", "llvm.compiler.used", "llvm.global_ctors", "llvm.global_dtors"})
@@ -324,7 +364,8 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
     if (verifyModule(module, &said))
       return refuse(why);
   }
-  if ((failed = writeModule(module, inlined)))
+  const std::string inlined = into + "inlined.bc";
+  if (std::error_code failed = writeModule(module, inlined.c_str()))
     return refuse(Twine(inlined) + ": " + failed.message());
   return nullptr;
 }

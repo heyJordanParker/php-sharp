@@ -77,19 +77,14 @@ pub struct NativeRuntimeCommand {
     /// The runtime's bitcode, as rustc writes it.
     pub bitcode: PathBuf,
 
-    /// The object to write, which holds all of the runtime's Rust.
-    pub object: PathBuf,
-
-    /// The object to write for the programs a panic ends where it stands.
-    pub ending: PathBuf,
-
-    /// The bitcode to write, which holds what programs inline.
-    pub inlined: PathBuf,
+    /// The folder to write into: the runtime's objects, those for the programs a panic ends where it stands, and the
+    /// bitcode of what programs inline.
+    pub folder: PathBuf,
 }
 
 impl NativeRuntimeCommand {
     pub fn execute(self) -> ExitCode {
-        mago_native::llvm::split(&self.bitcode, &self.object, &self.ending, &self.inlined)
+        mago_native::llvm::split(&self.bitcode, &self.folder)
             .map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS)
     }
 }
