@@ -177,7 +177,10 @@ pub extern "C" fn sharp_strpos(subject: Text, needle: Text) -> Words {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_strrpos(subject: Text, needle: Text) -> Words {
-    words(string::strrpos(&subject, &needle).map_or(Mixed::Bool(false), Mixed::Int))
+    // Every offset of 0 is inside the text.
+    let found = string::strrpos(&subject, &needle, 0).ok().flatten();
+
+    words(found.map_or(Mixed::Bool(false), Mixed::Int))
 }
 
 #[unsafe(no_mangle)]

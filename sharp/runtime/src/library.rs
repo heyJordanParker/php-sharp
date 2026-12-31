@@ -205,7 +205,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     }),
     ("strrpos(string $haystack, string $needle, int $offset=)", |a| {
-        Ok(string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1))).map_or(Mixed::Bool(false), Mixed::Int))
+        let found =
+            string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     }),
     ("strcmp(string $string1, string $string2)", |a| Ok(Mixed::Int(bytes(at(a, 0)).cmp(&bytes(at(a, 1))) as i64))),
     ("strcasecmp(string $string1, string $string2)", |a| {
@@ -1277,11 +1279,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(found.map(|part| written(part.to_vec()))))
     }),
     ("strripos(string $haystack, string $needle, int $offset=)", |a| {
-        if a.get(2).is_some_and(|offset| int(offset) != 0) {
-            return Err((b"Error", "strripos() with an offset is not answered yet".to_owned()));
-        }
-
-        Ok(or_false(string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1))).map(Mixed::Int)))
+        let found =
+            string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(or_false(found.map(Mixed::Int)))
     }),
     ("array_intersect_assoc(array $array, array ...$arrays)", |a| {
         let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
