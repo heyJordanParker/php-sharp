@@ -8899,6 +8899,8 @@ impl<'program, 'check> Front<'program, 'check> {
         let found = self.checked.types().expression_type(value.value);
         let shape = if found.is_null() {
             Some(b"n".to_vec())
+        } else if matches!(value.value.unparenthesized(), Expression::NameOf(_)) {
+            claim_shape(&Concrete::Value(Type::Text))
         } else {
             // A claim of an object states only that it is one, or null.
             self.concrete(found, body.arguments).as_ref().and_then(|found| match found {
@@ -10379,6 +10381,9 @@ impl<'program, 'check> Front<'program, 'check> {
             return Ok(self.at(expression, new));
         }
         let Some(kind) = exception_of(&instance.class) else {
+            if self.is_plain(body, &instance.class) {
+                return self.expression(body, expression);
+            }
             return self.refuse(expression, "An exception type that is none of `Sharp`'s");
         };
         let Some(arguments) = &instantiation.argument_list else {
