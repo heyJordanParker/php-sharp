@@ -499,7 +499,7 @@ class Dates
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_reads_the_constant_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = br"<?php
 
 interface Coded
 {
@@ -552,7 +552,7 @@ final class Constants
         return $turns;
     }
 }
-"#;
+";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Constants.php", source)], b"Constants", b"run", 1)?;
     functions.insert(0, printing(call));
