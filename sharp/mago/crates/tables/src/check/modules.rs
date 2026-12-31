@@ -447,7 +447,7 @@ impl Checker<'_> {
 
     fn built_by(&mut self, node: Node, overrides: &[usize]) -> std::rc::Rc<[Built]> {
         if let Some(built) = self.modules.built.get(&(node, overrides.to_vec())) {
-            return built.clone();
+            return std::rc::Rc::clone(built);
         }
         let module = &self.modules.all[node.0];
         let (space, at) = (module.space.clone(), module.at);
@@ -472,7 +472,7 @@ impl Checker<'_> {
             built.push(Built { class: Some(class), served });
         }
         let built: std::rc::Rc<[Built]> = built.into();
-        self.modules.built.insert((node, overrides.to_vec()), built.clone());
+        self.modules.built.insert((node, overrides.to_vec()), std::rc::Rc::clone(&built));
 
         built
     }
