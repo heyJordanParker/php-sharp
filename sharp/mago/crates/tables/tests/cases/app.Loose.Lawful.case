@@ -1,0 +1,17 @@
+namespace App.Loose;
+
+public class Lawful // expect: too-wide-member, unused-class
+{
+    private int total = 0;
+
+    public int bump(int n) => n + 1; // expect: too-wide-member
+
+    law bumps(int n) => this.bump(n); // expect: undefined-variable
+
+    law bad(int n) when n => true; // expect: invalid-law
+
+    public int shown { // expect: uninitialized-property, too-wide-member
+        get => this.total;
+        set;
+    }
+}
