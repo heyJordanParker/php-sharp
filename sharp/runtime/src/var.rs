@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::Warn;
 use crate::classes::date_time;
 use crate::console;
+use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -808,8 +809,8 @@ enum Refused {
     Deep(usize),
     /// An array closes at this byte before it holds as many entries as it says.
     Short(usize),
-    /// It holds an object or a reference, which this can't make.
-    Object,
+    /// It holds what this can't make yet, which these words name.
+    Unanswered(String),
     /// An object's data says no object of its class, which PHP throws as an `Error` of these words.
     Invalid(&'static str),
 }
@@ -818,13 +819,16 @@ enum Refused {
 ///
 /// # Errors
 ///
-/// Returns why for an object or a reference, which are not answered yet.
-pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static str> {
-    let mut reader = Reader { text, at: 0, depth: 0, overflowed: 0 };
+/// Returns why for what it holds that is not answered yet: a reference, or an object of some classes.
+pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, String> {
+    let mut reader = Reader { text, at: 0, depth: 0, overflowed: 0, warnings: Vec::new() };
     let length = text.len();
     let value = reader.value();
     for _ in 0..reader.overflowed {
         warn("unserialize(): Numerical result out of range");
+    }
+    for warning in &reader.warnings {
+        warn(warning);
     }
     match value {
         Ok(value) => {
@@ -834,8 +838,8 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
 
             Ok(value)
         }
-        Err(Refused::Object) => Err("unserialize() of an object or a reference is not answered yet"),
-        Err(Refused::Invalid(why)) => Err(why),
+        Err(Refused::Unanswered(what)) => Err(format!("unserialize() of {what} is not answered yet")),
+        Err(Refused::Invalid(why)) => Err(why.to_owned()),
         Err(refused) => {
             let at = match refused {
                 Refused::Deep(at) => {
@@ -850,7 +854,7 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
                     at
                 }
                 Refused::At(at) => at,
-                Refused::Object | Refused::Invalid(_) => 0,
+                Refused::Unanswered(_) | Refused::Invalid(_) => 0,
             };
             warn(&format!("unserialize(): Error at offset {at} of {length} bytes"));
 
@@ -865,6 +869,8 @@ struct Reader<'text> {
     depth: usize,
     /// How many ints past what an int holds were read, each as the int closest to it.
     overflowed: usize,
+    /// What PHP warns as it reads, before it says where it stopped.
+    warnings: Vec<String>,
 }
 
 impl<'text> Reader<'text> {
@@ -889,8 +895,14 @@ impl<'text> Reader<'text> {
         if kind == b'O' && self.text.get(start + 1) == Some(&b':') {
             return self.object(start);
         }
-        if matches!(kind, b'C' | b'r' | b'R' | b'E') && self.text.get(start + 1) == Some(&b':') {
-            return Err(Refused::Object);
+        if matches!(kind, b'r' | b'R') && self.text.get(start + 1) == Some(&b':') {
+            return Err(Refused::Unanswered("a reference".to_owned()));
+        }
+        if kind == b'C' && self.text.get(start + 1) == Some(&b':') {
+            let class = self.text[start..].split(|&byte| byte == b'"').nth(1).unwrap_or_default();
+            let class = String::from_utf8_lossy(class);
+
+            return Err(Refused::Unanswered(format!("{class}, a Serializable object,")));
         }
         if kind == b'N' {
             self.expect(b"N;").ok_or_else(refused)?;
@@ -914,7 +926,40 @@ impl<'text> Reader<'text> {
             b'd' => self.until(b';').and_then(double).map(Mixed::Float).ok_or_else(refused),
             b's' => self.string(start).map(|bytes| Mixed::String(Text::new(bytes.to_vec()))).map_err(Refused::At),
             b'a' => self.array(start),
+            b'E' => self.case(start),
             _ => Err(refused()),
+        }
+    }
+
+    /// The enum case `E:length:"Class:Case";` that starts at `start` names.
+    fn case(&mut self, start: usize) -> Result<Mixed, Refused> {
+        let held = self.string(start).map_err(Refused::At)?;
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let Some(colon) = held.iter().position(|&byte| byte == b':') else {
+            self.warnings.push(format!("unserialize(): Invalid enum name '{}' (missing colon)", shown(held)));
+
+            return Err(Refused::At(start));
+        };
+        let (class, case) = (&held[..colon], &held[colon + 1..]);
+        handlers::load_class(class);
+        if !names::knows(class) || !names::is_enum(class) {
+            let why = if names::knows(class) { "is not an enum" } else { "not found" };
+            self.warnings.push(format!("unserialize(): Class '{}' {why}", shown(class)));
+
+            return Err(Refused::At(start));
+        }
+        let found = names::class_constant(class, case);
+        match found {
+            Some(found) if found.case => Ok(found.value),
+            found => {
+                let (class, case) = (shown(class), shown(case));
+                self.warnings.push(match found {
+                    Some(_) => format!("unserialize(): {class}::{case} is not an enum case"),
+                    None => format!("unserialize(): Undefined constant {class}::{case}"),
+                });
+
+                Err(Refused::At(self.at))
+            }
         }
     }
 
@@ -931,10 +976,10 @@ impl<'text> Reader<'text> {
             return Err(Refused::At(start));
         };
         if !date_time::properties_of(class) {
-            return names::restored(class, &data).ok_or(Refused::Object);
+            return names::restored(class, &data).ok_or_else(|| unmade(class));
         }
 
-        date_time::restored(class, &data).ok_or(Refused::Object)?.map_err(Refused::Invalid)
+        date_time::restored(class, &data).ok_or_else(|| unmade(class))?.map_err(Refused::Invalid)
     }
 
     /// The bytes of `length:"bytes";` of the string that starts at `start`, or where PHP refuses them.
@@ -981,6 +1026,10 @@ impl<'text> Reader<'text> {
 
         Ok(Mixed::Array(array))
     }
+}
+
+fn unmade(class: &[u8]) -> Refused {
+    Refused::Unanswered(format!("an object of {}", String::from_utf8_lossy(class)))
 }
 
 /// The digits of a count or a length.
