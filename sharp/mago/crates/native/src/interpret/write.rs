@@ -1603,6 +1603,13 @@ impl Writer<'_> {
                 let from = self.shared_part(passed.first())?;
                 self.instructions.push(Instruction::SharedOf { to, from });
             }
+            Expression::Runtime("sharp_superglobal", _, passed) => {
+                let [Expression::Text(name)] = passed.as_slice() else {
+                    return Err("A superglobal of no name".to_owned());
+                };
+                let name = self.text(name);
+                self.instructions.push(Instruction::Superglobal { to, name });
+            }
             Expression::Runtime("sharp_shared_get", _, passed) => {
                 let from = self.shared_part(passed.first())?;
                 self.instructions.push(Instruction::SharedRead { to, from });

@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
+use crate::names::Words;
+use crate::names::type_name;
 use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Text;
@@ -182,6 +184,85 @@ pub extern "C" fn sharp_superglobal(name: ManuallyDrop<Text>) -> Shared {
 
         shared
     })
+}
+
+/// The names `Sharp.Interop.Superglobal` gives, which PHP writes after a `$`.
+const SUPERGLOBALS: [&[u8]; 8] =
+    [b"_SERVER", b"_GET", b"_POST", b"_FILES", b"_REQUEST", b"_COOKIE", b"_ENV", b"_SESSION"];
+
+fn superglobal(name: &[u8]) -> Option<Shared> {
+    SUPERGLOBALS.contains(&name).then(|| sharp_superglobal(ManuallyDrop::new(Text::new([b"$", name].concat()))))
+}
+
+/// What a global of the name holds, which stays where it is.
+fn global(name: &[u8]) -> Mixed {
+    if let Some(held) = superglobal(name) {
+        return held.get();
+    }
+    let place = place(name);
+
+    GLOBALS.with_borrow(|globals| match globals.get(place) {
+        Some(Global::Held(value)) => value.clone(),
+        _ => Mixed::Null,
+    })
+}
+
+fn set_global(name: &[u8], value: Mixed) {
+    if let Some(held) = superglobal(name) {
+        return held.set(value);
+    }
+    let place = place(name);
+    GLOBALS.with_borrow_mut(|globals| {
+        if globals.len() <= place {
+            globals.resize_with(place + 1, Global::default);
+        }
+        globals[place] = Global::Held(value);
+    });
+}
+
+/// What `Internal.readGlobal(name)` gives.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_read_global(name: ManuallyDrop<Text>) -> Words {
+    Words::new(global(&name))
+}
+
+/// What `Internal.readGlobal(name, key)` gives: the element of the global at the key, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_read_global_element(name: ManuallyDrop<Text>, key: ManuallyDrop<Text>) -> Words {
+    let element = match global(&name).received() {
+        Mixed::Array(array) => array.get(&key_of(&key)),
+        _ => None,
+    };
+
+    Words::new(element.unwrap_or(Mixed::Null))
+}
+
+/// What `Internal.writeGlobal(name, value)` calls. It gives why it failed, which nothing does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_write_global(name: ManuallyDrop<Text>, value: &Words) -> Text {
+    set_global(&name, value.value());
+
+    Text::new(Vec::new())
+}
+
+/// What `Internal.writeGlobal(name, value, key)` calls: PHP's `$GLOBALS[name][key] = value`. It gives why the global
+/// takes no element, or nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_write_global_element(name: ManuallyDrop<Text>, value: &Words, key: ManuallyDrop<Text>) -> Text {
+    let mut array = match global(&name).received() {
+        Mixed::Null => Array::new(),
+        Mixed::Array(array) => array,
+        other => {
+            let name = String::from_utf8_lossy(&name);
+            let message = format!("PhpGlobals.write: ${name} holds {}, not an array", type_name(&other));
+
+            return Text::new(message.into_bytes());
+        }
+    };
+    array.insert(key_of(&key), value.value());
+    set_global(&name, Mixed::Array(array));
+
+    Text::new(Vec::new())
 }
 
 /// What a superglobal starts as where no web request gives it.

@@ -390,6 +390,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
     let shared = declare_shared_at_top(&mut body, statements, &mut written);
+    super::reference::declare_superglobals(&mut body, statements.iter().map(Node::Statement), &mut written);
     front.top_level(&mut body, statements, &mut written)?;
     let globals = body.names.iter().filter(|(name, local)| {
         name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)

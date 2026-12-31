@@ -5438,8 +5438,8 @@ echo "The native program's parse of text ran as expected."
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
 php_globals() {
-# A plain PHP file a program includes runs, makes the program's classes and may implement its interfaces, what it
-# throws is caught by the program, and a missing one throws an `IOException`.
+# A plain PHP file a program includes runs, shares the program's globals and superglobals, makes its classes and may
+# implement its interfaces, what it throws is caught by the program, and a missing one throws an `IOException`.
 cd "$project"
 "$sharp" new console php-globals-app
 cd php-globals-app
@@ -5474,6 +5474,7 @@ namespace App;
 
 import Sharp.IO.Console;
 import Sharp.Interop.PhpGlobals;
+import Sharp.Interop.Superglobal;
 
 public class Commands
 {
@@ -5484,6 +5485,19 @@ public class Commands
         this.globals.include("says.php");
         this.globals.include("implements.php");
         this.globals.include("new.php");
+        this.globals.set("greeting", "hello");
+        this.globals.write(Superglobal.Get, "q", "shoes");
+        this.globals.include("globals.php");
+        this.show(this.globals.get("answer"));
+        this.show(this.globals.read(Superglobal.Get, "q"));
+        this.show(this.globals.read(Superglobal.Get, "none"));
+        this.show(this.globals.get("unset"));
+        this.globals.set("_GET", "flat");
+        try {
+            this.globals.write(Superglobal.Get, "q", "boots");
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
         try {
             this.globals.include("throws.php");
         } catch (Throwable failure) {
@@ -5495,8 +5509,23 @@ public class Commands
             this.console.writeLine(failure.getMessage());
         }
     }
+
+    private void show(Any? value)
+    {
+        if (value is string text) {
+            this.console.writeLine(text);
+        } else {
+            this.console.writeLine(`${value == null}`);
+        }
+    }
 }
 SHARP
+cat > globals.php <<'PHP'
+<?php
+
+echo $greeting, " ", $_GET["q"], "\n";
+$answer = "$greeting back";
+PHP
 printf '<?php\n\necho "included\\n";\n' > says.php
 printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
 cat > new.php <<'PHP'
@@ -5527,6 +5556,12 @@ hi
 bool(true)
 made x2 made
 thrice x3
+hello shoes
+hello back
+shoes
+true
+true
+PhpGlobals.write: $_GET holds string, not an array
 thrown by the file
 PhpGlobals.include: "none.php" cannot be read
 OUTPUT

@@ -3087,7 +3087,7 @@ impl<'program> Front<'program> {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
             reference::declare_kept(&mut body, &self.kept, &mut statements);
         }
-        if !self.scoped && !self.script {
+        if !self.scoped {
             let named = block.statements.iter().map(Node::Statement);
             reference::declare_superglobals(&mut body, named, &mut statements);
         }
