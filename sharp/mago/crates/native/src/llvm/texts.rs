@@ -25,6 +25,9 @@ const INT: u64 = u64::MAX;
 /// The most digits that a number is written with zeros up to as a part, whose width [`INT`] is less by.
 const WIDE: i64 = 18;
 
+/// The most parts that a text grows by one after the other.
+const PIECES: usize = 4;
+
 /// The bits of the word of a `string` that a part takes beside its length.
 const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 
@@ -32,9 +35,26 @@ const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 struct Parts<'context> {
     array: PointerValue<'context>,
     count: BasicMetadataValueEnum<'context>,
-    /// Where the bytes of the only one start and how many there are, unless it is an `int`.
-    only: Option<[BasicValueEnum<'context>; 2]>,
+    /// Where the bytes of each start and how many there are, where they are few and none is an `int`. A text then grows
+    /// by one after the other.
+    pieces: Vec<[BasicValueEnum<'context>; 2]>,
     owned: Vec<BasicValueEnum<'context>>,
+}
+
+impl Parts<'_> {
+    /// The parts, which are added at once where one of them may be bytes of the text that they are added to, as `is_first`
+    /// says of a read of it. Its bytes move as it grows.
+    fn apart(mut self, leaves: &[&Expression], is_first: &dyn Fn(&Expression) -> bool) -> Self {
+        let mut reads = false;
+        for leaf in leaves {
+            each(leaf, &mut |node| reads |= matches!(node, Node::Expression(read) if is_first(read)));
+        }
+        if reads && self.pieces.len() > 1 {
+            self.pieces.clear();
+        }
+
+        self
+    }
 }
 
 /// A part as it is worked out.
@@ -97,7 +117,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if *first != local || more.is_empty() || more.iter().any(|part| writes(part, local)) {
             return Ok(false);
         }
-        let parts = self.parts(more)?;
+        let parts = self.parts(more)?.apart(more, &|read| *read == Expression::Local(local));
         let slot = self.locals[local.0];
         let text = self.load(local.0)?;
         let grown = Grown(parts);
@@ -129,7 +149,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(None);
         }
 
-        Ok(Some(Grown(self.parts(more)?)))
+        Ok(Some(Grown(self.parts(more)?.apart(more, is_first))))
     }
 
     /// Adds to the text in the slot as [`Self::grown`] and [`Self::grow`] do, of parts that run code, which may write the
@@ -156,7 +176,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.retain(text)?;
         let mark = self.kept.len();
         self.keep(text);
-        let grown = Grown(self.parts(more)?);
+        let grown = Grown(self.parts(more)?.apart(more, is_first));
         self.kept.truncate(mark);
         let now = load(self)?;
         let is_same = self.builder.build_int_compare(
@@ -214,15 +234,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         text: BasicValueEnum<'context>,
         Grown(parts): &Grown<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let Some([start, length]) = parts.only else {
+        if parts.pieces.is_empty() {
             return self.called(self.runtime.append, &[text.into(), parts.array.into(), parts.count]);
-        };
-        let (name, pointer) = ("sharp_text_append_one", self.context.ptr_type(AddressSpace::default()));
-        let signature = pointer.fn_type(&[pointer.into(), pointer.into(), length.get_type().into()], false);
-        let append = self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None));
-        let start = self.builder.build_int_to_ptr(start.into_int_value(), pointer, "")?;
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let signature = pointer.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
+        let append = self.runtime_function("sharp_text_append_one", signature);
+        let mut longer = text;
+        for [start, length] in &parts.pieces {
+            let start = self.builder.build_int_to_ptr(start.into_int_value(), pointer, "")?;
+            longer = self.called(append, &[longer.into(), start.into(), (*length).into()])?;
+        }
 
-        self.called(append, &[text.into(), start.into(), length.into()])
+        Ok(longer)
     }
 
     /// Lets go of the parts, which no text is read from any more.
@@ -438,13 +462,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
         }
 
-        let only = match (words.as_slice(), values.as_slice()) {
-            (&[start, length], [Value::Text(_) | Value::Bytes(_)]) => Some([start, length]),
-            _ => None,
-        };
+        let are_bytes = values.iter().all(|value| matches!(value, Value::Text(_) | Value::Bytes(_)));
+        let pieces = if are_bytes && values.len() <= PIECES { words.as_chunks().0.to_vec() } else { Vec::new() };
 
         Ok(Parts {
-            only,
+            pieces,
             array: self.array(integer.into(), &words)?,
             count: integer.const_int(values.len() as u64, false).into(),
             owned,

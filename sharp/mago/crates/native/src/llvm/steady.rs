@@ -33,7 +33,17 @@ pub(super) struct Kills {
     slots: Vec<bool>,
     /// The fields that hold what is counted, of each class.
     counted: Vec<Vec<bool>>,
+    /// The fields that each function writes, and those that a method of each slot does.
+    written: Vec<Written>,
+    called: Vec<Written>,
+    /// Whether another class has the fields of each class too.
+    shares: Vec<bool>,
+    /// Whether an object can run code as it is let go of, which can write any field.
+    destructs: bool,
 }
+
+/// The fields that a piece of code writes, or none where it can write any.
+pub(super) type Changes = Option<Written>;
 
 impl Kills {
     pub(super) fn of(program: &Program, written: &[Written]) -> Self {
@@ -42,18 +52,60 @@ impl Kills {
         let takes = |&(class, index): &(usize, usize)| counted[class].get(index).copied().unwrap_or(true);
         let functions: Vec<bool> = written.iter().map(|written| written.iter().any(takes)).collect();
         let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
-        let slots = (0..width)
-            .map(|slot| {
-                let methods = program.classes.iter().filter_map(|class| class.methods.get(slot).copied().flatten());
+        let methods = |slot: usize| program.classes.iter().filter_map(move |class| class.methods.get(slot).copied()?);
+        let slots = (0..width).map(|slot| methods(slot).any(|method| functions[method.0])).collect();
+        let called = (0..width).map(|slot| methods(slot).flat_map(|method| &written[method.0]).copied().collect());
+        let called = called.collect();
+        let is_above = |name: &Vec<u8>| program.classes.iter().any(|class| class.above.contains(name));
+        let shares = program.classes.iter().map(|class| !class.above.is_empty() || is_above(&class.name)).collect();
 
-                methods.into_iter().any(|method| functions[method.0])
-            })
-            .collect();
+        let destructs = program.classes.iter().any(|class| class.destructs);
 
-        Self { functions, slots, counted }
+        Self { functions, slots, counted, written: written.to_vec(), called, shares, destructs }
     }
 
-    pub(super) fn node(&self, node: Node<'_>) -> bool {
+    /// Whether code that writes the fields can write this one, which a class above or below may name as its own.
+    pub(super) fn is_among(&self, changes: &Changes, class: usize, index: usize) -> bool {
+        let shares = |of: usize| self.shares.get(of).copied().unwrap_or(true);
+
+        self.destructs
+            || changes.as_ref().is_none_or(|changes| {
+                changes.iter().any(|&(of, at)| at == index && (of == class || shares(of) && shares(class)))
+            })
+    }
+
+    /// Adds the fields that the node writes.
+    pub(super) fn add(&self, node: Node<'_>, changes: &mut Changes) {
+        let Some(found) = changes else {
+            return;
+        };
+        let mut place = node.changes();
+        while let Some(Place::Element(outer, _)) = place {
+            place = Some(outer);
+        }
+        if let Some(place) = place {
+            if let Place::Field(_, class, index) = place {
+                found.insert((class.0, *index));
+            }
+            return;
+        }
+        match node {
+            Node::Expression(Expression::SetField(_, class, index, _)) => _ = found.insert((class.0, *index)),
+            Node::Expression(
+                Expression::Call(function, _)
+                | Expression::New(_, function, _)
+                | Expression::Value(_, function, _)
+                | Expression::Sorted(function, ..),
+            ) => found.extend(self.written[function.0].iter().copied()),
+            Node::Expression(Expression::Invoke(slot, ..)) if let Some(called) = self.called.get(*slot) => {
+                found.extend(called.iter().copied());
+            }
+            node if self.node(node) => *changes = None,
+            _ => {}
+        }
+    }
+
+    fn node(&self, node: Node<'_>) -> bool {
         let of = |place: &Place| {
             let mut place = place;
             while let Place::Element(outer, _) = place {

@@ -10,6 +10,7 @@ use inkwell::values::PointerValue;
 
 use super::Failure;
 use super::Writer;
+use super::borrow::Written;
 use super::borrow::changed_by;
 use super::steady::Kills;
 use crate::mir::Binary;
@@ -43,12 +44,15 @@ fn is_same(one: &Expression, other: &Expression) -> bool {
     }
 }
 
-/// The local that the place is reached from, and whether it is a field.
-fn root(place: &Expression) -> Option<(Local, bool)> {
+/// The local that the place is reached from, once each field on the way is `found`.
+fn root(place: &Expression, found: &mut Vec<(usize, usize)>) -> Option<Local> {
     match bare(place) {
-        Expression::Local(local) => Some((*local, false)),
-        Expression::Field(object, ..) => root(object).map(|(local, _)| (local, true)),
-        Expression::Part(whole, _) => root(whole),
+        Expression::Local(local) => Some(*local),
+        Expression::Field(object, class, index) => {
+            found.push((class.0, *index));
+            root(object, found)
+        }
+        Expression::Part(whole, _) => root(whole, found),
         _ => None,
     }
 }
@@ -73,24 +77,28 @@ fn unchanged<'body>(
     step: &[Statement],
     kills: &Kills,
 ) -> Vec<&'body Expression> {
-    let mut found = Vec::new();
-    counted(condition, &mut found);
-    let mut lists: Vec<(&Expression, Local, bool)> =
-        found.into_iter().filter_map(|list| root(list).map(|(local, is_field)| (list, local, is_field))).collect();
+    let mut lists = Vec::new();
+    counted(condition, &mut lists);
     if lists.is_empty() {
-        return Vec::new();
+        return lists;
     }
-    let (mut changed, mut takes) = (Vec::new(), false);
+    let (mut locals, mut changes) = (Vec::new(), Some(Written::new()));
     let mut look = |node: Node<'_>| {
-        changed_by(node, &mut |local| changed.push(local));
-        takes |= kills.node(node);
+        changed_by(node, &mut |local| locals.push(local));
+        kills.add(node, &mut changes);
     };
     each(condition, &mut look);
     each_in(body, &mut look);
     each_in(step, &mut look);
-    lists.retain(|(_, local, is_field)| !(changed.contains(local) || *is_field && takes));
+    lists.retain(|list| {
+        let mut fields = Vec::new();
+        let root = root(list, &mut fields);
 
-    lists.into_iter().map(|(list, ..)| list).collect()
+        root.is_some_and(|local| !locals.contains(&local))
+            && !fields.iter().any(|&(class, index)| kills.is_among(&changes, class, index))
+    });
+
+    lists
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
