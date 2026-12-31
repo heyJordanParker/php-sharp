@@ -260,9 +260,11 @@ impl Checker<'_> {
 
             mine != theirs
         });
-        let [mine, theirs_waits] =
-            [member, replaced].map(|one| self.modified(self.declarations.members[one as usize].at, b"async"));
-        if mine != theirs_waits {
+        // Plain PHP has no `async`, so only two PHP# methods can differ in it.
+        let written = [member, replaced].map(|one| self.declarations.members[one as usize].at);
+        if written.iter().all(|one| (one.file as usize) < self.tables.files.len())
+            && self.modified(written[0], b"async") != self.modified(written[1], b"async")
+        {
             self.found("incompatible-async-modifier", at);
         }
         if renamed {
