@@ -931,6 +931,8 @@ pub struct Declared {
     late_clones: Vec<Vec<u8>>,
     /// The interfaces the declaration names after `:`, with the type arguments it writes.
     implements: Heritage,
+    /// What a class that is an `Iterable<T>` gives, the `T` it is declared with.
+    iterates: Option<Written>,
     /// The class of the program it extends.
     base: Option<Vec<u8>>,
     /// Whether it declares a constructor.
@@ -1984,10 +1986,10 @@ impl Tables {
                     if interfaces.contains_key(&implemented.class) {
                         above.push(type_of::spelled(&templates, &interfaces, &implemented.class));
                     }
-                    // A class that is an `Iterable` is the `Traversable` plain PHP loops over.
-                    if implemented.class == ITERABLE {
-                        above.push(b"Traversable".to_vec());
-                    }
+                }
+                // A class that is an `Iterable` is the `Traversable` plain PHP loops over.
+                if class.iterates.is_some() {
+                    above.push(b"Traversable".to_vec());
                 }
             }
             above.sort_unstable();
@@ -5152,6 +5154,7 @@ impl<'program, 'check> Front<'program, 'check> {
             late: Vec::new(),
             late_clones: Vec::new(),
             implements,
+            iterates: None,
             base: None,
             constructs: false,
             empty_constructor: false,
@@ -5178,6 +5181,24 @@ impl<'program, 'check> Front<'program, 'check> {
             json: None,
             variant: None,
         })
+    }
+
+    /// What the `Iterable<T>` a class names gives, the `T`.
+    fn iterates(
+        &self,
+        inheritance: Option<&Inheritance<'_>>,
+        scope: &[Vec<u8>],
+    ) -> Result<Option<Written>, Unsupported> {
+        for hint in inheritance.into_iter().flat_map(|inheritance| inheritance.types.iter()) {
+            if let Hint::Generic(generic) = hint
+                && generic.is_iterable()
+                && let Some(element) = generic.type_arguments.arguments.first()
+            {
+                return Ok(Some(self.written(element, scope)?));
+            }
+        }
+
+        Ok(None)
     }
 
     fn heritage(&self, inheritance: Option<&Inheritance<'_>>, scope: &[Vec<u8>]) -> Result<Heritage, Unsupported> {
@@ -6638,6 +6659,7 @@ impl<'program, 'check> Front<'program, 'check> {
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
         let mut implements = self.heritage(class.inheritance, &type_parameters)?;
+        let iterates = self.iterates(class.inheritance, &type_parameters)?;
         let thrown = |base: &[u8]| {
             exception_of(base).or_else(|| base.eq_ignore_ascii_case(b"exception").then_some(mir::Exception::Base))
         };
@@ -6672,6 +6694,7 @@ impl<'program, 'check> Front<'program, 'check> {
             late: late_methods(class.members),
             late_clones: late_clones(class.members),
             implements,
+            iterates,
             base: None,
             constructs,
             empty_constructor,
@@ -6962,6 +6985,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 late_clones: Vec::new(),
                 // A case is what its enum is, so it implements the enum's interfaces.
                 implements: self.heritage(class.inheritance, &type_parameters)?,
+                iterates: None,
                 base: None,
                 constructs: false,
                 empty_constructor: false,

@@ -359,9 +359,9 @@ impl<'program> Front<'program, '_> {
                     .iter()
                     .filter(|(instance, info)| {
                         body.tables.templates.get(&instance.class).is_some_and(|template| {
-                            let held = super::closure(&body.tables.interfaces, &template.implements, &info.arguments);
+                            let given = template.iterates.as_ref().and_then(|written| written.with(&info.arguments));
 
-                            held.iter().any(|held| held.class == super::ITERABLE && held.arguments == wanted)
+                            given.is_some_and(|given| wanted == [given])
                         })
                     })
                     .map(|(_, info)| info.id)
