@@ -1,0 +1,31 @@
+namespace App.Loose;
+
+public class Nearly // expect: too-wide-member, unused-class
+{
+    public void all(List<Base> bases, Base? maybe, List<Any> loose, Map<string, Base> named, int|string either) // expect: imprecise-type, too-wide-member
+    {
+        this.kids(bases); // expect: invalid-argument
+        this.kid(maybe); // expect: less-specific-argument, possibly-null-argument
+        this.named(named); // expect: less-specific-argument
+        this.take(either); // expect: possibly-invalid-argument
+        this.ints(loose); // expect: invalid-argument
+        List<int> a = loose; // expect: invalid-local-assignment-value
+        this.use(a);
+    }
+
+    public List<Kid> many(List<Base> bases) => bases; // expect: invalid-return-statement, too-wide-member
+
+    public Kid? one(Base? base) => base; // expect: less-specific-return-statement, too-wide-member
+
+    private void take(string one) {}
+
+    private void ints(List<int> one) {}
+
+    private void kid(Kid one) {}
+
+    private void kids(List<Kid> one) {}
+
+    private void named(Map<string, Kid> one) {}
+
+    private void use(Any? ...all) {}
+}
