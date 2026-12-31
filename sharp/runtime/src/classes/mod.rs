@@ -15,7 +15,7 @@ mod intl;
 pub(crate) mod intl_calendar;
 pub(crate) mod intl_date_formatter;
 pub(crate) mod intl_time_zone;
-mod iterator;
+pub mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod locale;
 pub(crate) mod object_storage;
