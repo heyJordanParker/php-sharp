@@ -439,6 +439,12 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
+    eprintln!(
+        "TIMING wrappers {} of {} functions, readers {}",
+        wrappers.len(),
+        wrappers.iter().map(|wrapper| wrapper.functions.len()).sum::<usize>(),
+        readers.iter().map(Vec::len).sum::<usize>()
+    );
     let counting = Counting::new(context, module, &runtime, false)?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
@@ -605,6 +611,7 @@ fn emit<'context>(
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
     });
+    eprintln!("TIMING by name {}", checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()));
     if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
