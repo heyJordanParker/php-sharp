@@ -2140,7 +2140,7 @@ impl<'program> Front<'program> {
     /// The call of a method PHP's `Throwable` gives every exception, on an exception that may be one `Sharp` throws,
     /// which has no table of PHP's methods, so the runtime answers by the object it is.
     fn thrown_call(
-        &self,
+        &mut self,
         held: usize,
         name: &[u8],
         arguments: &[mir::Expression],
@@ -2154,6 +2154,8 @@ impl<'program> Front<'program> {
             return None;
         }
         let object = boxed(Type::Object, arguments.first()?.clone());
+        // An exception of a class of the program answers by the method it has, which a call by name reaches.
+        self.named.insert(method.clone());
         let call = mir::Expression::Runtime(
             "sharp_throwable_method",
             Type::Mixed,
