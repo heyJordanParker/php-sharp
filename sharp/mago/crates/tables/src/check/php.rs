@@ -133,6 +133,13 @@ impl Checker<'_> {
         found.is_some_and(|one| one.kind.is_trait())
     }
 
+    /// The bits of the `Attribute` flags of the prelude's class `class`, when it is an attribute class.
+    pub(super) fn outside_attribute_flags(&self, class: u32) -> Option<u16> {
+        let found = self.outside.get(&class).and_then(|&one| self.prelude.get_class_like(one))?;
+
+        found.attribute_flags.map(|flags| flags.bits() as u16)
+    }
+
     /// Whether the prelude's class can be looped over.
     pub(super) fn outside_iterates(&self, class: u32) -> bool {
         self.outside

@@ -193,7 +193,8 @@ impl Checker<'_> {
             Sort::Property => {
                 let one = &self.declarations.members[replaced as usize];
                 let (set, owner, one_at, field) = (one.set, one.class, one.at, one.field);
-                if closed || set == Access::Private {
+                // A field with no accessor is closed to nothing: a subclass's own takes its place.
+                if !field && (closed || set == Access::Private) {
                     self.found("override-final-property", at);
                 }
                 let changes = field || !self.sharp(owner) || self.member_written(one_at);
