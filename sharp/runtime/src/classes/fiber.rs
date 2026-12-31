@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use crate::library::traces;
 use crate::library::traces::Running;
@@ -38,8 +39,34 @@ struct Stack {
     size: usize,
 }
 
+/// The most stacks a thread keeps for its next fibers once theirs ended: a generator runs on one, and mapping one
+/// anew is three system calls and its page faults.
+const SPARE: usize = 16;
+
+thread_local! {
+    static SPARES: RefCell<Vec<Mapping>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A kept stack, which is unmapped with its thread.
+struct Mapping {
+    base: *mut c_void,
+    size: usize,
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the mapping is this value's alone, and no code runs on it.
+        unsafe { libc::munmap(self.base, self.size) };
+    }
+}
+
 impl Stack {
     fn new() -> Option<Self> {
+        if let Some(spare) = SPARES.with_borrow_mut(Vec::pop) {
+            let spare = ManuallyDrop::new(spare);
+
+            return Some(Self { base: spare.base, size: spare.size });
+        }
         // SAFETY: a call with no preconditions.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
         let size = STACK + page;
@@ -49,11 +76,14 @@ impl Stack {
         if base == libc::MAP_FAILED {
             return None;
         }
-        let stack = Self { base, size };
         // SAFETY: the page is the mapping's first.
         let guarded = unsafe { libc::mprotect(base, page, libc::PROT_NONE) };
+        // A stack with no guard is unmapped, and kept by nobody.
+        if guarded != 0 {
+            drop(Mapping { base, size });
+        }
 
-        (guarded == 0).then_some(stack)
+        (guarded == 0).then_some(Self { base, size })
     }
 
     /// The address past the stack's highest byte, which it grows down from.
@@ -65,8 +95,14 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        // SAFETY: the mapping is this value's alone, and no code runs on it.
-        unsafe { libc::munmap(self.base, self.size) };
+        let mapping = Mapping { base: self.base, size: self.size };
+        // A thread that ends keeps none.
+        let _ = SPARES.try_with(|spares| {
+            let mut spares = spares.borrow_mut();
+            if spares.len() < SPARE {
+                spares.push(mapping);
+            }
+        });
     }
 }
 
