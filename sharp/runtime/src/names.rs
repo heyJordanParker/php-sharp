@@ -6,8 +6,6 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -360,10 +358,14 @@ struct Variant {
     parent: Vec<u8>,
 }
 
+/// The tables of names, which every call by name reads, so they hash with the fast hasher.
+type HashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
+type HashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
+
 #[derive(Default)]
 struct Names {
-    functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
-    classes: hashbrown::HashMap<Vec<u8>, Class, foldhash::fast::RandomState>,
+    functions: HashMap<Vec<u8>, Callable>,
+    classes: HashMap<Vec<u8>, Class>,
     /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
     members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
@@ -596,6 +598,36 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
 /// PHP finds a function, a class and a method without the case of ASCII letters.
 fn folded(name: &[u8]) -> Vec<u8> {
     name.to_ascii_lowercase()
+}
+
+/// A name folded for one lookup, which takes no memory of its own where the name is as short as names are.
+enum Folded {
+    Short([u8; 64], usize),
+    Long(Vec<u8>),
+}
+
+impl Folded {
+    fn new(name: &[u8]) -> Self {
+        let mut short = [0; 64];
+        let Some(held) = short.get_mut(..name.len()) else {
+            return Self::Long(folded(name));
+        };
+        held.copy_from_slice(name);
+        held.make_ascii_lowercase();
+
+        Self::Short(short, name.len())
+    }
+}
+
+impl std::ops::Deref for Folded {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Short(held, length) => &held[..*length],
+            Self::Long(held) => held,
+        }
+    }
 }
 
 /// Declares a function, which replaces one of the same name.
@@ -1771,15 +1803,16 @@ impl Names {
     /// What a call of `method` on the class of the folded name `key` runs, from code of the class `from`, or of no
     /// class.
     fn method(&self, key: &[u8], method: &[u8], from: &[u8], magic: &[u8]) -> Found {
-        let (wanted, from_key) = (folded(method), folded(from));
+        let (wanted, from_key) = (Folded::new(method), Folded::new(from));
+        let (wanted, from_key) = (&*wanted, &*from_key);
         // The calling class's own private method goes before what a class below it declares under the name.
-        let own = self
-            .classes
-            .get(&from_key)
-            .and_then(|held| held.methods.get(&wanted))
-            .filter(|held| held.visibility == Visibility::Private && folded(&held.declared_by) == from_key);
+        let own = Some(from_key)
+            .filter(|from_key| !from_key.is_empty())
+            .and_then(|from_key| self.classes.get(from_key))
+            .and_then(|held| held.methods.get(wanted))
+            .filter(|held| held.visibility == Visibility::Private && *Folded::new(&held.declared_by) == *from_key);
         if let Some(own) = own
-            && self.descends(key, &from_key)
+            && self.descends(key, from_key)
         {
             return Found::Method(own.callable);
         }
@@ -1788,17 +1821,17 @@ impl Names {
         let from_traits = || {
             uses_of(key)
                 .iter()
-                .find_map(|used| self.classes.get(&folded(used)).and_then(|held| held.methods.get(&wanted)))
+                .find_map(|used| self.classes.get(&folded(used)).and_then(|held| held.methods.get(wanted)))
         };
-        let found = class.and_then(|held| held.methods.get(&wanted)).or_else(from_traits);
+        let found = class.and_then(|held| held.methods.get(wanted)).or_else(from_traits);
         if let Some(found) = found {
-            let declaring = folded(&found.declared_by);
+            let declaring = Folded::new(&found.declared_by);
             let reached = match found.visibility {
                 Visibility::Public => true,
-                Visibility::Private => from_key == declaring,
+                Visibility::Private => *from_key == *declaring,
                 Visibility::Protected => {
-                    let first = self.first_declaring(&declaring, &wanted);
-                    !from_key.is_empty() && (self.descends(&from_key, first) || self.descends(first, &from_key))
+                    let first = self.first_declaring(&declaring, wanted);
+                    !from_key.is_empty() && (self.descends(from_key, first) || self.descends(first, from_key))
                 }
             };
             if reached {
@@ -3114,7 +3147,7 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     };
     // PHP calls a static method through an object of its class, and gives it no object.
     if let Some(held) = names.classes.get(class)
-        && held.methods.get(&folded(method)).is_some_and(|found| !found.instance)
+        && held.methods.get(&*Folded::new(method)).is_some_and(|found| !found.instance)
     {
         let name = held.name.clone();
         drop(names);
