@@ -141,6 +141,8 @@ type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
     watched: Vec<rejected::Watched>,
+    /// The condition of the `if` or loop being read.
+    condition_at: Option<At>,
     /// The built-ins, and each plain PHP class and function taken in so far.
     prelude: CodebaseMetadata,
     plain: &'tables dyn load::Plain,
@@ -245,6 +247,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         now: Locals { types: Vec::new(), fixed: Vec::new(), ranges: Vec::new(), dead: false },
         uses: Vec::new(),
         lambdas: 0,
+        condition_at: None,
         watched: Vec::new(),
         alone: None,
         compound: false,
@@ -1665,6 +1668,7 @@ impl Checker<'_> {
     /// The condition of an `if` or a loop. One that is true or false from what is written is refused as that, and a
     /// loop that is always `true` is how a loop is written to leave by `break`.
     fn statement_condition(&mut self, at: At, looped: bool) {
+        self.condition_at = Some(at);
         let value = self.value(at, BOOL);
         if !self.fits(value, BOOL) {
             self.found("invalid-operand", at);

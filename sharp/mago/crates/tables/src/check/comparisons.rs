@@ -31,7 +31,11 @@ impl Checker<'_> {
         if !self.report.found.iter().any(|one| one.file == at.file && one.row == at.row) {
             self.found_at("redundant-comparison", at, Level::Help);
         }
-        if operator == b"==" && (self.read(first).is_some() || self.read(second).is_some()) {
+        // A condition that is always the same is refused as that.
+        if operator == b"=="
+            && self.condition_at != Some(at)
+            && (self.read(first).is_some() || self.read(second).is_some())
+        {
             if left == right {
                 self.found_at("redundant-type-comparison", at, Level::Help);
             } else {
@@ -51,6 +55,20 @@ impl Checker<'_> {
                 let written = self.text(self.name(at));
 
                 Some(Known::Text(written.get(1..written.len().saturating_sub(1))?.to_vec()))
+            }
+            NodeKind::CompositeString => {
+                let end = self.tables.files[at.file as usize][at.row as usize].end;
+                let mut written = Vec::new();
+                for row in at.row + 1..end {
+                    let one = At { file: at.file, row };
+                    match self.kind(one) {
+                        NodeKind::InterpolatedString | NodeKind::StringPart => {}
+                        NodeKind::LiteralStringPart => written.extend_from_slice(self.text(self.name(one))),
+                        _ => return None,
+                    }
+                }
+
+                Some(Known::Text(written))
             }
             NodeKind::Literal => match self.text(self.name(at)) {
                 b"true" => Some(Known::Bool(true)),
