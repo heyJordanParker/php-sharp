@@ -80,13 +80,11 @@ impl Checker<'_> {
             NodeKind::ConstantAccess => {
                 let local = self.read(at)?;
                 let value = self.locals[local].from?;
-                if !matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const))
-                    && self.written_again(self.locals[local].name)
-                {
-                    return None;
-                }
+                let known = self.known_value(value)?;
+                let kept = matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const))
+                    || !self.written_again(self.locals[local].name, value.file);
 
-                self.known_value(value)
+                kept.then_some(known)
             }
             NodeKind::PropertyAccess => {
                 let &[on, named] = self.parts(at).as_slice() else {
@@ -118,23 +116,25 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the body being read writes the local `called` after it declares it, as a loop's step does.
-    fn written_again(&mut self, called: Name) -> bool {
-        // Outside a member nothing runs twice.
-        let Some(at) = self.declarations.members.get(self.member as usize).map(|member| member.at) else {
-            return false;
-        };
-        if at.file as usize >= self.tables.files.len() {
-            return true;
-        }
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
+    /// Whether a row of `file` writes a local called `called` after declaring it, as a loop's step does, or passes it
+    /// to a call, which may take it by reference.
+    fn written_again(&mut self, called: Name, file: u32) -> bool {
+        (0..self.tables.files[file as usize].len() as u32).map(|row| At { file, row }).any(|one| {
+            matches!(
+                self.kind(one),
+                NodeKind::Assignment
+                    | NodeKind::UnaryPostfix
+                    | NodeKind::UnaryPrefix
+                    | NodeKind::PositionalArgument
+                    | NodeKind::NamedArgument
+            ) && self.parts(one).into_iter().any(|part| {
+                self.kind(part) == NodeKind::ConstantAccess
+                    && self.parts(part).first().is_some_and(|&named| {
+                        let full = self.name(named);
 
-        (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
-            matches!(self.kind(one), NodeKind::Assignment | NodeKind::UnaryPostfix | NodeKind::UnaryPrefix)
-                && self
-                    .parts(one)
-                    .into_iter()
-                    .any(|part| self.read(part).is_some_and(|local| self.locals[local].name == called))
+                        self.short_name(full) == called
+                    })
+            })
         })
     }
 }
