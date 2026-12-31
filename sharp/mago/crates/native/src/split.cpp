@@ -13,6 +13,10 @@
 #include "llvm/Transforms/Utils/Cloning.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -74,6 +78,36 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     return 0;
   }
   StringRef except(outside);
+
+  if (getenv("SHARP_STATS")) {
+    std::map<std::string, uint64_t> ops, callees, calleeInstr;
+    uint64_t instr = 0, allocas = 0;
+    std::map<std::string, uint64_t> bySize;
+    for (const Function &function : module) {
+      for (const BasicBlock &block : function) {
+        for (const Instruction &i : block) {
+          instr++;
+          ops[i.getOpcodeName()]++;
+          if (const auto *call = dyn_cast<CallBase>(&i)) {
+            if (const Function *callee = call->getCalledFunction()) {
+              callees[callee->getName().str()]++;
+            } else {
+              callees["<indirect>"]++;
+            }
+          }
+        }
+      }
+    }
+    std::vector<std::pair<uint64_t, std::string>> sorted;
+    for (auto &[name, count] : ops) sorted.push_back({count, name});
+    std::sort(sorted.rbegin(), sorted.rend());
+    fprintf(stderr, "STATS instructions %llu\n", (unsigned long long)instr);
+    for (auto &[count, name] : sorted) fprintf(stderr, "STATS op %s %llu\n", name.c_str(), (unsigned long long)count);
+    sorted.clear();
+    for (auto &[name, count] : callees) sorted.push_back({count, name});
+    std::sort(sorted.rbegin(), sorted.rend());
+    for (size_t k = 0; k < sorted.size() && k < 40; k++) fprintf(stderr, "STATS call %s %llu\n", sorted[k].second.c_str(), (unsigned long long)sorted[k].first);
+  }
 
   DenseMap<const GlobalValue *, unsigned> home;
   uint64_t total = 0;
