@@ -1766,7 +1766,6 @@ impl<'program> Front<'program> {
                 if !(described || self.classes[declared].file == BUILT_IN) || self.orphaned(declared) {
                     continue;
                 }
-                eprintln!("SITE1 {}", declared);
                 self.use_class(declared)?;
                 if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
@@ -1789,7 +1788,6 @@ impl<'program> Front<'program> {
                 if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
                 }
-                eprintln!("SITE2 {}", declared);
                 self.use_class(declared)?;
                 self.made.insert(declared);
                 self.function_of(declared, BARE);
@@ -1798,10 +1796,10 @@ impl<'program> Front<'program> {
         // Text may name any method of a class the program only calls statically, so that class holds them too.
         if self.runs_text {
             let called = self.called.iter().map(|(class, ..)| *class);
-            // A function outside a class is written in no class.
-            let called: Vec<usize> = called.filter(|class| !self.classes[*class].name.is_empty()).collect();
+            // A function outside a class is written in no class, and an interface has no objects to hold its constant.
+            let called = called.filter(|class| !self.classes[*class].name.is_empty());
+            let called: Vec<usize> = called.filter(|class| self.classes[*class].is_class()).collect();
             for class in called {
-                eprintln!("SITE3 {}", class);
                 self.use_class(class)?;
             }
         }
@@ -1812,7 +1810,6 @@ impl<'program> Front<'program> {
             if used.statics.is_none()
                 && let Some(parent) = parent
             {
-                eprintln!("SITE4 {}", parent);
                 self.use_class(parent)?;
             }
             place += 1;
@@ -2832,7 +2829,6 @@ impl<'program> Front<'program> {
             return Ok(Vec::new());
         }
         if !self.classes[declared].is_class() {
-            eprintln!("IFACE {} {} {:?}", String::from_utf8_lossy(self.classes[declared].full), self.classes[declared].class.is_some(), (self.computed, self.raises, self.runs_text, self.unserializes, self.reflects));
             return Err(self.unsupported("An object of an interface"));
         }
         let public = |modifiers: &[Modifier<'_>]| {
