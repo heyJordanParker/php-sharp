@@ -1344,6 +1344,22 @@ impl Checker<'_> {
         Some(made)
     }
 
+    /// Whether `of` is an object of a class the project writes, and all the class has no `operator`.
+    fn lacks(&mut self, of: TypeId, operator: &[u8]) -> bool {
+        let of = self.types.without(of, NULL);
+        if self.types.shape(of) != Shape::Class {
+            return false;
+        }
+        let class = self.types.all[of as usize].key;
+        let kind = self.declarations.classes[class as usize].kind;
+        if !self.sharp(class) || self.open(class) || kind != NodeKind::Class {
+            return false;
+        }
+        let called = self.tables.names.intern(operator);
+
+        self.find(of, called).is_none()
+    }
+
     /// Whether `held` is an object with no text: its class declares no `toString()`.
     fn textless(&mut self, held: TypeId) -> bool {
         if self.types.shape(held) != Shape::Class || self.open(self.types.all[held as usize].key) {
@@ -3335,6 +3351,10 @@ impl Checker<'_> {
                 let right = self.value(second, ANY);
                 let right = self.needed(right, second);
                 self.compared(at, left, b"==");
+                // An object is compared by its class's operator alone, and `null` by every object.
+                if left != NULL && right != NULL && (self.lacks(left, b"==") || self.lacks(right, b"==")) {
+                    self.found("invalid-operand", at);
+                }
                 self.compares_written(at, first, &operator, second);
                 if operator.as_slice() == b"==" {
                     let null = |checker: &Self, one: At| checker.text(checker.name(one)) == b"null";
@@ -3386,7 +3406,10 @@ impl Checker<'_> {
                     self.compared(at, left, b"<=>");
                 }
                 let failed = |of| of == FALSE || self.falsable(of);
-                if compares && (failed(left) || failed(right) || first_class != second_class) {
+                let number = |of| matches!(of, INT | FLOAT);
+                let mixed = held[0] == TEXT && number(held[1]) || held[1] == TEXT && number(held[0]);
+                let unordered = first_class && self.lacks(held[0], b"<=>");
+                if compares && (failed(left) || failed(right) || first_class != second_class || mixed || unordered) {
                     self.found("invalid-operand", at);
 
                     return ANY;
@@ -3416,6 +3439,12 @@ impl Checker<'_> {
                         return ANY;
                     }
                 }
+                let zero = self.kind(second) == NodeKind::LiteralInteger && self.text(self.name(second)) == b"0";
+                if zero && matches!(operator.as_slice(), b"/" | b"%") {
+                    self.found("invalid-operand", second);
+
+                    return NEVER;
+                }
                 if operator == b"<=>" {
                     return INT;
                 }
@@ -3427,6 +3456,12 @@ impl Checker<'_> {
                     _ if self.types.shape(left) == Shape::Class => {
                         let called = self.tables.names.intern(&operator);
                         let Some((member, given)) = self.find(left, called) else {
+                            if self.lacks(left, &operator) {
+                                self.found("invalid-operand", at);
+
+                                return ANY;
+                            }
+
                             return self.unknown("a class's operator");
                         };
                         let start = self.effects.made.len();
