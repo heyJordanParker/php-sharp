@@ -1,0 +1,22 @@
+namespace App.Loose;
+
+import Vendor.Sorts;
+
+public class Arrays // expect: too-wide-member, unused-class
+{
+    private List<int> held = [];
+
+    public void all(int n) // expect: too-wide-member
+    {
+        const local = [1];
+        local.add("a"); // expect: const-local-change, invalid-argument
+        this.held.add("a"); // expect: invalid-argument
+        Sorts.need(n + 1); // expect: invalid-pass-by-reference, missing-extern
+        const s = match (n) { // expect: match-expression-only-default-arm
+            default => 1,
+        };
+        this.use(s, this.held);
+    }
+
+    private void use(Any? ...all) {}
+}
