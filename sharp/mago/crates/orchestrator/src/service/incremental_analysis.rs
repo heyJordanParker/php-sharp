@@ -1341,6 +1341,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("IncrementalAnalysisService");
         debug
+            .field("runtime_tests", &self.runtime_tests.get().map(HashMap::len))
             .field("database", &"<ReadDatabase>")
             .field("codebase", &"<CodebaseMetadata>")
             .field("symbol_references", &"<SymbolReferences>")

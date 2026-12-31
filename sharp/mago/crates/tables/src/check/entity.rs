@@ -75,6 +75,10 @@ impl Checker<'_> {
             next += 1;
             let own = self.instance(class);
             for above in self.above(own) {
+                // A header may name a type parameter, which the semantic checks refuse, and it is no class.
+                if self.types.shape(above) != Shape::Class {
+                    continue;
+                }
                 let above = self.types.all[above as usize].key;
                 if !all.contains(&above) && self.declarations.classes[above as usize].kind == NodeKind::Class {
                     all.push(above);
