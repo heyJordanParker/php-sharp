@@ -39,6 +39,7 @@ use crate::commands::compile::restored_server;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
+use mago_server::Server;
 
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
@@ -70,7 +71,17 @@ pub struct NativeCommand {
 }
 
 impl NativeCommand {
-    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        self.execute_from(None, configuration, color_choice)
+    }
+
+    /// Compiles from `server`, the analysis the build that just ran holds, or else from the one the last build left.
+    pub(crate) fn execute_from(
+        self,
+        server: Option<Server>,
+        mut configuration: Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<ExitCode, Error> {
         // The tests are sources of the test program alone, as they are of `sharp test` alone.
         if self.tests {
             let tests = std::mem::take(&mut configuration.test_paths);
@@ -78,7 +89,10 @@ impl NativeCommand {
         }
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
-        let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
+        let mut server = match server {
+            Some(server) => server,
+            None => restored_server(&configuration, &orchestrator, None)?.0,
+        };
         compile_library(server.database_mut(), self.tests);
         let database = server.database();
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
@@ -242,6 +256,8 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
+        // The program exits or becomes another next, so the analysis is not freed piece by piece.
+        server.leak();
         let linked = written
             .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
 
