@@ -1846,7 +1846,12 @@ impl Tables {
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
-            Use::Named(_) | Use::MakesGeneric | Use::ReadsInitials | Use::IncludesFiles | Use::Class(_) | Use::Method(..) => None,
+            Use::Named(_)
+            | Use::MakesGeneric
+            | Use::ReadsInitials
+            | Use::IncludesFiles
+            | Use::Class(_)
+            | Use::Method(..) => None,
         }));
         // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
         // has a slot for each of its methods.
