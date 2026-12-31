@@ -2,9 +2,9 @@ namespace App.Loose;
 
 public class Looped // expect: too-wide-member, unused-class
 {
-    private Rootless kept = new Rootless();
+    private Low kept = new Low(); // expect: write-only-property
 
-    public void go(List<int> numbers, Object any) // expect: too-wide-member
+    public void go(List<int> numbers, High any) // expect: too-wide-member
     {
         for (const string one of numbers) { this.keep(one); } // expect: invalid-local-assignment-value
         this.kept = any; // expect: property-type-coercion
@@ -13,3 +13,7 @@ public class Looped // expect: too-wide-member, unused-class
 
     private void keep(string held) {}
 }
+
+public class High {} // expect: too-wide-member
+
+public class Low : High {} // expect: too-wide-member
