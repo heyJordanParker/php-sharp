@@ -1,0 +1,15 @@
+namespace App.Loose;
+
+public class Roots // expect: too-wide-member, unused-class
+{
+    public void all() // expect: too-wide-member
+    {
+        this.tries(); // expect: discarded-result
+        const held = new ArrayIterator([1]); // expect: non-existent-class-like
+        this.use(held);
+    }
+
+    private Result<int, IOException> tries() => Result.ok(1);
+
+    private void use(Any? ...all) {}
+}

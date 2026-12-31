@@ -1,5 +1,5 @@
 namespace App;
-
+import DateTime;
 import Sharp.Data.DbContext;
 import Sharp.Data.Migration;
 
