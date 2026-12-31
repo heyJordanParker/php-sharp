@@ -6,6 +6,7 @@
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::ffi::c_void;
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -46,7 +47,7 @@ pub(crate) unsafe fn size_of_block(memory: *const u8) -> usize {
 }
 
 /// The size from which an allocation is a mapping of its own.
-const MAPPED: usize = 1 << 20;
+const MAPPED: usize = 1 << 17;
 
 /// The alignment mimalloc gives every block. sharp/mago/.cargo/config.toml builds it so, which leaves 8 bytes less of
 /// an object unused than its own 16 would.
@@ -55,10 +56,6 @@ const ALIGNED: usize = 8;
 /// The bytes of every mapping, and the most they were.
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
-
-/// The size from which a block that grew out of its place gives its pages back at once. mimalloc keeps them for a while,
-/// so a buffer that doubled up to a megabyte would hold another one of nothing.
-const LEFT: usize = 1 << 17;
 
 pub(crate) struct Allocator;
 
@@ -83,6 +80,64 @@ fn is_mapped(layout: Layout) -> bool {
 
 fn is_plain(layout: Layout) -> bool {
     layout.align() <= ALIGNED
+}
+
+/// The mapping that was let go of last, whose first word is its size, for the next one of about that size. A loop that
+/// makes a large list in every turn then writes to the same pages, where the system would clear new ones each time.
+static SPARE: AtomicPtr<usize> = AtomicPtr::new(std::ptr::null_mut());
+
+/// A mapping of the size, whose bytes may be those of one let go of.
+#[cfg(target_os = "linux")]
+#[inline(never)]
+fn map_again(size: usize) -> *mut u8 {
+    count(reuse(size), 0, size)
+}
+
+#[cfg(target_os = "linux")]
+fn reuse(size: usize) -> *mut u8 {
+    let spare = SPARE.swap(std::ptr::null_mut(), Ordering::Acquire);
+    if spare.is_null() {
+        return map(size);
+    }
+    // SAFETY: a spare mapping starts with its size, and nothing else names it.
+    let held = unsafe { spare.read() };
+    let (whole, needed) = (held.next_multiple_of(PAGE), size.next_multiple_of(PAGE));
+    if needed <= whole && whole - needed <= needed / 8 {
+        if needed < whole {
+            let rest = spare.cast::<u8>().wrapping_add(needed);
+            // SAFETY: the pages past those that are needed are the mapping's.
+            unsafe { unmap(rest, whole - needed) };
+        }
+
+        return spare.cast();
+    }
+    // SAFETY: nothing names the mapping any more.
+    unsafe { unmap(spare.cast(), held) };
+
+    map(size)
+}
+
+/// Lets go of the mapping, which becomes the spare one.
+#[cfg(target_os = "linux")]
+#[inline(never)]
+unsafe fn let_go(memory: *mut u8, size: usize) {
+    count(memory, size, 0);
+    let spare = memory.cast::<c_void>().cast::<usize>();
+    // SAFETY: the caller gives a mapping of the size, which nothing reads any more.
+    unsafe { spare.write(size) };
+    drop_spare(spare);
+}
+
+/// Gives the spare mapping back to the system, and keeps the other in its place.
+#[cfg(target_os = "linux")]
+fn drop_spare(next: *mut usize) {
+    let spare = SPARE.swap(next, Ordering::AcqRel);
+    if !spare.is_null() {
+        // SAFETY: a spare mapping starts with its size.
+        let held = unsafe { spare.read() };
+        // SAFETY: nothing names the mapping any more.
+        unsafe { unmap(spare.cast(), held) };
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -110,65 +165,35 @@ unsafe fn remap(memory: *mut u8, size: usize, new: usize) -> *mut u8 {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn map(_: usize) -> *mut u8 {
+fn map_again(_: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
 #[cfg(not(target_os = "linux"))]
-unsafe fn unmap(_: *mut u8, _: usize) {}
+unsafe fn let_go(_: *mut u8, _: usize) {}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_spare(_: *mut usize) {}
+
+#[cfg(not(target_os = "linux"))]
+fn map(_: usize) -> *mut u8 {
+    std::ptr::null_mut()
+}
 
 #[cfg(not(target_os = "linux"))]
 unsafe fn remap(_: *mut u8, _: usize, _: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
-/// Has the system take back the whole pages of the block, whose bytes nothing reads any more.
-#[cfg(target_os = "linux")]
-unsafe fn give_back(memory: *mut u8, size: usize) {
-    let before = memory.align_offset(PAGE);
-    let whole = size.saturating_sub(before) / PAGE * PAGE;
-    // SAFETY: the caller gives a block of the size, and the pages are inside it.
-    unsafe { libc::madvise(memory.wrapping_add(before).cast(), whole, libc::MADV_DONTNEED) };
-}
-
 #[cfg(target_os = "linux")]
 const PAGE: usize = 4096;
-
-#[cfg(not(target_os = "linux"))]
-unsafe fn give_back(_: *mut u8, _: usize) {}
-
-impl Allocator {
-    /// Moves a block of mimalloc's to one of the `new` layout, which is larger, unless it has the room.
-    ///
-    /// # Safety
-    ///
-    /// As [`GlobalAlloc::realloc`].
-    unsafe fn leave(&self, memory: *mut u8, layout: Layout, new: Layout) -> *mut u8 {
-        // SAFETY: mimalloc gave the block.
-        if !is_mapped(new) && unsafe { mi_usable_size(memory.cast()) } >= new.size() {
-            return memory;
-        }
-        // SAFETY: the caller's contract.
-        let moved = unsafe { self.alloc(new) };
-        if !moved.is_null() {
-            // SAFETY: the new block is the larger one.
-            unsafe { moved.copy_from_nonoverlapping(memory, layout.size()) };
-            // SAFETY: the block is copied, and has its size at least.
-            unsafe { give_back(memory, layout.size()) };
-            // SAFETY: the caller's contract.
-            unsafe { self.dealloc(memory, layout) };
-        }
-
-        moved
-    }
-}
 
 // SAFETY: each block comes from mimalloc or from a mapping, which its layout tells apart when it goes back.
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if is_mapped(layout) {
-            return count(map(layout.size()), 0, layout.size());
+            return map_again(layout.size());
         }
         if is_plain(layout) {
             // SAFETY: mimalloc takes any size.
@@ -180,6 +205,7 @@ unsafe impl GlobalAlloc for Allocator {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if is_mapped(layout) {
+            drop_spare(std::ptr::null_mut());
             return count(map(layout.size()), 0, layout.size());
         }
         if is_plain(layout) {
@@ -194,7 +220,7 @@ unsafe impl GlobalAlloc for Allocator {
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         if is_mapped(layout) {
             // SAFETY: the caller's contract, and a block of this layout is a mapping.
-            unsafe { unmap(count(memory, layout.size(), 0), layout.size()) };
+            unsafe { let_go(memory, layout.size()) };
         } else {
             // SAFETY: the caller's contract, and mimalloc gave any other block.
             unsafe { mi_free(memory.cast()) };
@@ -206,9 +232,10 @@ unsafe impl GlobalAlloc for Allocator {
         let new = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
         match (is_mapped(layout), is_mapped(new)) {
             // SAFETY: the caller's contract, and the block is a mapping.
-            (true, true) => unsafe { count(remap(memory, layout.size(), size), layout.size(), size) },
-            // SAFETY: the caller's contract.
-            (false, _) if size > layout.size() && layout.size() >= LEFT => unsafe { self.leave(memory, layout, new) },
+            (true, true) => unsafe {
+                drop_spare(std::ptr::null_mut());
+                count(remap(memory, layout.size(), size), layout.size(), size)
+            },
             // SAFETY: the caller's contract, and mimalloc gave the block.
             (false, false) if is_plain(layout) && is_plain(new) => unsafe { mi_realloc(memory.cast(), size) }.cast(),
             // SAFETY: as above.
