@@ -1826,6 +1826,8 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         $folder = "$work/$id";
         $named = native_harness($root, $harness, $files);
         write_project($root, $folder, $named, $files);
+        // The standard library is the one that ships with sharp, as a project's with no vendor/ folder reads it.
+        unlink("$folder/" . PACKAGE_FOLDER);
         // A package of the harness is installed, so the compiler reads it as one that Composer gives the project.
         foreach (array_keys($named) as $path) {
             if (!str_starts_with($path, 'app/') && is_file("$folder/$path")) {
