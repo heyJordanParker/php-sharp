@@ -48,4 +48,9 @@ public class Kept // expect: too-wide-member, unused-class
 
         return `${other}`; // expect: invalid-operand
     }
+
+    public void read(Object any) // expect: too-wide-member, imprecise-type
+    {
+        this.use(any[0]); // expect: possibly-invalid-array-access
+    }
 }

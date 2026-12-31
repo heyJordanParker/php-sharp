@@ -2810,6 +2810,12 @@ impl Checker<'_> {
 
                     return ANY;
                 }
+                if of == OBJECT {
+                    self.value(parts[1], ANY);
+                    self.found("possibly-invalid-array-access", at);
+
+                    return ANY;
+                }
                 if self.scalar(of) && of != TEXT {
                     self.value(parts[1], ANY);
                     let code = if nullable { "possibly-invalid-array-access" } else { "invalid-array-access" };
