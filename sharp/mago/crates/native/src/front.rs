@@ -1927,7 +1927,7 @@ impl Tables {
             };
             let found = Concrete::Object(instance.clone());
             let late = unset_fields(&templates, template, &fields)?;
-            let properties = named_fields(template, &fields);
+            let properties = named_fields(template, &fields, &held, &templates, &interfaces);
             let mut layout = mir::Class {
                 late,
                 json: None,
@@ -15375,10 +15375,56 @@ fn scalar_text(kind: mir::Type, written: &Written) -> Vec<u8> {
     if matches!(written, Written::Nullable(_)) { [b"?".as_slice(), name].concat() } else { name.to_vec() }
 }
 
+/// The type a field of a union of numbers, `bool`, `string` and null writes, as PHP names it, and none for any other.
+fn union_text(spelled: Option<&[u8]>) -> Vec<u8> {
+    let Some(spelled) = spelled.and_then(|spelled| std::str::from_utf8(spelled).ok()) else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = spelled.split('|').map(str::trim).collect();
+    let known = ["string", "int", "float", "bool", "null"];
+    if parts.len() < 2 || !parts.iter().all(|part| known.contains(part)) {
+        return Vec::new();
+    }
+
+    // PHP names the members of a union in its own order.
+    known.into_iter().filter(|part| parts.contains(part)).collect::<Vec<_>>().join("|").into_bytes()
+}
+
+/// The type a field of a class writes as PHP names it, and the class it holds an object of, where it holds one.
+fn object_text(
+    held: Option<&Concrete>,
+    templates: &HashMap<Vec<u8>, Declared>,
+    interfaces: &HashMap<Vec<u8>, Declared>,
+) -> (Vec<u8>, Vec<u8>) {
+    let (inner, nullable) = match held {
+        Some(Concrete::Nullable(inner)) => (&**inner, true),
+        Some(held) => (held, false),
+        None => return (Vec::new(), Vec::new()),
+    };
+    let Concrete::Object(instance) = inner else {
+        return (Vec::new(), Vec::new());
+    };
+    if !instance.arguments.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let Some(name) = type_of::type_text(templates, interfaces, inner) else {
+        return (Vec::new(), Vec::new());
+    };
+    let written = if nullable { [b"?".as_slice(), &name].concat() } else { name.clone() };
+
+    (written, name)
+}
+
 /// Each field of a PHP# class under the name PHP reads it by, in the order of the fields. A field the compiler adds
 /// has no name, so no call reads it by one.
-fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> {
-    let named = template.fields.iter().zip(kinds).map(|((field, written), kind)| {
+fn named_fields(
+    template: &Declared,
+    kinds: &[mir::Type],
+    held: &[Concrete],
+    templates: &HashMap<Vec<u8>, Declared>,
+    interfaces: &HashMap<Vec<u8>, Declared>,
+) -> Vec<mir::Property> {
+    let named = template.fields.iter().zip(kinds).enumerate().map(|(at, ((field, written), kind))| {
         let member = template
             .members
             .iter()
@@ -15388,9 +15434,8 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             Some(b"Private") | None => 2,
             Some(_) => 0,
         };
-        // A write by name checks no object's class, so nothing writes a field that holds one.
+        let (text, takes) = object_text(held.get(at), templates, interfaces);
         let writers = match member.and_then(|member| member.writer) {
-            _ if *kind == mir::Type::Object => 3,
             Some(b"Protected") => 1,
             Some(b"Private") => 2,
             Some(_) => 0,
@@ -15401,10 +15446,16 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             name: member.map_or_else(Vec::new, |member| member.name.clone()),
             visibility,
             declared_by: template.name.clone(),
-            written: scalar_text(*kind, written),
+            written: if *kind == mir::Type::Object {
+                text.clone()
+            } else if *kind == mir::Type::Mixed {
+                union_text(member.and_then(|member| member.spelled()))
+            } else {
+                scalar_text(*kind, written)
+            },
             word: None,
             set: None,
-            takes: Vec::new(),
+            takes,
             state: 0,
             writers,
             nullable: matches!(written, Written::Nullable(_)),

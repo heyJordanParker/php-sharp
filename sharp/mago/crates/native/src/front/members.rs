@@ -85,6 +85,11 @@ pub(super) struct Member {
 }
 
 impl Member {
+    /// The text of the type as PHP# writes it, where its type names no type parameter.
+    pub(super) fn spelled(&self) -> Option<&[u8]> {
+        self.spelled.as_deref()
+    }
+
     /// Whether its initial value is no written one, so a function of its class gives it.
     pub(super) fn runs_initial(&self) -> bool {
         self.initial.as_ref().is_some_and(|initial| initial.as_ref().and_then(boxed_default).is_none())

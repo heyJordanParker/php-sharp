@@ -1285,13 +1285,16 @@ fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed, reference:
             }
         }
     }
-    if !place.takes.is_empty() && !is_a(&value, &place.takes) {
+    let nullable = place.written.first() == Some(&b'?') && matches!(value, Mixed::Null);
+    if !place.takes.is_empty() && !nullable && !is_a(&value, &place.takes) {
+        let held = if reference { "reference held by property" } else { "property" };
+        let wrote = if place.strict && !place.written.is_empty() { &place.written } else { &place.takes };
         let message = format!(
-            "Cannot assign {} to property {}::${} of type {}",
+            "Cannot assign {} to {held} {}::${} of type {}",
             type_name(&value),
             String::from_utf8_lossy(class),
             String::from_utf8_lossy(&place.name),
-            String::from_utf8_lossy(&place.takes)
+            String::from_utf8_lossy(wrote)
         );
         assert!(raise(b"typeerror", &message), "{message}");
 
