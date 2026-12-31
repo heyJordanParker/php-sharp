@@ -35,6 +35,8 @@ mod wide;
 mod written;
 
 use mago_hash::HashMap;
+use mago_names::BARE_ROOT_CLASSES;
+use mago_names::HOST_EXCEPTIONS;
 use std::collections::BTreeMap;
 
 use mago_codex::metadata::CodebaseMetadata;
@@ -334,6 +336,13 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.report
 }
 
+/// Whether PHP# code writes the root class `name` without an import: the few every file names, and PHP's exception
+/// names, which have their own error, spec section 23.
+fn bare_root(name: &[u8]) -> bool {
+    BARE_ROOT_CLASSES.iter().any(|class| class.as_bytes().eq_ignore_ascii_case(name))
+        || HOST_EXCEPTIONS.iter().any(|(class, _)| class.as_bytes().eq_ignore_ascii_case(name))
+}
+
 impl Checker<'_> {
     fn text(&self, name: Name) -> &[u8] {
         self.tables.names.text(name)
@@ -449,7 +458,12 @@ impl Checker<'_> {
         let mut hid = false;
         for one in order.into_iter().flatten() {
             // A file of a namespace reaches no root class by its short name without importing it.
-            if one == short && imported.is_none() && near.is_some_and(|near| near != short) && !self.library(at.file) {
+            if one == short
+                && imported.is_none()
+                && near.is_some_and(|near| near != short)
+                && !self.library(at.file)
+                && !bare_root(self.tables.names.text(short))
+            {
                 hid |= self.outside_class(one).is_some() || self.declarations.by_name.contains_key(&one);
                 continue;
             }
