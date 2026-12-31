@@ -656,34 +656,6 @@ impl Declared<'_> {
 }
 
 impl CodebaseMetadata {
-    /// Hashes for a profile.
-    #[must_use]
-    pub fn field_hashes(&self) -> Vec<(&'static str, u64)> {
-        use std::hash::Hasher;
-        fn hash<T>(part: &T) -> u64
-        where
-            T: serde::Serialize,
-        {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hasher.write(&encode_part(part).unwrap_or_default());
-            hasher.finish()
-        }
-        vec![
-            ("class_like_aliases", hash(&self.class_like_aliases)),
-            ("class_like_alias_declarations", hash(&self.class_like_alias_declarations)),
-            ("scanned_class_likes", hash(&self.scanned_class_likes)),
-            ("file_names", hash(&self.file_names)),
-            ("standard_library_files", hash(&self.standard_library_files)),
-            ("uses_only_files", hash(&self.uses_only_files)),
-            ("test_files", hash(&self.test_files)),
-            ("application_files", hash(&self.application_files)),
-            ("dev_packages", hash(&self.dev_packages)),
-            ("extern_attribute_targets", hash(&self.extern_attribute_targets)),
-            ("class_likes", hash(&self.class_likes)),
-            ("function_likes", hash(&self.function_likes)),
-        ]
-    }
-
     /// Creates a new, empty `CodebaseMetadata` with default values.
     #[inline]
     #[must_use]
