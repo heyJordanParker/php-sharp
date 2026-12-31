@@ -18,6 +18,7 @@ use super::HANDED;
 use super::HELD;
 use super::KEPT;
 use super::MOST;
+use super::PIECES;
 use super::SIZES;
 use super::area_of;
 use super::count;
@@ -77,6 +78,9 @@ struct Area {
 pub(super) static LISTED: AtomicUsize = AtomicUsize::new(0);
 
 static LOOKED: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes of large memory that were taken since the lists were counted last.
+static ASKED: AtomicUsize = AtomicUsize::new(0);
 
 impl Area {
     fn chunk(&mut self, pieces: usize) -> *mut Head {
@@ -165,7 +169,7 @@ fn empty() -> Option<*mut Head> {
 fn look_where_worth() {
     let own: usize = BINS.with(|bins| {
         // SAFETY: a list's piece is free.
-        bins.iter().enumerate().map(|(index, bin)| unsafe { (*bin.free.get()).count } * size_of_bin(index)).sum()
+        bins.iter().zip(&PIECES).map(|(bin, size)| unsafe { (*bin.free.get()).count } * *size as usize).sum()
     });
     let free = LISTED.load(Ordering::Relaxed) + own;
     let held = usize::try_from(HELD.load(Ordering::Relaxed)).unwrap_or_default();
@@ -183,7 +187,11 @@ pub(super) fn give_empty(more: usize) {
     if written().saturating_add(signed(more)) <= MOST.load(Ordering::Relaxed) {
         return;
     }
-    look_where_worth();
+    // A program that maps little by little frees little in between, too.
+    if ASKED.fetch_add(more, Ordering::Relaxed) + more >= WORTH / 32 {
+        ASKED.store(0, Ordering::Relaxed);
+        look_where_worth();
+    }
     let empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
     let mut chunk = empty.0;
     // SAFETY: the chunks are in no use, and the list is this thread's while it holds the lock.
