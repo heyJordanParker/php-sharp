@@ -4686,7 +4686,7 @@ SHARP
 "$sharp" debug native "$project/database" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/database" > database.out
 {
-    printf '%s\n' begin outer inner commit '2 rows' begin refused rollback refused
+    printf '%s\n' begin outer 'SAVEPOINT sharp_sp_1' inner 'RELEASE SAVEPOINT sharp_sp_1' commit '2 rows' begin refused rollback refused
     for attempt in 1 2 3 4 5; do printf '%s\n' begin conflict rollback; done
     echo 'Database.transaction: the transaction conflicted with another 5 times, so it was not run again'
     for attempt in 1 2 3 4 5; do printf '%s\n' begin save rollback; done
