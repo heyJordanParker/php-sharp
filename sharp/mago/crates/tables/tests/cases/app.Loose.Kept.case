@@ -1,7 +1,7 @@
 namespace App.Loose;
 
-import Mago.Sdk.Type;
-import Sharp.Encoding.Json; // expect: renamed-sdk-name
+import Mago.Sdk.Type; // expect: renamed-sdk-name
+import Sharp.Encoding.Json;
 
 public class Kept // expect: too-wide-member, unused-class
 {

@@ -14,7 +14,9 @@ impl Checker<'_> {
     pub(super) fn encodes(&mut self, member: u32, slot: usize) -> bool {
         let declared = &self.declarations.members[member as usize];
         let (class, at) = (declared.class, declared.at);
-        if !self.text(self.declarations.classes[class as usize].name).starts_with(b"Sharp\\") {
+        if at.file as usize >= self.tables.files.len()
+            || !self.text(self.declarations.classes[class as usize].name).starts_with(b"Sharp\\")
+        {
             return false;
         }
         let Some(parameter) = self.member_rows(at, NodeKind::FunctionLikeParameter).nth(slot) else {
@@ -52,7 +54,8 @@ impl Checker<'_> {
                 let unwritable = members.into_iter().any(|member| {
                     let declared = &self.declarations.members[member as usize];
                     let (sort, at, is_static) = (declared.sort, declared.at, declared.is_static);
-                    if sort != Sort::Property || is_static || !self.member_modified(at, b"public") {
+                    let written = (at.file as usize) < self.tables.files.len() && at.row != u32::MAX;
+                    if sort != Sort::Property || is_static || !written || !self.member_modified(at, b"public") {
                         return false;
                     }
                     let held = self.value_of(member);
