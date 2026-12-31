@@ -656,6 +656,36 @@ impl Declared<'_> {
 }
 
 impl CodebaseMetadata {
+    /// Sizes for a profile.
+    pub fn field_sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("short_names", encode_part(&self.short_names).map_or(0, |bytes| bytes.len())),
+            ("interop_names", encode_part(&self.interop_names).map_or(0, |bytes| bytes.len())),
+            ("methods_by_attribute", encode_part(&self.methods_by_attribute).map_or(0, |bytes| bytes.len())),
+            ("class_like_rows", encode_part(&self.class_like_rows).map_or(0, |bytes| bytes.len())),
+            ("listener_rows", encode_part(&self.listener_rows).map_or(0, |bytes| bytes.len())),
+            ("class_like_parents", encode_part(&self.class_like_parents).map_or(0, |bytes| bytes.len())),
+            ("symbols", encode_part(&self.symbols).map_or(0, |bytes| bytes.len())),
+            ("constants", encode_part(&self.constants).map_or(0, |bytes| bytes.len())),
+            ("externs", encode_part(&self.externs).map_or(0, |bytes| bytes.len())),
+            ("extern_signatures", encode_part(&self.extern_signatures).map_or(0, |bytes| bytes.len())),
+            ("modules", encode_part(&self.modules).map_or(0, |bytes| bytes.len())),
+            ("namespace_imports", encode_part(&self.namespace_imports).map_or(0, |bytes| bytes.len())),
+            ("import_cycles", encode_part(&self.import_cycles).map_or(0, |bytes| bytes.len())),
+            ("extensions", encode_part(&self.extensions).map_or(0, |bytes| bytes.len())),
+            ("all_class_like_descendants", encode_part(&self.all_class_like_descendants).map_or(0, |bytes| bytes.len())),
+            ("direct_classlike_descendants", encode_part(&self.direct_classlike_descendants).map_or(0, |bytes| bytes.len())),
+            ("safe_symbols", encode_part(&self.safe_symbols).map_or(0, |bytes| bytes.len())),
+            ("safe_symbol_members", encode_part(&self.safe_symbol_members).map_or(0, |bytes| bytes.len())),
+            ("file_signatures", encode_part(&self.file_signatures).map_or(0, |bytes| bytes.len())),
+            ("patch_class_likes", encode_part(&self.patch_class_likes).map_or(0, |bytes| bytes.len())),
+            ("patch_function_likes", encode_part(&self.patch_function_likes).map_or(0, |bytes| bytes.len())),
+            ("patch_constants", encode_part(&self.patch_constants).map_or(0, |bytes| bytes.len())),
+            ("class_likes", encode_part(&self.class_likes).map_or(0, |bytes| bytes.len())),
+            ("function_likes", encode_part(&self.function_likes).map_or(0, |bytes| bytes.len())),
+        ]
+    }
+
     /// Creates a new, empty `CodebaseMetadata` with default values.
     #[inline]
     #[must_use]
