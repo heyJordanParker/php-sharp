@@ -2066,19 +2066,22 @@ impl Tables {
                     continue;
                 }
                 let service = method.name == CONSTRUCTOR && served.contains(template.key.as_slice());
-                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && (!method.when_used || service)
-                {
-                    vec![Vec::new()]
-                } else {
-                    used.iter()
-                        .filter_map(|specialization| match &specialization.0 {
-                            Use::Method(class, name, types) if *class == instance && *name == method.name => {
-                                Some(types.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect()
-                };
+                // The class the program starts in runs though no code calls it, as one of the standard library may, and a
+                // file the program includes may call any method.
+                let starts = template.file == entry.as_bytes() || includes_files(used);
+                let copies: Vec<Vec<Concrete>> =
+                    if method.type_parameters.is_empty() && (!method.when_used || service || starts) {
+                        vec![Vec::new()]
+                    } else {
+                        used.iter()
+                            .filter_map(|specialization| match &specialization.0 {
+                                Use::Method(class, name, types) if *class == instance && *name == method.name => {
+                                    Some(types.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    };
                 for types in copies {
                     let mut arguments = arguments.clone();
                     arguments.extend(bound(&method.type_parameters, &types).ok_or_else(|| unknown(&method.name))?);
@@ -2410,6 +2413,12 @@ impl Tables {
                 let raw = bounds.and_then(|bounds| signatures.get(&(instance.clone(), method.name.clone(), bounds)));
                 if let Some(held) = raw {
                     layout.inherited.push((method.name.clone(), held.id));
+                }
+            }
+            // A read by name, as an included file makes one, runs a computed property as its `get` hook.
+            for method in template.methods.iter().filter(|method| method.computed && !method.is_static) {
+                if let Some(held) = inheritance::implementation(&templates, &signatures, instance, &method.name) {
+                    layout.inherited.push(([b"$".as_slice(), &method.name, b"::get"].concat(), held.id));
                 }
             }
             // A method of a class above that reads `Self`, which this class has a copy of, is found by name here too.
@@ -8895,6 +8904,19 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut value = mir::Expression::Local(held);
         if stored.is_maybe() && !kind.is_maybe() {
             value = mir::Expression::Unwrap(Box::new(value));
+        }
+        // What a narrowed `(int|string)?` still holds lands among values of any type, as `?? ""` gives one.
+        if kind == Type::Mixed {
+            let held = match stored {
+                Type::MaybeInt => Type::Int,
+                Type::MaybeFloat => Type::Float,
+                Type::MaybeBool => Type::Bool,
+                other => other,
+            };
+            let Some(boxed) = boxed_as_any(held, value) else {
+                return self.refuse(expression, "A `??` of these values");
+            };
+            value = boxed;
         }
         let other = match right.unparenthesized() {
             Expression::Leave(leave) => mir::Expression::Leave(Box::new(self.leave(body, leave)?), kind),

@@ -134,7 +134,8 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         }
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
-        let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
+        let id =
+            if makes { Some(ClassId(program.classes.iter().position(|held| held.spelled() == class)?)) } else { None };
         // A function that asks for its arguments, or the constructor `new` runs that does, is told the count given.
         let asks = |held: &Function| {
             let take = |statement: &Statement| {

@@ -354,6 +354,7 @@ fn native_run(
             records: None,
             program: Some(program.to_string_lossy().into_owned()),
             tests: false,
+            host: None,
         };
         let code = compile.execute_from(server, configuration, color_choice)?;
         if code != ExitCode::SUCCESS {

@@ -199,6 +199,14 @@ pub struct Class {
     pub uses: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
 }
 
+impl Class {
+    /// The name its functions start with. A class of a file that does more than declare has marks after it.
+    #[must_use]
+    pub fn spelled(&self) -> &[u8] {
+        self.name.split(|byte| matches!(byte, 1 | 2)).next().unwrap_or_default()
+    }
+}
+
 /// A parameter a call by name fills.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
