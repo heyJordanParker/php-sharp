@@ -3,19 +3,31 @@
 //! LLVM keeps a list's length in a register over a loop that writes its elements, since no element is a length. The
 //! runtime's own code says nothing of what it reads and writes, so LLVM takes it to touch anything.
 
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
+use inkwell::context::AsContextRef;
 use inkwell::context::Context;
+use inkwell::llvm_sys::core::LLVMCreateConstantRangeAttribute;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
+use inkwell::values::BasicValueEnum;
 use inkwell::values::CallSiteValue;
+use inkwell::values::FunctionValue;
 use inkwell::values::InstructionOpcode;
 use inkwell::values::InstructionValue;
+use inkwell::values::IntValue;
 use inkwell::values::MetadataValue;
 
 use super::Failure;
 use super::borrow::is_plain;
+use crate::mir::Program;
+use crate::mir::Type;
+use crate::range::Range;
+use crate::ranges::Ranges;
+use crate::ranges::Sure;
 
 /// What a place in memory holds.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +69,69 @@ pub(super) fn below<'context>(
     let range = context.metadata_node(&[integer.const_zero().into(), integer.const_int(end, false).into()]);
 
     load.set_metadata(range, context.get_kind_id("range")).map_err(|_| Failure::new("a load takes no metadata"))
+}
+
+/// Says that the `int` a load gives is one of the numbers.
+pub(super) fn among<'context>(
+    context: &'context Context,
+    value: BasicValueEnum<'context>,
+    range: Range,
+) -> Result<(), Failure> {
+    let integer = context.i64_type();
+    let load = value.as_instruction_value().filter(|load| load.get_opcode() == InstructionOpcode::Load);
+    let Some(load) = load.filter(|load| load.get_type() == integer.into() && range.is_known()) else {
+        return Ok(());
+    };
+    let [least, end] =
+        [range.least, range.most.wrapping_add(1)].map(|end| integer.const_int(end.cast_unsigned(), true).into());
+
+    load.set_metadata(context.metadata_node(&[least, end]), context.get_kind_id("range"))
+        .map_err(|_| Failure::new("a load takes no metadata"))
+}
+
+/// Says how large the number is that the division divides, which `divisions.cpp` reads.
+pub(super) fn divided<'context>(
+    context: &'context Context,
+    result: IntValue<'context>,
+    sure: Sure,
+) -> Result<BasicValueEnum<'context>, Failure> {
+    if let Some(division) = result.as_instruction_value().filter(|_| sure.most < i64::MAX) {
+        let most = context.i64_type().const_int(sure.most.cast_unsigned(), false);
+        division
+            .set_metadata(context.metadata_node(&[most.into()]), context.get_kind_id("sharp.most"))
+            .map_err(|_| Failure::new("a division takes no metadata"))?;
+    }
+
+    Ok(result.into())
+}
+
+/// Says of each parameter of the program's functions that is an `int` which numbers it can be.
+pub(super) fn take<'context>(
+    context: &'context Context,
+    program: &Program,
+    functions: &[FunctionValue<'context>],
+    ranges: &Ranges,
+) {
+    let kind = Attribute::get_named_enum_kind_id("range");
+    for (id, (function, value)) in program.functions.iter().zip(functions).enumerate() {
+        if value.count_params() as usize != function.parameters {
+            continue;
+        }
+        for (index, parameter) in (0u32..).zip(&function.locals[..function.parameters]) {
+            let range = ranges.parameter(id, index as usize);
+            if *parameter != Type::Int || !range.is_known() {
+                continue;
+            }
+            let ends = [range.least, range.most.wrapping_add(1)].map(i64::cast_unsigned);
+            let context = context.as_ctx_ref();
+            // SAFETY: the context is live, and each end is one word, as a number of 64 bits is.
+            let made =
+                unsafe { LLVMCreateConstantRangeAttribute(context, kind, 64, &raw const ends[0], &raw const ends[1]) };
+            // SAFETY: LLVM just made the attribute, which lives as long as the context.
+            let attribute = unsafe { Attribute::new(made) };
+            value.add_attribute(AttributeLoc::Param(index), attribute);
+        }
+    }
 }
 
 impl<'context> Memory<'context> {

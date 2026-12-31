@@ -43,6 +43,10 @@ pub mod package;
 mod paused;
 pub mod php;
 #[cfg(feature = "llvm")]
+mod range;
+#[cfg(feature = "llvm")]
+mod ranges;
+#[cfg(feature = "llvm")]
 mod settled;
 #[cfg(feature = "llvm")]
 mod slices;

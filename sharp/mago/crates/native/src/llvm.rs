@@ -88,6 +88,8 @@ use crate::mir::Unset;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
+use crate::ranges::Ranges;
+use crate::ranges::Sure;
 use crate::settled;
 use crate::slices;
 use crate::spent;
@@ -290,7 +292,8 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     spent::spend(&mut program);
     take::take(&mut program);
     flat::flatten(&mut program);
-    let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
+    let ranges = Ranges::of(&mut program);
+    let traces = emit(&context, &module, &program, &ranges, settings).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
@@ -437,6 +440,7 @@ fn emit<'context>(
     context: &'context Context,
     module: &Module<'context>,
     program: &Program,
+    ranges: &Ranges,
     settings: Option<&[u8]>,
 ) -> Result<Option<trace::Traces<'context>>, Failure> {
     let integer = context.i64_type();
@@ -598,6 +602,7 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
     }
+    memory::take(context, program, &functions, ranges);
     let lists = alone::Alone::of(program);
     let lenders: Vec<_> = program
         .functions
@@ -635,6 +640,7 @@ fn emit<'context>(
         kept_lists: Vec::new(),
         kills: &kills,
         tags: &tags,
+        ranges,
         lists: &lists,
         alone: mago_hash::HashSet::default(),
         found: None,
@@ -1961,6 +1967,7 @@ struct Writer<'context, 'program, 'body> {
     kills: &'program steady::Kills,
     /// How many cases each enum with data has.
     tags: &'program tags::Tags,
+    ranges: &'program Ranges,
     /// The fields that hold a list alone, and the locals of the function that do.
     lists: &'program alone::Alone,
     alone: mago_hash::HashSet<Local>,
@@ -3585,7 +3592,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if !matches!(operator, Binary::Equal | Binary::NotEqual) {
             let order = self.called(self.runtime.text_compare, &[lhs.into(), rhs.into()])?.into_int_value();
 
-            return self.integer(operator, order, self.context.i64_type().const_zero());
+            return self.integer(operator, order, self.context.i64_type().const_zero(), Sure::NOTHING);
         }
         let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
 
@@ -4094,7 +4101,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 match unary {
                     Unary::NegateInt => {
                         let zero = integer.const_zero();
-                        self.checked("llvm.ssub.with.overflow", zero, operand.into_int_value())?.into()
+                        let sure = self.ranges.sure(expression);
+                        self.integer(Binary::Subtract, zero, operand.into_int_value(), sure)?
                     }
                     Unary::NegateFloat => self.builder.build_float_neg(operand.into_float_value(), "")?.into(),
                     Unary::Not | Unary::BitwiseNot => self.builder.build_not(operand.into_int_value(), "")?.into(),
@@ -4142,7 +4150,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
-                    Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
+                    Type::Int | Type::Bool => {
+                        let sure = self.ranges.sure(expression);
+                        self.integer(*operator, lhs.into_int_value(), rhs.into_int_value(), sure)?
+                    }
                 }
             }
             Expression::And(lhs, rhs) => self.either(lhs, rhs, true)?,
@@ -5701,6 +5712,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         {
             memory::below(self.context, load, end)?;
         }
+        memory::among(self.context, value, self.ranges.field(class.0, index))?;
         let classes = self.classes;
         let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
             return Ok(());
@@ -5839,27 +5851,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         operator: Binary,
         lhs: IntValue<'context>,
         rhs: IntValue<'context>,
+        sure: Sure,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let integer = lhs.get_type();
         let compare = |writer: &Self, predicate| writer.builder.build_int_compare(predicate, lhs, rhs, "");
         Ok(match operator {
+            Binary::Add if sure.fits => self.builder.build_int_nsw_add(lhs, rhs, "")?,
+            Binary::Subtract if sure.fits => self.builder.build_int_nsw_sub(lhs, rhs, "")?,
+            Binary::Multiply if sure.fits => self.builder.build_int_nsw_mul(lhs, rhs, "")?,
             Binary::Add => self.checked("llvm.sadd.with.overflow", lhs, rhs)?,
             Binary::Subtract => self.checked("llvm.ssub.with.overflow", lhs, rhs)?,
             Binary::Multiply => self.checked("llvm.smul.with.overflow", lhs, rhs)?,
             Binary::Divide => {
-                let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
-                self.throw_if(zero, DIVISION)?;
+                if !sure.divides {
+                    let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
+                    self.throw_if(zero, DIVISION)?;
+                }
+                if sure.counts {
+                    return memory::divided(self.context, self.builder.build_int_unsigned_div(lhs, rhs, "")?, sure);
+                }
                 let smallest = integer.const_int(i64::MIN.cast_unsigned(), true);
                 let by_minus_one =
                     self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;
                 let from_smallest = self.builder.build_int_compare(IntPredicate::EQ, lhs, smallest, "")?;
                 let past = self.builder.build_and(by_minus_one, from_smallest, "")?;
-                self.throw_if(past, OVERFLOW)?;
+                if !sure.fits {
+                    self.throw_if(past, OVERFLOW)?;
+                }
                 self.builder.build_int_signed_div(lhs, rhs, "")?
             }
             Binary::Remainder => {
-                let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
-                self.throw_if(zero, MODULO)?;
+                if !sure.divides {
+                    let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
+                    self.throw_if(zero, MODULO)?;
+                }
+                if sure.counts {
+                    return memory::divided(self.context, self.builder.build_int_unsigned_rem(lhs, rhs, "")?, sure);
+                }
                 // Every number leaves 0 by -1, and LLVM's remainder of the smallest `int` by -1 is undefined.
                 let by_minus_one =
                     self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;

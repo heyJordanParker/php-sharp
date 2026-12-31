@@ -16,6 +16,11 @@ struct Recursions : llvm::PassInfoMixin<Recursions> {
   llvm::PreservedAnalyses run(llvm::Module &module, llvm::ModuleAnalysisManager &analyses);
 };
 
+// Has each division by a number that is written take as few instructions as the numbers it divides need.
+struct Divisions : llvm::PassInfoMixin<Divisions> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has LLVM inline each function that is short but for what its failed checks do.
 struct ShortFunctions : llvm::PassInfoMixin<ShortFunctions> {
   llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &component, llvm::CGSCCAnalysisManager &analyses,

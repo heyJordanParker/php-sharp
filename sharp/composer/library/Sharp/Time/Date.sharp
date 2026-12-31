@@ -34,7 +34,7 @@ public struct Date : string
     {
         const shifted = days + 719_468;
         const era = shifted.floorDiv(146_097);
-        const dayOfEra = shifted - era * 146_097;
+        const dayOfEra = shifted.mod(146_097);
         const yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365;
         const dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
         const shiftedMonth = (5 * dayOfYear + 2) / 153;
@@ -125,7 +125,7 @@ public struct Date : string
     {
         const shiftedYear = month <= 2 ? year - 1 : year;
         const era = shiftedYear.floorDiv(400);
-        const yearOfEra = shiftedYear - era * 400;
+        const yearOfEra = shiftedYear.mod(400);
         const dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
 
         return era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468;

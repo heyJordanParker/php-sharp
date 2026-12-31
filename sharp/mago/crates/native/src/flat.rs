@@ -152,7 +152,7 @@ pub(crate) fn flatten(program: &mut Program) {
 
 /// Whether the program's own code is all that reads and makes its objects: none is made or called by a name that is
 /// known only while it runs.
-fn is_known(program: &Program) -> bool {
+pub(crate) fn is_known(program: &Program) -> bool {
     if program.classes.iter().any(|class| class.numbered || class.destructs) {
         return false;
     }
