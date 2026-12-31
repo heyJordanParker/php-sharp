@@ -53,7 +53,7 @@ impl Checker<'_> {
 
     /// Whether an object of `class` with the type arguments `taken` is one with `asked`: an `out` argument widens,
     /// an `in` argument narrows, and any other stays what it is.
-    pub(super) fn arguments_fit(&self, class: u32, taken: &[TypeId], asked: &[TypeId]) -> bool {
+    pub(super) fn arguments_fit(&mut self, class: u32, taken: &[TypeId], asked: &[TypeId]) -> bool {
         let ways = if taken == asked { Vec::new() } else { self.ways(class) };
 
         taken.iter().zip(asked).enumerate().all(|(number, (&one, &other))| match ways.get(number) {
