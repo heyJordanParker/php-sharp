@@ -91,6 +91,13 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
         b"base_convert" => ("sharp_base_convert", &[Type::Text, Type::Int, Type::Int], Type::Text),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
+        b"getmypid" => ("sharp_getmypid", &[], Type::Int),
+        b"hash_equals" => ("sharp_hash_equals", TEXTS, Type::Bool),
+        b"is_dir" => ("sharp_path_is_dir", TEXT, Type::Bool),
+        b"is_file" => ("sharp_path_is_file", TEXT, Type::Bool),
+        b"sys_get_temp_dir" => ("sharp_sys_get_temp_dir", &[], Type::Text),
+        b"urldecode" => ("sharp_urldecode", TEXT, Type::Text),
+        b"urlencode" => ("sharp_urlencode", TEXT, Type::Text),
         b"time" => ("sharp_time", &[], Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
         b"rawurlencode" => ("sharp_rawurlencode", TEXT, Type::Text),
@@ -207,6 +214,28 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
     };
 
     Some(Builtin { symbol, parameters, returns, missing })
+}
+
+/// The digest that a call of `hash` or `hash_hmac` with these values asks for, where it names one that has a function of
+/// its own. The table's row reads the name as the program runs, and so holds every algorithm PHP has.
+pub(crate) fn digest(name: &[u8], values: &[Expression]) -> Option<Expression> {
+    let text = |value: &Expression| match value {
+        Expression::Boxed(Type::Text, text) => Some(text.as_ref().clone()),
+        _ => None,
+    };
+    let (algorithm, values) = values.split_first()?;
+    let Expression::Text(algorithm) = text(algorithm)? else {
+        return None;
+    };
+    let symbol = match (name, algorithm.as_slice(), values.len()) {
+        (b"hash", b"sha256", 1) => "sharp_hash_sha256",
+        (b"hash", b"sha512", 1) => "sharp_hash_sha512",
+        (b"hash_hmac", b"sha256", 2) => "sharp_hash_hmac_sha256",
+        (b"hash_hmac", b"sha512", 2) => "sharp_hash_hmac_sha512",
+        _ => return None,
+    };
+
+    Some(Expression::Runtime(symbol, Type::Text, values.iter().map(text).collect::<Option<_>>()?))
 }
 
 /// The function of `Internal.name`.

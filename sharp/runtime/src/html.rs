@@ -355,6 +355,42 @@ pub fn htmlspecialchars<'text>(
     Cow::Owned(escape(text, false, flags, charset, double_encode))
 }
 
+/// [`htmlspecialchars`] of UTF-8 with PHP's default flags, or none for a text that stays as it is. It names the five
+/// entities itself, so a program that asks for nothing else links no table of the others.
+#[must_use]
+pub fn escaped(text: &[u8]) -> Option<Vec<u8>> {
+    let first = text.iter().position(|&byte| !plain(byte))?;
+    let mut escaped = Vec::with_capacity(text.len() + text.len() / 8 + 16);
+    escaped.extend_from_slice(&text[..first]);
+    let mut at = first;
+    while let Some(&byte) = text.get(at) {
+        let after = at + 1;
+        let written: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'"' => b"&quot;",
+            b'\'' => b"&#039;",
+            0..0x80 => {
+                let run = text[at..].iter().position(|&byte| !plain(byte)).unwrap_or(text.len() - at);
+                escaped.extend_from_slice(&text[at..at + run]);
+                at += run;
+                continue;
+            }
+            _ => {
+                let (code, after) = utf8_char(text, at);
+                escaped.extend_from_slice(if code.is_some() { &text[at..after] } else { "\u{FFFD}".as_bytes() });
+                at = after;
+                continue;
+            }
+        };
+        escaped.extend_from_slice(written);
+        at = after;
+    }
+
+    Some(escaped)
+}
+
 /// PHP's `htmlentities`.
 #[must_use]
 pub fn htmlentities<'text>(

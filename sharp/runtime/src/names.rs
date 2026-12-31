@@ -459,6 +459,8 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 /// Has the program find PHP's own classes and functions by their names.
 pub fn with_built_in() {
     crate::mbstring::sharp_encodings();
+    crate::cycles::sharp_collects();
+    crate::json::sharp_seals();
     let set = BY_NAME.set(ByName {
         declare: declare_built_ins,
         function: function_called,

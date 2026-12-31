@@ -2,8 +2,8 @@
 //!
 //! The linker leaves out what nothing reaches. Two things in what rustc writes hide from it that nothing does. Each
 //! function has its exception table in a section of its own, with no word on whose it is, so the linker keeps every
-//! table and what each names. And a panic finds the functions of its backtrace in the program's debug lines and
-//! symbols, which a program has none of, so the readers of both would only ever find nothing.
+//! table and what each names. And a panic writes a backtrace when it is asked to, with the functions it finds in
+//! the program's debug lines and symbols. A program has neither, so it would only ever write that it knows none.
 
 #![expect(clippy::little_endian_bytes, reason = "ELF writes the numbers of this processor's objects so")]
 
@@ -16,13 +16,17 @@ const WITH_ITS_FUNCTION: u64 = 0x80;
 /// The sections a function's code lies in.
 const CODE: [&[u8]; 4] = [b".text.unlikely.", b".text.startup.", b".text.hot.", b".text."];
 const TABLE: &[u8] = b".gcc_except_table.";
-/// What std's backtrace runs for each frame, in the mangling rustc writes, up to the crate's hash and after it.
-const FRAME: [&[u8]; 2] = [b"_RNCNvNtNtCs", b"_3std3sys9backtrace10__print_fmts_0B"];
-/// A function that answers `false`, on this processor.
-const NO_MORE: &[u8] =
+/// What writes std's backtrace, in the mangling rustc writes, up to the crate's hash and after it. And what asks the
+/// unwinder for a function's name, which only a backtrace does.
+const TRACES: [[&[u8]; 2]; 2] = [
+    [b"_RNvXNvMNtNtCs", b"_3std3sys9backtraceNtB5_13BacktraceLock5printNtB2_16DisplayBacktraceNt"],
+    [b"_ZN9libunwind12UnwindCursorI", b"15getFunctionName"],
+];
+/// A function that answers `Ok(())`, or `false`, on this processor.
+const NOTHING: &[u8] =
     if cfg!(target_arch = "aarch64") { &[0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6] } else { &[0x31, 0xc0, 0xc3] };
 
-/// The archive with each exception table tied to its function, and with a backtrace that ends at its first frame.
+/// The archive with each exception table tied to its function, and with a backtrace that writes nothing.
 pub(super) fn of(mut archive: Vec<u8>) -> Vec<u8> {
     let mut at = 8;
     while let Some(size) = archive.get(at + 48..at + 58).and_then(|size| std::str::from_utf8(size).ok()) {
@@ -55,13 +59,16 @@ fn trim(object: &mut [u8]) -> Option<()> {
     let names = usize::try_from(word(object, headers + names * SECTION + 24)?).ok()?;
     let mut functions = HashMap::default();
     let mut tables = Vec::new();
-    let mut frame = None;
+    let mut traces = Vec::new();
     for section in 0..count {
         let written = object.get(names + small(object, headers + section * SECTION)?..)?;
         let name = &written[..written.iter().position(|byte| *byte == 0)?];
         if let Some(function) = CODE.iter().find_map(|code| name.strip_prefix(*code)) {
-            if function.starts_with(FRAME[0]) && function.windows(FRAME[1].len()).any(|part| part == FRAME[1]) {
-                frame = Some(section);
+            let is_trace = |[start, part]: &[&[u8]; 2]| {
+                function.starts_with(start) && function.windows(part.len()).any(|held| held == *part)
+            };
+            if TRACES.iter().any(is_trace) {
+                traces.push(section);
             }
             functions.insert(function.to_vec(), section);
         } else if let Some(function) = name.strip_prefix(TABLE) {
@@ -77,13 +84,14 @@ fn trim(object: &mut [u8]) -> Option<()> {
         object[header + 8..header + 16].copy_from_slice(&flags.to_le_bytes());
         object[header + 40..header + 44].copy_from_slice(&u32::try_from(code).ok()?.to_le_bytes());
     }
-    let frame = frame?;
-    let start = usize::try_from(word(object, headers + frame * SECTION + 24)?).ok()?;
-    object.get_mut(start..start + NO_MORE.len())?.copy_from_slice(NO_MORE);
-    // The section that says what its code calls is the next one, and says nothing now.
-    let calls = headers + (frame + 1) * SECTION;
-    if small(object, calls + 44)? == frame {
-        object[calls + 32..calls + 40].fill(0);
+    for trace in traces {
+        let start = usize::try_from(word(object, headers + trace * SECTION + 24)?).ok()?;
+        object.get_mut(start..start + NOTHING.len())?.copy_from_slice(NOTHING);
+        // The section that says what its code calls is the next one, and says nothing now.
+        let calls = headers + (trace + 1) * SECTION;
+        if small(object, calls + 44)? == trace {
+            object[calls + 32..calls + 40].fill(0);
+        }
     }
 
     Some(())

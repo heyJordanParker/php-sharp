@@ -204,6 +204,47 @@ where
     digest.finalize().to_vec()
 }
 
+/// The HMAC of the parts by a digest that reads `block` bytes at a time.
+fn keyed(block: usize, digest: &dyn Fn(&[&[u8]]) -> Vec<u8>, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut padded = if key.len() > block { digest(&[key]) } else { key.to_vec() };
+    padded.resize(block, 0);
+    for byte in &mut padded {
+        *byte ^= 0x36;
+    }
+    let mut hashed = vec![padded.as_slice()];
+    hashed.extend_from_slice(parts);
+    let inner = digest(&hashed);
+    for byte in &mut padded {
+        *byte ^= 0x36 ^ 0x5c;
+    }
+
+    digest(&[&padded, &inner])
+}
+
+/// PHP's `hash("sha256", …)`, for code that names the algorithm, so a program links no other one.
+#[must_use]
+pub fn sha256(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha256>(&[data]))
+}
+
+/// As [`sha256`], of `sha512`.
+#[must_use]
+pub fn sha512(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha512>(&[data]))
+}
+
+/// PHP's `hash_hmac("sha256", …)`, as [`sha256`] is `hash`.
+#[must_use]
+pub fn hmac_sha256(data: &[u8], key: &[u8]) -> Vec<u8> {
+    bin2hex(&keyed(64, &digested::<Sha256>, key, &[data]))
+}
+
+/// As [`hmac_sha256`], of `sha512`.
+#[must_use]
+pub fn hmac_sha512(data: &[u8], key: &[u8]) -> Vec<u8> {
+    bin2hex(&keyed(128, &digested::<Sha512>, key, &[data]))
+}
+
 fn md5_of(parts: &[&[u8]]) -> Vec<u8> {
     let mut digest = <md5::Md5 as md5::Digest>::new();
     for part in parts {
@@ -386,20 +427,7 @@ impl Algorithm {
     /// PHP's `hash_hmac`, in bytes.
     #[must_use]
     pub fn hmac(self, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
-        let block = self.block_size();
-        let mut padded = if key.len() > block { self.digest(&[key]) } else { key.to_vec() };
-        padded.resize(block, 0);
-        for byte in &mut padded {
-            *byte ^= 0x36;
-        }
-        let mut hashed = vec![padded.as_slice()];
-        hashed.extend_from_slice(parts);
-        let inner = self.digest(&hashed);
-        for byte in &mut padded {
-            *byte ^= 0x36 ^ 0x5c;
-        }
-
-        self.digest(&[&padded, &inner])
+        keyed(self.block_size(), &|parts| self.digest(parts), key, parts)
     }
 
     /// PHP's `hash_pbkdf2`, `size` bytes of it, or one digest where `size` is 0.

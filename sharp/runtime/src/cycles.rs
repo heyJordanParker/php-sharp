@@ -13,6 +13,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -89,6 +90,27 @@ thread_local! {
         "free_time",
     ]
     .map(|name| Text::new(name.as_bytes().to_vec()));
+}
+
+/// What [`root`] calls, in a program whose objects may form a cycle. No other one links the collector.
+static COLLECTS: OnceLock<unsafe extern "C" fn(NonNull<Header>)> = OnceLock::new();
+
+/// Has the runtime's own code keep each object that may be in a cycle.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_collects() {
+    let _ = COLLECTS.set(sharp_cycle_root);
+}
+
+/// As [`sharp_cycle_root`], where the program collects cycles.
+///
+/// # Safety
+///
+/// As there.
+pub(crate) unsafe fn root(object: NonNull<Header>) {
+    if let Some(root) = COLLECTS.get() {
+        // SAFETY: the caller's contract above.
+        unsafe { root(object) };
+    }
 }
 
 /// Keeps `object`, which lost a holder and has others left, to look at later.
@@ -575,6 +597,7 @@ mod tests {
 
     #[test]
     fn only_an_array_that_held_an_array_is_recorded_and_once() {
+        super::sharp_collects();
         let mut list = Array::list([Mixed::Int(1), Mixed::Int(2)]);
         let mut table = Array::new();
         table.insert(Key::Text(Text::new(b"name".to_vec())), Mixed::text(b"value"));
@@ -615,6 +638,7 @@ mod tests {
 
     #[test]
     fn a_cycle_runs_what_it_has_to_close_before_it_is_freed() {
+        super::sharp_collects();
         let held = Rc::new(RefCell::new(Mixed::Null));
         let object = Reference::keeping(0, Box::new(Open { held: Rc::clone(&held), open: true }));
         *held.borrow_mut() = Mixed::Object(object.clone());
@@ -625,6 +649,7 @@ mod tests {
 
     #[test]
     fn a_cycle_let_go_after_a_collection_kept_it_is_freed() {
+        super::sharp_collects();
         LIVE.set(1);
         let parent = Reference::new(Parent { children: Array::new() });
         // SAFETY: the object is a `Parent`, which nothing reads now.
@@ -640,6 +665,7 @@ mod tests {
 
     #[test]
     fn cycles_through_arrays_are_freed_as_they_are_made() {
+        super::sharp_collects();
         let mut most = 0;
         for at in 0..CYCLES {
             cycle(at % 2 == 0);

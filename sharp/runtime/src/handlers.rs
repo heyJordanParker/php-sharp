@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write as _;
+use std::sync::OnceLock;
 
 use crate::console;
 use crate::ending;
@@ -129,6 +130,7 @@ pub fn get_exception_handler() -> Mixed {
 /// PHP's `set_exception_handler`, which gives the handler it takes the place of.
 #[must_use = "PHP gives the handler it replaces"]
 pub fn set_exception_handler(handler: Mixed) -> Mixed {
+    sets_ends();
     let was = get_exception_handler();
     EXCEPTIONS.with_borrow_mut(|set| set.push(handler));
 
@@ -180,7 +182,13 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
 
 /// Gives the exception no code catches to the handler set for it, and ends the program as PHP does once the handler
 /// returns. It returns where no handler is set.
-pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
+pub(crate) fn uncaught(exception: &dyn Fn() -> Mixed) {
+    if let Some(ends) = ENDS.get() {
+        (ends.uncaught)(exception);
+    }
+}
+
+fn handle(exception: &dyn Fn() -> Mixed) {
     // The handler leaves the list, so an exception it throws is not its to take.
     let handler = EXCEPTIONS.with_borrow_mut(Vec::pop);
     let Some(handler) = handler.filter(|handler| !matches!(handler, Mixed::Null)) else {
@@ -289,7 +297,20 @@ pub fn exit(status: &Mixed) {
 
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
+    sets_ends();
     SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
+}
+
+/// What runs the functions PHP code set for the end of the program, once it set one. No other program links it.
+struct Ends {
+    uncaught: fn(&dyn Fn() -> Mixed),
+    shutdown: fn(),
+}
+
+static ENDS: OnceLock<Ends> = OnceLock::new();
+
+fn sets_ends() {
+    ENDS.get_or_init(|| Ends { uncaught: handle, shutdown: run_shutdown });
 }
 
 /// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
@@ -297,12 +318,8 @@ pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shutdown() {
     SHUTTING.set(true);
-    while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
-        drop(function.call(arguments));
-        // One that throws ends the run of them, as an exception no code catches.
-        if crate::throw::throwing() {
-            break;
-        }
+    if let Some(ends) = ENDS.get() {
+        (ends.shutdown)();
     }
     crate::destructors::end();
     while let Some(held) = console::ob_get_clean() {
@@ -311,4 +328,14 @@ pub extern "C" fn sharp_shutdown() {
     // With standard output closed, there is nothing to tell it.
     let _ = std::io::stdout().flush();
     SHUTTING.set(false);
+}
+
+fn run_shutdown() {
+    while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
+        drop(function.call(arguments));
+        // One that throws ends the run of them, as an exception no code catches.
+        if crate::throw::throwing() {
+            break;
+        }
+    }
 }

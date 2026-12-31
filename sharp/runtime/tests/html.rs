@@ -2,6 +2,7 @@ use sharp_runtime::html::ENT_HTML5;
 use sharp_runtime::html::ENT_NOQUOTES;
 use sharp_runtime::html::ENT_QUOTES;
 use sharp_runtime::html::ENT_SUBSTITUTE;
+use sharp_runtime::html::escaped;
 use sharp_runtime::html::html_entity_decode;
 use sharp_runtime::html::htmlentities;
 use sharp_runtime::html::htmlspecialchars;
@@ -39,4 +40,28 @@ fn tags_are_stripped_but_for_those_allowed() {
     let text = b"<p class='>'>one <b>two</b></p><!-- <b> --><?php echo '?>'; ?> 1 < 2";
     assert_eq!(strip_tags(text, None), b"one two 1 < 2");
     assert_eq!(strip_tags(text, Some(b"<B>")), b"one <b>two</b> 1 < 2");
+}
+
+#[test]
+fn the_default_escape_is_htmlspecialchars() {
+    let parts: [&[u8]; 12] = [
+        b"a",
+        b"&",
+        b"<",
+        b">",
+        b"\"",
+        b"'",
+        b"\xC3\xA9",
+        b"\xC3",
+        b"\xE2\x82",
+        b"\xF0\x9F\x98\x80",
+        b"\xFF",
+        b" text ",
+    ];
+    for number in 0..12_usize.pow(4) {
+        let text = [1, 12, 144, 1728].map(|place| parts[number / place % 12]).concat();
+        let expected = htmlspecialchars(&text, 11, None, true, &mut |_| {}).into_owned();
+
+        assert_eq!(escaped(&text).unwrap_or_else(|| text.clone()), expected, "{text:?}");
+    }
 }

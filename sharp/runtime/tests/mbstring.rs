@@ -98,3 +98,56 @@ fn iconv_answers_as_on_glibc() {
     assert_eq!(converted("nothing", "a"), Err(Failed::Encoding));
     assert_eq!(iconv_substr("h\u{e9}llo".as_bytes(), -4, Some(2), b"UTF-8"), Ok("\u{e9}l".as_bytes().to_vec()));
 }
+
+/// The text in another encoding, or from one, which has its case changed by PHP's own code.
+fn encoded(text: &[u8], to: &[u8], from: &[u8]) -> Vec<u8> {
+    let from = Mixed::String(Text::new(from.to_vec()));
+
+    match mb::mb_convert_encoding(&Mixed::String(Text::new(text.to_vec())), to, Some(&from), &mut quiet) {
+        Ok(Some(Mixed::String(text))) => text.to_vec(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn changes_as_php_s(text: &[u8], mode: i64) {
+    let wide = encoded(text, b"UTF-16BE", b"UTF-8");
+    let changed = mb::mb_convert_case(&wide[..], mode, Some(b"UTF-16BE"), &mut quiet).unwrap_or_default();
+    let expected = encoded(&changed, b"UTF-8", b"UTF-16BE");
+    let direct = match mode {
+        0 => mb::mb_strtoupper(text, None, &mut quiet),
+        1 => mb::mb_strtolower(text, None, &mut quiet),
+        _ => mb::mb_convert_case(text, mode, None, &mut quiet),
+    };
+
+    assert_eq!(
+        direct.map(|text| String::from_utf8_lossy(&text).into_owned()),
+        Ok(String::from_utf8_lossy(&expected).into_owned())
+    );
+}
+
+#[test]
+fn utf_8_changes_case_as_every_encoding_does() {
+    let every: String = (1..=0x0010_FFFF).filter_map(char::from_u32).collect();
+    let parts = ["Σ", "σ", "a", "Б", " ", "'", "\u{AD}", "1", "ß", "ŉ", "ǆ", "-"];
+    let words =
+        (0..parts.len().pow(4)).map(|number| [1, 12, 144, 1728].map(|place| parts[number / place % 12]).concat());
+    let words: Vec<String> = words.collect();
+    for mode in 0..8 {
+        changes_as_php_s(every.as_bytes(), mode);
+        words.iter().for_each(|word| changes_as_php_s(word.as_bytes(), mode));
+    }
+}
+
+#[test]
+fn broken_text_changes_case_as_every_encoding_does() {
+    let parts: [&[u8]; 8] = [b"A", b"b", b"\xCE\xA3", b"\xFF", b"\xE2\x82", b" ", b"\xEE\x80\x80", b"'"];
+    for number in 0..8_usize.pow(4) {
+        let text = [1, 8, 64, 512].map(|place| parts[number / place % 8]).concat();
+        for mode in 0..8 {
+            let direct = mb::cased_directly(&text, mode);
+            let changed = mb::mb_convert_case(&text[..], mode, None, &mut quiet);
+
+            assert_eq!(Ok(direct), changed, "{text:?} {mode}");
+        }
+    }
+}

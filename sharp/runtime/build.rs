@@ -118,6 +118,7 @@ fn main() {
     multibyte();
     memory();
     handles();
+    messages();
     fibers();
     globbing();
     crypts();
@@ -369,6 +370,14 @@ fn handles() {
     cc::Build::new().file("src/handles.c").compile("sharp_handles");
 }
 
+/// What libunwind writes with in a program that links musl.
+fn messages() {
+    println!("cargo::rerun-if-changed=src/messages.c");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
+        cc::Build::new().file("src/messages.c").compile("sharp_messages");
+    }
+}
+
 /// The hashes PHP's `crypt` compiles, ext/standard/crypt_*.c, over the header of src/engine in place of the engine's.
 /// Its MD5 one is src/password.rs's.
 fn crypts() {
@@ -436,5 +445,37 @@ fn multibyte() {
         sources.sort();
         build.files(sources);
     }
-    build.file("src/mbfl/case.c").file("src/mbfl/convert.c").compile("sharp_mbfl");
+    let out = std::env::var("OUT_DIR").unwrap_or_default();
+    let properties = std::fs::read_to_string(format!("{folder}/unicode_data.h")).unwrap_or_default();
+    let written = std::fs::write(format!("{out}/sharp_cased.h"), cased(&properties));
+    assert!(written.is_ok(), "the build writes its output folder");
+    build.include(out).file("src/mbfl/case.c").file("src/mbfl/convert.c").compile("sharp_mbfl");
+}
+
+/// The ranges of characters with Unicode's `Cased` and with its `Case_Ignorable`, from PHP's table of every property.
+fn cased(properties: &str) -> String {
+    let numbers = |name: &str| -> Vec<&str> {
+        let table = properties.split_once(name).and_then(|(_, rest)| rest.split_once('{')?.1.split_once('}'));
+
+        table
+            .map(|(table, _)| table.split(',').map(str::trim).filter(|one| !one.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    let (offsets, ranges) = (numbers("_ucprop_offsets[]"), numbers("_ucprop_ranges[]"));
+    let offset = |property: usize| -> usize {
+        offsets[property]
+            .strip_prefix("0x")
+            .and_then(|digits| usize::from_str_radix(digits, 16).ok())
+            .unwrap_or_default()
+    };
+    // `UC_CASED` and `UC_CASE_IGNORABLE` of php_unicode.h.
+    let table = |name: &str, property: usize| {
+        let held = &ranges[offset(property)..offset(property + 1)];
+        assert!(!held.is_empty(), "PHP's table holds each property");
+        let pairs: Vec<String> = held.chunks(2).map(|range| format!("{{{}}}", range.join(","))).collect();
+
+        format!("static const unsigned {name}[][2] = {{{}}};\n", pairs.join(","))
+    };
+
+    [table("sharp_cased", 35), table("sharp_case_ignorable", 36)].concat()
 }

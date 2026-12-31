@@ -28,10 +28,10 @@ use std::sync::atomic::Ordering;
 pub use wide::Wide;
 
 use crate::any::boxed;
+use crate::cycles;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
-use crate::cycles::sharp_cycle_root;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
@@ -535,7 +535,7 @@ impl Reference {
         held.set(held.get() - 1);
         if left > 0 && self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
-            unsafe { sharp_cycle_root(self.0) };
+            unsafe { cycles::root(self.0) };
         }
         std::mem::forget(self);
 
@@ -685,7 +685,7 @@ impl Drop for Reference {
             unsafe { free(self.0) };
         } else if table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
-            unsafe { sharp_cycle_root(self.0) };
+            unsafe { cycles::root(self.0) };
         }
     }
 }

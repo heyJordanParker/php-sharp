@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 
 use crate::mixed::Mixed;
 use crate::names;
@@ -18,8 +19,19 @@ thread_local! {
     static WAITING: RefCell<BTreeMap<u32, NonNull<Header>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+/// What ends objects with a `__destruct`, once the program made one. No other program links it.
+struct Ends {
+    destruct: unsafe fn(NonNull<Header>) -> bool,
+    /// Ends the first object that has yet to run its `__destruct`, or says there is none.
+    first: fn() -> bool,
+    forget: fn(),
+}
+
+static ENDS: OnceLock<Ends> = OnceLock::new();
+
 /// Has the object run its `__destruct` once, which its class declares.
 pub fn arm(object: &Reference) {
+    ENDS.get_or_init(|| Ends { destruct, first: end_first, forget: forget_all });
     if let Some(number) = object.arm() {
         let _ = WAITING.try_with(|waiting| waiting.borrow_mut().insert(number, object.object_pointer()));
     }
@@ -48,6 +60,12 @@ pub unsafe extern "C" fn sharp_arm(object: NonNull<Header>) -> names::Words {
 /// `object` is live, and its table frees it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_destruct(object: NonNull<Header>) -> bool {
+    // SAFETY: the caller's contract above.
+    ENDS.get().is_some_and(|ends| unsafe { (ends.destruct)(object) })
+}
+
+/// As [`sharp_destruct`].
+unsafe fn destruct(object: NonNull<Header>) -> bool {
     // SAFETY: the caller's contract above.
     let Some(number) = (unsafe { Reference::disarm(object) }) else {
         return false;
@@ -81,21 +99,35 @@ pub fn end() {
             crate::throw::put_back(raised.as_ptr().cast_const().cast());
             crate::throw::end_on_a_throw();
         }
-        let first =
-            WAITING.try_with(|waiting| waiting.borrow().first_key_value().map(|(_, object)| *object)).ok().flatten();
-        let Some(object) = first else {
+        if !ENDS.get().is_some_and(|ends| (ends.first)()) {
             return;
-        };
-        // SAFETY: an object leaves the list before it is freed.
-        let held = unsafe { Reference::hold(object) };
-        // SAFETY: as above.
-        unsafe { sharp_destruct(object) };
-        drop(held);
+        }
     }
+}
+
+fn end_first() -> bool {
+    let first =
+        WAITING.try_with(|waiting| waiting.borrow().first_key_value().map(|(_, object)| *object)).ok().flatten();
+    let Some(object) = first else {
+        return false;
+    };
+    // SAFETY: an object leaves the list before it is freed.
+    let held = unsafe { Reference::hold(object) };
+    // SAFETY: as above.
+    unsafe { destruct(object) };
+    drop(held);
+
+    true
 }
 
 /// Has no object left run its `__destruct` at the end, as PHP after a fatal error.
 pub fn forget() {
+    if let Some(ends) = ENDS.get() {
+        (ends.forget)();
+    }
+}
+
+fn forget_all() {
     let _ = WAITING.try_with(|waiting| {
         for object in std::mem::take(&mut *waiting.borrow_mut()).into_values() {
             // SAFETY: an object leaves the list before it is freed.

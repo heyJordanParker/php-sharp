@@ -417,7 +417,7 @@ impl<'context> Writer<'context, '_, '_> {
         }
         let fields: Vec<Type> = [Type::Object, Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
         let visit = if fields[1..].iter().copied().any(Type::may_hold_objects) {
-            builder.build_call(self.counting.forget, &[held.into()], "")?;
+            self.counting.forget(&builder, held)?;
             self.counting.visit(&format!("generator.{kind}"), layout, THROWN, &fields)?
         } else {
             pointer.const_null()
@@ -566,7 +566,7 @@ impl<'context> Writer<'context, '_, '_> {
             [Type::Object, Type::Object].into_iter().chain(gives).chain(taken.iter().copied()).collect();
         let mut held_types = gives.into_iter().chain(taken.iter().copied());
         let visit = if held_types.any(|kind| kind == Type::Mixed || kind.may_hold_objects()) {
-            builder.build_call(self.counting.forget, &[held.into()], "")?;
+            self.counting.forget(&builder, held)?;
             self.counting.visit(&format!("async.{kind}"), layout, THROWN, &fields)?
         } else {
             pointer.const_null()

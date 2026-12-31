@@ -14,8 +14,10 @@ terms of the MIT license. A copy of the license can be found in the file
 
 
 
+#ifndef MI_QUIET
 static long mi_max_error_count   = 16; // stop outputting errors after this (use < 0 for no limit)
 static long mi_max_warning_count = 16; // stop outputting warnings after this (use < 0 for no limit)
+#endif
 
 static void mi_add_stderr_output(void);
 
@@ -185,8 +187,10 @@ void _mi_options_init(void) {
     mi_option_t option = (mi_option_t)i;
     long l = mi_option_get(option); MI_UNUSED(l); // initialize
   }
+  #ifndef MI_QUIET
   mi_max_error_count = mi_option_get(mi_option_max_errors);
   mi_max_warning_count = mi_option_get(mi_option_max_warnings);
+  #endif
   #if MI_GUARDED
   if (mi_option_get(mi_option_guarded_sample_rate) > 0) {
     if (mi_option_is_enabled(mi_option_allow_large_os_pages)) {
@@ -201,6 +205,9 @@ void _mi_options_init(void) {
 #define mi_stringifyx(str)  #str                // and stringify
 #define mi_stringify(str)   mi_stringifyx(str)  // expand
 
+#ifdef MI_QUIET
+void mi_options_print(void) mi_attr_noexcept { }
+#else
 void mi_options_print(void) mi_attr_noexcept
 {
   // show version
@@ -240,6 +247,8 @@ void mi_options_print(void) mi_attr_noexcept
   _mi_message("thread santizer enabled\n");
   #endif
 }
+
+#endif
 
 long _mi_option_get_fast(mi_option_t option) {
   mi_assert(option >= 0 && option < _mi_option_last);
@@ -322,6 +331,18 @@ void mi_option_disable(mi_option_t option) {
   mi_option_set_enabled(option,false);
 }
 
+#ifdef MI_QUIET
+// PHP#: no option makes the allocator say anything, and a program reads none from its environment.
+static void mi_add_stderr_output(void) { }
+void _mi_fputs(mi_output_fun* out, void* arg, const char* prefix, const char* message) {
+  MI_UNUSED(out); MI_UNUSED(arg); MI_UNUSED(prefix); MI_UNUSED(message);
+}
+void _mi_fprintf(mi_output_fun* out, void* arg, const char* fmt, ...) { MI_UNUSED(out); MI_UNUSED(arg); MI_UNUSED(fmt); }
+void _mi_message(const char* fmt, ...) { MI_UNUSED(fmt); }
+void _mi_trace_message(const char* fmt, ...) { MI_UNUSED(fmt); }
+void _mi_verbose_message(const char* fmt, ...) { MI_UNUSED(fmt); }
+void _mi_warning_message(const char* fmt, ...) { MI_UNUSED(fmt); }
+#else
 static void mi_cdecl mi_out_stderr(const char* msg, void* arg) {
   MI_UNUSED(arg);
   if (msg != NULL && msg[0] != 0) {
@@ -540,6 +561,8 @@ void _mi_warning_message(const char* fmt, ...) {
 }
 
 
+#endif
+
 #if MI_DEBUG
 mi_decl_noreturn mi_decl_cold void _mi_assert_fail(const char* assertion, const char* fname, unsigned line, const char* func ) mi_attr_noexcept {
   _mi_fprintf(NULL, NULL, "mimalloc: assertion failed: at \"%s\":%u, %s\n  assertion: \"%s\"\n", fname, line, (func==NULL?"":func), assertion);
@@ -583,10 +606,14 @@ void mi_register_error(mi_error_fun* fun, void* arg) {
 
 void _mi_error_message(int err, const char* fmt, ...) {
   // show detailed error message
+  #ifdef MI_QUIET
+  MI_UNUSED(fmt);
+  #else
   va_list args;
   va_start(args, fmt);
   mi_show_error_message(fmt, args);
   va_end(args);
+  #endif
   // and call the error handler which may abort (or return normally)
   if (mi_error_handler != NULL) {
     mi_error_handler(err, mi_atomic_load_ptr_acquire(void,&mi_error_arg));

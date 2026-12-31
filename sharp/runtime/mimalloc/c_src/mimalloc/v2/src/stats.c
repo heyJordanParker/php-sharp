@@ -69,6 +69,13 @@ void _mi_stat_adjust_decrease(mi_stat_count_t* stat, size_t amount) {
 }
 
 
+static mi_msecs_t mi_process_start; // = 0
+
+#ifdef MI_QUIET
+// PHP#: a program asks how much is committed, which `_mi_stats_main` counts by itself, and prints no other count.
+void _mi_stats_merge_thread(mi_tld_t* tld) { MI_UNUSED(tld); }
+void _mi_stats_done(mi_stats_t* stats) { MI_UNUSED(stats); }
+#else
 // must be thread safe as it is called from stats_merge
 static void mi_stat_count_add_mt(mi_stat_count_t* stat, const mi_stat_count_t* src) {
   if (stat==src) return;
@@ -360,7 +367,6 @@ static void _mi_stats_print(mi_stats_t* stats, mi_output_fun* out0, void* arg0) 
   _mi_fprintf(out, arg, "\n");
 }
 
-static mi_msecs_t mi_process_start; // = 0
 
 static mi_stats_t* mi_stats_get_default(void) {
   mi_heap_t* heap = mi_heap_get_default();
@@ -407,6 +413,8 @@ void mi_thread_stats_print_out(mi_output_fun* out, void* arg) mi_attr_noexcept {
   _mi_stats_print(mi_stats_get_default(), out, arg);
 }
 
+
+#endif
 
 // ----------------------------------------------------------------
 // Basic timer for convenience; use milli-seconds to avoid doubles
@@ -460,6 +468,8 @@ mi_decl_export void mi_process_info(size_t* elapsed_msecs, size_t* user_msecs, s
   if (peak_commit!=NULL)    *peak_commit    = pinfo.peak_commit;
   if (page_faults!=NULL)    *page_faults    = pinfo.page_faults;
 }
+
+#ifndef MI_QUIET
 
 
 // --------------------------------------------------------
@@ -627,3 +637,4 @@ char* mi_stats_get_json(size_t output_size, char* output_buf) mi_attr_noexcept {
     return hbuf.buf;
   }
 }
+#endif

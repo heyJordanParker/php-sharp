@@ -4,6 +4,7 @@ use crate::value::no_object_key;
 use std::borrow::Borrow;
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
+use std::sync::OnceLock;
 
 use crate::any::boxed;
 use crate::classes::date_time;
@@ -203,6 +204,16 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
     encoder.canonical(value);
 
     encoder.out
+}
+
+/// What encrypts the value of a `Secret`, in a program that has one. No other program links the cipher.
+static SEALS: OnceLock<Seals> = OnceLock::new();
+
+type Seals = fn(&Encoder, &Mixed) -> Result<(Key, Mixed), JsonError>;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_seals() {
+    let _ = SEALS.set(Encoder::seal);
 }
 
 impl Encoder {
@@ -745,6 +756,14 @@ impl Encoder {
 
     /// The one entry a `Secret` of `value` stores.
     fn sealed(&self, value: &Mixed) -> Result<(Key, Mixed), JsonError> {
+        let Some(seal) = SEALS.get() else {
+            unreachable!("a program with a `Secret` asks for what seals one as it starts")
+        };
+
+        seal(self, value)
+    }
+
+    fn seal(&self, value: &Mixed) -> Result<(Key, Mixed), JsonError> {
         let field = self.seal.ok_or(JsonError::Secret(Refusal::Outside))?;
         let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
         let out = Vec::with_capacity(128);

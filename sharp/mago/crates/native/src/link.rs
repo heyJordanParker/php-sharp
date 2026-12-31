@@ -101,7 +101,8 @@ pub fn link(
         tables.insert(0, "--whole-archive".to_owned());
         tables.push("--no-whole-archive".to_owned());
     }
-    let [ordered, trimmed] = ["order", "runtime.a"].map(|extension| executable.with_extension(extension));
+    let [ordered, trimmed, unwinder] =
+        ["order", "runtime.a", "unwind.a"].map(|extension| executable.with_extension(extension));
     if let System::Musl { libraries: musl } = system {
         let read = |path: &Path| std::fs::read(path).map_err(|why| format!("{} can't be read: {why}.", path.display()));
         let write = |path: &Path, bytes: &[u8]| {
@@ -111,6 +112,7 @@ pub fn link(
         let (held, system) = (trimmed::of(read(runtime)?), read(&libc)?);
         write(&ordered, order::of(&[(runtime, &held), (&libc, &system)])?.as_bytes())?;
         write(&trimmed, &held)?;
+        write(&unwinder, &trimmed::of(read(&musl.join("libunwind.a"))?))?;
     }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
@@ -134,7 +136,7 @@ pub fn link(
             .chain(tables)
             .chain([text(&trimmed), "--start-group".to_owned()])
             .chain(called)
-            .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
+            .chain([text(&musl.join("libc.a")), text(&unwinder), "--end-group".to_owned()])
             .chain([text(&musl.join("crtn.o"))])
             .chain((!named).then(|| "--strip-all".to_owned()))
             .collect(),
@@ -148,7 +150,7 @@ pub fn link(
     // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
     let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
     if matches!(system, System::Musl { .. }) {
-        for written in [&ordered, &trimmed] {
+        for written in [&ordered, &trimmed, &unwinder] {
             let _ = std::fs::remove_file(written);
         }
     }

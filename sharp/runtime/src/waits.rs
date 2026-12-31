@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::os::fd::RawFd;
+use std::sync::OnceLock;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -26,13 +27,23 @@ thread_local! {
     static WANTED: RefCell<Vec<(RawFd, Interest)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Waits on the thread's event loop, once some call needs one. No program without such a call links the loop.
+static LOOPS: OnceLock<Pause> = OnceLock::new();
+
+/// Has each wait from now on run the thread's event loop.
+pub(crate) fn on_a_loop() {
+    LOOPS.get_or_init(|| wait_on_the_loop);
+}
+
 /// Has the next sleep end once `descriptor` is readable.
 pub(crate) fn want(descriptor: RawFd) {
+    on_a_loop();
     WANTED.with_borrow_mut(|wanted| wanted.push((descriptor, Interest::READABLE)));
 }
 
 /// Has the next sleep end once `descriptor` takes more.
 pub(crate) fn want_write(descriptor: RawFd) {
+    on_a_loop();
     WANTED.with_borrow_mut(|wanted| wanted.push((descriptor, Interest::WRITABLE)));
 }
 
@@ -117,6 +128,14 @@ pub extern "C" fn sharp_wait() {
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
+    match (LOOPS.get(), longest) {
+        (Some(wait), _) => wait(longest),
+        (None, Some(longest)) => std::thread::sleep(longest),
+        (None, None) => {}
+    }
+}
+
+fn wait_on_the_loop(longest: Option<Duration>) {
     if WANTED.with_borrow(|wanted| !wanted.is_empty()) {
         return database::run(waited(longest));
     }

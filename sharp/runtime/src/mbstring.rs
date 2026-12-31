@@ -120,7 +120,9 @@ unsafe extern "C" {
         substitute: u32,
     ) -> *mut ZendString;
     fn sharp_mb_kind(encoding: &Encoding) -> c_int;
-    fn sharp_mb_case_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8) -> usize;
+    fn sharp_mb_case_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8, broken: u32) -> usize;
+    fn sharp_mb_upper_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8, broken: u32) -> usize;
+    fn sharp_mb_lower_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8, broken: u32) -> usize;
     fn sharp_mb_buf_bytes(buffer: *const c_void, length: *mut usize) -> *const u8;
     fn sharp_mb_buf_state(buffer: *const c_void) -> c_uint;
     fn sharp_mb_buf_rewind(buffer: *mut c_void, length: usize, state: c_uint);
@@ -426,6 +428,7 @@ fn search() -> Search {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_encodings() {
     let _ = SEARCH.set(lookup);
+    let _ = CHANGE.set(change_case);
 }
 
 /// The deprecated encoding named last, which PHP does not warn of twice in a row.
@@ -990,10 +993,56 @@ where
         ));
     }
 
-    Ok(cased(mode, text, encoding))
+    Ok(cased(Case::of(mode), text, encoding))
 }
 
-fn cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
+/// A change of case, and what changes valid UTF-8 so. `UPPER` and `LOWER` link no table of another change.
+#[derive(Clone, Copy)]
+struct Case {
+    mode: i64,
+    direct: unsafe extern "C" fn(c_int, *const u8, usize, *mut u8, u32) -> usize,
+}
+
+const UPPER: Case = Case { mode: MB_CASE_UPPER, direct: sharp_mb_upper_utf8 };
+const LOWER: Case = Case { mode: MB_CASE_LOWER, direct: sharp_mb_lower_utf8 };
+
+impl Case {
+    const fn of(mode: i64) -> Self {
+        Self { mode, direct: sharp_mb_case_utf8 }
+    }
+
+    /// The change of valid UTF-8, in which each `broken`, unless it is 0, stands for a broken character.
+    fn valid(self, text: &[u8], broken: u32) -> Vec<u8> {
+        let mut changed = Vec::with_capacity(3 * text.len());
+        // SAFETY: the text is valid UTF-8, and the buffer holds 3 bytes for each of it.
+        let length =
+            unsafe { (self.direct)(self.mode as c_int, text.as_ptr(), text.len(), changed.as_mut_ptr(), broken) };
+        // SAFETY: the function wrote `length` bytes.
+        unsafe { changed.set_len(length) };
+
+        changed
+    }
+
+    /// The change of UTF-8 with broken characters.
+    fn broken(self, text: &[u8], encoding: &Encoding, substitution: (c_uint, u32)) -> Vec<u8> {
+        // Each broken character becomes a `?`, which has no case. A title goes on past one, so
+        // there a character for private use that the text has none of stands for them until then.
+        let titles = matches!(self.mode, MB_CASE_TITLE | 6);
+        let unused = |mark: &char| memmem::find(text, mark.encode_utf8(&mut [0; 4]).as_bytes()).is_none();
+        let mark = if titles { ('\u{E000}'..='\u{F8FF}').find(unused).map_or(0, u32::from) } else { 0 };
+        let written = if mark == 0 { substitution.1 } else { mark };
+
+        self.valid(&convert(text, encoding, encoding, substitution.0, written).0, mark)
+    }
+}
+
+/// What changes the case of a text in any encoding, and of one with broken characters where the program chose what to
+/// write for them.
+static CHANGE: OnceLock<Change> = OnceLock::new();
+
+type Change = fn(i64, &[u8], &Encoding, &Encoding, (c_uint, u32)) -> Vec<u8>;
+
+fn cased<T>(case: Case, chars: &T, encoding: &Encoding) -> Vec<u8>
 where
     T: Chars + ?Sized,
 {
@@ -1001,24 +1050,28 @@ where
     if let Some(valid) = valid_utf8(chars, encoding) {
         // ASCII changes byte by byte.
         if valid.is_ascii() {
-            match mode {
+            match case.mode {
                 MB_CASE_UPPER | 4 => return text.to_ascii_uppercase(),
                 MB_CASE_LOWER | 5 | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => return text.to_ascii_lowercase(),
                 _ => {}
             }
         }
-        let mut changed = Vec::with_capacity(3 * text.len());
-        // SAFETY: the text is valid UTF-8, and the buffer holds 3 bytes for each of it.
-        let length = unsafe { sharp_mb_case_utf8(mode as c_int, text.as_ptr(), text.len(), changed.as_mut_ptr()) };
-        if length != usize::MAX {
-            // SAFETY: the function wrote `length` bytes.
-            unsafe { changed.set_len(length) };
-            return changed;
-        }
+
+        return case.valid(text, 0);
     }
     let settings = settings();
+    let substitution = (settings.mode, settings.substitute);
+    if let Some(change) = CHANGE.get() {
+        return change(case.mode, text, encoding, encoding, substitution);
+    }
 
-    change_case(mode, text, encoding, encoding, (settings.mode, settings.substitute))
+    case.broken(text, encoding, substitution)
+}
+
+/// A text of UTF-8 with its case changed as a program does that names no other encoding.
+#[must_use]
+pub fn cased_directly(text: &[u8], mode: i64) -> Vec<u8> {
+    Case::of(mode).broken(text, utf8(), (SUBSTITUTE_CHAR, u32::from('?')))
 }
 
 /// PHP's `mb_strtoupper`.
@@ -1030,7 +1083,7 @@ pub fn mb_strtoupper<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) 
 where
     T: Chars + ?Sized,
 {
-    Ok(cased(MB_CASE_UPPER, text, encoding_of(encoding, "mb_strtoupper", 2, warn)?))
+    Ok(cased(UPPER, text, encoding_of(encoding, "mb_strtoupper", 2, warn)?))
 }
 
 /// PHP's `mb_strtolower`.
@@ -1042,7 +1095,7 @@ pub fn mb_strtolower<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) 
 where
     T: Chars + ?Sized,
 {
-    Ok(cased(MB_CASE_LOWER, text, encoding_of(encoding, "mb_strtolower", 2, warn)?))
+    Ok(cased(LOWER, text, encoding_of(encoding, "mb_strtolower", 2, warn)?))
 }
 
 fn first_cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
@@ -1062,12 +1115,12 @@ where
             return changed;
         }
         let (head, rest) = text.split_at(first.len_utf8());
-        let mut changed = cased(mode, head, encoding);
+        let mut changed = cased(Case::of(mode), head, encoding);
         changed.extend_from_slice(rest);
         return changed;
     }
     let first = substring(text, 0, 1, encoding);
-    let head = cased(mode, &first, encoding);
+    let head = cased(Case::of(mode), &first, encoding);
     if first == head {
         return text.to_vec();
     }
@@ -1859,6 +1912,7 @@ pub fn mb_substitute_character() -> Mixed {
 ///
 /// Returns PHP's `ValueError` for a `string` that names no way to substitute, or an int that is no code point.
 pub fn mb_set_substitute_character(substitute: &Mixed) -> Result<(), ValueError> {
+    let _ = CHANGE.set(change_case);
     let refused =
         |why: &str| ValueError(format!("mb_substitute_character(): Argument #1 ($substitute_character) {why}"));
     let new = match substitute {

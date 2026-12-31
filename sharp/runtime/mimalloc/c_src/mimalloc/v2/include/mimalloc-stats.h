@@ -78,6 +78,7 @@ typedef struct mi_stats_s
 
   MI_STAT_FIELDS()
 
+#ifndef MI_QUIET  // PHP#: nothing reads these, and each thread holds them
   // future extension
   mi_stat_count_t   _stat_reserved[4];
   mi_stat_counter_t _stat_counter_reserved[4];
@@ -85,6 +86,7 @@ typedef struct mi_stats_s
   // size segregated statistics
   mi_stat_count_t   malloc_bins[MI_BIN_HUGE+1];   // allocation per size bin
   mi_stat_count_t   page_bins[MI_BIN_HUGE+1];     // pages allocated per size bin
+#endif
 } mi_stats_t;
 
 #undef MI_STAT_COUNT

@@ -8778,8 +8778,13 @@ impl<'program, 'check> Front<'program, 'check> {
             passed.push(mir::Expression::Null(Type::Mixed));
             outputs.push((place, local, (kind, answer)));
         }
-        let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
         let (kind, answer) = self.table_kind(body, expression);
+        if kind == Type::Text
+            && let Some(digest) = builtins::digest(name, &passed[1..])
+        {
+            return Ok(Some(digest));
+        }
+        let called = mir::Expression::Runtime("sharp_library_row", Type::Mixed, passed);
         if outputs.is_empty() {
             return Ok(Some(table_answer(body, name, called, kind, answer)));
         }

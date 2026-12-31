@@ -60,6 +60,7 @@ use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::Item;
+use crate::mir::Json;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
 use crate::mir::Part;
@@ -73,6 +74,7 @@ use crate::mir::Unset;
 
 mod any;
 mod borrow;
+mod called;
 mod choose;
 mod copied;
 mod coroutine;
@@ -313,8 +315,8 @@ struct Runtime<'context> {
     write_int: FunctionValue<'context>,
     begin_line: FunctionValue<'context>,
     end_line: FunctionValue<'context>,
-    cycle_root: FunctionValue<'context>,
-    cycle_forget: FunctionValue<'context>,
+    /// Keeps an object the collector has to look at, and forgets one that is freed, where the program has any.
+    cycles: Option<[FunctionValue<'context>; 2]>,
     uncaught: FunctionValue<'context>,
     shutdown: FunctionValue<'context>,
     paused: FunctionValue<'context>,
@@ -487,6 +489,7 @@ fn emit<'context>(
 ) -> Result<trace::Traces<'context>, Failure> {
     let mut program = program.clone();
     for change in [
+        called::with_called,
         unused::with_used,
         sources::with_sources,
         statics::with_statics,
@@ -512,6 +515,7 @@ fn emit<'context>(
         flattened::with_flattened,
         lasting::with_lasting,
         turns::with_turns,
+        called::with_called,
     ] {
         program = change(program);
     }
@@ -584,6 +588,11 @@ fn emit<'context>(
     } else {
         ("mi_malloc", "mi_zalloc", "mi_free")
     };
+    let constructors = borrow::constructors(program);
+    let mut written_fields = borrow::written(program, &constructors);
+    let written_anywhere = written_fields.pop().unwrap_or_default();
+    let cyclic = borrow::cyclic(program, &constructors, &written_anywhere);
+    let collects = cycles::may_form(program, &cyclic);
     let runtime = Runtime {
         sets,
         copies,
@@ -602,8 +611,10 @@ fn emit<'context>(
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
         begin_line: module.add_function("sharp_console_begin_line", nothing.fn_type(&[], false), None),
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
-        cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
-        cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
+        cycles: collects.then(|| {
+            ["sharp_cycle_root", "sharp_cycle_forget"]
+                .map(|name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None))
+        }),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
         paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
@@ -649,11 +660,7 @@ fn emit<'context>(
     let counting = Counting::new(context, module, &runtime, false)?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
-    let constructors = borrow::constructors(program);
-    let mut written_fields = borrow::written(program, &constructors);
-    let written_anywhere = written_fields.pop().unwrap_or_default();
     let frees = flows::Frees::of(program, &written_fields);
-    let cyclic = borrow::cyclic(program, &constructors, &written_anywhere);
     let families = families(&program.classes);
     let mut classes = program
         .classes
@@ -1119,7 +1126,7 @@ fn emit<'context>(
         if let Some(first) = entry.get_first_instruction() {
             builder.position_before(&first);
         }
-        starts(context, module, program, &builder)?;
+        starts(context, module, program, &builder, collects)?;
 
         return Ok(traces);
     }
@@ -1130,7 +1137,7 @@ fn emit<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
     traces.unlisted(context, &builder, main);
-    starts(context, module, program, &builder)?;
+    starts(context, module, program, &builder, collects)?;
     keep_arguments(context, module, &builder, main)?;
     layouts::place_tables(context, module, &builder)?;
     if let Some(declare) = names_declared {
@@ -1200,6 +1207,7 @@ fn starts<'context>(
     module: &Module<'context>,
     program: &Program,
     builder: &Builder<'context>,
+    collects: bool,
 ) -> Result<(), Failure> {
     let ask = |symbol: &str| {
         let asked = module.add_function(symbol, context.void_type().fn_type(&[], false), None);
@@ -1212,6 +1220,12 @@ fn starts<'context>(
     }
     if names_encodings(program) {
         ask("sharp_encodings")?;
+    }
+    if collects {
+        ask("sharp_collects")?;
+    }
+    if program.classes.iter().any(|class| matches!(class.json, Some(Json::Secret(_)))) {
+        ask("sharp_seals")?;
     }
 
     Ok(())
@@ -1379,7 +1393,7 @@ impl<'context> ExceptionLayout<'context> {
         let slot = builder.build_struct_gep(object, held, Self::PREVIOUS, "")?;
         let previous = builder.build_load(pointer, slot, "")?;
         builder.build_call(counting.release, &[previous.into()], "")?;
-        builder.build_call(counting.forget, &[held.into()], "")?;
+        counting.forget(&builder, held)?;
         counting.give_number(&builder, object, held)?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
@@ -1735,7 +1749,8 @@ struct Counting<'context, 'module> {
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
     free: FunctionValue<'context>,
-    forget: FunctionValue<'context>,
+    /// None in a program that forms no cycle.
+    forget: Option<FunctionValue<'context>>,
     /// Takes PHP's number of a new object.
     take: FunctionValue<'context>,
     /// Gives a number back, and nothing for 0.
@@ -1791,8 +1806,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             };
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
-                let lives = context.append_basic_block(function, "lives");
-                let roots = context.append_basic_block(function, "roots");
+                let lives = if runtime.cycles.is_some() { context.append_basic_block(function, "lives") } else { done };
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, as sharp/runtime lays the count out.
                 let holders = builder.build_and(count, integer.const_int(layouts::BUFFERED, false).const_not(), "")?;
@@ -1806,6 +1820,12 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
                 builder.build_unconditional_branch(done)?;
+                let Some([root, _]) = runtime.cycles else {
+                    builder.position_at_end(done);
+                    builder.build_return(None)?;
+                    continue;
+                };
+                let roots = context.append_basic_block(function, "roots");
                 builder.position_at_end(lives);
                 let held = layouts::held_table(context, &builder, object)?;
                 let table = layouts::table_at(context, module, &builder, held)?;
@@ -1814,7 +1834,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let alone = builder.build_is_null(visit, "")?;
                 builder.build_conditional_branch(alone, done, roots)?;
                 builder.position_at_end(roots);
-                builder.build_call(runtime.cycle_root, &[object.into()], "")?;
+                builder.build_call(root, &[object.into()], "")?;
             }
             builder.build_unconditional_branch(done)?;
             builder.position_at_end(done);
@@ -1823,7 +1843,18 @@ impl<'context, 'module> Counting<'context, 'module> {
 
         let (take, give) = numbers(context, module, shared)?;
 
-        Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
+        let forget = runtime.cycles.map(|[_, forget]| forget);
+
+        Ok(Self { context, module, retain, release, free: runtime.free, forget, take, give })
+    }
+
+    /// Has the collector forget the object at `held`, which is about to be freed.
+    fn forget(&self, builder: &Builder<'context>, held: PointerValue<'context>) -> Result<(), Failure> {
+        if let Some(forget) = self.forget {
+            builder.build_call(forget, &[held.into()], "")?;
+        }
+
+        Ok(())
     }
 
     /// Writes what gives the number of the object at `held` back, once what it held is released.
@@ -1901,11 +1932,11 @@ impl<'context, 'module> Counting<'context, 'module> {
         let exception = before == EXCEPTION_HEADER;
         // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
         let visit = if exception {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forget(&builder, held)?;
             let visited: Vec<Type> = std::iter::once(Type::Object).chain(fields.iter().copied()).collect();
             self.visit(name, object, ExceptionLayout::PREVIOUS, &visited)?
         } else if cyclic {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forget(&builder, held)?;
             self.visit(name, object, before, fields)?
         } else {
             pointer.const_null()

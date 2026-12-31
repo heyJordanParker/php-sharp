@@ -13,6 +13,7 @@ use crate::bcmath;
 use crate::bcmath::Few;
 use crate::clock;
 use crate::file;
+use crate::hash;
 use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
@@ -99,12 +100,51 @@ macro_rules! of_one_string {
 of_one_string! {
     sharp_base64_encode base64::base64_encode,
     sharp_bin2hex string::bin2hex,
+    sharp_hash_sha256 hash::sha256,
+    sharp_hash_sha512 hash::sha512,
     sharp_rawurldecode url::rawurldecode,
     sharp_rawurlencode url::rawurlencode,
     sharp_strrev string::strrev,
     sharp_strtolower string::strtolower,
     sharp_strtoupper string::strtoupper,
     sharp_ucfirst string::ucfirst,
+    sharp_urldecode url::urldecode,
+    sharp_urlencode url::urlencode,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_equals(known: ManuallyDrop<Text>, given: ManuallyDrop<Text>) -> bool {
+    hash::hash_equals(&known, &given)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_getmypid() -> i64 {
+    process::getmypid()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_sys_get_temp_dir() -> Text {
+    Text::new(file::sys_get_temp_dir())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_path_is_dir(path: ManuallyDrop<Text>) -> bool {
+    file::is_dir(&path)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_path_is_file(path: ManuallyDrop<Text>) -> bool {
+    file::is_file(&path)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_hmac_sha256(data: ManuallyDrop<Text>, key: ManuallyDrop<Text>) -> Text {
+    Text::new(hash::hmac_sha256(&data, &key))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_hmac_sha512(data: ManuallyDrop<Text>, key: ManuallyDrop<Text>) -> Text {
+    Text::new(hash::hmac_sha512(&data, &key))
 }
 
 /// The functions of one `string` that give an int.
@@ -1188,7 +1228,7 @@ mod text {
     /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
-        Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
+        html::escaped(&text).map_or_else(|| Text::clone(&text), Text::new)
     }
 
     /// PHP's `htmlspecialchars_decode` with its default flags.

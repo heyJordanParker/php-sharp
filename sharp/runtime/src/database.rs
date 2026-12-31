@@ -113,6 +113,7 @@ fn event_loop() -> Handle {
 
 /// Starts `work`, and gives the number its answer is kept under.
 fn start(work: impl Future<Output = Result<Answer, Failure>> + Send + 'static) -> i64 {
+    crate::waits::on_a_loop();
     let here = here();
     let number = {
         let mut calls = lock(&here.calls);

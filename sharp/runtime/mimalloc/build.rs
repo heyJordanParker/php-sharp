@@ -115,6 +115,8 @@ fn main() {
         if !cargo_debug {
             build.define("MI_BUILD_RELEASE", None);
             build.define("NDEBUG", None);
+            // PHP#: a program neither prints what the allocator counts nor what it warns of.
+            build.define("MI_QUIET", None);
         }
     }
 

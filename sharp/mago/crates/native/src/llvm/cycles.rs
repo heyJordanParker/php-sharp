@@ -12,7 +12,34 @@ use super::COUNTED_TAG;
 use super::Counting;
 use super::Failure;
 use super::value_type;
+use crate::mir::Element;
+use crate::mir::Program;
 use crate::mir::Type;
+
+/// Whether objects of the program may lead back to themselves. Which of its classes do is known, and beside them it
+/// takes a container of values of any type, a paused body, whose locals no class tells of, an exception with a field
+/// that leads on beside its cause, which is older than it, or PHP's code.
+pub(super) fn may_form(program: &Program, cyclic: &[bool]) -> bool {
+    let holds_any = |kind: &Type| {
+        matches!(
+            kind,
+            Type::Array | Type::Async | Type::List(Element::Mixed) | Type::Table { values: Element::Mixed, .. }
+        )
+    };
+
+    cyclic.contains(&true)
+        || program.classes.iter().any(|class| {
+            let leads = |kind: &Type| class.exception.is_some() && kind.may_hold_objects();
+
+            class.numbered || class.fields.iter().any(|kind| *kind == Type::Mixed || holds_any(kind) || leads(kind))
+        })
+        || program.functions.iter().any(|function| {
+            let paused = function.asynchronous || function.yields.is_some();
+
+            paused || function.locals.iter().chain(&function.returns).any(holds_any)
+        })
+        || super::unused::finds_by_name(program)
+}
 
 impl<'context> Counting<'context, '_> {
     /// The function that calls what it is given on each slot of the object that holds a counted object, as

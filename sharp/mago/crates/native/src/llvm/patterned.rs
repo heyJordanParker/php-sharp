@@ -63,8 +63,17 @@ enum Tree {
 /// It holds how many kinds of bytes there are, the kind of each of the 256, and then for each state whether a text may
 /// end there, and the next state for each kind. The first state is the start.
 fn table(pattern: &[u8]) -> Option<Vec<u8>> {
-    let pattern = pattern.strip_prefix(b"/")?.strip_suffix(b"/")?;
-    let mut reader = Reader { pattern, at: 0 };
+    let (pattern, folds) = match pattern.strip_suffix(b"i") {
+        Some(pattern) => (pattern, true),
+        None => (pattern, false),
+    };
+    // Any other sign may stand around a pattern too, and a bracket closes with its other half.
+    let (around, pattern) = pattern.split_first()?;
+    if !b"/~#%@!".contains(around) {
+        return None;
+    }
+    let pattern = pattern.strip_suffix(&[*around])?;
+    let mut reader = Reader { pattern, at: 0, folds };
     let tree = reader.either()?;
     if reader.at != pattern.len() {
         return None;
@@ -78,6 +87,8 @@ fn table(pattern: &[u8]) -> Option<Vec<u8>> {
 struct Reader<'pattern> {
     pattern: &'pattern [u8],
     at: usize,
+    /// Whether a letter also means the same one in the other case.
+    folds: bool,
 }
 
 impl Reader<'_> {
@@ -150,7 +161,13 @@ impl Reader<'_> {
                 Tree::Bytes(bytes)
             }
             b'$' | b'*' | b'+' | b'?' | b'{' => return None,
-            byte => only(byte),
+            byte => {
+                let mut bytes = Box::new([false; 256]);
+                bytes[usize::from(byte)] = true;
+                self.fold(&mut bytes);
+
+                Tree::Bytes(bytes)
+            }
         })
     }
 
@@ -231,6 +248,7 @@ impl Reader<'_> {
             }
             bytes[usize::from(first)..=usize::from(last)].fill(true);
         }
+        self.fold(&mut bytes);
         if without {
             for byte in bytes.iter_mut() {
                 *byte = !*byte;
@@ -238,6 +256,14 @@ impl Reader<'_> {
         }
 
         Some(Tree::Bytes(bytes))
+    }
+
+    fn fold(&self, bytes: &mut Bytes) {
+        for byte in (b'a'..=b'z').filter(|_| self.folds) {
+            let (small, large) = (usize::from(byte), usize::from(byte.to_ascii_uppercase()));
+            let either = bytes[small] || bytes[large];
+            (bytes[small], bytes[large]) = (either, either);
+        }
     }
 
     /// The one byte that what stands after a `\` means, or none where it means several. The bytes get each of them.
