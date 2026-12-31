@@ -38,6 +38,7 @@ impl Checker<'_> {
         }
         self.tested_already(matched, &mut left);
 
+        eprintln!("MATCH {} {}", left.len(), self.types.shape(held) as u32);
         let mut fallback = None;
         let mut covering = None;
         let mut handled = Vec::new();
@@ -55,7 +56,7 @@ impl Checker<'_> {
                     continue;
                 };
                 let mut taken = Vec::new();
-                self.covers(pattern, &left, &handled, &mut taken);
+                self.covers(pattern, &left, &mut taken);
                 if taken.is_empty() {
                     continue;
                 }
@@ -108,20 +109,14 @@ impl Checker<'_> {
 
                         Some((Set::Closed, cases))
                     }
-                    NodeKind::Interface if self.sealed(class) => Some((Set::Closed, self.implementers(of))),
+                    NodeKind::Interface if self.modified(self.declarations.classes[class as usize].at, b"sealed") => {
+                        Some((Set::Closed, self.implementers(of)))
+                    }
                     _ => None,
                 }
             }
             _ => None,
         }
-    }
-
-    fn sealed(&mut self, class: u32) -> bool {
-        let at = self.declarations.classes[class as usize].at;
-
-        self.parts(at)
-            .into_iter()
-            .any(|part| self.kind(part) == NodeKind::Modifier && self.text(self.name(part)) == b"sealed")
     }
 
     /// Each class of the project that is an `of`.
@@ -171,20 +166,19 @@ impl Checker<'_> {
         self.text(tested).rsplit(|&byte| byte == b'\\').next() == Some(self.text(case))
     }
 
-    /// Adds to `taken` each of `left` that `pattern` handles whatever else is true of the value. One in `handled` is
-    /// added too, so a second arm for it shows.
-    fn covers(&mut self, pattern: At, left: &[Value], handled: &[Value], taken: &mut Vec<Value>) {
+    /// Adds to `taken` each of `left` that `pattern` handles whatever else is true of the value.
+    fn covers(&mut self, pattern: At, left: &[Value], taken: &mut Vec<Value>) {
         match self.kind(pattern) {
             NodeKind::Pattern => {
                 for part in self.parts(pattern) {
-                    self.covers(part, left, handled, taken);
+                    self.covers(part, left, taken);
                 }
             }
             NodeKind::BinaryPattern => {
                 let parts = self.parts(pattern);
                 if self.text(self.name(pattern)) != b"and" {
                     for part in parts {
-                        self.covers(part, left, handled, taken);
+                        self.covers(part, left, taken);
                     }
                 }
             }

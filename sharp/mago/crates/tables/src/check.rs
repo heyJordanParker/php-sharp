@@ -1339,6 +1339,10 @@ impl Checker<'_> {
                                 }
                             }
                             NodeKind::Literal => u64::from(self.name(tested)),
+                            NodeKind::PropertyAccess => match self.parts(tested).get(1) {
+                                Some(&case) => (2 << 32) | u64::from(self.name(case)),
+                                None => return,
+                            },
                             _ => return,
                         };
                         out.push(Atom { local: local as u32, test, holds });
