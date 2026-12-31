@@ -9,6 +9,14 @@ public class Handler // expect: too-wide-member, unused-class
         this.anything(one);
     }
 
+    public void two(Crate<Rootless> narrow, Crate<Object> wide) // expect: too-wide-member, imprecise-type
+    {
+        this.both(narrow, wide); // expect: invalid-argument
+        this.both(wide, narrow); // expect: invalid-argument
+    }
+
+    private void both<T>(Crate<T> first, Crate<T> second) {}
+
     private void wide(Crate<Object> held) {}
 
     private void sent(Sender<Rootless> held) {}

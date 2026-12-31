@@ -72,6 +72,11 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether the type argument `number` of `class` stays what it is, with no `out` or `in`.
+    pub(super) fn stays(&self, class: u32, number: usize) -> bool {
+        self.ways(class).get(number) == Some(&Way::Both)
+    }
+
     /// The way each type parameter of `class` may go, as its `out` or `in` says.
     fn ways(&self, class: u32) -> Vec<Way> {
         let at = self.declarations.classes[class as usize].at;

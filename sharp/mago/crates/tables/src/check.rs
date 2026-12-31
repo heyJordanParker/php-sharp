@@ -170,6 +170,9 @@ struct Checker<'tables> {
     condition_at: Option<At>,
     /// The type parameters that calls still open have written arguments for.
     written_arguments: Vec<TypeId>,
+    /// The type parameters of the call being read that an argument has fixed, as a type argument of a class that
+    /// stays what it is.
+    fixed_arguments: Vec<TypeId>,
     /// The plain PHP functions and methods whose result a caller must use.
     must_use: Vec<u32>,
     /// Whether the body is one that runs on no object: a static method's or a law's.
@@ -287,6 +290,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         lambdas: 0,
         condition_at: None,
         written_arguments: Vec::new(),
+        fixed_arguments: Vec::new(),
         must_use: Vec::new(),
         no_this: false,
         generator: false,
@@ -1021,6 +1025,7 @@ impl Checker<'_> {
             match given.iter().position(|one| one.0 == wanted) {
                 // A written type argument says what its parameter is.
                 Some(_) if self.written_arguments.contains(&wanted) => {}
+                Some(_) if self.fixed_arguments.contains(&wanted) => {}
                 Some(at) => given[at].1 = self.types.unite(given[at].1, value),
                 None => given.push((wanted, value)),
             }
@@ -1056,10 +1061,31 @@ impl Checker<'_> {
             if self.types.shape(wanted) == Shape::Iterable && self.types.shape(value) == Shape::Map {
                 taken.reverse();
             }
-            for (&one, &other) in asked.iter().zip(taken.iter()) {
-                self.learn(one, other, given);
+            let ways = match self.types.shape(wanted) {
+                Shape::Class => self.types.all[wanted as usize].key,
+                _ => 0,
+            };
+            for (number, (&one, &other)) in asked.iter().zip(taken.iter()).enumerate() {
+                if ways != 0 && self.types.shape(one) == Shape::Parameter && self.stays(ways, number) {
+                    self.fix(one, other, given);
+                } else {
+                    self.learn(one, other, given);
+                }
             }
         }
+    }
+
+    /// Learns that the type parameter `wanted` is `value` and no wider.
+    fn fix(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
+        if self.written_arguments.contains(&wanted) || self.fixed_arguments.contains(&wanted) || value == NEVER {
+            return self.learn(wanted, value, given);
+        }
+        match given.iter().position(|one| one.0 == wanted) {
+            Some(at) if self.fits(given[at].1, value) => given[at].1 = value,
+            Some(at) => given[at].1 = self.types.unite(given[at].1, value),
+            None => given.push((wanted, value)),
+        }
+        self.fixed_arguments.push(wanted);
     }
 
     fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
@@ -4565,6 +4591,12 @@ impl Checker<'_> {
     }
 
     fn given(&mut self, member: u32, arguments: Option<At>, given: &mut Given, at: At) {
+        let fixed = std::mem::take(&mut self.fixed_arguments);
+        self.given_each(member, arguments, given, at);
+        self.fixed_arguments = fixed;
+    }
+
+    fn given_each(&mut self, member: u32, arguments: Option<At>, given: &mut Given, at: At) {
         let written = arguments.map(|list| self.parts(list)).unwrap_or_default();
         let count = self.declarations.members[member as usize].parameters.len();
         let mut had = vec![false; count];
