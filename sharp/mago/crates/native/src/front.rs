@@ -6534,7 +6534,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 },
                 // Each case of an enum with data is a class of its own.
                 ClassLikeMember::EnumCase(_) if union => {}
-                ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
+                ClassLikeMember::EnumCase(case) => {
+                    if !self.checked.file().is_standard_library {
+                        named_constants.push(case.item.name().value.to_vec());
+                    }
+                    cases.push(self.case_declared(case)?);
+                }
                 // A law is proven when the program is checked, and a constant's value stands where it is read, so neither
                 // runs code.
                 ClassLikeMember::Law(_) => {}
@@ -7900,9 +7905,10 @@ impl<'program, 'check> Front<'program, 'check> {
 
             constant.items.iter().find(|item| item.name.value == name).map(|item| item.value)
         });
-        let Some(value) = value else {
+        let case = info.cases.get(name).map(|index| mir::Expression::Case(info.id, *index));
+        if value.is_none() && case.is_none() {
             return self.refuse(class.name, "A constant with no value");
-        };
+        }
         let mut body = Body {
             awaits: false,
             tables,
@@ -7919,11 +7925,14 @@ impl<'program, 'check> Front<'program, 'check> {
             copies: Vec::new(),
             field: None,
         };
-        let read = self.type_of(&body, value).and_then(|kind| {
-            let held = self.expression(&mut body, value)?;
+        let read = match (value, case) {
+            (Some(value), _) => self.type_of(&body, value).and_then(|kind| {
+                let held = self.expression(&mut body, value)?;
 
-            self.boxed_as(&body, value, kind, held)
-        });
+                self.boxed_as(&body, value, kind, held)
+            }),
+            (None, case) => Ok(mir::Expression::Boxed(Type::Object, Box::new(case.unwrap_or(mir::Expression::Int(0))))),
+        };
         // A value plain PHP cannot hold, such as a function, is refused where plain PHP reads it, and not before.
         let given = match read {
             Ok(given) => mir::Statement::Return(Some(given)),
