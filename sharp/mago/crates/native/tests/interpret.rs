@@ -739,7 +739,7 @@ final class Reads
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_walks_a_generator() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 final class Reads
 {
