@@ -276,7 +276,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     for at in std::mem::take(&mut checker.declarations.repeated) {
         checker.found("duplicate-definition", at);
     }
-    // repeats_outside
+    checker.repeats_outside();
     checker.record_reaches();
     checker.root_namespaces();
     checker.externs();
