@@ -19,9 +19,10 @@ public class ProofTest
     }
 
     [Test]
-    public void real()
+    public void real(bool flag)
     {
         const printer = new Printer(); // expect: effect-object-outside-module, real-effect-in-test
-        Expect.that(printer).not.toBe(null);
+        printer.print("");
+        Expect.that(flag).toBe(true);
     }
 }
