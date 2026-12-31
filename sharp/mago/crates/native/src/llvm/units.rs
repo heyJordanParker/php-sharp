@@ -72,13 +72,34 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     }
 }
 
+fn shape(module: &Module<'_>, stage: &str) {
+    let mut sizes: Vec<(usize, usize, String)> = Vec::new();
+    for function in module.get_functions() {
+        let blocks = function.get_basic_blocks();
+        if blocks.is_empty() {
+            continue;
+        }
+        let instructions: usize = blocks.iter().map(|block| block.get_instructions().count()).sum();
+        sizes.push((blocks.len(), instructions, function.get_name().to_string_lossy().into_owned()));
+    }
+    let blocks: usize = sizes.iter().map(|size| size.0).sum();
+    let instructions: usize = sizes.iter().map(|size| size.1).sum();
+    eprintln!("SHAPE {stage} total functions={} blocks={blocks} instructions={instructions}", sizes.len());
+    sizes.sort_by_key(|size| std::cmp::Reverse(size.1));
+    for (blocks, instructions, name) in sizes.iter().take(12) {
+        eprintln!("SHAPE {stage} fn blocks={blocks} instructions={instructions} {name}");
+    }
+}
+
 /// Optimizes the unit, and writes its object.
 fn compile(bitcode: &[u8]) -> Result<Written, String> {
     let (_, machine) = machine()?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
+    shape(&module, "before");
     module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+    shape(&module, "after");
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
