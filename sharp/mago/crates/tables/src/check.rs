@@ -1131,7 +1131,6 @@ impl Checker<'_> {
                 }
             }
         }
-        let list = self.child(at, NodeKind::FunctionLikeParameterList);
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let mut taken = self.parameter_of(member, number);
