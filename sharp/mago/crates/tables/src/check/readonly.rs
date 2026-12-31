@@ -100,9 +100,26 @@ impl Checker<'_> {
             && !self.readonly_method(member)
     }
 
-    /// Refuses a write into the slot at `at` when a readonly object holds it.
+    /// Whether `at` is a property of a struct, which only its constructor gives a value.
+    fn of_struct(&mut self, at: At) -> bool {
+        if !matches!(self.kind(at), NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess) {
+            return false;
+        }
+        let Some(&object) = self.parts(at).first() else {
+            return false;
+        };
+        let of = self.type_at(object);
+        let held = self.types.without(of, NULL);
+        let built = self.effects.building && self.is_this(object);
+
+        !built
+            && self.types.shape(held) == Shape::Class
+            && self.declarations.classes[self.types.all[held as usize].key as usize].kind == NodeKind::Struct
+    }
+
+    /// Refuses a write into the slot at `at` when a readonly object or a struct holds it.
     pub(super) fn frozen_write(&mut self, at: At) {
-        if self.in_readonly(at) {
+        if self.in_readonly(at) || self.of_struct(at) {
             self.found("invalid-property-write", at);
         }
     }

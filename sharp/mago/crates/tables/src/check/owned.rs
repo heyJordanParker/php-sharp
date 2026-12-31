@@ -102,7 +102,7 @@ impl Checker<'_> {
     }
 
     /// Whether `at` names `this`.
-    fn is_this(&mut self, at: At) -> bool {
+    pub(super) fn is_this(&mut self, at: At) -> bool {
         if self.kind(at) != NodeKind::ConstantAccess {
             return false;
         }

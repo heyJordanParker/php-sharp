@@ -101,6 +101,8 @@ struct Local {
     origin: owned::Origin,
     /// The value it was declared with.
     from: Option<At>,
+    /// Why it never changes, where it doesn't.
+    fixed: Option<locals::Fixed>,
 }
 
 /// The namespace of the engine's own functions.
@@ -1062,6 +1064,9 @@ impl Checker<'_> {
             if called != 0 {
                 self.declare(called, self.this, self.this);
                 self.given_to_the_method();
+                if !self.declarations.members[member as usize].mutates {
+                    self.fix(locals::Fixed::Parameter);
+                }
             }
         }
         for number in 0..self.declarations.members[member as usize].parameters.len() {
@@ -1073,6 +1078,7 @@ impl Checker<'_> {
             }
             self.declare(called, taken, taken);
             self.given_to_the_method();
+            self.fix(locals::Fixed::Parameter);
         }
         self.when(at);
         if abstracted {
@@ -1191,7 +1197,14 @@ impl Checker<'_> {
     // ---- locals
 
     fn declare(&mut self, called: Name, declared: TypeId, now: TypeId) {
-        self.locals.push(Local { name: called, declared, kept: None, origin: owned::Origin::Other, from: None });
+        self.locals.push(Local {
+            name: called,
+            declared,
+            kept: None,
+            origin: owned::Origin::Other,
+            from: None,
+            fixed: None,
+        });
         self.now.types.push(now);
         self.now.ranges.push(ranges::ALL);
     }
@@ -1622,6 +1635,9 @@ impl Checker<'_> {
                 let element = self.types.argument(declared, number);
                 let called = self.name(one);
                 self.declare(called, element, element);
+                if fixed {
+                    self.fix(locals::Fixed::Const);
+                }
             }
         } else {
             let called = self.name(named);
@@ -1629,6 +1645,9 @@ impl Checker<'_> {
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
                 local.from = from;
+            }
+            if fixed {
+                self.fix(locals::Fixed::Const);
             }
             if !fixed && let Some(local) = self.locals.last_mut() {
                 local.kept = Some(locals::Kept { read: false, change: None, lambdas: self.lambdas });
@@ -1800,11 +1819,13 @@ impl Checker<'_> {
                 if let Some(named) = self.child(one, NodeKind::LocalIdentifier) {
                     let called = self.name(named);
                     self.declare(called, part, part);
+                    self.fix(locals::Fixed::Each);
                 }
             }
         } else if let Some(named) = self.child(written, NodeKind::LocalIdentifier) {
             let called = self.name(named);
             self.declare(called, element, element);
+            self.fix(locals::Fixed::Each);
         }
     }
 
@@ -1892,6 +1913,9 @@ impl Checker<'_> {
                         self.types.argument(of, 0)
                     }
                     Shape::Map => {
+                        if self.kind(parts[1]) == NodeKind::LiteralString {
+                            self.found("invalid-array-index", parts[1]);
+                        }
                         let key = self.types.argument(of, 0);
                         let index = self.value(parts[1], key);
                         self.take(index, key, parts[1], "mismatched-array-index", "mismatched-array-index");
@@ -1981,6 +2005,11 @@ impl Checker<'_> {
                     self.parallel_write(one);
                     self.frozen_write(one);
                     self.counted(one);
+                    if let Some(local) = self.read(one) {
+                        self.assigns(local, one);
+                    } else if let Some(local) = self.index_root(one) {
+                        self.changes_collection(local, one);
+                    }
                 }
                 match parts.first().and_then(|&one| self.read(one)) {
                     Some(local) => self.assigned(local),
@@ -2106,9 +2135,21 @@ impl Checker<'_> {
             return ANY;
         };
         let operator = self.text(self.name(operator)).to_vec();
+        if self.writes_no_local(target) {
+            self.value(value, ANY);
+
+            return ANY;
+        }
         let indexed = self.index_root(target).map(|local| (local, self.was_read(local)));
+        if let Some((local, _)) = indexed {
+            self.changes_collection(local, target);
+        }
         let (wanted, local) = match self.read(target) {
-            Some(local) => (self.locals[local].declared, Some(local)),
+            Some(local) => {
+                self.assigns(local, target);
+
+                (self.locals[local].declared, Some(local))
+            }
             None => {
                 self.writing = Some(target);
                 self.wrote_static = false;
@@ -2808,6 +2849,9 @@ impl Checker<'_> {
                 self.counted(before);
             }
             self.parallel_mutate(before);
+            if let Some((local, _)) = receiver {
+                self.changes_collection(local, before);
+            }
         }
         if let Some((local, read)) = receiver
             && alone
@@ -3174,6 +3218,7 @@ impl Checker<'_> {
                     if let Some(named) = self.child(parameter, NodeKind::DirectVariable) {
                         let called = self.name(named);
                         self.declare(called, type_of, type_of);
+                        self.fix(locals::Fixed::Parameter);
                     }
                     taken.push(type_of);
                 }
