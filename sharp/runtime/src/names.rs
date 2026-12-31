@@ -2927,6 +2927,15 @@ pub fn throw(value: Mixed) -> bool {
     true
 }
 
+/// Whether the value is an exception `Sharp` throws, which has no class of PHP's.
+pub(crate) fn thrown_by_sharp(value: &Mixed) -> bool {
+    let Mixed::Object(object) = value else {
+        return false;
+    };
+
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).thrown_by_sharp(object)
+}
+
 /// The object compiled code takes for what a text throws: one of a compiled class as it is, and one of a class the
 /// text declares as a new object of the closest compiled class above it, with its message, code and previous one.
 fn compiled_throwable(value: Mixed) -> Option<Mixed> {

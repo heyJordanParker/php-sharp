@@ -596,7 +596,9 @@ pub unsafe extern "C" fn sharp_instance(
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
     let held = holds(word, tag, tables);
     let value = Mixed::of_slot(&[word, tag]);
-    if held || crate::names::is_a(&value, &name) {
+    // An exception `Sharp` throws is a `Throwable`, and has no class of PHP's.
+    let thrown = name.eq_ignore_ascii_case(b"Throwable") && crate::names::thrown_by_sharp(&value);
+    if held || thrown || crate::names::is_a(&value, &name) {
         return object;
     }
     refused(&value, &told);
