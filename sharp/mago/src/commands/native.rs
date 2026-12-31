@@ -97,6 +97,14 @@ impl NativeCommand {
         mark("loaded");
         compile_library(&mut database, self.tests);
         mark("library");
+        {
+            let (count, bytes) = database
+                .files()
+                .filter(|file| is_compiled(file, self.tests))
+                .fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
+            let (all, total) = database.files().fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
+            eprintln!("STEP files compiled {count} bytes {bytes} all {all} bytes {total}");
+        }
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
