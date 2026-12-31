@@ -344,7 +344,7 @@ fn main() {
     for (size, data, needle) in
         [("short", SHORT, &b"o"[..]), ("long", long.as_slice(), &b"Hello, PHP# world!Hello"[..])]
     {
-        answered!("strrpos", size, |v| text(v.unwrap()), string::strrpos(black_box(data), needle));
+        answered!("strrpos", size, |v| text(v.unwrap()), string::strrpos(black_box(data), needle, 0).unwrap());
     }
     for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", spaced.as_slice())] {
         answered!("trim", size, |v| v.to_vec(), string::trim(black_box(data), None, &mut |_| {}));

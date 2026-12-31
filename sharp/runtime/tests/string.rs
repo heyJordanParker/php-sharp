@@ -208,9 +208,9 @@ fn strpbrk_and_strrpos_search_bytes() {
         strpbrk(b"abc", b""),
         Err(ValueError("strpbrk(): Argument #2 ($characters) must be a non-empty string"))
     );
-    assert_eq!(strrpos(b"a.b.c", b"."), Some(3));
-    assert_eq!(strrpos(b"abc", b""), Some(3));
-    assert_eq!(strrpos(b"abc", b"."), None);
+    assert_eq!(strrpos(b"a.b.c", b".", 0), Ok(Some(3)));
+    assert_eq!(strrpos(b"abc", b"", 0), Ok(Some(3)));
+    assert_eq!(strrpos(b"abc", b".", 0), Ok(None));
 }
 
 #[test]
