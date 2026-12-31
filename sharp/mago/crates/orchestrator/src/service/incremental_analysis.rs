@@ -119,6 +119,7 @@ use mago_syntax::cst::built_in_generic_arity;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
+use mago_tables::Tables;
 use mago_word::Word;
 use mago_word::WordSet;
 
@@ -1334,6 +1335,8 @@ pub struct IncrementalAnalysisService {
     work: Option<Mutex<Work>>,
     /// The type each runtime test of each PHP# file reads, which the first compile of the database's files works out.
     runtime_tests: OnceLock<HashMap<FileId, mago_sharp_bridge::RuntimeTests>>,
+    /// The rows of each PHP# file the last analysis from scratch scanned, with the file they were read from.
+    read_rows: HashMap<FileId, (Arc<File>, Arc<Tables>)>,
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1342,6 +1345,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
         let mut debug = f.debug_struct("IncrementalAnalysisService");
         debug
             .field("runtime_tests", &self.runtime_tests.get().map(HashMap::len))
+            .field("read_rows", &self.read_rows.len())
             .field("database", &"<ReadDatabase>")
             .field("codebase", &"<CodebaseMetadata>")
             .field("symbol_references", &"<SymbolReferences>")
@@ -1522,6 +1526,7 @@ impl IncrementalAnalysisService {
             plain: None,
             last_change: None,
             runtime_tests: OnceLock::new(),
+            read_rows: HashMap::default(),
             hosted_alone: None,
             kept_hosted: Mutex::default(),
             stale_hosted: HashSet::default(),
@@ -3288,6 +3293,8 @@ impl IncrementalAnalysisService {
         let given = Mutex::new(if given.settings == Some(settings) { given.files } else { HashMap::default() });
         let keeping = self.keeps_scans;
         let kept = Mutex::new(HashMap::default());
+        let collects_rows = self.keeps_lowering_inputs || keeping;
+        let read = Mutex::new(HashMap::default());
         let scan_files = |files: Vec<Arc<File>>| {
             if let Some(compiling_bar) = &compiling_bar {
                 compiling_bar.inc_length(files.len() as u64);
@@ -3302,16 +3309,16 @@ impl IncrementalAnalysisService {
                 .zip(taken)
                 .map_init(LocalArena::new, |arena, (file, taken)| {
                     let content_hash = file.source_hash();
-                    let (metadata, codebase_scan, namespace_classes, reached) =
+                    let (metadata, codebase_scan, namespace_classes, reached, rows) =
                         match taken.filter(|scan| scan.file == file) {
-                            Some(Scan { metadata, namespace_classes, reached, .. }) => {
+                            Some(Scan { metadata, namespace_classes, reached, rows, .. }) => {
                                 let codebase_scan = codebase_scan_plan
                                     .as_deref()
                                     .map(|plan| plan.capture(&file, &metadata))
                                     .transpose()?
                                     .flatten();
 
-                                (metadata, codebase_scan, namespace_classes, reached)
+                                (metadata, codebase_scan, namespace_classes, reached, rows)
                             }
                             None => {
                                 let scanned = scan_file(
@@ -3324,18 +3331,24 @@ impl IncrementalAnalysisService {
                                     &ExternNamespaces::default(),
                                     reach,
                                     plain_uses,
+                                    collects_rows,
                                 )?;
                                 arena.reset();
 
                                 scanned
                             }
                         };
+                    if let Some(rows) = &rows {
+                        let scanned = (Arc::clone(&file), Arc::clone(rows));
+                        read.lock().unwrap_or_else(PoisonError::into_inner).insert(file.id, scanned);
+                    }
                     if keeping {
                         let scan = Scan {
                             file: Arc::clone(&file),
                             metadata: metadata.clone(),
                             namespace_classes: namespace_classes.clone(),
                             reached: reached.clone(),
+                            rows,
                         };
                         kept.lock().unwrap_or_else(PoisonError::into_inner).insert(file.id, scan);
                     }
@@ -3381,6 +3394,7 @@ impl IncrementalAnalysisService {
         }
         // A scan another analysis gave for a file this one doesn't hold, or holds otherwise, stands for nothing.
         drop(given);
+        self.read_rows = read.into_inner().unwrap_or_else(PoisonError::into_inner);
         if keeping {
             self.scans =
                 Scans { settings: Some(settings), files: kept.into_inner().unwrap_or_else(PoisonError::into_inner) };
@@ -3562,7 +3576,7 @@ impl IncrementalAnalysisService {
                     || (!extern_namespaces.is_empty() && is_sharp_name(&file.name))
             })
             .try_for_each_init(LocalArena::new, |arena, (file, _, metadata, codebase_scan, _)| {
-                (*metadata, *codebase_scan, _, _) = scan_file(
+                (*metadata, *codebase_scan, ..) = scan_file(
                     arena,
                     file,
                     self.parser_settings,
@@ -3572,6 +3586,7 @@ impl IncrementalAnalysisService {
                     extern_namespaces,
                     false,
                     self.settings.plain_uses,
+                    false,
                 )?;
                 arena.reset();
 
@@ -3592,7 +3607,7 @@ impl IncrementalAnalysisService {
         let mut scans = library
             .into_par_iter()
             .map_init(LocalArena::new, |arena, file| {
-                let (metadata, codebase_scan, named, _) = scan_file(
+                let (metadata, codebase_scan, named, ..) = scan_file(
                     arena,
                     &file,
                     self.parser_settings,
@@ -3602,6 +3617,7 @@ impl IncrementalAnalysisService {
                     &ExternNamespaces::default(),
                     reach,
                     self.settings.plain_uses,
+                    false,
                 )?;
                 arena.reset();
                 let content_hash = file.source_hash();
@@ -3798,7 +3814,7 @@ impl IncrementalAnalysisService {
                 files
                     .into_par_iter()
                     .map_init(LocalArena::new, |arena, file| {
-                        let (metadata, codebase_scan, named, reached) = scan_file(
+                        let (metadata, codebase_scan, named, reached, _) = scan_file(
                             arena,
                             file,
                             parser_settings,
@@ -3808,6 +3824,7 @@ impl IncrementalAnalysisService {
                             extern_namespaces,
                             reach,
                             plain_uses,
+                            false,
                         )?;
 
                         arena.reset();
@@ -6056,6 +6073,7 @@ struct Scan {
     metadata: CodebaseMetadata,
     namespace_classes: Vec<Word>,
     reached: WordSet,
+    rows: Option<Arc<Tables>>,
 }
 
 /// Serves `scans`, round by round through `autoloader`, the files Composer loads up front and the plain PHP vendor file
@@ -6137,7 +6155,8 @@ fn scan_file(
     extern_namespaces: &ExternNamespaces,
     reach: bool,
     plain_uses: bool,
-) -> Result<(CodebaseMetadata, Option<CodebaseScanFile>, Vec<Word>, WordSet), ExternalAnalyzerError> {
+    rows: bool,
+) -> Result<ScannedFile, ExternalAnalyzerError> {
     let program = parse_file_with_settings(arena, file, parser_settings);
     if program.has_errors() {
         tracing::warn!(
@@ -6168,8 +6187,21 @@ fn scan_file(
         }
     }
 
-    Ok((metadata, codebase_scan, resolved_names.namespace_classes().map(mago_word::word).collect(), reached))
+    // The compile checks the flat rows of each PHP# file, which this parse gives it.
+    let rows = (rows && program.dialect.is_sharp()).then(|| {
+        let mut rows = Tables::default();
+        rows.read_parsed(&file.name, program, &resolved_names);
+
+        Arc::new(rows)
+    });
+    let named = resolved_names.namespace_classes().map(mago_word::word).collect();
+
+    Ok((metadata, codebase_scan, named, reached, rows))
 }
+
+/// What one scan of a file gives: its metadata, what the codebase scan plan captured, the class-likes of its namespace
+/// that would win over a default one, the names it reaches, and its rows.
+type ScannedFile = (CodebaseMetadata, Option<CodebaseScanFile>, Vec<Word>, WordSet, Option<Arc<Tables>>);
 
 /// Each class-like `metadata` declares, by its name as written and whether it is PHP#, in order.
 fn declared_in(metadata: &CodebaseMetadata) -> Vec<(Word, bool)> {

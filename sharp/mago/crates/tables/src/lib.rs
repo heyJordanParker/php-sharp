@@ -152,15 +152,14 @@ impl Tables {
         one.offsets[row as usize].0 as usize
     }
 
-    /// Where each row of the file `name` holding `contents` stands, read again, as what a test reads is kept by it. A
-    /// list pattern's test stands on its `[` alone.
-    pub fn spans(arena: &LocalArena, name: &[u8], contents: &[u8]) -> Vec<(u32, u32)> {
-        let mut one = Self::default();
-        one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
-        let kinds = one.files.first().into_iter().flatten().map(|row| row.kind);
+    /// Where each row of the file read last stands, as what a test reads is kept by it. A list pattern's test stands
+    /// on its `[` alone.
+    #[must_use]
+    pub fn spans(&self) -> Vec<(u32, u32)> {
+        let kinds = self.files.last().into_iter().flatten().map(|row| row.kind);
 
         kinds
-            .zip(&one.offsets)
+            .zip(&self.offsets)
             .map(|(kind, &(start, end))| (start, if kind == NodeKind::ListPattern { start + 1 } else { end }))
             .collect()
     }
@@ -180,14 +179,39 @@ impl Tables {
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
         let resolved = NameResolver::new(arena).resolve(program);
+        self.read_parsed(&file.name, program, &resolved);
+    }
+
+    /// Reads the file `name`, already parsed and its names resolved, into rows.
+    pub fn read_parsed(&mut self, name: &[u8], program: &Program<'_>, resolved: &ResolvedNames<'_>) {
         self.offsets.clear();
-        let mut reader = Reader { tables: self, names: &resolved, program };
+        let mut reader = Reader { tables: self, names: resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
-        self.places.push(Place::of(&file.name));
-        self.paths.push(file.name.as_ref().into());
-        self.module_files.push(module_file(&file.name));
+        self.places.push(Place::of(name));
+        self.paths.push(name.into());
+        self.module_files.push(module_file(name));
         self.reading.clear();
+    }
+
+    /// Takes in the files of `read`, whose names are numbered apart, as reading each of them here would.
+    pub fn append(&mut self, read: &Self) {
+        let texts = read.names.texts.iter().map(|text| self.names.intern(text));
+        let named: Vec<Name> = std::iter::once(0).chain(texts).collect();
+        let before = self.files.len() as u32;
+        self.files.extend(
+            read.files.iter().map(|rows| {
+                rows.iter().map(|&row| Row { name: named[row.name as usize], ..row }).collect::<Box<[Row]>>()
+            }),
+        );
+        self.places.extend_from_slice(&read.places);
+        self.module_files.extend_from_slice(&read.module_files);
+        self.paths.extend_from_slice(&read.paths);
+        self.declarations.extend(read.declarations.iter().map(|one| Declaration {
+            name: named[one.name as usize],
+            file: before + one.file,
+            ..*one
+        }));
     }
 }
 
