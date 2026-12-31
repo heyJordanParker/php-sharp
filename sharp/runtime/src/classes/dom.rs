@@ -94,7 +94,7 @@ pub(crate) static LIST_CLASS: BuiltIn = BuiltIn {
     name: b"DOMNodeList",
     table: &LIST,
     make: refused,
-    methods: &[(b"__get", list_get), (b"item", item), (b"getIterator", get_iterator)],
+    methods: &[(b"__get", list_get), (b"count", length), (b"item", item), (b"getIterator", get_iterator)],
     statics: &[],
 };
 
@@ -469,12 +469,21 @@ unsafe extern "C" fn list_get(_: *const c_void, arguments: *const Words, count: 
         if name != b"length" {
             return undefined(object, &name);
         }
-        let found = list.0.borrow().named(list.1, &list.2).count();
-
-        Words::new(Mixed::Int(i64::try_from(found).unwrap_or(i64::MAX)))
+        counted(list)
     };
     // SAFETY: a method's call passes its arguments so.
     unsafe { listed(arguments, count, answer) }
+}
+
+fn counted(list: &List) -> Words {
+    let found = list.0.borrow().named(list.1, &list.2).count();
+
+    Words::new(Mixed::Int(i64::try_from(found).unwrap_or(i64::MAX)))
+}
+
+unsafe extern "C" fn length(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    unsafe { listed(arguments, count, |_, list, _| counted(list)) }
 }
 
 unsafe extern "C" fn item(_: *const c_void, arguments: *const Words, count: usize) -> Words {
