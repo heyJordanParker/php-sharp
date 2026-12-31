@@ -59,7 +59,9 @@ impl Checker<'_> {
                 if taken.is_empty() {
                     continue;
                 }
-                if taken.iter().all(|value| handled.contains(value)) {
+                // Today's check says nothing of a second arm for a case with values, whose names differ.
+                let bound = matches!(taken[0], Value::Case(_)) && self.child(pattern, NodeKind::TypePattern).is_some();
+                if !bound && taken.iter().all(|value| handled.contains(value)) {
                     self.found("impossible-type-comparison", pattern);
                     if matches!(taken[0], Value::Class(_)) {
                         self.found("unreachable-match-arm", pattern);
@@ -198,6 +200,15 @@ impl Checker<'_> {
                 let Some(hint) = self.child(pattern, NodeKind::Hint) else {
                     return;
                 };
+                // A case with values, as `Result.Ok(T value)`, is written as a type.
+                if let Some(case) = self.case(hint) {
+                    taken.extend(left.iter().copied().filter(|&value| {
+                        matches!(value, Value::Case(member)
+                            if self.ends_in(case, self.declarations.members[member as usize].name))
+                    }));
+
+                    return;
+                }
                 let wanted = self.hint(hint, self.class, self.member);
                 for &value in left {
                     if let Value::Class(one) = value
