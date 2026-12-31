@@ -3046,9 +3046,16 @@ impl Checker<'_> {
                     self.never_null(at, tested, "impossible-type-comparison");
                 }
                 // A condition that is all of an `is` is refused where the condition is.
+                let mut written = pattern;
+                while self.kind(written) == NodeKind::Pattern
+                    && let Some(&inner) = self.parts(written).first()
+                {
+                    written = inner;
+                }
                 if self.condition_at != Some(at)
-                    && self.kind(pattern) == NodeKind::TypePattern
-                    && let Some(hint) = self.child(pattern, NodeKind::Hint)
+                    && self.kind(written) == NodeKind::TypePattern
+                    && let Some(hint) = self.child(written, NodeKind::Hint)
+                    && self.case(hint).is_none()
                 {
                     let wanted = self.hint(hint, self.class, self.member);
                     if self.always_is(tested, wanted) {
