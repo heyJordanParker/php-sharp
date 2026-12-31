@@ -16,6 +16,7 @@ impl Checker<'_> {
     /// The level of `code` at `at`, which a comparison with `null` and a `readonly` hint raise or lower.
     pub(super) fn level(&self, code: &str, at: At) -> Level {
         match code {
+            "avoid-catching-error" => Level::Warning,
             "redundant-comparison" if self.names_null(at) => Level::Warning,
             "incompatible-readonly-modifier" if self.kind(at) == NodeKind::ReadonlyHint => Level::Warning,
             "impossible-condition"

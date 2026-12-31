@@ -22,6 +22,7 @@ mod plain_uses;
 mod query;
 mod ranges;
 mod readonly;
+mod rejected;
 mod routes;
 mod shape;
 mod stored;
@@ -135,6 +136,7 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    watched: Vec<rejected::Watched>,
     /// The built-ins, and each plain PHP class and function taken in so far.
     prelude: CodebaseMetadata,
     plain: &'tables dyn load::Plain,
@@ -239,6 +241,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         now: Locals { types: Vec::new(), ranges: Vec::new(), dead: false },
         uses: Vec::new(),
         lambdas: 0,
+        watched: Vec::new(),
         alone: None,
         compound: false,
         either: Vec::new(),
@@ -1114,6 +1117,14 @@ impl Checker<'_> {
                 }
             }
         }
+        let list = self.child(at, NodeKind::FunctionLikeParameterList);
+        let written = list.map_or_else(Vec::new, |list| self.parts(list));
+        let named = self.declarations.members[member as usize].name;
+        let overrides = self
+            .ancestors(class)
+            .into_iter()
+            .any(|above| self.declarations.classes[above as usize].members.contains_key(&named));
+        self.watched.clear();
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let mut taken = self.parameter_of(member, number);
@@ -1124,6 +1135,9 @@ impl Checker<'_> {
             self.declare(called, taken, taken);
             self.given_to_the_method();
             self.fix(locals::Fixed::Parameter);
+            if !overrides && let Some(&parameter) = written.get(number) {
+                self.watch(parameter);
+            }
         }
         self.when(at);
         if abstracted {
@@ -1140,6 +1154,7 @@ impl Checker<'_> {
         self.returns = returns;
         self.routes.clear();
         self.body(inner, at);
+        self.rejected_parameters(inner);
         self.route_chains(at);
         self.keep_calls(member);
     }
@@ -1214,6 +1229,20 @@ impl Checker<'_> {
                 self.ran(at, false, member | effects::OWN | takes, start);
             }
             None => self.loose(arguments),
+        }
+    }
+
+    /// Warns at each class of the plain PHP's `Error` that the `catch` hint at `at` names.
+    fn caught_errors(&mut self, at: At) {
+        let caught = self.hint(at, self.class, self.member);
+        let each = match self.types.shape(caught) {
+            Shape::Union => self.types.all[caught as usize].arguments.to_vec(),
+            _ => vec![caught],
+        };
+        for one in each {
+            if self.types.shape(one) == Shape::Class && self.outside_error(self.types.all[one as usize].key) {
+                self.found("avoid-catching-error", at);
+            }
         }
     }
 
@@ -1749,6 +1778,9 @@ impl Checker<'_> {
                                 let called = self.name(caught);
                                 self.declare(called, wanted, wanted);
                             }
+                            if let Some(hint) = hint {
+                                self.caught_errors(hint);
+                            }
                             if let Some(block) = self.child(one, NodeKind::Block) {
                                 self.statement(block);
                             }
@@ -2085,6 +2117,7 @@ impl Checker<'_> {
                 let full = parts.first().map_or(0, |&one| self.name(one));
                 let short = self.short_name(full);
                 if let Some(local) = self.local(short) {
+                    self.watched_read(local, at);
                     self.set_read(local, true);
                     self.parallel_read(Some(local), self.now.types[local]);
 

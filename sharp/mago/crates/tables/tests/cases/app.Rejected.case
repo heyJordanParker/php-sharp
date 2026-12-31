@@ -1,0 +1,85 @@
+namespace App;
+
+import Exception; // expect: php-exception-name
+
+public class Rejected
+{
+    private string? held = null; // expect: write-only-property
+
+    public string first(string? name) // expect: rejected-nullable-parameter
+    {
+        if (name == null) {
+            throw new Exception("x"); // expect: php-exception-name
+        }
+
+        return name;
+    }
+
+    public string second(string? name) => name ?? throw new Exception("x"); // expect: rejected-nullable-parameter, php-exception-name
+
+    public T third<T>(T? value) // expect: rejected-nullable-parameter
+    {
+        if (null == value) {
+            throw new Exception("x"); // expect: php-exception-name
+        }
+
+        return value;
+    }
+
+    public void fourth(string? name) // expect: rejected-nullable-parameter
+    {
+        const kept = name ?? throw new Exception("x"); // expect: php-exception-name
+    }
+
+    public string? read(string? name)
+    {
+        this.held = name;
+
+        return name ?? throw new Exception("x"); // expect: php-exception-name
+    }
+
+    public string assigned(string? name)
+    {
+        name = name ?? throw new Exception("x"); // expect: parameter-change, php-exception-name
+
+        return name;
+    }
+
+    public void sometimes(string? name, bool flag)
+    {
+        if (flag) {
+            const kept = name ?? throw new Exception("x"); // expect: php-exception-name
+        }
+    }
+
+    public string otherwise(string? name)
+    {
+        if (name == null) {
+            throw new Exception("x"); // expect: php-exception-name
+        } else {
+            return name;
+        }
+    }
+
+    public string both(string? one, string? two) // expect: rejected-nullable-parameter, rejected-nullable-parameter
+    {
+        if (one == null) {
+            throw new Exception("x"); // expect: php-exception-name
+        }
+        const kept = two ?? throw new Exception("x"); // expect: php-exception-name
+
+        return one;
+    }
+
+    public string returns(string? name, bool flag) // expect: rejected-nullable-parameter
+    {
+        if (name == null) {
+            throw new Exception("x"); // expect: php-exception-name
+        }
+        if (flag) {
+            return name;
+        } else {
+            return "";
+        }
+    }
+}

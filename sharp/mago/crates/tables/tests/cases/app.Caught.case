@@ -1,0 +1,18 @@
+namespace App;
+
+import Exception; // expect: php-exception-name
+import TypeError;
+import Vendor.Broke;
+
+public class Caught
+{
+    public void run()
+    {
+        try {
+            this.run();
+        } catch (TypeError wrong) { // expect: avoid-catching-error
+        } catch (Broke torn) { // expect: avoid-catching-error
+        } catch (Exception failed) {
+        }
+    }
+}
