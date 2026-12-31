@@ -344,6 +344,7 @@ impl Reader {
             depth: decoder.depth,
             level: decoder.level,
             maps: false,
+            objects: false,
         };
         let skipped = passes.value().is_ok();
         decoder.at = passes.at;
@@ -436,7 +437,7 @@ fn reader<'open>(address: i64) -> &'open mut Reader {
 pub extern "C" fn sharp_typed_open(json: ManuallyDrop<Text>) -> i64 {
     // SAFETY: the bytes stay where they are while the program holds the text.
     let json = unsafe { std::slice::from_raw_parts(json.as_ptr(), json.len()) };
-    let decoder = Decoder { json, at: 0, depth: DEPTH, level: 0, maps: true };
+    let decoder = Decoder { json, at: 0, depth: DEPTH, level: 0, maps: true, objects: false };
 
     Box::into_raw(Box::new(Reader { decoder, failed: false })) as i64
 }
