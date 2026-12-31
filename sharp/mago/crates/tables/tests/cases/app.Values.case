@@ -1,0 +1,47 @@
+namespace App;
+
+public class Values // expect: too-wide-member, unused-class
+{
+    public void onScalars(int number, string text, bool flag, float ratio) // expect: too-wide-member
+    {
+        number.go(); // expect: non-existent-method
+        number.value = 1; // expect: invalid-property-access
+        const a = number[0]; // expect: invalid-array-access
+        number(); // expect: invalid-callable
+        text.value = 2; // expect: invalid-property-access
+        const b = text.nothing; // expect: invalid-property-access
+        const c = text.length.size; // expect: non-existent-property
+        flag.go(); // expect: non-existent-method
+        const d = ratio.whole; // expect: invalid-property-access
+        text[0] = "a";
+        const e = flag[0]; // expect: invalid-array-access
+        for (const one of number) {} // expect: invalid-iterator
+        const f = new Gadget();
+        f();
+        const g = f[0]; // expect: invalid-array-access, invalid-array-index
+    }
+
+    public void onGadgets(Gadget gadget, Gauge gauge, List<int> list, Map<string, int> map) // expect: too-wide-member
+    {
+        gadget.nothing = 1; // expect: non-existent-property
+        const a = gadget.absent; // expect: non-existent-property
+        gadget.missing(); // expect: non-existent-method
+        Gadget.use(); // expect: invalid-static-method-access
+        gadget.build();
+        const b = Gadget.uses; // expect: invalid-static-property-access
+        const c = gadget.made;
+        const d = gadget.LIMIT; // expect: non-existent-property
+        const e = Gadget.NOPE; // expect: non-existent-property
+        Gadget.nope(); // expect: non-existent-method
+        const f = Gadget.nothing; // expect: non-existent-property
+        const g = Gauge.Huge; // expect: non-existent-property
+        const h = gauge.nothing; // expect: non-existent-property
+        gauge.go(); // expect: non-existent-method
+        const i = list.nothing; // expect: invalid-property-access
+        list.nothing = 1; // expect: invalid-property-access
+        const j = map.size.other; // expect: invalid-property-access
+        list["a"] = 1; // expect: parameter-change
+        const k = list["a"]; // expect: mismatched-array-index
+        const l = map[1]; // expect: mismatched-array-index, possibly-undefined-array-index
+    }
+}

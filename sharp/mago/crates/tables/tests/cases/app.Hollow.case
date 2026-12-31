@@ -1,0 +1,28 @@
+namespace App;
+
+public class Hollow // expect: too-wide-member, unused-class
+{
+    private int uses = 0;
+
+    public void maybes(int? maybe, string? text, Hollow? other) // expect: too-wide-member
+    {
+        maybe.go(); // expect: non-existent-method, possible-method-access-on-null
+        const a = maybe.value; // expect: invalid-property-access, possibly-null-property-access
+        const b = maybe[0]; // expect: possibly-invalid-array-access, possibly-null-array-access
+        maybe(); // expect: invalid-callable, invalid-callable
+        text.go(); // expect: non-existent-method, possible-method-access-on-null
+        const c = text.nothing; // expect: invalid-property-access, possibly-null-property-access
+        other(); // expect: invalid-callable
+        const d = other[0]; // expect: invalid-array-access, possibly-null-array-access
+        List<int> own = [1];
+        own["a"] = 1;
+        const e = own["a"]; // expect: mismatched-array-index
+        Map<string, int> map = ["a": 1];
+        map[1] = 2; // expect: mismatched-array-index, write-only-local
+        this.nothing(); // expect: non-existent-method
+        this.uses(); // expect: invalid-callable
+        const f = this.uses.size; // expect: invalid-property-access
+        const g = this.maybes.size; // expect: non-existent-property
+        null.go(); // expect: method-access-on-null
+    }
+}

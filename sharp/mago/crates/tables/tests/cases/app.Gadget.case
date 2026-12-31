@@ -1,0 +1,10 @@
+namespace App;
+
+public class Gadget // expect: too-wide-member
+{
+    public static int made { get; set; } = 0; // expect: too-wide-member
+    public int uses { get; set; } = 0; // expect: too-wide-member
+    public static void build() {} // expect: too-wide-member
+    public void use() {} // expect: too-wide-member
+    public const int LIMIT = 3; // expect: too-wide-member
+}

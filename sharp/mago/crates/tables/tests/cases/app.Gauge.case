@@ -1,0 +1,7 @@
+namespace App;
+
+public enum Gauge // expect: too-wide-member
+{
+    case Small;
+    case Big;
+}
