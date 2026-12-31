@@ -22,7 +22,12 @@ public static class IterableMembers
 
         public Iterable<T> take(int count)
         {
-            if (count <= 0) {
+            if (count < 0) {
+                throw new ArgumentException(
+                    "Sharp\\Internal\\Sequence::take(): Argument #1 ($count) must be greater than or equal to 0",
+                );
+            }
+            if (count == 0) {
                 return;
             }
             let taken = 0;
