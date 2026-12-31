@@ -95,6 +95,9 @@ pub struct Report {
     /// The type of each expression a body writes, each written type and each local declared without one, by file
     /// and row, which compiling and law proving read. A file where none was checked has no rows here.
     pub answers: Vec<Vec<TypeId>>,
+    /// The member each call, `new` and member access runs, by the file and row it is written at, with the type it
+    /// is read from.
+    pub targets: HashMap<(u32, u32), (u32, TypeId)>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
     /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
@@ -335,6 +338,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
             unknown: 0,
             types: 0,
             answers: Vec::new(),
+            targets: HashMap::default(),
             found: Vec::new(),
             why: BTreeMap::new(),
             repeats: Vec::new(),
@@ -3264,6 +3268,11 @@ impl Checker<'_> {
         rows[at.row as usize] = value;
     }
 
+    /// Keeps the member the call or access at `at` runs, read from a value of `of`.
+    fn runs(&mut self, at: At, member: u32, of: TypeId) {
+        self.report.targets.insert((at.file, at.row), (member, of));
+    }
+
     fn value_at(&mut self, at: At, wanted: TypeId) -> TypeId {
         self.report.expressions += 1;
         let parts = self.parts(at);
@@ -4675,6 +4684,7 @@ impl Checker<'_> {
 
             return self.unknown("a property of another type");
         };
+        self.runs(at, member, of);
         self.conditioned_value(member, at);
         if named {
             self.constructor_value(member, at);
@@ -5108,6 +5118,7 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
+        self.runs(at, member, of);
         if alone && self.must_use(member) {
             self.found("unused-method-call", at);
         }
@@ -5327,6 +5338,7 @@ impl Checker<'_> {
 
             return self.unknown("a function nothing declares");
         };
+        self.runs(at, member, NEVER);
         let mut given = Given::new();
         let start = self.effects.made.len();
         self.given(member, arguments, &mut given, at);
@@ -5506,6 +5518,7 @@ impl Checker<'_> {
         let externed = self.externed(called, b"__construct");
         match self.find(instance, named) {
             Some((constructor, _)) => {
+                self.runs(at, constructor, instance);
                 if own {
                     self.built_as_self(class, constructor, at);
                 }
