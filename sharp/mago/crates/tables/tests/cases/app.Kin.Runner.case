@@ -1,0 +1,8 @@
+namespace App.Kin;
+
+public interface Runner // expect: too-wide-member
+{
+    async int run();
+
+    int plain();
+}

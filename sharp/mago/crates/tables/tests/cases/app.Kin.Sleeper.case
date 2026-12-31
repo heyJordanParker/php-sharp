@@ -1,0 +1,77 @@
+namespace App.Kin;
+
+public class Sleeper : Runner // expect: too-wide-member
+{
+    private int stored = 0; // expect: unused-property
+
+    public Sleeper() : base() {}
+
+    public int run() => 1; // interface is async // expect: incompatible-async-modifier
+
+    public async int plain() => 1; // interface is not // expect: incompatible-async-modifier
+
+    public async int load() => 1; // expect: too-wide-member
+
+    public async void save() {} // expect: too-wide-member
+
+    public async Sleeper? find() => null; // expect: too-wide-member
+
+    public int take(int value) => value; // expect: too-wide-member
+
+    public int one() // expect: too-wide-member
+    {
+        return await this.load(); // expect: await-outside-async
+    }
+
+    public async int two() // expect: too-wide-member
+    {
+        return await 1; // expect: await-of-value
+    }
+
+    public async int three() // expect: too-wide-member
+    {
+        const pending = this.load();
+        const first = await pending;
+
+        return first + await pending; // expect: async-awaited-twice
+    }
+
+    public async int four() // expect: too-wide-member
+    {
+        this.save(); // expect: async-not-awaited
+        const unread = this.load(); // expect: async-not-awaited
+
+        return this.take(this.load()); // expect: async-needs-await
+    }
+
+    public async int five() // expect: too-wide-member
+    {
+        const value = this.load(); // expect: async-not-awaited
+        const sum = this.load() + 1; // expect: async-needs-await
+        if (this.load() > 0) { // expect: async-needs-await
+            return this.load(); // expect: async-needs-await
+        }
+
+        return "${this.load()}".length();
+    }
+
+    public async void six() // expect: too-wide-member
+    {
+        const lambda = () => await this.load(); // expect: await-outside-async
+        const found = await this.find()?.load(); // expect: async-needs-await, await-of-value
+        this.find()?.save(); // expect: async-needs-await, async-not-awaited
+    }
+
+    public int seven // expect: too-wide-member
+    {
+        get => await this.load(); // expect: await-outside-async
+    }
+
+    public async void eight(List<int> ids) // expect: too-wide-member
+    {
+        const all = ids.map(id => this.load());
+        const some = ids.filter(async id => await this.load() > 0); // expect: await-outside-async
+        const sorted = ids.map(async id => await this.load()); // expect: await-of-value
+        ids.forEach(id => this.save()); // expect: non-existent-method
+    }
+}
