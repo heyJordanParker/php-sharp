@@ -1,0 +1,18 @@
+namespace App.Loose;
+
+public class Declared // expect: too-wide-member, unused-class
+{
+    public extern int native(); // expect: native-body-outside-library, too-wide-member
+
+    public static int parse(string text) => 1; // expect: invalid-parse, too-wide-member
+
+    public void all(Function<void()> run) // expect: too-wide-member
+    {
+        const made = Declared.of; // expect: named-constructor-without-new
+        this.use(made, run);
+    }
+
+    public Declared.of() : this() {} // expect: too-wide-member
+
+    private void use(Any? ...all) {}
+}
