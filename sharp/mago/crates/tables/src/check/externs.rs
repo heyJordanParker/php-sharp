@@ -426,6 +426,19 @@ impl Checker<'_> {
 
     /// `extern namespace` names a library's class or function of PHP's root namespace, and gives its folder a
     /// namespace, which no other line gives another folder.
+    /// Whether an `extern namespace` line gives the namespace `written`.
+    pub(super) fn externed_namespace(&self, written: &[u8]) -> bool {
+        (0..self.tables.files.len() as u32).any(|file| {
+            (0..self.tables.files[file as usize].len() as u32).map(|row| At { file, row }).any(|at| {
+                self.kind(at) == NodeKind::Extern
+                    && self
+                        .parts(at)
+                        .into_iter()
+                        .any(|one| self.kind(one) == NodeKind::Identifier && self.text(self.name(one)) == written)
+            })
+        })
+    }
+
     fn extern_namespace(&mut self, at: At, target: At, name: At, given: &mut Vec<(Vec<u8>, Vec<u8>)>) {
         let namespace = self.text(self.name(target)).to_vec();
         // The name is written as the library declares it, whatever the file's namespace makes of it.

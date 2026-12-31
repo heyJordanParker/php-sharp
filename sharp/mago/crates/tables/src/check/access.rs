@@ -62,18 +62,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Refuses an import of an `internal` class from outside its namespace.
-    pub(super) fn imports(&mut self) {
-        for (at, full) in self.declarations.imported.clone() {
-            if let Some(&class) = self.declarations.by_name.get(&full)
-                && self.declarations.classes[class as usize].internal
-                && !self.within(class, at)
-            {
-                self.found("internal-access", at);
-            }
-        }
-    }
-
     /// The row of the name the member at `at` declares, which its attributes stand before.
     pub(super) fn named_at(&self, at: At) -> At {
         let rows = &self.tables.files[at.file as usize];
