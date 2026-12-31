@@ -90,11 +90,14 @@ pub unsafe extern "C" fn sharp_trace_table(table: *const Table) {
     let _ = TRACED.set(Traced { functions, sites });
 }
 
+/// libunwind's frame of a call.
+#[cfg(not(all(target_arch = "x86_64", target_env = "musl")))]
 #[repr(C)]
 struct Context {
     _private: [u8; 0],
 }
 
+#[cfg(not(all(target_arch = "x86_64", target_env = "musl")))]
 unsafe extern "C" {
     fn _Unwind_Backtrace(each: unsafe extern "C" fn(*mut Context, *mut c_void) -> c_int, passed: *mut c_void) -> c_int;
     fn _Unwind_GetIP(context: *mut Context) -> usize;
@@ -109,6 +112,7 @@ pub(crate) fn entered(work: &mut dyn FnMut()) {
     std::hint::black_box(&work);
 }
 
+#[cfg(not(all(target_arch = "x86_64", target_env = "musl")))]
 unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     // SAFETY: `passed` is the list `levels` gives.
     let returns = unsafe { &mut *passed.cast::<Vec<usize>>() };
@@ -118,25 +122,42 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     0
 }
 
+/// The calls the stack is in, the innermost first, each as where it returns to and where its function starts.
+#[cfg(not(all(target_arch = "x86_64", target_env = "musl")))]
+fn calls() -> Vec<(usize, usize)> {
+    let mut returns: Vec<usize> = Vec::new();
+    // SAFETY: `each` reads `passed` as the list it is.
+    unsafe { _Unwind_Backtrace(each, (&raw mut returns).cast()) };
+    let function = |returns: usize| {
+        let call = std::ptr::without_provenance_mut(returns.saturating_sub(1));
+
+        // SAFETY: the unwinder answers for any address, with null for one of no function.
+        unsafe { _Unwind_FindEnclosingFunction(call) }.addr()
+    };
+
+    returns.into_iter().map(|returns| (returns, function(returns))).collect()
+}
+
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+fn calls() -> Vec<(usize, usize)> {
+    let mut calls = Vec::new();
+    crate::walk::frames(&mut |frame| calls.push((frame.returns, frame.function)));
+
+    calls
+}
+
 /// The functions of the program the thread is in, the innermost first, with `None` where a run of the interpreter
 /// stands, or `None` in a program with no table.
 #[must_use]
 pub fn levels() -> Option<Vec<Option<Level>>> {
     let traced = TRACED.get()?;
-    let mut returns: Vec<usize> = Vec::new();
-    // SAFETY: `each` reads `passed` as the list it is.
-    unsafe { _Unwind_Backtrace(each, (&raw mut returns).cast()) };
-
     let mut levels = Vec::new();
-    for address in returns {
-        // A frame holds where its call returns to, one past the call.
-        let call = address.saturating_sub(1);
-        // SAFETY: the unwinder answers for any address, with null for one of no function.
-        let function = unsafe { _Unwind_FindEnclosingFunction(std::ptr::without_provenance_mut(call)) };
-        if function.addr() == entered as *const () as usize {
+    for (returns, function) in calls() {
+        if function == entered as *const () as usize {
             levels.push(None);
         }
-        traced.at(call, &mut levels);
+        // A frame holds where its call returns to, one past the call.
+        traced.at(returns.saturating_sub(1), &mut levels);
     }
 
     Some(levels)

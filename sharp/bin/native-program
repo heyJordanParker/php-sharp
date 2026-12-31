@@ -31,11 +31,13 @@ cd "$root/sharp/mago"
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
-  local target=$2 archive cargo
+  local target=$2 archive cargo flags=()
   case $1 in
     runtime)
       cargo=(cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib
         --crate-type staticlib)
+      # A panic in it ends the program, so the program links none of what goes back over a stack.
+      flags=(-- -C panic=abort)
       archive=libsharp_runtime.a
       ;;
     interpreter)
@@ -54,7 +56,7 @@ build_library() {
       ;;
   esac
   "$root/sharp/bin/record" "cargo build of the native $1 library" -- "${cargo[@]}" --target-dir "$target" \
-    ${runtime_target[@]+"${runtime_target[@]}"}
+    ${runtime_target[@]+"${runtime_target[@]}"} ${flags[@]+"${flags[@]}"}
   mkdir -p "$build/native-libraries"
   cp "$target/$profile/$archive" "$build/native-libraries/$archive"
 }

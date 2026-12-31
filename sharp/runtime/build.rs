@@ -370,11 +370,15 @@ fn handles() {
     cc::Build::new().file("src/handles.c").compile("sharp_handles");
 }
 
-/// What libunwind writes with in a program that links musl.
+/// What libunwind writes with in a program that links musl, and what stands in for it where src/walk.rs walks the stack.
 fn messages() {
     println!("cargo::rerun-if-changed=src/messages.c");
+    println!("cargo::rerun-if-changed=src/unwinder.c");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
         cc::Build::new().file("src/messages.c").compile("sharp_messages");
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+            cc::Build::new().file("src/unwinder.c").compile("sharp_unwinder");
+        }
     }
 }
 

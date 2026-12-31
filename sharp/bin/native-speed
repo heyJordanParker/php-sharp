@@ -15,7 +15,7 @@ SHARP_IMAGE=build "$root/sharp/docker/run" timeout 900 sh -c 'cd sharp/mago &&
   channel="$(sed -n "s/^channel = \"\(.*\)\"$/\1/p" /src/rust-toolchain.toml)" &&
   export CARGO_TARGET_DIR=/src/'"$build"' RUSTUP_HOME=/src/sharp/build/rustup "CC_$(echo "$triple" | tr - _)=gcc" &&
   /src/sharp/bin/network rustup toolchain install "$channel" --profile minimal --component clippy --target "$triple" &&
-  cargo rustc --locked --release -p sharp-runtime --lib --crate-type staticlib --target "$triple" &&
+  cargo rustc --locked --release -p sharp-runtime --lib --crate-type staticlib --target "$triple" -- -C panic=abort &&
   cargo bench --locked -p sharp-runtime --bench theirs --no-run &&
   cp "$(ls -t "$CARGO_TARGET_DIR"/release/deps/theirs-* | grep -v "\.d$" | head -1)" "$CARGO_TARGET_DIR/theirs" &&
   built="/src/sharp/build/$platform/mago-native/debug" &&

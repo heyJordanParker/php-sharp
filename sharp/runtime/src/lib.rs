@@ -103,6 +103,8 @@ pub mod value;
 pub mod var;
 pub mod version;
 pub mod waits;
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+mod walk;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]
