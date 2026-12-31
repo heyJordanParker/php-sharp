@@ -657,6 +657,7 @@ impl Declared<'_> {
 
 impl CodebaseMetadata {
     /// Sizes for a profile.
+    #[must_use]
     pub fn field_sizes(&self) -> Vec<(&'static str, usize)> {
         vec![
             ("short_names", encode_part(&self.short_names).map_or(0, |bytes| bytes.len())),
