@@ -149,6 +149,10 @@ struct Checker<'tables> {
     declared_read: bool,
     /// The condition of the `if` or loop being read.
     condition_at: Option<At>,
+    /// The type parameters that calls still open have written arguments for.
+    stated: Vec<TypeId>,
+    /// Whether a written type argument's bound is being read.
+    bounding: bool,
     /// The built-ins, and each plain PHP class and function taken in so far.
     prelude: CodebaseMetadata,
     plain: &'tables dyn load::Plain,
@@ -257,6 +261,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         uses: Vec::new(),
         lambdas: 0,
         condition_at: None,
+        stated: Vec::new(),
+        bounding: false,
         declared_read: false,
         alone: None,
         compound: false,
@@ -592,7 +598,11 @@ impl Checker<'_> {
             return self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | at as u32, &[]);
         }
         match self.class_named(called, at) {
-            Some(found) => self.types.make(Shape::Class, found, given),
+            Some(found) => {
+                self.hinted_bounds(found, given, at);
+
+                self.types.make(Shape::Class, found, given)
+            }
             None => {
                 self.undeclared(at);
 
@@ -951,6 +961,8 @@ impl Checker<'_> {
     fn learn(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
         if self.types.shape(wanted) == Shape::Parameter {
             match given.iter().position(|one| one.0 == wanted) {
+                // A written type argument says what its parameter is.
+                Some(_) if self.stated.contains(&wanted) => {}
                 Some(at) => given[at].1 = self.types.unite(given[at].1, value),
                 None => given.push((wanted, value)),
             }
@@ -3332,9 +3344,42 @@ impl Checker<'_> {
             return;
         };
         let bound = self.apply(bound, given);
-        if !self.fits(argument, bound) {
+        // What holds no object compares by value, so it is `Equatable` already.
+        let equatable = self.is_named(bound, &[b"Sharp\\Equatable"]) && self.scalar(argument);
+        if !equatable && !self.fits(argument, bound) {
             self.found_once("template-constraint-violation", at);
         }
+    }
+
+    /// Refuses the call at `at` when an argument fixes a type parameter of `member` outside its bound, and forgets
+    /// the call's written type arguments.
+    fn inferred_bounds(&mut self, member: u32, given: &Given, at: At) {
+        let count = self.declarations.members[member as usize].type_parameters().len();
+        for number in 0..count {
+            let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
+            if self.stated.contains(&parameter) {
+                self.stated.retain(|&one| one != parameter);
+            } else if let Some(&(_, argument)) = given.iter().find(|one| one.0 == parameter) {
+                self.bounded(parameter, argument, given, at);
+            }
+        }
+    }
+
+    /// Refuses a type argument of `class` written in a type that isn't of its parameter's bound.
+    fn hinted_bounds(&mut self, class: u32, arguments: &[TypeId], at: At) {
+        let project = (at.file as usize) < self.tables.files.len() && !self.library(at.file);
+        // A bound may name the type it bounds, which is read once.
+        if !project || self.bounding {
+            return;
+        }
+        self.bounding = true;
+        let mut given = Given::new();
+        for (number, &argument) in arguments.iter().enumerate() {
+            let parameter = self.types.make(Shape::Parameter, 0x8000_0000 | (class << 8) | number as u32, &[]);
+            given.push((parameter, argument));
+            self.bounded(parameter, argument, &given, at);
+        }
+        self.bounding = false;
     }
 
     /// The hint a type parameter is bound by.
@@ -3793,6 +3838,7 @@ impl Checker<'_> {
                 let argument = self.hint(hint, self.class, self.member);
                 let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
                 given.push((parameter, argument));
+                self.stated.push(parameter);
                 self.bounded(parameter, argument, &given, hint);
             }
         }
@@ -3805,6 +3851,7 @@ impl Checker<'_> {
         let site = self.parallel_start(member, of, arguments);
         let held = self.values_held();
         self.given(member, arguments, &mut given, at);
+        self.inferred_bounds(member, &given, at);
         if site == Some(true) {
             self.parallel_end(None);
         } else if site == Some(false) {
