@@ -2904,13 +2904,14 @@ impl Names {
 
     /// Whether the object is one of a compiled class that PHP throws.
     fn throws(&self, object: &Reference) -> bool {
-        if object.declared().is_some() {
-            return false;
-        }
-        // An object of no class is an exception `Sharp` throws.
-        self.tables
-            .get(&table(object.object()))
-            .is_none_or(|class| self.descends(class, b"exception") || self.descends(class, b"error"))
+        let class = object.declared().is_none().then(|| self.tables.get(&table(object.object()))).flatten();
+
+        class.is_some_and(|class| self.descends(class, b"exception") || self.descends(class, b"error"))
+    }
+
+    /// Whether the object is an exception `Sharp` throws, which has no class of PHP's.
+    fn thrown_by_sharp(&self, object: &Reference) -> bool {
+        object.declared().is_none() && !self.tables.contains_key(&table(object.object()))
     }
 }
 
@@ -2934,7 +2935,7 @@ fn compiled_throwable(value: Mixed) -> Option<Mixed> {
     };
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let Some(declared) = object.declared() else {
-        return names.throws(object).then_some(value);
+        return (names.throws(object) || names.thrown_by_sharp(object)).then_some(value);
     };
     let held = names.interpreted.get(declared as usize)?;
     let above = names.compiled_above(held)?;
@@ -2984,7 +2985,7 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let throwable = match &value {
         Mixed::Null => true,
-        Mixed::Object(object) => names.throws(object),
+        Mixed::Object(object) => names.throws(object) || names.thrown_by_sharp(object),
         _ => false,
     };
     drop(names);
