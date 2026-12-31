@@ -215,6 +215,15 @@ abstract class Assert
         self::fail('not contained: ' . $message);
     }
 
+    public static function assertNotContains($needle, iterable $haystack, string $message = ''): void
+    {
+        foreach ($haystack as $value) {
+            if ($value === $needle) {
+                self::fail('contained: ' . $message);
+            }
+        }
+    }
+
     public static function assertInstanceOf(string $class, $actual, string $message = ''): void
     {
         if (!$actual instanceof $class) {
@@ -325,6 +334,11 @@ abstract class TestCase extends Assert
     }
 
     protected function tearDown(): void
+    {
+    }
+
+    /** Counts an assertion the test made itself, which this shim does not count. */
+    public function addToAssertionCount(int $count): void
     {
     }
 
