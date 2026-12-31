@@ -1,0 +1,13 @@
+namespace Sharp.Data;
+
+[Attribute]
+public class Table
+{
+    public Table(string name = "") {}
+}
+
+[Attribute]
+public class Index
+{
+    public Index(string property, string second = "", bool isUnique = false) {}
+}

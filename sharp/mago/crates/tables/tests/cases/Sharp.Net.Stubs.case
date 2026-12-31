@@ -1,0 +1,7 @@
+namespace Sharp.Net;
+
+[Attribute]
+public class McpTool
+{
+    public McpTool(string description, string name = "") {}
+}

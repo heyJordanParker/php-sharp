@@ -1,0 +1,13 @@
+namespace Sharp;
+
+[Attribute]
+public class Key
+{
+    public Key(string name) {}
+}
+
+[Attribute]
+public class Tag
+{
+    public Tag(string name) {}
+}
