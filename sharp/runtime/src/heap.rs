@@ -154,8 +154,18 @@ const fn size_of_bin(bin: usize) -> usize {
 /// Whether a piece of `size` bytes has room for `wanted`, and goes back to the same list with either size.
 #[inline]
 pub(crate) const fn has_room(size: usize, wanted: usize) -> bool {
-    wanted <= LARGEST && bin_of(size) == bin_of(wanted)
+    is_piece(wanted) && bin_of(size) == bin_of(wanted)
 }
+
+/// Whether a list holds pieces for `size` bytes. What nearly fills whole pages takes those, which join the free ones
+/// beside them once they are given back, so a list that doubles takes the place of others.
+#[inline(always)]
+const fn is_piece(size: usize) -> bool {
+    size <= pages::PAGE || size <= LARGEST && (size - 1) % pages::PAGE < pages::PAGE - LEAST_LEFT
+}
+
+/// The bytes that memory leaves of its last page at most, where it takes whole pages.
+const LEAST_LEFT: usize = 512;
 
 /// `size` bytes, at most [`LARGEST`], which hold anything. It gives no null: a program with no memory left ends.
 #[inline(always)]
@@ -256,7 +266,7 @@ fn cut(index: usize) -> *mut u8 {
             let least = if size > SMALL { size.next_multiple_of(16) } else { (size * 8).next_multiple_of(16) };
             let run = bin.run.get().clamp(least, chunks::CHUNK);
             bin.run.set(run * 2);
-            let (start, left) = if run >= chunks::CHUNK / 2 {
+            let (start, left) = if run >= chunks::CHUNK / 8 {
                 chunks::chunk_of(size)
             } else {
                 // A run holds as many whole pieces as fit, so none of it stays unused.
@@ -281,6 +291,9 @@ fn cut(index: usize) -> *mut u8 {
 /// of it stays after it, so it grows into that. All of it goes before anything else is mapped, so a program never holds
 /// more for it.
 static SPARES: Mutex<[Spare; 4]> = Mutex::new([Spare::NONE; 4]);
+
+/// How many bytes they have.
+static SPARE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 struct Spare {
@@ -309,7 +322,20 @@ impl Spare {
 }
 
 fn spares<T>(with: impl FnOnce(&mut [Spare; 4]) -> T) -> T {
-    with(&mut SPARES.lock().unwrap_or_else(PoisonError::into_inner))
+    let mut spares = SPARES.lock().unwrap_or_else(PoisonError::into_inner);
+    let given = with(&mut spares);
+    SPARE.store(spares.iter().map(|spare| spare.size).sum(), Ordering::Relaxed);
+
+    given
+}
+
+/// Gives the spared memory back to the kernel where the program would hold more than it ever did with it and `more`
+/// bytes, which come from elsewhere.
+fn give_spares_beyond(more: usize) {
+    let spare = SPARE.load(Ordering::Relaxed);
+    if spare > 0 && written().saturating_add(signed(spare + more)) > MOST.load(Ordering::Relaxed) {
+        give_spares();
+    }
 }
 
 /// Memory of `size` bytes, a multiple of a mapping's, which hold anything.
@@ -415,7 +441,7 @@ impl Passing {
     #[cold]
     fn give(&mut self, next: usize) {
         let size = (next.min(self.end) - self.start) / pages::PAGE * pages::PAGE;
-        if HELD.load(Ordering::Relaxed) + signed(size) > MOST.load(Ordering::Relaxed) {
+        if written() + signed(size) > MOST.load(Ordering::Relaxed) {
             // SAFETY: nothing reads the bytes any more, as whoever made this says.
             unsafe { pages::give_to_kernel(self.start, size) };
             HELD.fetch_sub(signed(size), Ordering::Relaxed);
@@ -490,7 +516,41 @@ const STEP: isize = 64 * 1024;
 
 static HELD: AtomicIsize = AtomicIsize::new(0);
 
+/// The most of them that were written to at any time.
 static MOST: AtomicIsize = AtomicIsize::new(0);
+
+/// The bytes that memory grew by last, which its holder may not have reached yet, so the kernel may have them.
+static UNWRITTEN: AtomicIsize = AtomicIsize::new(0);
+
+/// The mappings that grew last, by where they start, and how many bytes each grew by.
+static GROWN: Mutex<[(usize, usize); 8]> = Mutex::new([(0, 0); 8]);
+
+/// The bytes the program holds that were written to, or may be.
+fn written() -> isize {
+    HELD.load(Ordering::Relaxed) - UNWRITTEN.load(Ordering::Relaxed)
+}
+
+/// Counts `after` bytes that may not be written to in place of `before`.
+fn unwritten(before: usize, after: usize) {
+    if before != after {
+        UNWRITTEN.fetch_add(signed(after) - signed(before), Ordering::Relaxed);
+    }
+}
+
+/// Says that the mapping at `old` is at `start` now and grew by `more` bytes, or is gone where that is nothing.
+fn mapping_grew(old: usize, start: usize, more: usize) {
+    let mut grown = GROWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = grown.iter().position(|&(start, _)| start == old);
+    let place = match known {
+        None if more == 0 => return,
+        None => grown.iter_mut().min_by_key(|(_, more)| *more),
+        Some(known) => grown.get_mut(known),
+    };
+    if let Some(place) = place {
+        unwritten(place.1, more);
+        *place = if more == 0 { (0, 0) } else { (start, more) };
+    }
+}
 
 static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
@@ -526,7 +586,7 @@ pub fn share() -> usize {
 /// The bytes the program holds, and the most it held.
 pub(crate) fn held() -> (usize, usize) {
     let held = HELD.load(Ordering::Relaxed) + PENDING.get();
-    let most = MOST.fetch_max(held, Ordering::Relaxed).max(held);
+    let most = MOST.load(Ordering::Relaxed).max(held);
 
     (usize::try_from(held).unwrap_or(0), usize::try_from(most).unwrap_or(0))
 }
@@ -544,7 +604,7 @@ fn count(change: isize) {
         if change <= 0 {
             return;
         }
-        MOST.fetch_max(held, Ordering::Relaxed);
+        MOST.fetch_max(held - UNWRITTEN.load(Ordering::Relaxed), Ordering::Relaxed);
         if usize::try_from(held).is_ok_and(|held| held > LIMIT.load(Ordering::Relaxed))
             && let Some(exhausted) = EXHAUSTED.get()
         {
@@ -576,11 +636,11 @@ enum Source {
 #[inline(always)]
 const fn source(layout: Layout) -> Source {
     let (size, align) = (layout.size(), layout.align());
-    if size <= LARGEST && align <= 16 {
+    if is_piece(if align > 8 { size.next_multiple_of(16) } else { size }) && align <= 16 {
         // A piece for a size that is a multiple of 16 starts at one.
         return Source::Piece(if align > 8 { size.next_multiple_of(16) } else { size });
     }
-    if align > pages::PAGE || align > 16 && size + align <= LARGEST {
+    if align > pages::PAGE || align > 16 && size + align <= pages::PAGE {
         return Source::Within;
     }
 
@@ -648,15 +708,24 @@ unsafe impl GlobalAlloc for Heap {
         match (source(layout), source(wanted)) {
             (Source::Piece(old), Source::Piece(new)) if bin_of(old) == bin_of(new) => return memory,
             (Source::Pages(old), Source::Pages(new)) => {
+                if new > old {
+                    chunks::give_empty(size - layout.size());
+                    give_spares_beyond(size - layout.size());
+                }
+                // SAFETY: the caller's contract.
+                let moved = unsafe { pages::resize(memory, old, new) };
+                if new > old && !moved.is_null() {
+                    pages::grew(moved, layout.size(), size);
+                }
                 count(signed(size) - signed(layout.size()));
 
-                // SAFETY: the caller's contract.
-                return unsafe { pages::resize(memory, old, new) };
+                return moved;
             }
             #[cfg(target_os = "linux")]
             (Source::Mapping(old), Source::Mapping(new)) => {
                 if new > old {
                     if grows_into_spare(memory as usize + old, new - old) {
+                        mapping_grew(memory as usize, memory as usize, new - old);
                         count(signed(size) - signed(layout.size()));
 
                         return memory;
@@ -669,6 +738,7 @@ unsafe impl GlobalAlloc for Heap {
                 // The kernel moves no memory that lies in two of its mappings, as what grew into a spare may, so its
                 // bytes are copied below.
                 if !std::ptr::eq(moved, libc::MAP_FAILED) {
+                    mapping_grew(memory as usize, moved as usize, new.saturating_sub(old));
                     count(signed(size) - signed(layout.size()));
                     widen(moved.cast(), new);
 
@@ -682,6 +752,11 @@ unsafe impl GlobalAlloc for Heap {
         if !moved.is_null() {
             // SAFETY: both hold the least of the two sizes, and are apart.
             unsafe { moved.copy_from_nonoverlapping(memory, layout.size().min(size)) };
+            match source(wanted) {
+                Source::Pages(_) if size > layout.size() => pages::grew(moved, layout.size(), size),
+                Source::Mapping(_) if size > layout.size() => mapping_grew(0, moved as usize, size - layout.size()),
+                _ => {}
+            }
             // SAFETY: the caller's contract.
             unsafe { self.dealloc(memory, layout) };
         }
@@ -697,6 +772,8 @@ fn larger(layout: Layout) -> *mut u8 {
     match source(layout) {
         Source::Piece(size) => take(size),
         Source::Pages(pages) => {
+            chunks::give_empty(layout.size());
+            give_spares_beyond(layout.size());
             count(signed(layout.size()));
 
             pages::take(pages).0
@@ -739,6 +816,7 @@ unsafe fn give_larger(memory: *mut u8, layout: Layout) {
             unsafe { pages::give(memory, pages) };
         }
         Source::Mapping(size) => {
+            mapping_grew(memory as usize, 0, 0);
             count(-signed(layout.size()));
             give_back(memory as usize, size);
         }
@@ -756,7 +834,7 @@ unsafe fn give_larger(memory: *mut u8, layout: Layout) {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
-    if size <= LARGEST { take(size) } else { large(size) }
+    if is_piece(size) { take(size) } else { large(size) }
 }
 
 /// Takes back the memory of an object of `size` bytes.
@@ -767,7 +845,7 @@ pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub unsafe extern "C" fn sharp_free(object: *mut u8, size: usize) {
-    if size <= LARGEST {
+    if is_piece(size) {
         // SAFETY: the caller's contract above.
         unsafe { give(object, size) }
     } else {

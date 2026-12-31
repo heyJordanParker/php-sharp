@@ -10,16 +10,18 @@
 
 use std::cell::Cell;
 use std::ptr::null_mut;
+use std::ptr::without_provenance_mut;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use super::HELD as HELD_BYTES;
 use super::MOST;
 use super::map_plain;
 use super::signed;
 use super::unmap;
+use super::unwritten;
+use super::written;
 
 pub(super) const PAGE: usize = 4096;
 
@@ -297,12 +299,18 @@ impl Free {
     }
 }
 
+/// Says how many of the last bytes of the run in use may never have been written to, and gives how many it said before.
+fn expect_unwritten(start: usize, bytes: usize) -> usize {
+    // SAFETY: the entry is of the region's table, and only who has the run reads or writes this part of it.
+    unsafe { std::mem::replace(&mut (*entry_of(start)).next, without_provenance_mut(bytes)).addr() }
+}
+
 /// Whether the program would hold more than it ever did with `more` bytes and the free pages it keeps.
 fn is_beyond(more: usize) -> bool {
     let kept = WRITTEN.load(Ordering::Relaxed) * PAGE;
     let most = MOST.load(Ordering::Relaxed);
 
-    kept > 0 && HELD_BYTES.load(Ordering::Relaxed).saturating_add(signed(kept + more)) > most + most / 32 + SLACK
+    kept > 0 && written().saturating_add(signed(kept + more)) > most + most / 32 + SLACK
 }
 
 /// Has the kernel take the memory of the free pages back where the program would hold more than it ever did with
@@ -336,11 +344,15 @@ pub(super) fn take(pages: usize) -> (*mut u8, bool) {
     if pages <= OWN {
         let own = HELD.with(|held| held[pages].take());
         if own != 0 {
+            expect_unwritten(own, 0);
             return (own as *mut u8, false);
         }
     }
 
-    free(|free| free.take(pages)).map_or((null_mut(), false), |(start, zeros)| (start as *mut u8, zeros))
+    free(|free| free.take(pages)).map_or((null_mut(), false), |(start, zeros)| {
+        expect_unwritten(start, 0);
+        (start as *mut u8, zeros)
+    })
 }
 
 /// Takes back a run of so many pages.
@@ -350,6 +362,7 @@ pub(super) fn take(pages: usize) -> (*mut u8, bool) {
 /// [`take`] gave it, and nothing reads or writes it after this.
 pub(super) unsafe fn give(start: *mut u8, pages: usize) {
     let mut gone = start.addr();
+    unwritten(expect_unwritten(gone, 0), 0);
     if pages <= OWN {
         gone = HELD.with(|held| held[pages].replace(gone));
         if gone == 0 {
@@ -358,6 +371,11 @@ pub(super) unsafe fn give(start: *mut u8, pages: usize) {
     }
     // SAFETY: the caller's contract above.
     free(|free| unsafe { free.give(gone, pages) });
+}
+
+/// Says that memory of `old` bytes grew into the run of `new` ones, whose last bytes nothing wrote to yet.
+pub(super) fn grew(start: *mut u8, old: usize, new: usize) {
+    unwritten(expect_unwritten(start.addr(), new - old), new - old);
 }
 
 /// Changes how many pages the run has, and gives where it is then, or null.
@@ -371,6 +389,10 @@ pub(super) unsafe fn resize(start: *mut u8, pages: usize, wanted: usize) -> *mut
     }
     let place = start.addr();
     if wanted < pages {
+        let before = expect_unwritten(place, 0);
+        let after = before.saturating_sub((pages - wanted) * PAGE);
+        expect_unwritten(place, after);
+        unwritten(before, after);
         // SAFETY: the caller gives up the pages past the ones it wants.
         free(|free| unsafe {
             Free::hold(entry_of(place), wanted);
@@ -387,6 +409,8 @@ pub(super) unsafe fn resize(start: *mut u8, pages: usize, wanted: usize) -> *mut
     let Some((moved, _)) = free(|free| free.take(wanted)) else {
         return null_mut();
     };
+    unwritten(expect_unwritten(place, 0), 0);
+    expect_unwritten(moved, 0);
     let moved = moved as *mut u8;
     // SAFETY: both hold the pages the run had, and are apart, and the caller gives up the old ones.
     unsafe {

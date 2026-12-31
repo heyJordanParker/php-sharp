@@ -21,12 +21,14 @@ use super::MOST;
 use super::SIZES;
 use super::area_of;
 use super::count;
+use super::give_spares_beyond;
 use super::hand_on;
 use super::pages::PAGE;
 use super::pages::give_to_kernel;
 use super::pages::keep_within;
 use super::signed;
 use super::size_of_bin;
+use super::written;
 
 /// The bytes of a chunk, which starts at a multiple of them.
 pub(super) const CHUNK: usize = 64 * 1024;
@@ -35,7 +37,7 @@ pub(super) const CHUNK: usize = 64 * 1024;
 const HEAD: usize = 64;
 
 /// The least memory that is free before chunks are looked for.
-const WORTH: usize = 1024 * 1024;
+const WORTH: usize = 512 * 1024;
 
 /// What a chunk whose memory the kernel took back has in place of its pieces.
 const GIVEN: usize = usize::MAX;
@@ -117,6 +119,7 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
     let chunk = empty().map_or_else(
         || {
             keep_within(CHUNK);
+            give_spares_beyond(CHUNK);
             count(signed(CHUNK));
 
             AREA.lock().unwrap_or_else(PoisonError::into_inner).chunk(pieces)
@@ -166,7 +169,7 @@ fn look_where_worth() {
     });
     let free = LISTED.load(Ordering::Relaxed) + own;
     let held = usize::try_from(HELD.load(Ordering::Relaxed)).unwrap_or_default();
-    if free.saturating_sub(LOOKED.load(Ordering::Relaxed)) < WORTH.max(held / 4) {
+    if free.saturating_sub(LOOKED.load(Ordering::Relaxed)) < WORTH.max(held / 8) {
         return;
     }
     look();
@@ -177,7 +180,7 @@ fn look_where_worth() {
 /// `more` bytes.
 pub(super) fn give_empty(more: usize) {
     keep_within(more);
-    if HELD.load(Ordering::Relaxed).saturating_add(signed(more)) <= MOST.load(Ordering::Relaxed) {
+    if written().saturating_add(signed(more)) <= MOST.load(Ordering::Relaxed) {
         return;
     }
     look_where_worth();
