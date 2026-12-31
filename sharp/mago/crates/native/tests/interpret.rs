@@ -483,7 +483,7 @@ class Direct
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Direct.php", source)], b"Direct", b"run", 1)?;
     functions.insert(0, printing(call));
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
 
     assert_eq!(
         compiled(&program)?,
