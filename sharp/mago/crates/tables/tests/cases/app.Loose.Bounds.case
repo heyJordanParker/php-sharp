@@ -1,0 +1,24 @@
+namespace App.Loose;
+
+public class Bounds // expect: too-wide-member, unused-class
+{
+    public void all(Rack<string> one) // expect: template-constraint-violation, too-wide-member
+    {
+        this.first<int>("a"); // expect: invalid-argument, template-constraint-violation
+        this.first(1); // expect: template-constraint-violation
+        this.equal<int>(1);
+        this.obj<int>(); // expect: template-constraint-violation
+        const made = new Rack<string>(); // expect: template-constraint-violation
+        this.use(one, made);
+    }
+
+    public List<Rack<int>> held() => []; // expect: template-constraint-violation, too-wide-member
+
+    private T first<T : Base>(T one) => one;
+
+    private void equal<T : Equatable>(T one) {}
+
+    private void obj<T : Object>() {}
+
+    private void use(Any? ...all) {}
+}
