@@ -291,7 +291,7 @@ impl Checker<'_> {
                 if self.width(member) < self.width(replaced) {
                     self.found("incompatible-property-access", at);
                 }
-                if self.get_only(replaced) && !self.get_only(member) {
+                if !self.of_interface(replaced) && self.get_only(replaced) && !self.get_only(member) {
                     self.found("incompatible-readonly-modifier", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);
