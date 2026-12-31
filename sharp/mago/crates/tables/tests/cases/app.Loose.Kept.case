@@ -1,6 +1,7 @@
 namespace App.Loose;
 
-import Mago.Sdk.Type; // expect: renamed-sdk-name
+import Mago.Sdk.Type;
+import Sharp.Encoding.Json; // expect: renamed-sdk-name
 
 public class Kept // expect: too-wide-member, unused-class
 {
@@ -120,4 +121,9 @@ public class Kept // expect: too-wide-member, unused-class
     }
 
     public string named { get; set; } via Numbered = ""; // expect: invalid-property-behavior, too-wide-member
+
+    public void encoded(Map<float, int> keyed) // expect: too-wide-member
+    {
+        this.use(Json.encode(keyed)); // expect: invalid-json-key
+    }
 }

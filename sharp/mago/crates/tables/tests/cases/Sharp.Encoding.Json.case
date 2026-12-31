@@ -1,0 +1,8 @@
+namespace Sharp.Encoding;
+
+import Sharp.Internal.EncodedAsJson;
+
+public class Json
+{
+    public static string encode([EncodedAsJson] Any? value) => "";
+}

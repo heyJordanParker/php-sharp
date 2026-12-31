@@ -1,0 +1,6 @@
+namespace Sharp.Internal;
+
+[Attribute]
+public class EncodedAsJson
+{
+}

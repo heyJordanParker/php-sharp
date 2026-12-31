@@ -15,6 +15,7 @@ mod generics;
 mod imported;
 mod inherit;
 mod initialization;
+mod json;
 pub mod load;
 mod locals;
 mod matches;
@@ -4325,6 +4326,9 @@ impl Checker<'_> {
             let wanted = self.apply(parameter, given);
             self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
             self.only_awaits(value, wanted);
+            if self.encodes(member, slot) && self.unwritable_key(got, &mut Vec::new()) {
+                self.found("invalid-json-key", argument);
+            }
         }
         let missing = self.declarations.members[member as usize]
             .parameters
