@@ -1027,7 +1027,7 @@ impl Checker<'_> {
             if code == "invalid-return-statement" && self.falsable(value) && self.fits(truthy, wanted) {
                 self.found("falsable-return-statement", at);
             }
-            let code = self.refused_as(value, wanted, code);
+            let code = self.refused_as(value, wanted, at, code);
             self.found(code, at);
         }
         let note = format!("{} into {}", self.describe(value), self.describe(wanted));
@@ -1038,7 +1038,7 @@ impl Checker<'_> {
 
     /// The code for a `value` that doesn't fit `wanted`, which says how near it comes where an argument or a return
     /// takes it.
-    fn refused_as(&mut self, value: TypeId, wanted: TypeId, code: &'static str) -> &'static str {
+    fn refused_as(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str) -> &'static str {
         let argument = code == "invalid-argument";
         if !argument && code != "invalid-return-statement" {
             return code;
@@ -1049,17 +1049,19 @@ impl Checker<'_> {
                 return "possibly-invalid-argument";
             }
         }
-        // A class above the one asked for, as it is or inside a collection.
-        let nested = self.types.shape(value) != Shape::Class;
-        if !self.fits(wanted, value) || !matches!(self.types.shape(wanted), Shape::Class | Shape::List) {
+        // A class above the one asked for, or a map of such classes. A list of them is only refused.
+        let [held, asked] = [value, wanted].map(|of| self.types.without(of, NULL));
+        if !matches!(self.types.shape(held), Shape::Class | Shape::Map) || !self.fits(asked, held) {
             return code;
         }
-        match (argument, nested) {
-            (true, false) => "less-specific-argument",
-            (true, true) => "less-specific-nested-argument-type",
-            (false, false) => "less-specific-return-statement",
-            (false, true) => "less-specific-nested-return-statement",
+        if !argument {
+            return "less-specific-return-statement";
         }
+        if held != value && asked == wanted {
+            self.found("possibly-null-argument", at);
+        }
+
+        "less-specific-argument"
     }
 
     /// Whether `of` is `Any` as written, with or without `null`.
