@@ -5,6 +5,8 @@ use std::ffi::c_int;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
+use crate::classes::fiber;
+
 /// The table of a program, as compiled code lays it out: each function's code, and the source each part of it is of.
 #[repr(C)]
 pub struct Table {
@@ -121,13 +123,15 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     // SAFETY: `context` is the frame the unwinder is at.
     let address = unsafe { _Unwind_GetIP(context) };
     returns.push(address);
-    // Past `main` stands only the process's start, which has no unwind table, so the unwinder would read every table of
-    // the program to look for one.
+    // Past `main` stands only the process's start, and past a fiber's first function only the start of its stack. Both
+    // have no unwind table, so the unwinder would read every table of the program to look for one.
     // SAFETY: the unwinder answers for any address, with null for one of no function.
     let function =
         unsafe { _Unwind_FindEnclosingFunction(std::ptr::without_provenance_mut(address.saturating_sub(1))) };
 
-    if function.addr() == program_main as *const () as usize { END_OF_STACK } else { 0 }
+    let first = [program_main as *const () as usize, fiber::run as *const () as usize];
+
+    if first.contains(&function.addr()) { END_OF_STACK } else { 0 }
 }
 
 /// The functions of the program the thread is in, the innermost first, with `None` where a run of the interpreter
