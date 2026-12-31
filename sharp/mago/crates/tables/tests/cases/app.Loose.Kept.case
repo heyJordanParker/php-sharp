@@ -1,0 +1,16 @@
+namespace App.Loose;
+
+public class Kept // expect: too-wide-member, unused-class
+{
+    public void all(int n) // expect: too-wide-member
+    {
+        using held = n; // expect: using-not-disposable
+        this.use(held, this.pure, this.all(1)); // expect: unshown-condition, no-value
+    }
+
+    public bool ready() => true; // expect: too-wide-member
+
+    public void pure() when (this.ready()) {} // expect: too-wide-member
+
+    private void use(Any? ...all) {}
+}

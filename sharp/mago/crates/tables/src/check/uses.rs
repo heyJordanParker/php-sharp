@@ -82,7 +82,8 @@ impl Checker<'_> {
             {
                 continue;
             }
-            if !self.ancestors(class).into_iter().any(|above| self.declares_effect(above)) {
+            // A class below an effect class is refused there.
+            if !self.ancestors(class).into_iter().any(|above| self.is_effect_class(above)) {
                 let named = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
                 self.found("invalid-effect", named);
             }
