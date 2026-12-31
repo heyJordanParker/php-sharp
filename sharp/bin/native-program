@@ -11713,14 +11713,17 @@ changed untitled
 OUTPUT
 }
 
+# An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which
+# holds the runtime's functions too, in the runtime's place.
 spec() {
 cd "$root"
-"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_EVAL_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
 }
 
+# The programs link the interpreter with the runtime as the spec's examples do, which is what a user's program links.
 programs() {
 cd "$root"
-"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/native-programs "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/native-programs "$SHARP_EVAL_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
 }
 
 # Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
