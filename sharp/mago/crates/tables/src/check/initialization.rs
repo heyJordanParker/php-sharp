@@ -23,7 +23,7 @@ fn meet(left: Assigned, right: Assigned) -> Assigned {
     }
 }
 
-impl Checker<'_, '_> {
+impl Checker<'_> {
     /// Refuses each property of a class or a struct of the project that nothing gives a value: no initial one, and no
     /// constructor on every path.
     pub(super) fn uninitialized_properties(&mut self) {

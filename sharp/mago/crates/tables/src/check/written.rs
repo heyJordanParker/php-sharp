@@ -8,7 +8,7 @@ use crate::declarations::At;
 
 use super::Checker;
 
-impl Checker<'_, '_> {
+impl Checker<'_> {
     pub(super) fn written_declarations(&mut self) {
         for file in 0..self.tables.files.len() as u32 {
             if !self.library(file) {
@@ -82,14 +82,14 @@ impl Checker<'_, '_> {
             }
         }
         for hint in hints {
-            if self.names_one_of(hint, &[b"Any", b"Object"]) {
+            if self.names_one_of(hint, [b"Any", b"Object"]) {
                 self.found("imprecise-type", hint);
             }
         }
     }
 
     /// Whether some row below `at` names one of `wanted`.
-    fn names_one_of(&self, at: At, wanted: &[&[u8]]) -> bool {
+    fn names_one_of(&self, at: At, wanted: [&[u8]; 2]) -> bool {
         let end = self.tables.files[at.file as usize][at.row as usize].end;
 
         (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
