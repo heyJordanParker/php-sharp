@@ -1138,7 +1138,7 @@ fn emit<'context>(
     let plain = by_name::leave_out(context, module, program, names_declared.is_some())?;
     keep_arguments(context, module, &builder, main)?;
     if !plain {
-        trace::hand(context, module, &builder)?;
+        trace::hand(context, module, &builder, main)?;
     }
     if let Some(declare) = names_declared {
         declared::names(context, module, &builder, declare)?;
@@ -1216,12 +1216,6 @@ fn keep_arguments<'context>(
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
     ];
     builder.build_call(keep, &arguments, "")?;
-    let pointer = context.ptr_type(AddressSpace::default());
-    let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
-    let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
-    let takes = context.void_type().fn_type(&[pointer.into(), pointer.into()], false);
-    let handed = module.add_function("sharp_trace_table", takes, None);
-    builder.build_call(handed, &[table.into(), main.as_global_value().as_pointer_value().into()], "")?;
 
     Ok(())
 }
