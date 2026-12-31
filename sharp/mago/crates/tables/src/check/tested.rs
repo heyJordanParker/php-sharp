@@ -75,8 +75,10 @@ impl Checker<'_> {
         }
         let written = self.kind(self.inner_hint(hint));
         let records = match written {
-            // A bare name is a class, which PHP's `X::class` names, unless it is a type parameter.
-            NodeKind::LocalIdentifier | NodeKind::Identifier => self.types.shape(of) == Shape::Parameter,
+            // A bare name is a class, which PHP's `X::class` names, unless it is a type parameter or a keyword.
+            NodeKind::LocalIdentifier | NodeKind::Identifier => {
+                self.types.shape(of) == Shape::Parameter || self.is_keyword(self.inner_hint(hint))
+            }
             // Of the classes with type arguments, only PHP#'s own carry them on their objects.
             NodeKind::GenericHint if self.types.shape(of) == Shape::Class && !self.is_trait(of) => {
                 let class = self.types.all[of as usize].key;
@@ -92,6 +94,28 @@ impl Checker<'_> {
         self.reads(hint, of);
 
         of
+    }
+
+    /// Whether the name at `at` is one the language keeps for a type, as `int`.
+    fn is_keyword(&self, at: At) -> bool {
+        let written = self.text(self.name(at));
+        let keywords: [&[u8]; 13] = [
+            b"void",
+            b"never",
+            b"null",
+            b"true",
+            b"false",
+            b"bool",
+            b"int",
+            b"float",
+            b"string",
+            b"object",
+            b"mixed",
+            b"iterable",
+            b"array",
+        ];
+
+        written == b"Any" || keywords.iter().any(|keyword| written.eq_ignore_ascii_case(keyword))
     }
 
     /// The type the hint at `hint` writes, inside the rows that only hold it.
