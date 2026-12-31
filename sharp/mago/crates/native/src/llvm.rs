@@ -133,9 +133,13 @@ static OPTIONS: std::sync::Once = std::sync::Once::new();
 fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
-        let options = [c"sharp", c"-enable-tail-merge=false"].map(CStr::as_ptr);
+        let extra = std::env::var("SHARP_LLVM").unwrap_or_default();
+        let mut owned = vec![c"sharp".to_owned(), c"-enable-tail-merge=false".to_owned()];
+        owned.extend(extra.split_whitespace().filter_map(|option| std::ffi::CString::new(option).ok()));
+        let options: Vec<*const std::ffi::c_char> = owned.iter().map(|option| option.as_ptr()).collect();
+        let count = i32::try_from(options.len()).unwrap_or(0);
         // SAFETY: the options are NUL-terminated and outlive the call, and LLVM reads them once, here.
-        unsafe { LLVMParseCommandLineOptions(2, options.as_ptr(), std::ptr::null()) };
+        unsafe { LLVMParseCommandLineOptions(count, options.as_ptr(), std::ptr::null()) };
     });
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
