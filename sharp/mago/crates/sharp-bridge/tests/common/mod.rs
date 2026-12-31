@@ -488,7 +488,7 @@ fn checked_file_with_effects<R>(
     let input = artifacts.into_lowering_input();
     let library_files: Vec<File> = effect_classes::EFFECT_CLASSES
         .iter()
-        .filter(|(path, _)| held.iter().any(|held| held.path == *path))
+        .filter(|(path, _)| path.as_bytes() != &*file.name && library.iter().all(|(given, _)| given != path))
         .map(|(path, code)| fixture_file(path, code))
         .collect();
     let project = library_files.iter().chain(given.iter().map(|(given, _)| *given)).chain([file]);

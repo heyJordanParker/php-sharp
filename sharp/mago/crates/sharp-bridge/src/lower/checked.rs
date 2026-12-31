@@ -130,6 +130,7 @@ mod tests {
 
     #[test]
     fn a_program_with_a_parse_error_is_not_checked() {
+        let tests = RuntimeTests::default();
         let file = file("class Report\n{\n    public int run()\n    {\n        return this->run();\n    }\n}\n");
         let arena = LocalArena::new();
         let program = parse_file_with_dialect(&arena, &file, Dialect::Sharp, ParserSettings::default());
@@ -137,13 +138,14 @@ mod tests {
         let (input, codebase, forms) = (LoweringInput::default(), CodebaseMetadata::new(), InlineForms::default());
         let effects = Effects::solve(&codebase, &[]);
 
-        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &RuntimeTests::default(), &[]);
+        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &tests, &[]);
 
         assert!(matches!(refusal, Err(Refusal::Parse(errors)) if errors.len() == 1));
     }
 
     #[test]
     fn a_program_with_an_error_level_issue_is_refused_with_only_its_errors() {
+        let tests = RuntimeTests::default();
         let file = file("class Report\n{\n}\n");
         let arena = LocalArena::new();
         let program = parse_file_with_dialect(&arena, &file, Dialect::Sharp, ParserSettings::default());
@@ -152,8 +154,7 @@ mod tests {
         let issues = [Issue::warning("a warning"), Issue::error("an error"), Issue::help("a help")];
         let effects = Effects::solve(&codebase, &[]);
 
-        let refusal =
-            check(&file, program, names, &input, &codebase, &effects, &forms, &RuntimeTests::default(), &issues);
+        let refusal = check(&file, program, names, &input, &codebase, &effects, &forms, &tests, &issues);
 
         assert!(
             matches!(&refusal, Err(Refusal::Compile(errors)) if errors.len() == 1 && errors[0].message == "an error")
@@ -164,6 +165,7 @@ mod tests {
     /// checks reported, its own included, and with the parse error alone when the checks reported none.
     #[test]
     fn a_program_whose_only_parse_errors_are_miscased_keywords_is_refused_with_every_error() {
+        let tests = RuntimeTests::default();
         let file = file("class Report\n{\n    public void run()\n    {\n        Return;\n    }\n}\n");
         let arena = LocalArena::new();
         let program = parse_file_with_dialect(&arena, &file, Dialect::Sharp, ParserSettings::default());
@@ -180,7 +182,7 @@ mod tests {
             &codebase,
             &effects,
             &forms,
-            &RuntimeTests::default(),
+            &tests,
             &issues,
         );
         let unreported = check(
@@ -191,7 +193,7 @@ mod tests {
             &codebase,
             &effects,
             &forms,
-            &RuntimeTests::default(),
+            &tests,
             &[],
         );
 
