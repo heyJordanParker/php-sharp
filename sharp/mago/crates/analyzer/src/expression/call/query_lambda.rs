@@ -89,6 +89,7 @@ const DATA_KEY_CLASS: &str = "Sharp\\Key";
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
+const USING_ENTITY: &str = "Sharp\\Data\\UsingEntity";
 
 const SQLITE: usize = 0;
 const MYSQL: usize = 1;
@@ -1342,7 +1343,21 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         // The query's own row is read under the table's name inside the subquery.
         let outer = alias.map_or_else(|| ROOT.to_string(), |alias| format!("{alias}."));
         let inner = self.alias();
-        let condition = if is_list {
+        let through = is_list.then(|| class_argument(self.codebase, metadata, USING_ENTITY)).flatten();
+        let condition = if let Some(through) = through {
+            let join = self.codebase.table_class(through).ok_or_else(unknown)?;
+            let rows = self.class_attribute_text(join, ENTITY_TABLE).ok_or_else(unknown)?;
+            let owner_side = self.reference_column(through, owner).ok_or_else(unknown)?;
+            let target_side = self.reference_column(through, class).ok_or_else(unknown)?;
+            let row = self.alias();
+
+            format!(
+                "EXISTS (SELECT 1 FROM {rows} AS {row} WHERE {row}.{target_side} = {inner}.{} AND {row}.{owner_side} = {outer}{}{FILTERS}{};{row};)",
+                self.key_column(class).ok_or_else(unknown)?,
+                self.key_column(owner).ok_or_else(unknown)?,
+                through.original_name
+            )
+        } else if is_list {
             let inverse = self.attribute_text_of(metadata, INVERSE_PROPERTY, b"property").ok_or_else(unknown)?;
             let back = find_property(self.codebase, class, &inverse).ok_or_else(unknown)?;
             let foreign = self.foreign_column(class, back).ok_or_else(unknown)?;
@@ -1365,6 +1380,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         let foreign = find_property(self.codebase, class, &name)?;
 
         Some(self.attribute_text_of(foreign, ENTITY_COLUMN, b"name").unwrap_or(name))
+    }
+
+    /// The foreign key column of the one relation of `through` to the table of `target`.
+    fn reference_column(&self, through: &'codebase ClassLikeMetadata, target: &ClassLikeMetadata) -> Option<String> {
+        let table = self.codebase.table_class(target)?.name;
+        let reference = through.properties.values().find(|property| {
+            property.has_attribute(self.codebase, word(ENTITY_FOREIGN_KEY))
+                && self.target_of(property).is_some_and(|(class, is_list)| {
+                    !is_list && self.codebase.table_class(class).is_some_and(|found| found.name == table)
+                })
+        })?;
+
+        self.foreign_column(through, reference)
     }
 
     fn alias(&mut self) -> String {
@@ -1737,6 +1765,17 @@ pub(crate) fn find_property<'codebase>(
         Some((_, property)) => Some(property),
         None => find_property(codebase, codebase.get_class_like(class.direct_parent_class?)?, name),
     }
+}
+
+/// The class that the first argument of the property's attribute `attribute` names with `typeof`.
+pub(crate) fn class_argument<'codebase>(
+    codebase: &'codebase CodebaseMetadata,
+    property: &PropertyMetadata,
+    attribute: &str,
+) -> Option<&'codebase ClassLikeMetadata> {
+    let attribute = property.attributes.iter().find(|candidate| same_class(codebase, candidate.name, attribute))?;
+
+    codebase.attribute_class(attribute, 0, b"entity")
 }
 
 /// The `F` of an expected `Expression<F>`: a lambda passed there compiles to SQL, and is checked as an `F`.

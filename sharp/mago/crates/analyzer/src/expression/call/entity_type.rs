@@ -15,21 +15,26 @@ use mago_word::word;
 
 use crate::code::IssueCode;
 use crate::context::Context;
+use crate::expression::call::query_lambda::class_argument;
+use crate::expression::call::query_lambda::find_property;
 use crate::utils::names::display_sharp_type;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
+const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
+const USING_ENTITY: &str = "Sharp\\Data\\UsingEntity";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 /// A struct one column holds as its hash, which is read back with no constructor call.
 const HASHED: &str = "Sharp\\Security\\Hashed";
 
 /// The attributes of `Sharp.Data` that describe the column or relation a property is.
-const PROPERTY_ATTRIBUTES: [&str; 9] = [
+const PROPERTY_ATTRIBUTES: [&str; 10] = [
     ENTITY_KEY,
     ENTITY_FOREIGN_KEY,
     TO_JSON,
     "Sharp\\Data\\Column",
     "Sharp\\Data\\ComputedColumnSql",
-    "Sharp\\Data\\InverseProperty",
+    INVERSE_PROPERTY,
+    USING_ENTITY,
     "Sharp\\Data\\MaxLength",
     NOT_MAPPED,
     "Sharp\\Data\\OnDelete",
@@ -73,7 +78,8 @@ pub(crate) fn check_field_attributes(context: &mut Context<'_, '_>, class: &Clas
 /// Reports what is wrong with the entity class the type argument `value` of a call of a method that `[EntityType]` marks
 /// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
 /// collection with no `[ToJson]`, which no column holds, a struct its columns can't build again, and a `[ForeignKey]`
-/// that is not on a relation to an entity or has not its key's type. A type parameter is the caller's to bound.
+/// that is not on a relation to an entity or has not its key's type. Of this class and each entity it reaches, it
+/// reports a `List` of entities that names no relation. A type parameter is the caller's to bound.
 pub(crate) fn check_entity_type_argument(context: &mut Context<'_, '_>, value: &TUnion, span: Span) {
     if value.has_template_types() || value.is_mixed() {
         return;
@@ -83,7 +89,9 @@ pub(crate) fn check_entity_type_argument(context: &mut Context<'_, '_>, value: &
         return;
     };
 
-    for problem in entity_problems(context, class) {
+    let mut problems = entity_problems(context, class);
+    problems.extend(relation_problems(context, class));
+    for problem in problems {
         context.collector.report_with_code(
             IssueCode::InvalidTemplateParameter,
             Issue::error(problem).with_annotation(Annotation::primary(span).with_message("Used here.")),
@@ -237,6 +245,194 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
     }
 
     problems
+}
+
+/// What is wrong with the lists of `class` and of every entity its relations and lists reach, since `include` and
+/// `saveChanges` follow them.
+fn relation_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<String> {
+    let codebase = context.codebase;
+    let mut reached: Vec<&ClassLikeMetadata> = vec![class];
+    let mut problems = Vec::new();
+    let mut next = 0;
+    while let Some(&owner) = reached.get(next) {
+        next += 1;
+        let mut declared: Vec<(&mago_word::Word, &PropertyMetadata)> = Vec::new();
+        let mut parent = Some(owner);
+        while let Some(current) = parent {
+            let own: Vec<_> = current
+                .properties
+                .iter()
+                .filter(|(name, _)| !declared.iter().any(|(known, _)| known == name))
+                .collect();
+            declared.extend(own);
+            parent = current.direct_parent_class.and_then(|name| codebase.get_class_like(name));
+        }
+        for (name, property) in declared {
+            let computed = property.flags.is_virtual_property() && !property.hooks.contains_key(&word("set"));
+            if property.flags.is_static()
+                || property.flags.is_field()
+                || computed
+                || property.has_attribute(codebase, word(NOT_MAPPED))
+            {
+                continue;
+            }
+            let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
+                continue;
+            };
+            let entity = short_name(&owner.original_name.to_string());
+            let written = format!("`{entity}.{}`", property_name(name));
+            let inverse = property.has_attribute(codebase, word(INVERSE_PROPERTY));
+            let through = property.has_attribute(codebase, word(USING_ENTITY));
+            let json = property.has_attribute(codebase, word(TO_JSON));
+            let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+            let (target, is_list) = match bare.get_single() {
+                TAtomic::Array(TArray::List(list)) => (entity_of(context, &list.element_type), true),
+                _ => (entity_of(context, &bare), false),
+            };
+            let Some(target) = target.filter(|_| !json || inverse || through) else {
+                if inverse || through {
+                    let attribute = if inverse { "InverseProperty" } else { "UsingEntity" };
+                    let held = display_sharp_type(context, union);
+                    problems.push(format!(
+                        "`[{attribute}]` goes on a `List` of entities, and {written} is {} `{held}`.",
+                        article(&held)
+                    ));
+                }
+                continue;
+            };
+            if !reached.iter().any(|known| known.name == target.name) {
+                reached.push(target);
+            }
+            let element = short_name(&target.original_name.to_string());
+            if !is_list {
+                if inverse || through {
+                    let attribute = if inverse { "InverseProperty" } else { "UsingEntity" };
+                    problems.push(format!(
+                        "`[{attribute}]` goes on a `List` of entities, and {written} is {} `{element}`.",
+                        article(&element)
+                    ));
+                }
+                continue;
+            }
+            let named: Vec<&str> = [(inverse, "[InverseProperty]"), (through, "[UsingEntity]"), (json, "[ToJson]")]
+                .into_iter()
+                .filter_map(|(has, attribute)| has.then_some(attribute))
+                .collect();
+            match named.as_slice() {
+                [] => problems.push(format!(
+                    "{written} is a `List<{element}>` that names no relation. Declare `[InverseProperty]` where each `{element}` points at one `{entity}`, `[UsingEntity(typeof(…))]` for many to many, or `[ToJson]` to store it in a column."
+                )),
+                [first, second, ..] => problems.push(format!("{written} names `{first}` and `{second}`. Keep one.")),
+                _ if inverse => problems.extend(inverse_problem(context, owner, target, property, &written)),
+                _ if through => {
+                    let Some(join) = class_argument(codebase, property, USING_ENTITY) else {
+                        continue;
+                    };
+                    if !reached.iter().any(|known| known.name == join.name) {
+                        reached.push(join);
+                    }
+                    problems.extend(join_problems(context, owner, target, join, &written));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    problems
+}
+
+/// Reports an `[InverseProperty]` of `owner` that names no relation of `target` back to it.
+fn inverse_problem(
+    context: &Context<'_, '_>,
+    owner: &ClassLikeMetadata,
+    target: &ClassLikeMetadata,
+    property: &PropertyMetadata,
+    written: &str,
+) -> Option<String> {
+    let codebase = context.codebase;
+    let inverse = property
+        .attributes
+        .iter()
+        .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(INVERSE_PROPERTY)))
+        .and_then(|attribute| codebase.attribute_text(attribute, 0, b"property"))?;
+    let inverse = String::from_utf8_lossy(inverse).into_owned();
+    let back = find_property(codebase, target, &inverse).is_some_and(|back| refers_to(context, back, owner));
+    let element = short_name(&target.original_name.to_string());
+    let entity = short_name(&owner.original_name.to_string());
+
+    (!back).then(|| {
+        format!(
+            "`[InverseProperty]` of {written} names `{element}.{inverse}`, which is no reference to `{entity}` with a `[ForeignKey]`."
+        )
+    })
+}
+
+/// What is wrong with `join`, the entity whose rows link the rows of `owner` to those of `target`.
+fn join_problems(
+    context: &Context<'_, '_>,
+    owner: &ClassLikeMetadata,
+    target: &ClassLikeMetadata,
+    join: &ClassLikeMetadata,
+    written: &str,
+) -> Vec<String> {
+    let codebase = context.codebase;
+    let entity = short_name(&owner.original_name.to_string());
+    let element = short_name(&target.original_name.to_string());
+    let through = short_name(&join.original_name.to_string());
+    if codebase.table_class(join).is_none() {
+        return vec![format!("`[UsingEntity]` of {written} names `{through}`, which has no `[Table]`.")];
+    }
+    if codebase.table_class(owner).map(|table| table.name) == codebase.table_class(target).map(|table| table.name) {
+        return vec![format!(
+            "{written} is many to many between rows of one table, whose two references of `{through}` can't be told apart. Declare `[InverseProperty]` lists of `{through}`."
+        )];
+    }
+
+    let required = codebase
+        .get_method(join.name, word("__construct"))
+        .and_then(|constructor| constructor.parameters.iter().find(|parameter| !parameter.flags.has_default()))
+        .map(|parameter| {
+            let parameter = property_name(&parameter.name.0);
+            format!(
+                "`{through}`'s constructor requires `{parameter}`, and `saveChanges` creates its rows with no arguments. Give it a default."
+            )
+        });
+
+    [(owner, &entity), (target, &element)]
+        .into_iter()
+        .filter_map(|(side, name)| {
+            let count = join.properties.values().filter(|property| refers_to(context, property, side)).count();
+            let found = if count == 0 { "none".to_owned() } else { count.to_string() };
+
+            (count != 1).then(|| {
+                format!(
+                    "`{through}` needs one reference to `{name}` with a `[ForeignKey]` for {written}, and has {found}."
+                )
+            })
+        })
+        .chain(required)
+        .collect()
+}
+
+/// Whether `property` is a reference, with a `[ForeignKey]`, to an entity of the table of `class`.
+fn refers_to(context: &Context<'_, '_>, property: &PropertyMetadata, class: &ClassLikeMetadata) -> bool {
+    let codebase = context.codebase;
+    let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
+        return false;
+    };
+    let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+    let table = |class| codebase.table_class(class).map(|table| table.name);
+
+    property.has_attribute(codebase, word(ENTITY_FOREIGN_KEY))
+        && entity_of(context, &bare).is_some_and(|target| table(target) == table(class))
+}
+
+/// The entity `union` is: a class that a table holds the rows of.
+fn entity_of<'ctx>(context: &Context<'ctx, '_>, union: &TUnion) -> Option<&'ctx ClassLikeMetadata> {
+    let codebase = context.codebase;
+    let class = codebase.get_class_like(union.get_single_named_object()?.name)?;
+
+    codebase.table_class(class).map(|_| class)
 }
 
 /// What no table can hold among the classes of the family `table`, one table: a class that names a table of its own,

@@ -2129,6 +2129,20 @@ impl CodebaseMetadata {
         }
     }
 
+    /// The class that the attribute's argument at `position`, or the one `name` names, names with `typeof`.
+    #[must_use]
+    pub fn attribute_class(
+        &self,
+        attribute: &AttributeMetadata,
+        position: usize,
+        name: &[u8],
+    ) -> Option<&ClassLikeMetadata> {
+        match attribute.argument(position, name)? {
+            ConstantExpression::ClassName(class) => self.get_class_like(*class),
+            _ => None,
+        }
+    }
+
     /// The texts of the list an attribute's argument at `position`, or the one `name` names, writes, as
     /// `additionalProperties: ["day"]` of `Index`. Empty for an argument the attribute leaves out.
     #[must_use]
