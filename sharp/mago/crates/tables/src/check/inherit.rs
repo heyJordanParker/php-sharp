@@ -511,6 +511,10 @@ impl Checker<'_> {
             let short = self.short_name(name);
             for member in members {
                 let one = &self.declarations.members[member as usize];
+                // What the compiler gives is written in no file, and requires nothing.
+                if one.at.file as usize >= self.tables.files.len() {
+                    continue;
+                }
                 let named = self.kind(one.at) == NodeKind::NamedConstructor;
                 if (named || one.name == short)
                     && self.modified(one.at, b"required")

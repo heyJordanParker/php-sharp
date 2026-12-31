@@ -3,5 +3,5 @@ namespace App.Loose;
 public abstract class Demanding // expect: too-wide-member
 {
     public required Demanding(int size) {} // expect: too-wide-member
-    public required Demanding.of(int size) {} // expect: too-wide-member
+    public required Demanding.of(int size) : this(size) {} // expect: too-wide-member
 }
