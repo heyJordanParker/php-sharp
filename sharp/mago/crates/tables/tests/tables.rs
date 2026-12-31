@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -176,11 +177,10 @@ fn each_type_is_written_as_the_engine_reads_it() {
         "Any",
         "Any?",
     ];
-    let locals: String = written
-        .iter()
-        .enumerate()
-        .map(|(number, text)| format!("        {} v{number} = make();\n", text.replace("App.", "")))
-        .collect();
+    let mut locals = String::new();
+    for (number, text) in written.iter().enumerate() {
+        writeln!(locals, "        {} v{number} = make();", text.replace("App.", "")).unwrap();
+    }
     let source = format!("namespace App;\n\npublic class Sum\n{{\n    public void all()\n    {{\n{locals}    }}\n}}\n");
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
