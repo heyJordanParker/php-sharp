@@ -43,6 +43,10 @@ pub fn main() -> ExitCode {
     // SAFETY: no other thread exists yet, so nothing reads the environment while it changes. The engine linked into
     // mago runs its hosts in this process, so they see the compile they run inside, as every process mago starts does.
     unsafe { std::env::set_var("SHARP_COMPILING", "1") };
+    if let Ok(pause) = std::env::var("SHARP_PAUSE") {
+        #[allow(clippy::disallowed_methods, reason = "lets a sampler attach")]
+        std::thread::sleep(std::time::Duration::from_millis(pause.parse().unwrap_or(0)));
+    }
     // Captured before anything else so the elapsed counter spans the whole
     // process lifetime. The logger isn't initialized yet, so the eventual
     // trace event is emitted from inside `run` once tracing is wired up;
