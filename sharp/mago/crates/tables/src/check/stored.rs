@@ -191,6 +191,7 @@ impl Checker<'_> {
             let got = self.value(value, wanted);
             let code = "invalid-property-assignment-value";
             self.take(got, wanted, value, code, code);
+            self.machine_initialized(at, called, value, wanted);
         }
     }
 

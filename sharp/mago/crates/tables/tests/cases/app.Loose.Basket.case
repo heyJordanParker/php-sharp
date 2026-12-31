@@ -17,4 +17,14 @@ public class Basket // expect: too-wide-member, unused-class
         const built = Ticket.Paid(3); // expect: invalid-machine
         return built is Ticket.Paid;
     }
+
+    public Basket again(Basket from) // expect: too-wide-member
+    {
+        const fresh = new Basket() with { copied = Ticket.open() };
+        const bad = from with { copied = Ticket.open() }; // expect: invalid-machine
+        if (from.status is Ticket.Draft draft) {
+            return from with { copied = draft.pay(1) }; // expect: invalid-machine
+        }
+        return fresh with { copied = bad.copied };  // expect: invalid-machine
+    }
 }

@@ -280,6 +280,39 @@ impl Checker<'_> {
         self.found("invalid-machine", value);
     }
 
+    /// Refuses the value an initializer of `at` gives the property `called`, which holds a value of `declared`: `new`
+    /// starts a machine with an entry point, and `with` changes it by a move of the value it copies.
+    pub(super) fn machine_initialized(&mut self, at: At, called: Name, value: At, declared: TypeId) {
+        let Some(machine) = self.machine_of(declared) else {
+            return;
+        };
+        if self.kind(at) == NodeKind::Instantiation {
+            if !self.calls_entry(machine, value) {
+                self.found("invalid-machine", value);
+            }
+
+            return;
+        }
+        let graph = self.graph(machine);
+        if self.kind(value) == NodeKind::MethodCall
+            && let Some(&object) = self.parts(value).first()
+            && let Some(&moved) = self.parts(value).get(1)
+            && graph.moves.iter().any(|&(name, _, _)| name == self.name(moved))
+            && let Some(&copied) = self.parts(at).first()
+        {
+            let holder = self.read(object).and_then(|local| self.locals[local].tested).unwrap_or(object);
+            let parts = self.parts(holder);
+            if self.kind(holder) == NodeKind::PropertyAccess
+                && let &[of, property] = parts.as_slice()
+                && self.same(of, copied)
+                && self.name(property) == called
+            {
+                return;
+            }
+        }
+        self.found("invalid-machine", value);
+    }
+
     /// Whether `receiver` holds the value of `place`: it is `place`, or a name a pattern bound from `place`.
     fn holds_value_of(&mut self, receiver: At, place: At) -> bool {
         if self.same(receiver, place) {
