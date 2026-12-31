@@ -1,6 +1,6 @@
 namespace App.Props;
 
-public class Shelf
+public class Shelf // expect: too-wide-member
 {
     public virtual int size { get; set; } = 1; // expect: too-wide-member
     public virtual int only { get; } = 1; // expect: too-wide-member

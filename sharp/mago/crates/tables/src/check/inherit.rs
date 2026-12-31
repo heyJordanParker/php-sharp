@@ -292,7 +292,8 @@ impl Checker<'_> {
                 // has nowhere to store what the class it replaces writes.
                 let [mine, theirs] = [member, replaced].map(|one| self.unset_accessors(one));
                 let interface = self.of_interface(replaced);
-                let unwritable = !interface && theirs.is_none() && (mine == Some(false) || mine.is_some() && changes);
+                let unwritable =
+                    !interface && theirs.is_none() && (mine == Some(false) || mine.is_some() && !self.sharp(owner));
                 if self.width(member) < self.width(replaced) || unwritable {
                     self.found("incompatible-property-access", at);
                 }
