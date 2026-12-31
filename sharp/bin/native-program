@@ -5438,8 +5438,8 @@ echo "The native program's parse of text ran as expected."
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
 php_globals() {
-# A plain PHP file a program includes runs and may implement the program's interfaces, what it throws is caught by the
-# program, and a missing one throws an `IOException`.
+# A plain PHP file a program includes runs, makes the program's classes and may implement its interfaces, what it
+# throws is caught by the program, and a missing one throws an `IOException`.
 cd "$project"
 "$sharp" new console php-globals-app
 cd php-globals-app
@@ -5449,6 +5449,24 @@ namespace App;
 public interface Greeter
 {
     string greet();
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+public class Label
+{
+    public string text { get; }
+
+    private int times;
+
+    public Label(string text, int times = 2)
+    {
+        this.text = text;
+        this.times = times;
+    }
+
+    public string shout() => `${this.text} x${this.times}`;
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -5465,6 +5483,7 @@ public class Commands
     {
         this.globals.include("says.php");
         this.globals.include("implements.php");
+        this.globals.include("new.php");
         try {
             this.globals.include("throws.php");
         } catch (Throwable failure) {
@@ -5480,6 +5499,13 @@ public class Commands
 SHARP
 printf '<?php\n\necho "included\\n";\n' > says.php
 printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
+cat > new.php <<'PHP'
+<?php
+
+$label = new App\Label("made");
+echo $label->shout(), " ", $label->text, "\n";
+echo (new App\Label("thrice", 3))->shout(), "\n";
+PHP
 cat > implements.php <<'PHP'
 <?php
 
@@ -5499,6 +5525,8 @@ diff <("$project/globals") - <<'OUTPUT'
 included
 hi
 bool(true)
+made x2 made
+thrice x3
 thrown by the file
 PhpGlobals.include: "none.php" cannot be read
 OUTPUT

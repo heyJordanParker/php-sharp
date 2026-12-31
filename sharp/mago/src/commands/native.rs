@@ -230,8 +230,11 @@ impl NativeCommand {
                             used.extend(raw);
                             continue 'program;
                         }
-                        let made: Vec<_> =
-                            made.into_iter().filter(|held| linked.made_by_name.contains(&held.name)).collect();
+                        // A file the program includes makes any class of the program by its name.
+                        let made: Vec<_> = made
+                            .into_iter()
+                            .filter(|held| includes || linked.made_by_name.contains(&held.name))
+                            .collect();
                         mago_native::package::join(
                             program,
                             linked.classes,
