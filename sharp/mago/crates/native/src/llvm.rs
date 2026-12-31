@@ -133,9 +133,10 @@ static OPTIONS: std::sync::Once = std::sync::Once::new();
 fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
-        let options = [c"sharp", c"-enable-tail-merge=false"].map(CStr::as_ptr);
+        let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
+            .map(CStr::as_ptr);
         // SAFETY: the options are NUL-terminated and outlive the call, and LLVM reads them once, here.
-        unsafe { LLVMParseCommandLineOptions(2, options.as_ptr(), std::ptr::null()) };
+        unsafe { LLVMParseCommandLineOptions(4, options.as_ptr(), std::ptr::null()) };
     });
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
