@@ -2233,6 +2233,13 @@ impl Checker<'_> {
             return;
         };
         if self.kind(named) == NodeKind::LocalUnpack {
+            // Only a tuple unpacks.
+            if let Some(value) = value
+                && !matches!(declared, ANY | NEVER)
+                && self.types.shape(declared) != Shape::Tuple
+            {
+                self.found("invalid-destructuring-source", value);
+            }
             for (number, one) in self.parts(named).into_iter().enumerate() {
                 let element = self.types.argument(declared, number);
                 let called = self.name(one);
@@ -2311,6 +2318,14 @@ impl Checker<'_> {
             for part in self.parts(otherwise) {
                 self.statement(part);
             }
+        }
+        let always = self
+            .report
+            .found
+            .iter()
+            .any(|one| one.file == condition.file && one.row == condition.row && one.code == "redundant-condition");
+        if let Some(otherwise) = otherwise.filter(|_| always) {
+            self.found("unreachable-else-clause", otherwise);
         }
         self.merge(&then);
         // What the condition says holds no further once both branches reach here.
@@ -2686,8 +2701,14 @@ impl Checker<'_> {
 
                         TEXT
                     }
-                    b"(int)" => INT,
-                    b"(float)" => FLOAT,
+                    b"(int)" | b"(float)" => {
+                        let number = self.types.unite(INT, FLOAT);
+                        if !matches!(value, ANY | NEVER) && (self.untyped(value) || !self.fits(value, number)) {
+                            self.found("invalid-operand", parts[1]);
+                        }
+
+                        if self.text(self.name(parts[0])) == b"(int)" { INT } else { FLOAT }
+                    }
                     b"(bool)" => BOOL,
                     b"(array)" | b"(object)" => ANY,
                     b"!" => {
@@ -2757,10 +2778,13 @@ impl Checker<'_> {
             NodeKind::Is if parts.len() == 2 => {
                 // A pattern tests a missing key as it tests `null`.
                 self.quiet = Some(parts[0]);
-                self.value(parts[0], ANY);
+                let tested = self.value(parts[0], ANY);
                 self.quiet = None;
                 let pattern = parts[1];
                 self.bind(pattern);
+                if self.null_pattern(pattern) {
+                    self.never_null(at, tested, "impossible-type-comparison");
+                }
 
                 BOOL
             }
@@ -2991,6 +3015,14 @@ impl Checker<'_> {
                 let right = self.needed(right, second);
                 self.compared(at, left, b"==");
                 self.compares_written(at, first, &operator, second);
+                if operator.as_slice() == b"==" {
+                    let null = |checker: &Self, one: At| checker.text(checker.name(one)) == b"null";
+                    if null(self, second) {
+                        self.never_null(at, left, "impossible-null-type-comparison");
+                    } else if null(self, first) {
+                        self.never_null(at, right, "impossible-null-type-comparison");
+                    }
+                }
                 self.selects(at, (first, left), (second, right));
 
                 BOOL
@@ -3147,13 +3179,21 @@ impl Checker<'_> {
                         }
                         written_keys.push(text);
                     }
+                    let key_at = key;
                     let key = self.value(key, asked_key);
+                    if !self.keys(key) {
+                        self.found("invalid-array-element-key", key_at);
+                    }
                     let value = self.value(value, asked_value);
                     keys = self.types.unite(keys, key);
                     values = self.types.unite(values, value);
                 }
                 (NodeKind::VariadicArrayElement, &[spread]) => {
+                    let spread_at = spread;
                     let spread = self.value(spread, wanted);
+                    if self.scalar(spread) {
+                        self.found("invalid-array-element", spread_at);
+                    }
                     let held = if self.types.shape(spread) == Shape::Map {
                         keyed = true;
                         let key = self.types.argument(spread, 0);
@@ -3373,6 +3413,47 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether a `Map` is keyed by a value of `of`, which an object is only when it says how it compares.
+    fn keys(&mut self, of: TypeId) -> bool {
+        match self.types.shape(of) {
+            Shape::Function => false,
+            Shape::Union => self.types.all[of as usize].arguments.clone().into_iter().all(|one| self.keys(one)),
+            Shape::Class => {
+                let class = self.types.all[of as usize].key;
+                let kind = self.declarations.classes[class as usize].kind;
+                let hash = self.tables.names.intern(b"hash");
+
+                kind != NodeKind::Class || !self.sharp(class) || self.find(of, hash).is_some()
+            }
+            _ => true,
+        }
+    }
+
+    /// Refuses a test of `value`, of `of`, for `null`, which it never is.
+    fn never_null(&mut self, at: At, of: TypeId, code: &'static str) {
+        if self.condition_at == Some(at) || of == NEVER || self.types.is_any(of) || self.untyped(of) {
+            return;
+        }
+        if self.types.holds(of, NULL) {
+            return;
+        }
+        self.found_once("redundant-comparison", at);
+        self.found(code, at);
+    }
+
+    /// Whether the pattern at `pattern` is `null` alone.
+    fn null_pattern(&self, pattern: At) -> bool {
+        let mut inner = pattern;
+        while let &[one] = self.parts(inner).as_slice() {
+            if !matches!(self.kind(inner), NodeKind::Pattern | NodeKind::LiteralPattern) {
+                return false;
+            }
+            inner = one;
+        }
+
+        self.text(self.name(inner)) == b"null"
     }
 
     fn throwable(&mut self, of: TypeId) -> bool {
