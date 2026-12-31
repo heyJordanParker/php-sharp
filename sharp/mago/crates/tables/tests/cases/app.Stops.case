@@ -60,7 +60,7 @@ public class Stops // expect: too-wide-member, unused-class
         this.takes(8); // expect: unevaluated-code
     }
 
-    public void inside(List<int> list) // expect: too-wide-member
+    public void inside(List<int> list, bool flag) // expect: too-wide-member
     {
         for (const one of list) {
             const run = () => {
@@ -70,7 +70,7 @@ public class Stops // expect: too-wide-member, unused-class
                 continue; // expect: invalid-continue
             };
         }
-        if (list.contains(1)) {
+        if (flag) {
             break; // expect: invalid-break
         }
     }
