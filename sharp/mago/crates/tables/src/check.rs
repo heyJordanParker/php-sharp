@@ -596,7 +596,12 @@ impl Checker<'_> {
 
     /// Refuses the name at `at`, which the project's own code writes and no source declares.
     fn undeclared(&mut self, at: At) {
-        if (at.file as usize) < self.tables.files.len() && !self.library(at.file) {
+        if (at.file as usize) >= self.tables.files.len() || self.library(at.file) {
+            return;
+        }
+        let written = self.text(self.name(at));
+        // The standard library's namespaces are reached by their own names.
+        if !written.starts_with(b"Sharp\\") && written != b"Internal" {
             self.found_over("non-existent-class-like", at);
         }
     }
@@ -1695,12 +1700,13 @@ impl Checker<'_> {
             if self.kind(one) != NodeKind::TypePattern {
                 continue;
             }
-            let (Some(hint), Some(bound)) =
-                (self.child(one, NodeKind::Hint), self.child(one, NodeKind::LocalIdentifier))
-            else {
+            let Some(hint) = self.child(one, NodeKind::Hint) else {
                 continue;
             };
             let wanted = self.hint(hint, self.class, self.member);
+            let Some(bound) = self.child(one, NodeKind::LocalIdentifier) else {
+                continue;
+            };
             let called = self.name(bound);
             self.declare(called, wanted, wanted);
         }
