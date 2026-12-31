@@ -179,7 +179,7 @@ struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
     answers: HashMap<u32, Answers>,
-    handed: HashSet<u32>,
+    handed: HashMap<u32, Vec<TypeId>>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -350,7 +350,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
-        handed: HashSet::default(),
+        handed: HashMap::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -380,20 +380,18 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.readonly_declarations();
     checker.late_after("walk");
     // A file's answers are held until its last class is checked.
-    let mut open = None;
+    let mut last = HashMap::default();
+    for class in 1..declared {
+        last.insert(checker.declarations.classes[class as usize].at.file, class);
+    }
     for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
-        if let Some(done) = open.replace(file)
-            && done != file
-        {
-            checker.hand(done, compile);
-        }
         checker.class(class);
+        if last.get(&file) == Some(&class) {
+            checker.hand(file, compile);
+        }
     }
     checker.late_after("walked");
-    if let Some(done) = open {
-        checker.hand(done, compile);
-    }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.reserved_namespaces();
     checker.late_after("reserved_namespaces");
@@ -3323,9 +3321,7 @@ impl Checker<'_> {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
-        if !self.handed.insert(file) {
-            eprintln!("twice {file}");
-        }
+        self.handed.insert(file, answers.types.clone());
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
@@ -3334,6 +3330,13 @@ impl Checker<'_> {
 
     /// Keeps the type of the expression at `at`.
     fn answer(&mut self, at: At, value: TypeId) {
+        // Another file's walk may type a default or a constant of a file already handed over.
+        if let Some(kept) = self.handed.get(&at.file) {
+            if kept.get(at.row as usize).copied().unwrap_or(NEVER) == NEVER && value != NEVER {
+                eprintln!("lost {:?}", self.kind(at) as u32);
+            }
+            return;
+        }
         let rows = self.tables.files[at.file as usize].len();
         let types = &mut self.answers.entry(at.file).or_default().types;
         if types.is_empty() {
