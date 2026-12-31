@@ -964,6 +964,19 @@ impl Checker<'_> {
     }
 
     fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
+        // What is written `Any` says nothing of the value, so it goes only where `Any` does.
+        if self.untyped(value) && !self.types.is_any(wanted) && !self.untyped(wanted) {
+            let code = match code {
+                "invalid-argument" => Some("mixed-argument"),
+                "invalid-return-statement" => Some("mixed-return-statement"),
+                "invalid-property-assignment-value" => Some("mixed-property-type-coercion"),
+                "mismatched-array-index" => Some(code),
+                _ => None,
+            };
+            if let Some(code) = code {
+                return self.found(code, at);
+            }
+        }
         if self.fits(value, wanted) {
             self.holds_functions(value, wanted, at, code);
             return;
@@ -975,6 +988,8 @@ impl Checker<'_> {
         let truthy = self.types.without(value, FALSE);
         if value != NULL && self.types.holds(value, NULL) && self.fits(rest, wanted) {
             self.found(nullable, at);
+        } else if code == "invalid-argument" && value == NULL {
+            self.found("null-argument", at);
         } else if code == "invalid-argument" && value == FALSE {
             self.found("false-argument", at);
         } else if code == "invalid-argument" && self.falsable(value) && self.fits(truthy, wanted) {
@@ -989,6 +1004,11 @@ impl Checker<'_> {
         if let Some(found) = self.report.found.last_mut() {
             found.note = note.into();
         }
+    }
+
+    /// Whether `of` is `Any` as written, with or without `null`.
+    fn untyped(&self, of: TypeId) -> bool {
+        self.types.holds(of, MIXED)
     }
 
     /// Whether a value of `of` may be `false` where it holds something else, as plain PHP's failures give it.
@@ -1766,7 +1786,7 @@ impl Checker<'_> {
     fn statement_condition(&mut self, at: At, looped: bool) {
         self.condition_at = Some(at);
         let value = self.value(at, BOOL);
-        if !self.fits(value, BOOL) {
+        if !self.fits(value, BOOL) || self.untyped(value) {
             self.found("invalid-operand", at);
         }
         match self.constant(at) {
@@ -2214,7 +2234,7 @@ impl Checker<'_> {
                     self.types.unite(sum, one)
                 })
             }
-            _ if over == OBJECT => {
+            _ if over == OBJECT || over == MIXED => {
                 self.found("invalid-iterator", at);
 
                 ANY
@@ -2335,6 +2355,14 @@ impl Checker<'_> {
                     of = self.unfalse(of, at, "possibly-false-array-access", "false-array-access");
                     nullable = true;
                 }
+                if of == MIXED {
+                    self.value(parts[1], ANY);
+                    let writes = self.writing == Some(at);
+                    let code = if writes { "mixed-array-assignment" } else { "mixed-array-access" };
+                    self.found(code, at);
+
+                    return ANY;
+                }
                 if self.scalar(of) && of != TEXT {
                     self.value(parts[1], ANY);
                     let code = if nullable { "possibly-invalid-array-access" } else { "invalid-array-access" };
@@ -2447,7 +2475,8 @@ impl Checker<'_> {
                         if matches!(
                             self.types.shape(value),
                             Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Class
-                        ) {
+                        ) || self.untyped(value)
+                        {
                             self.found("invalid-operand", parts[1]);
                         }
 
@@ -2458,14 +2487,16 @@ impl Checker<'_> {
                     b"(bool)" => BOOL,
                     b"(array)" | b"(object)" => ANY,
                     b"!" => {
-                        if !self.fits(value, BOOL) {
+                        if !self.fits(value, BOOL) || self.untyped(value) {
                             self.found("invalid-operand", parts[1]);
                         }
 
                         BOOL
                     }
                     b"-" | b"++" | b"--" => {
-                        if value == TEXT {
+                        if self.untyped(value) {
+                            self.found("mixed-operand", at);
+                        } else if value == TEXT {
                             self.found("possibly-invalid-operand", at);
                         } else if !matches!(value, INT | FLOAT) && !self.types.is_any(value) {
                             self.found("invalid-operand", at);
@@ -2783,6 +2814,12 @@ impl Checker<'_> {
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
                 let held = [left, right].map(|of| self.types.without(of, NULL));
                 let [first_class, second_class] = held.map(|of| self.types.shape(of) == Shape::Class);
+                if (self.untyped(left) || self.untyped(right)) && operator != b"<=>" {
+                    let joins = operator == b"+" && (left == TEXT || right == TEXT);
+                    self.found(if joins { "invalid-operand" } else { "mixed-operand" }, at);
+
+                    return ANY;
+                }
                 if compares && operator != b"<=>" {
                     self.compares_written(at, first, &operator, second);
                 }
@@ -3493,7 +3530,7 @@ impl Checker<'_> {
             value = self.types.without(value, NULL);
         }
         if self.types.shape(value) != Shape::Function {
-            if self.scalar(value) {
+            if self.scalar(value) || value == MIXED && !nullable {
                 self.found("invalid-callable", at);
             }
             self.loose(arguments);
