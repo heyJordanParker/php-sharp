@@ -179,7 +179,7 @@ struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
     answers: HashMap<u32, Answers>,
-    handed: HashSet<u32>,
+    handed: HashMap<u32, Vec<TypeId>>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -350,7 +350,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
-        handed: HashSet::default(),
+        handed: HashMap::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -3294,7 +3294,7 @@ impl Checker<'_> {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
-        self.handed.insert(file);
+        self.handed.insert(file, answers.types.clone());
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
@@ -3304,7 +3304,13 @@ impl Checker<'_> {
     /// Keeps the type of the expression at `at`.
     fn answer(&mut self, at: At, value: TypeId) {
         // A file handed over holds its answers already, which another file's walk may type again.
-        if self.handed.contains(&at.file) {
+        if let Some(kept) = self.handed.get(&at.file) {
+            if kept.get(at.row as usize).copied().unwrap_or(NEVER) == NEVER && value != NEVER {
+                let parent =
+                    (0..at.row).rev().find(|&row| self.tables.files[at.file as usize][row as usize].end > at.row);
+                let parent = parent.map(|row| self.kind(At { file: at.file, row }));
+                eprintln!("lost {:?} in {parent:?}", self.kind(at));
+            }
             return;
         }
         let rows = self.tables.files[at.file as usize].len();
@@ -3317,7 +3323,7 @@ impl Checker<'_> {
 
     /// Keeps the member the call or access at `at` runs, read from a value of `of`.
     fn runs(&mut self, at: At, member: u32, of: TypeId) {
-        if !self.handed.contains(&at.file) {
+        if !self.handed.contains_key(&at.file) {
             self.answers.entry(at.file).or_default().targets.push(Target { row: at.row, member, of });
         }
     }
@@ -4621,7 +4627,7 @@ impl Checker<'_> {
                 self.bounded(parameter, argument, given, at);
             }
         }
-        if count > 0 && !self.handed.contains(&at.file) {
+        if count > 0 && !self.handed.contains_key(&at.file) {
             let taken = (0..count)
                 .map(|number| {
                     let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
