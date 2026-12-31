@@ -36,8 +36,7 @@ use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::parser::parse_file;
 
-use crate::commands::analyze::decode_prelude;
-use crate::commands::analyze::server_settings;
+use crate::commands::compile::restored_server;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
@@ -93,9 +92,11 @@ impl NativeCommand {
         }
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         mark("orchestrator");
-        let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
+        // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
+        let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
         mark("loaded");
-        compile_library(&mut database, self.tests);
+        compile_library(server.database_mut(), self.tests);
+        let database = server.database();
         mark("library");
         {
             let (count, bytes) = database
@@ -118,7 +119,6 @@ impl NativeCommand {
             })
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
-        let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         mark("server");
         server.analyze_changed()?;
         mark("analyzed");
