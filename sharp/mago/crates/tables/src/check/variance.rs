@@ -51,7 +51,7 @@ impl Checker<'_> {
     }
 
     /// The way each type parameter of `class` may go, as its `out` or `in` says.
-    fn marked(&mut self, class: u32) -> Vec<Way> {
+    fn ways(&mut self, class: u32) -> Vec<Way> {
         let at = self.declarations.classes[class as usize].at;
         if at.file as usize >= self.tables.files.len() {
             return Vec::new();
