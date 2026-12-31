@@ -9,6 +9,7 @@ use crate::Name;
 use crate::declarations::At;
 use crate::declarations::Sort;
 use crate::types::ANY;
+use crate::types::INTERSECTION;
 use crate::types::MIXED;
 use crate::types::NULL;
 use crate::types::OBJECT;
@@ -25,13 +26,26 @@ impl Checker<'_> {
                 let element = self.types.unite(MIXED, NULL);
                 let read = self.types.make(Shape::List, 0, &[element]);
                 self.reads(pattern, read);
+                self.asks_only_for_null(pattern, tested);
+                let list = self.types.without(tested, NULL);
+                let element = if self.types.shape(list) == Shape::List { self.types.argument(list, 0) } else { ANY };
                 for part in parts {
-                    self.tests(part, ANY);
+                    self.tests(part, element);
                 }
             }
-            NodeKind::PropertiesPattern => {
+            NodeKind::PropertyPattern => {
+                let named = self.child(pattern, NodeKind::LocalIdentifier).map(|one| self.name(one));
+                let object = self.types.without(tested, NULL);
+                let held = match named.and_then(|named| self.find(object, named)) {
+                    Some((member, given)) => {
+                        let declared = self.value_of(member);
+
+                        self.apply(declared, &given)
+                    }
+                    None => ANY,
+                };
                 for part in parts {
-                    self.tests(part, ANY);
+                    self.tests(part, held);
                 }
             }
             NodeKind::RestPattern => {
@@ -41,6 +55,11 @@ impl Checker<'_> {
             }
             NodeKind::TypePattern => {
                 let hint = self.child(pattern, NodeKind::Hint);
+                // Its properties are those of the type it tests, and a case's are not known by its name.
+                let named = match hint {
+                    Some(hint) if self.case(hint).is_none() => self.hint(hint, self.class, self.member),
+                    _ => ANY,
+                };
                 for part in parts {
                     if self.kind(part) == NodeKind::FieldsPattern {
                         // A case's fields are tested by the types the tested value gives them.
@@ -49,7 +68,7 @@ impl Checker<'_> {
                             self.tests(field, held.get(at).copied().unwrap_or(ANY));
                         }
                     } else {
-                        self.tests(part, ANY);
+                        self.tests(part, named);
                     }
                 }
                 if let Some(hint) = hint {
@@ -110,6 +129,28 @@ impl Checker<'_> {
         let of = self.hint(hint, self.class, self.member);
         if self.read_whole(hint, of) {
             self.reads(hint, of);
+        }
+        let element = self.types.unite(MIXED, NULL);
+        if self.types.shape(of) == Shape::List && self.types.argument(of, 0) == element {
+            self.asks_only_for_null(hint, tested);
+        }
+    }
+
+    /// Keeps that the test of `List<Any?>` at `at`, of a value of `tested`, asks only whether the value is null, when
+    /// every other value of it is a `List`.
+    fn asks_only_for_null(&mut self, at: At, tested: TypeId) {
+        let held = self.types.without(tested, NULL);
+        let held = self.thaw(held);
+        let lists = match self.types.shape(held) {
+            Shape::Union => {
+                let members = self.types.all[held as usize].arguments.clone();
+
+                members.iter().all(|&one| matches!(self.types.shape(one), Shape::List | Shape::Tuple))
+            }
+            shape => matches!(shape, Shape::List | Shape::Tuple),
+        };
+        if lists && !self.handed.contains(&at.file) {
+            self.answers.entry(at.file).or_default().only_null.push(at.row);
         }
     }
 
@@ -242,12 +283,28 @@ impl Checker<'_> {
         let key = method.or_else(class)?;
         let parameter = self.types.make(Shape::Parameter, key, &[]);
         let bound = self.bound_of(parameter)?;
-        if self.types.shape(bound) != Shape::Class {
-            return None;
-        }
+        let classes = self.bound_classes(bound);
+        let &first = classes.first()?;
         self.reads(at, parameter);
+        if !self.handed.contains(&at.file) {
+            self.answers.entry(at.file).or_default().bounds.push((at.row, classes.into_boxed_slice()));
+        }
 
-        Some((self.types.all[bound as usize].key, parameter))
+        Some((first, parameter))
+    }
+
+    /// The classes a value of the bound `bound` can be: its class, the first one written of an intersection, and each
+    /// one of a union.
+    fn bound_classes(&self, bound: TypeId) -> Vec<u32> {
+        let held = &self.types.all[bound as usize];
+        match held.shape {
+            Shape::Class => vec![held.key],
+            Shape::Any if held.key == INTERSECTION => {
+                held.arguments.iter().flat_map(|&one| self.bound_classes(one)).take(1).collect()
+            }
+            Shape::Union => held.arguments.iter().flat_map(|&one| self.bound_classes(one)).collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Keeps that the test at `at` reads `of`.

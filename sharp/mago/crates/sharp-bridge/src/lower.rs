@@ -6695,7 +6695,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let value = self.expression(lhs);
                 // `is List<Any?>` on a `List` or null, as a list pattern's first test on a `List?`, is the null check,
                 // and PHP's `\is_array` gives it without walking the elements.
-                if self.types.tests_only_for_null(lhs, class) {
+                if self.types.tests_only_for_null(class) {
                     let line = self.line(class);
                     let function = self.string(ZEND_NAME_FQ, line, b"is_array");
                     let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[value]);

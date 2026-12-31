@@ -109,6 +109,10 @@ pub struct Answers {
     pub type_arguments: Vec<(u32, Box<[TypeId]>)>,
     /// The type each runtime test reads, by the row of the type it writes, or of a list pattern.
     pub tested: Vec<(u32, TypeId)>,
+    /// The rows of the tests of `List<Any?>` on a value that is a `List` or null, which ask only whether it is null.
+    pub only_null: Vec<u32>,
+    /// The classes a type parameter written as a class, as in `TItem.make()`, can be, by the row of its name.
+    pub bounds: Vec<(u32, Box<[u32]>)>,
 }
 
 /// The class table of the whole run, which every file's answers name members and types of.
@@ -3324,6 +3328,10 @@ impl Checker<'_> {
         answers.targets.dedup_by_key(|target| target.row);
         answers.tested.sort_unstable();
         answers.tested.dedup_by_key(|test| test.0);
+        answers.only_null.sort_unstable();
+        answers.only_null.dedup();
+        answers.bounds.sort_unstable();
+        answers.bounds.dedup_by_key(|bound| bound.0);
         compile(
             file,
             answers,

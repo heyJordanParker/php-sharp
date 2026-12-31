@@ -31,12 +31,22 @@ pub fn runtime_tests<'files>(
 
     let mut tests: HashMap<FileId, RuntimeTests> = HashMap::default();
     mago_tables::check::check(&mut tables, plain, &mut |number, answers, classes| {
-        if answers.tested.is_empty() {
+        if answers.tested.is_empty() && answers.only_null.is_empty() {
             return;
         }
         let file = files[number as usize];
         let spans = Tables::spans(&arena, &file.name, file.contents());
-        let read = answers.tested.iter().map(|&(row, of)| (spans[row as usize], classes.spelled(of))).collect();
+        let span = |row: u32| spans[row as usize];
+        let name = |class: u32| classes.tables.names.text(classes.declarations.classes[class as usize].name).to_vec();
+        let read = RuntimeTests {
+            texts: answers.tested.iter().map(|&(row, of)| (span(row), classes.spelled(of))).collect(),
+            only_null: answers.only_null.iter().map(|&row| span(row)).collect(),
+            bounds: answers
+                .bounds
+                .iter()
+                .map(|(row, bound)| (span(*row), bound.iter().map(|&class| name(class)).collect()))
+                .collect(),
+        };
         tests.insert(file.id, read);
     });
 
