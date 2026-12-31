@@ -4,7 +4,7 @@
 > explore the best ideas from those worktrees & see how can we can graft the best parts to php#; open up new tickets, shape them, design them, and help orchestrate them. Get those speed improvements in our main engine.
 (2026-12-31)
 
-- "graft the best parts to php#": port `origin/goal-b` commits `ccea03783bb`, `a02314b3b97`, and `872c09b0a6b` into `sharp/mago/crates/native` and `sharp/runtime`.
+- "graft the best parts to php#": port `origin/goal-b` commits `ccea03783bb`, `a02314b3b97`, `9beed9cefbd` (compiler/bitcode parts), and `872c09b0a6b` into `sharp/mago/crates/native` and `sharp/runtime`.
 - "improve ram, cpu, total instruction count, binary size": eliminate dead runtime classes, dead library functions, linked library debug info, and missed cross-module inlining of short runtime helpers.
 
 ## Related requests
@@ -29,10 +29,10 @@ On `origin/master`, `sharp/mago/crates/native/src/llvm.rs`, `link.rs`, `eval.rs`
 Runtime name registration, library dispatch, and bitcode generation assumed a whole-runtime binary (like a PHP interpreter) instead of dead-stripping per program and matching the program's target CPU attributes.
 
 ## Solution
-Port three clean `origin/goal-b` commits onto `origin/master`:
-1. `ccea03783bb`: Emit the runtime name table (`sharp/mago/crates/native/src/llvm/by_name.rs`) only for classes and functions a program can look up by name, and strip debug info from linked runtime libraries (`link.rs`, `names.rs`, `eval.rs`, `date_time.rs`, `built_ins.c`, `runtime/build.rs`).
-2. `a02314b3b97`: Split constant-name library calls into individually linkable entry points (`sharp/runtime/src/library/alone.rs`, `rows.txt`, `library.rs`, `hashing.rs`, `hash.rs`, `builtins.rs`, `front.rs`, `php/library.rs`) so the linker includes only the library functions the program calls.
-3. `872c09b0a6b`: Match runtime bitcode target features to the program's processor in `sharp/mago/crates/native/src/bitcode.cpp` and `llvm.rs` so LLVM inlines short runtime functions while keeping cold panic paths out of the program's copy.
+Port four clean `origin/goal-b` commits onto `origin/master`:
+1. `ccea03783bb`: Emit the runtime name table (new `by_name.rs` under `sharp/mago/crates/native/src/llvm/`) only for classes and functions a program can look up by name, and strip debug info from linked runtime libraries (`link.rs`, `names.rs`, `eval.rs`, `date_time.rs`, `runtime/build.rs`).
+2. `a02314b3b97`: Split constant-name library calls into individually linkable entry points (new `alone.rs` under `sharp/runtime/src/library/`, plus `rows.txt`, `library.rs`, `hashing.rs`, `hash.rs`, `builtins.rs`, `front.rs`, `php/library.rs`) so the linker includes only the library functions the program calls.
+3. `9beed9cefbd` (compiler/bitcode parts only) + `872c09b0a6b`: Embed runtime LLVM bitcode (new `bitcode.cpp` and `llvm/bitcode.rs` in `sharp/mago/crates/native`) and match target CPU features to the program's processor so LLVM inlines short runtime functions while keeping cold panic paths out of the program's copy.
 
 ## Ways
 | Requirement / Capability | CURRENT | Port goal-b commits (by_name + alone + bitcode) | Linker `--gc-sections` alone |
@@ -77,10 +77,8 @@ Answers to the five architecture questions:
 5. Public API of `sharp` and `sharp-runtime` is unchanged.
 
 Files added or modified:
-- `sharp/mago/crates/native/src/llvm/by_name.rs` (added)
-- `sharp/mago/crates/native/src/bitcode.cpp`, `builtins.rs`, `eval.rs`, `front.rs`, `link.rs`, `llvm.rs`, `php/library.rs` (modified)
-- `sharp/runtime/src/library/alone.rs` (added)
-- `sharp/runtime/build.rs`, `rows.txt`, `src/builtin.rs`, `src/classes/date_time.rs`, `src/engine/built_ins.c`, `src/hash.rs`, `src/library.rs`, `src/library/hashing.rs`, `src/names.rs` (modified)
+- `sharp/mago/crates/native/src/`: add `llvm/by_name.rs`, `llvm/bitcode.rs`, and `bitcode.cpp`; modify `build.rs`, `builtins.rs`, `eval.rs`, `front.rs`, `link.rs`, `llvm.rs`, `php/library.rs`
+- `sharp/runtime/`: add `src/library/alone.rs`; modify `build.rs`, `rows.txt`, `src/builtin.rs`, `src/classes/date_time.rs`, `src/hash.rs`, `src/library.rs`, `src/library/hashing.rs`, `src/names.rs`
 
 ### Breadboard
 none
@@ -131,9 +129,10 @@ none
 - `SPEED` scenario (`benchmark/speed.php`, bar `INSTRUCTION_GROWTH = 1.001` / `FAILING_GROWTH = 1.01` / `MEMORY_GROWTH = 1.029`): no compiler regression.
 
 ## Done when
-- `origin/goal-b` commits `ccea03783bb`, `a02314b3b97`, and `872c09b0a6b` are ported cleanly onto `origin/master`.
+- `origin/goal-b` commits `ccea03783bb`, `a02314b3b97`, `9beed9cefbd` (compiler/bitcode parts), and `872c09b0a6b` are ported cleanly onto `origin/master`.
 - An empty native binary links at ~1.2 MB (down from 11.6 MB) and dynamic name lookups still pass all native tests.
 - `sharp-perf collect cli` shows lower instructions, binary size, and RAM than `origin/master`.
 
 ## Revisions
+- rev 2: Include `9beed9cefbd` (the commit that introduced `bitcode.cpp` and `llvm/bitcode.rs`) and clear stale-reference warnings.
 - rev 1: Initial design porting `origin/goal-b` dead-stripping and bitcode-inlining commits (`ccea03783bb`, `a02314b3b97`, `872c09b0a6b`).
