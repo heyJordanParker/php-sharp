@@ -303,7 +303,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Writes the turns of a loop, from a test of its condition where `tests` says so and else from its body.
     fn run(&mut self, turns: Turns<'body>, tests: bool, after: BasicBlock<'context>) -> Result<(), Failure> {
+        let mut tests = tests;
+        // Each of a few turns has its own code, so a processor learns which way each of them goes.
+        for _ in 0..few(turns) {
+            let test = self.turn(turns, tests, after, true)?;
+            self.builder.position_at_end(test);
+            tests = true;
+        }
+        self.turn(turns, tests, after, false)?;
+
+        Ok(())
+    }
+
+    /// Writes one turn, which goes on at its own test, or at the block it gives where another turn is `ahead`.
+    fn turn(
+        &mut self,
+        turns: Turns<'body>,
+        tests: bool,
+        after: BasicBlock<'context>,
+        ahead: bool,
+    ) -> Result<BasicBlock<'context>, Failure> {
         let (test, turn, next) = (self.block("test"), self.block("turn"), self.block("next"));
+        let onward = if ahead { self.block("onward") } else { test };
         self.builder.build_unconditional_branch(if tests { test } else { turn })?;
         // A `??` in the condition may `continue` or `break` this loop.
         self.scopes.push(Scope::Loop { next, after });
@@ -320,11 +341,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         self.builder.position_at_end(next);
         if self.statements(turns.step)? {
-            self.builder.build_unconditional_branch(test)?;
+            self.builder.build_unconditional_branch(onward)?;
         }
         self.scopes.pop();
 
-        Ok(())
+        Ok(onward)
     }
 
     /// The method in the slot of the object, where the loop around the code reads it once.
@@ -1229,6 +1250,31 @@ fn tests_apart(condition: &Expression) -> bool {
 
     !leaves && size <= TESTED_APART
 }
+
+/// How many turns are written one after another ahead of the loop: all of one that counts a few, as over a list the
+/// program writes out, where a turn has a choice to make and is no long one.
+fn few(turns: Turns<'_>) -> usize {
+    let Expression::Binary(Binary::Less, Type::Int, _, end) = borrow::without_site(turns.condition) else {
+        return 0;
+    };
+    let Expression::Int(end @ 2..=FEW) = *borrow::without_site(end) else {
+        return 0;
+    };
+    let (mut size, mut has_choice, mut has_loop) = (0, false, false);
+    turns.each(&mut |node| {
+        size += 1;
+        has_choice |= matches!(node, Node::Statement(Statement::If { .. }));
+        has_loop |=
+            matches!(node, Node::Statement(Statement::Loop { .. } | Statement::ForEach { .. } | Statement::Try { .. }));
+    });
+    let turns = usize::try_from(end).unwrap_or_default();
+
+    if has_choice && !has_loop && size * turns <= FEW_NODES { turns } else { 0 }
+}
+
+/// The most turns that [`few`] gives, and the most nodes of all of them.
+const FEW: i64 = 8;
+const FEW_NODES: usize = 1200;
 
 /// Whether code of the loop leaves another loop than the one right around it.
 fn jumps_far(turns: Turns<'_>) -> bool {

@@ -3160,6 +3160,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         element: Element,
         values: &'body [Expression],
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        let length = values.len() as u64;
+        if element.is_wide() {
+            // Each number of an element is a word, as its bits are.
+            let integer = self.context.i64_type();
+            let numbers = values.iter().flat_map(|value| match borrow::without_site(value) {
+                Expression::Numbers(_, numbers) => numbers.as_slice(),
+                _ => &[],
+            });
+            let words: Vec<_> = numbers
+                .map(|number| match borrow::without_site(number) {
+                    Expression::Int(number) => integer.const_int(number.cast_unsigned(), false),
+                    Expression::Float(number) => integer.const_int(number.to_bits(), false),
+                    _ => integer.const_zero(),
+                })
+                .collect();
+            let elements = integer.const_array(&words);
+
+            return Ok(facts::lasting_list(self.context, self.module, self.literal, elements, length).into());
+        }
         let mut held = Vec::with_capacity(values.len());
         for value in values {
             held.push(self.value(value)?);
@@ -3188,7 +3207,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
         };
 
-        Ok(facts::lasting_list(self.context, self.module, self.literal, elements).into())
+        Ok(facts::lasting_list(self.context, self.module, self.literal, elements, length).into())
     }
 
     fn list_join(

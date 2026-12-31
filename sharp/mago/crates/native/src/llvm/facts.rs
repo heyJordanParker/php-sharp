@@ -111,7 +111,9 @@ fn literal_list<'context>(
     literal: PointerValue<'context>,
     texts: &[PointerValue<'context>],
 ) -> PointerValue<'context> {
-    lasting_list(context, module, literal, context.ptr_type(AddressSpace::default()).const_array(texts))
+    let elements = context.ptr_type(AddressSpace::default()).const_array(texts);
+
+    lasting_list(context, module, literal, elements, texts.len() as u64)
 }
 
 /// Adds a `List` of the constants that no release ends, as sharp/runtime lays one out: the holders, the table of a
@@ -121,8 +123,9 @@ pub(super) fn lasting_list<'context>(
     module: &Module<'context>,
     literal: PointerValue<'context>,
     elements: ArrayValue<'context>,
+    length: u64,
 ) -> PointerValue<'context> {
-    let length = context.i64_type().const_int(elements.get_type().len().into(), false);
+    let length = context.i64_type().const_int(length, false);
     let elements = constant(module, elements.get_type().into(), &elements, "elements");
     let [count, table] = layouts::constant_start(context, layouts::LASTS, literal);
     let object = context.const_struct(&[count, table, elements.into(), length.into(), length.into()], false);

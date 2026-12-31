@@ -2,8 +2,12 @@
 //! long as the program, so code that only reads it makes nothing. Code that changes it copies it first, as it does any
 //! `List` with another holder.
 
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use super::borrow::Node;
+use super::borrow::each_in;
+use super::borrow::each_written;
 use super::borrow::without_site;
 use crate::mir::Element;
 use crate::mir::Expression;
@@ -33,6 +37,12 @@ pub(super) fn is_written(element: Element, values: &[Expression]) -> bool {
         Expression::List(inner, values) | Expression::Fixed(inner, values) => {
             element == Element::Counted && is_written(*inner, values)
         }
+        Expression::Numbers(_, values) => {
+            let is_number =
+                |value: &Expression| matches!(without_site(value), Expression::Int(_) | Expression::Float(_));
+
+            element.is_wide() && values.iter().all(is_number)
+        }
         _ => false,
     })
 }
@@ -43,6 +53,45 @@ fn hold(function: &mut Function) {
     walk::statements(&mut function.body, &mut changed);
     in_statements(&mut function.body, &changed.0);
     walk::statements(&mut function.body, &mut Reads);
+    let lengths = lengths(&function.body, function.parameters);
+    walk::statements(&mut function.body, &mut Lengths(lengths));
+}
+
+/// How long the list of each local is that is given one such `List` and nothing else.
+fn lengths(body: &[Statement], parameters: usize) -> HashMap<Local, i64> {
+    let (mut writes, mut lengths): (HashMap<Local, usize>, HashMap<Local, i64>) = Default::default();
+    each_in(body, &mut |node| {
+        each_written(node, &mut |local| *writes.entry(local).or_default() += 1);
+        if let Node::Statement(Statement::Set(local, value)) = node
+            && let Expression::Fixed(_, values) = without_site(value)
+            && let Ok(length) = i64::try_from(values.len())
+        {
+            lengths.insert(*local, length);
+        }
+    });
+    lengths.retain(|local, _| local.0 >= parameters && writes.get(local) == Some(&1));
+
+    lengths
+}
+
+/// Has code that asks how long such a list is know it.
+struct Lengths(HashMap<Local, i64>);
+
+impl Change for Lengths {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        let Expression::Count(list) = found else {
+            return false;
+        };
+        let Expression::Local(list) = without_site(list) else {
+            return false;
+        };
+        let Some(length) = self.0.get(list) else {
+            return false;
+        };
+        *found = Expression::Int(*length);
+
+        true
+    }
 }
 
 /// Has a number below 0 be one the source writes, as `-1` is.
