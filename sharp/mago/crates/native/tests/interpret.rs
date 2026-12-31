@@ -774,6 +774,62 @@ final class Reads
     Ok(())
 }
 
+/// What PHP 8.5 prints for the same code: an `int` past its range is a `float`.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_package_s_int_past_its_range_is_a_float() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+final class Reads
+{
+    private static function add(int $one, int $two)
+    {
+        return $one + $two;
+    }
+
+    private static function typed(int $one, int $two): int
+    {
+        return $one * $two;
+    }
+
+    public static function run(int $turns): int
+    {
+        $most = 9223372036854775807;
+        $least = -9223372036854775807 - 1;
+        echo self::add($most, 1), ' ', $most * 2, ' ', $least - 1, ' ', -$least, PHP_EOL;
+        $sum = $most;
+        $sum += 1;
+        $count = $most;
+        $count++;
+        $down = $least;
+        --$down;
+        echo $sum, ' ', $count, ' ', $down, PHP_EOL;
+        for ($at = 0, $hash = 0; $at < 3; $at++) {
+            $hash = $hash * 1000000000 + 999999999;
+        }
+        echo $at, ' ', $hash, PHP_EOL;
+        try {
+            self::typed($most, 2);
+        } catch (TypeError $error) {
+            echo 'TypeError', PHP_EOL;
+        }
+
+        return $turns;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    let past = "9.2233720368548E+18 1.844674407371E+19 -9.2233720368548E+18 9.2233720368548E+18\n\
+                9.2233720368548E+18 9.2233720368548E+18 -9.2233720368548E+18\n3 1.0E+27\nTypeError\n0\n";
+    assert_eq!(compiled(&program)?, past);
+
+    Ok(())
+}
+
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_walks_a_generator() -> Result<(), Box<dyn std::error::Error>> {
