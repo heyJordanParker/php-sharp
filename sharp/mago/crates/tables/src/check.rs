@@ -4209,10 +4209,13 @@ impl Checker<'_> {
             })
             .filter_map(|row| self.child(of(row), NodeKind::Block))
             .any(|block| {
-                (block.row + 1..rows[block.row as usize].end).any(|row| {
-                    self.kind(of(row)) == NodeKind::FunctionCall
-                        && self.parts(of(row)).first().is_some_and(|&called| self.name(called) == name)
-                })
+                let end = rows[block.row as usize].end;
+                let called: Vec<Name> = (block.row + 1..end)
+                    .filter(|&row| self.kind(of(row)) == NodeKind::FunctionCall)
+                    .filter_map(|row| self.parts(of(row)).first().map(|&called| self.name(called)))
+                    .collect();
+
+                called.into_iter().any(|full| self.short_name(full) == name)
             })
     }
 
