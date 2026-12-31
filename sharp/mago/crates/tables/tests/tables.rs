@@ -92,7 +92,7 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
     let outside = plain.project_files();
     for file in &outside {
         let name = String::from_utf8_lossy(&file.name);
-        for (number, line) in String::from_utf8_lossy(&file.contents).lines().enumerate() {
+        for (number, line) in String::from_utf8_lossy(&file.contents()).lines().enumerate() {
             if let Some((_, codes)) = line.split_once(marker) {
                 expected.extend(codes.split(", ").map(|code| format!("{name}:{} {code}", number + 1)));
             }
@@ -116,7 +116,7 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
 
     for repeat in &report.repeats {
         let file = outside.iter().find(|file| file.name.as_ref() as &[u8] == &*repeat.path).unwrap();
-        let line = file.contents[..repeat.offset as usize].split(|&byte| byte == b'\n').count();
+        let line = file.contents()[..repeat.offset as usize].split(|&byte| byte == b'\n').count();
         reported.push(format!("{}:{line} duplicate-definition", String::from_utf8_lossy(&file.name)));
     }
     reported.sort();
