@@ -68,6 +68,19 @@ const LENGTH: u64 = 32;
 /// The number of a character of one byte, beside that byte.
 const ONE: i64 = 1 << LENGTH;
 
+/// Where a part starts and stops, where the source writes both and the part is some of the first word.
+fn near_start(start: &Expression, end: &Expression) -> Option<(u64, u64)> {
+    let (Expression::Int(start), Expression::Some(end)) = (without_site(start), without_site(end)) else {
+        return None;
+    };
+    let Expression::Int(end) = without_site(end) else {
+        return None;
+    };
+    let (start, end) = (u64::try_from(*start).ok()?, u64::try_from(*end).ok()?);
+
+    (start < end && end <= WORD).then_some((start, end))
+}
+
 /// The number of the character the text is, or none for a text of more than one.
 fn number(text: &[u8]) -> Option<i64> {
     let mut characters = std::str::from_utf8(text).ok()?.chars();
@@ -1516,6 +1529,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         [of, start, end]: [&'body Expression; 3],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let of = self.borrowed(of)?;
+        let near = near_start(start, end);
         let start = self.value(start)?;
         let (stop, ends) = match without_site(end) {
             Expression::Some(end) => (self.value(end)?, true),
@@ -1524,21 +1538,70 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let ends = self.context.bool_type().const_int(ends.into(), false);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let room = self.room(self.context.i64_type().array_type(CUT_WORDS).into())?;
+        let (asks, after) = (self.block("asks"), self.block("after"));
+        let laid = match near {
+            Some(places) => Some(self.lay_near(room, of.into_pointer_value(), places)?),
+            None => None,
+        };
         let passed = [room.into(), of, start, stop, ends.into()];
         let function = self.letter_function(CUT, &passed, Some(Type::Bool));
         let done = self.called(function, &passed.map(Into::into))?.into_int_value();
-        let from = self.builder.get_insert_block().ok_or(Failure::new("a cut in no block"))?;
-        let (asks, after) = (self.block("asks"), self.block("after"));
+        let from = self.current()?;
         self.expect(done, after, asks)?;
         self.builder.position_at_end(asks);
         let made = self.value(text)?;
-        let last = self.builder.get_insert_block().ok_or(Failure::new("a part in no block"))?;
+        let last = self.current()?;
         self.builder.build_unconditional_branch(after)?;
+        if let Some(laid) = laid {
+            self.builder.position_at_end(laid);
+            self.builder.build_unconditional_branch(after)?;
+        }
         self.builder.position_at_end(after);
         let read = self.builder.build_phi(pointer, "")?;
         read.add_incoming(&[(&room, from), (&made, last)]);
+        if let Some(laid) = laid {
+            read.add_incoming(&[(&room, laid)]);
+        }
 
         Ok(read.as_basic_value())
+    }
+
+    /// Lays a part of the first word of a text whose bytes stand beside it, where those up to the end of the part are
+    /// ASCII. Gives the block for after that, and goes on in one for any other text.
+    fn lay_near(
+        &self,
+        room: PointerValue<'context>,
+        of: PointerValue<'context>,
+        (start, stop): (u64, u64),
+    ) -> Result<BasicBlock<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let number = |number: u64| integer.const_int(number, false);
+        let (reads, lays, calls) = (self.block("reads"), self.block("lays"), self.block("calls"));
+        let [bytes, length] = self.held_text(of)?;
+        let table = super::measured::inline_text(self.context, self.module).as_pointer_value();
+        let is_beside = self.builder.build_int_compare(IntPredicate::EQ, self.table_of(of)?, table, "")?;
+        let has = self.builder.build_int_compare(IntPredicate::UGE, length.into_int_value(), number(stop), "")?;
+        self.expect(self.builder.build_and(is_beside, has, "")?, reads, calls)?;
+        self.builder.position_at_end(reads);
+        let word = self.builder.build_load(integer, bytes.into_pointer_value(), "")?.into_int_value();
+        let ends = u64::MAX >> (8 * (WORD - stop));
+        let high = self.builder.build_and(word, number(ends & super::measured::HIGH), "")?;
+        let is_ascii = self.builder.build_int_compare(IntPredicate::EQ, high, number(0), "")?;
+        self.expect(is_ascii, lays, calls)?;
+        self.builder.position_at_end(lays);
+        let head = self.builder.build_and(word, number(ends), "")?;
+        let part = self.builder.build_right_shift(head, number(8 * start), false, "")?;
+        self.start_object(room, table)?;
+        self.builder.build_store(room, self.context.i32_type().const_int(layouts::IN_ROOM, false))?;
+        // SAFETY: the room has five words, of which a text's object takes three.
+        let place = |at: u64| unsafe { self.builder.build_in_bounds_gep(integer, room, &[number(at)], "") };
+        self.builder.build_store(place(1)?, place(3)?)?;
+        self.builder.build_store(place(2)?, number(stop - start))?;
+        self.builder.build_store(place(3)?, part)?;
+        self.builder.build_store(place(4)?, number(0))?;
+        self.builder.position_at_end(calls);
+
+        Ok(lays)
     }
 
     /// Adds the text that the part gives at the end of the text in the slot, one of a single byte as a character.

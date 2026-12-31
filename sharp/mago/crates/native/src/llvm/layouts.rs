@@ -74,6 +74,9 @@ fn start(context: &Context) -> [BasicTypeEnum<'_>; 2] {
 pub(super) const LASTING: u64 = 1 << 28;
 pub(super) const LASTS: u64 = LASTING | (LASTING >> 1);
 
+/// The holders of a text in the room of a function, as sharp/runtime's `IN_ROOM` has them.
+pub(super) const IN_ROOM: u64 = LASTING | (LASTING >> 2) | (LASTING >> 4) | (LASTING >> 5);
+
 /// The bit of the count that says the collector holds the object as a root.
 pub(super) const BUFFERED: u64 = 1 << 29;
 

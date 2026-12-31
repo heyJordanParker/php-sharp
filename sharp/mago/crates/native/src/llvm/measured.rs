@@ -20,7 +20,7 @@ use crate::mir::Expression;
 use crate::mir::Type;
 
 /// The bit of each byte of a word that no ASCII byte has.
-const HIGH: u64 = u64::MAX / 255 * 0x80;
+pub(super) const HIGH: u64 = u64::MAX / 255 * 0x80;
 
 /// sharp/runtime's function that gives the number of characters of a text, and takes the name of its encoding.
 pub(super) const LENGTH: &str = "sharp_mb_strlen";
