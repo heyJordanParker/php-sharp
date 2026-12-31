@@ -20,7 +20,7 @@ Apps migrating existing user tables or authenticating users with `Hashed<string>
 
 ## Goal
 
-`Hashed<string>` columns round-trip cleanly through `DbContext` on PostgreSQL, MySQL, and SQLite, produce standard raw-string password hashes, and verify both standard hashes and legacy JSON-encoded hashes.
+`Hashed<string>` columns round-trip cleanly through `DbContext` on PostgreSQL, MySQL, and SQLite, and produce and verify standard raw-string password hashes (one verification path).
 
 ## Current state
 
@@ -64,7 +64,7 @@ const ok = account.password.verify(plainPassword);
 
 ## Architecture
 
-`sharp/composer/library/Sharp/Data/DbContext.sharp` handles `Hashed<T>` in `fromCell` by constructing the struct with its stored `hash` string directly. The runtime implementation of `Internal.hashValue` and `Internal.verifyHash` passes `string` values raw to `password_hash`/`password_verify`, with a fallback to JSON-encoded verification for legacy rows.
+`sharp/composer/library/Sharp/Data/DbContext.sharp` handles `Hashed<T>` in `fromCell` by constructing the struct with its stored `hash` string directly (listed in `ONE_COLUMN` in `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs`). The runtime implementation of `Internal.hashValue` and `Internal.verifyHash` passes `string` values raw to `password_hash`/`password_verify` with no JSON fallback.
 
 ## Sharp.Data, `sharp/composer/library/Sharp/Data`
 
@@ -147,3 +147,4 @@ Owned by `sharp/composer/library/Sharp/Data/DbContext.sharp` and `Sharp.Security
 - 1: First revision.
 - 2: Explored all 3 shapes (including `: string` backed struct, rejected to preserve `Hashed<T>` encapsulation), anchored on EF Core 10's built-in `ValueConverter` precedent, and shifted left to add a compile-time check in `lower/mapping.rs` refusing any non-backed struct whose required constructor parameters do not match its stored properties.
 - 3: Dropped the legacy JSON fallback in `Internal.verifyHash` (no stored `DbContext` table holds a JSON-encoded `Hashed<string>`, so one raw verification path is cleaner) and named `ONE_COLUMN` in `sharp/mago/crates/sharp-bridge/src/lower/mapping.rs`.
+- 4: Removed the two remaining stale mentions of the legacy JSON fallback in `## Goal` and `## Architecture` so the whole document states the single raw-string verification path consistently.
