@@ -166,6 +166,15 @@ impl Checker<'_> {
     }
 
     /// Whether the file `file` is the standard library's, which declares the namespace `Sharp` or one inside it.
+    /// Whether `file` declares a namespace of the project's tests.
+    pub(super) fn in_tests(&self, file: u32) -> bool {
+        self.declarations.namespaces.get(&file).is_some_and(|&namespace| {
+            let name = self.text(namespace);
+
+            name == b"Tests" || name.starts_with(b"Tests\\")
+        })
+    }
+
     pub(super) fn library(&self, file: u32) -> bool {
         let rows = self.tables.files[file as usize].len() as u32;
         let Some(namespace) = (0..rows).map(|row| At { file, row }).find(|&at| self.kind(at) == NodeKind::Namespace)

@@ -55,6 +55,7 @@ impl Checker<'_> {
                     continue;
                 };
                 let mut taken = Vec::new();
+                self.selected_by_text(pattern, held);
                 self.covers(pattern, &left, &mut taken);
                 if taken.is_empty() {
                     continue;
@@ -167,6 +168,21 @@ impl Checker<'_> {
     /// Whether the name `tested`, written `Enum\Case`, is of the case `case`.
     fn ends_in(&self, tested: u32, case: u32) -> bool {
         self.text(tested).rsplit(|&byte| byte == b'\\').next() == Some(self.text(case))
+    }
+
+    /// Refuses a fixed text `pattern` tests a text against, spec section 24.
+    fn selected_by_text(&mut self, pattern: At, held: TypeId) {
+        match self.kind(pattern) {
+            NodeKind::Pattern | NodeKind::BinaryPattern => {
+                for part in self.parts(pattern) {
+                    self.selected_by_text(part, held);
+                }
+            }
+            NodeKind::LiteralString if self.selects(pattern, held, pattern) => {
+                self.found("invalid-operand", pattern);
+            }
+            _ => {}
+        }
     }
 
     /// Adds to `taken` each of `left` that `pattern` handles whatever else is true of the value.

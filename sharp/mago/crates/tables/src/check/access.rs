@@ -141,6 +141,8 @@ impl Checker<'_> {
                     && matches!(sort, Sort::Method | Sort::Property)
                     && (file as usize) < self.tables.files.len()
                     && !column
+                    // A struct's equality reads each of its properties.
+                    && !(sort == Sort::Property && kind == NodeKind::Struct)
                     && !replaces
                     && !self.reached_unseen(member)
                 {

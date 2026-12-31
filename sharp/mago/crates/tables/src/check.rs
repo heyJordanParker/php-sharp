@@ -9,6 +9,7 @@ mod entity;
 mod externs;
 mod generics;
 mod inherit;
+mod initialization;
 pub mod load;
 mod locals;
 mod matches;
@@ -26,6 +27,7 @@ mod stored;
 mod uses;
 mod values;
 mod wide;
+mod written;
 
 use mago_hash::HashMap;
 use std::collections::BTreeMap;
@@ -266,6 +268,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.effect_declarations();
     checker.readonly_declarations();
     checker.unused_members();
+    checker.uninitialized_properties();
+    checker.written_declarations();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();
 
@@ -1565,6 +1569,21 @@ impl Checker<'_> {
         self.now.ranges[local] = ranges::ALL;
     }
 
+    /// Whether comparing `compared`, a value of `of`, with `fixed` picks one of a closed set of values by its text,
+    /// spec section 24, which a test and the standard library may.
+    fn selects(&mut self, compared: At, of: TypeId, fixed: At) -> bool {
+        let of = self.types.without(of, NULL);
+        // A member's name comes from the code, and is no data.
+        let member_name = self.kind(compared) == NodeKind::PropertyAccess
+            && self.parts(compared).last().is_some_and(|&one| self.text(self.name(one)) == b"name");
+
+        of == TEXT
+            && self.kind(fixed) == NodeKind::LiteralString
+            && !member_name
+            && !self.library(fixed.file)
+            && !self.in_tests(fixed.file)
+    }
+
     fn condition(&mut self, at: At) {
         let value = self.value(at, BOOL);
         if !self.fits(value, BOOL) {
@@ -2421,8 +2440,17 @@ impl Checker<'_> {
             }
             b"==" | b"!=" => {
                 let left = self.value(first, ANY);
-                self.value(second, ANY);
+                let right = self.value(second, ANY);
                 self.compared(at, left, b"==");
+                if [first, second]
+                    .iter()
+                    .all(|&one| matches!(self.kind(one), NodeKind::LiteralInteger | NodeKind::LiteralString))
+                {
+                    self.found("redundant-comparison", at);
+                }
+                if self.selects(first, left, second) || self.selects(second, right, first) {
+                    self.found("invalid-operand", at);
+                }
 
                 BOOL
             }
