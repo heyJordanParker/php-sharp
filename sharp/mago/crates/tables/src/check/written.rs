@@ -4,7 +4,6 @@
 use mago_names::HOST_EXCEPTIONS;
 use mago_syntax::cst::NodeKind;
 
-use crate::Name;
 use crate::declarations::At;
 
 use super::Checker;

@@ -1132,12 +1132,6 @@ impl Checker<'_> {
             }
         }
         let list = self.child(at, NodeKind::FunctionLikeParameterList);
-        let written = list.map_or_else(Vec::new, |list| self.parts(list));
-        let named = self.declarations.members[member as usize].name;
-        let overrides = self
-            .ancestors(class)
-            .into_iter()
-            .any(|above| self.declarations.classes[above as usize].members.contains_key(&named));
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let mut taken = self.parameter_of(member, number);
@@ -1148,7 +1142,6 @@ impl Checker<'_> {
             self.declare(called, taken, taken);
             self.given_to_the_method();
             self.fix(locals::Fixed::Parameter);
-            if !overrides && let Some(&parameter) = written.get(number) {}
         }
         self.when(at);
         if abstracted {
@@ -1874,6 +1867,10 @@ impl Checker<'_> {
             }
         } else {
             let called = self.name(named);
+            let declared = match declared {
+                TRUE | FALSE if self.declared_read && wanted.is_none() => BOOL,
+                other => other,
+            };
             let now = if value.is_some() && !self.declared_read { got } else { declared };
             self.declare(called, declared, now);
             if let Some(local) = self.locals.last_mut() {
