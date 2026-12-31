@@ -1890,6 +1890,32 @@ fn room_from(end: *mut u8, last: *const u8) -> usize {
     (last.addr() + WORD).saturating_sub(end.addr())
 }
 
+/// Copies a text of a word or two at most into the room of a loop that adds to it, and gives where the next byte goes.
+/// Gives null for any other text.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_lift(text: ManuallyDrop<Text>, room: &mut [[u8; WORD]; 3]) -> Option<&mut u8> {
+    if text.len() > UNKEPT {
+        return None;
+    }
+    let (first, next) = text.words();
+    [room[0], room[1]] = [word_bytes(first), word_bytes(next)];
+
+    room.as_flattened_mut().get_mut(text.len())
+}
+
+/// The text a loop wrote into its room, from `start` to `end`, in place of the one it had before.
+///
+/// # Safety
+///
+/// The two are places of one room, whose bytes between them are written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_lay(before: Text, start: *const u8, end: *const u8) -> Text {
+    drop(before);
+
+    // SAFETY: the caller's contract above.
+    Text::copied(unsafe { std::slice::from_raw_parts(start, end.addr() - start.addr()) })
+}
+
 /// Writes the text at the end of one that a loop adds to, and gives where the next byte goes, or null where the text has
 /// no room for it.
 ///

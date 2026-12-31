@@ -769,7 +769,12 @@ pub(super) struct Growing<'context> {
     end: PointerValue<'context>,
     /// The slot of the last such place with room for a word, or null where the text has no room of its own.
     last: PointerValue<'context>,
+    /// Room on the stack for a text of a word or two at most, which becomes a text once the loop is done or it is longer.
+    short: Option<PointerValue<'context>>,
 }
+
+/// The words of that room, the last of them only so that every byte before it has a word of room.
+const SHORT_WORDS: u32 = 3;
 
 /// The most parts of a text that go to its end one by one.
 const MOST_APART: usize = 4;
@@ -1050,7 +1055,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// its bytes are, so nothing has to say so at each of them.
     pub(super) fn grows_from_here(&self, local: Local) -> Result<Growing<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let growing = Growing { local, end: self.room(pointer.into())?, last: self.room(pointer.into())? };
+        // A function that pauses keeps no room from one run to the next.
+        let short = match self.coroutine {
+            Some(_) => None,
+            None => Some(self.room(self.context.i64_type().array_type(SHORT_WORDS).into())?),
+        };
+        let growing = Growing { local, end: self.room(pointer.into())?, last: self.room(pointer.into())?, short };
         self.grows_again(growing)?;
 
         Ok(growing)
@@ -1064,8 +1074,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let text = self.builder.build_load(pointer, self.locals[growing.local.0], "")?.into_pointer_value();
         let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
         let is_growing = self.is_growing(text)?;
-        let (from, forgets, after) = (self.current()?, self.block("forgets"), self.block("after"));
-        self.builder.build_conditional_branch(is_growing, forgets, after)?;
+        let (other, forgets, after) = (self.block("other"), self.block("forgets"), self.block("after"));
+        self.builder.build_conditional_branch(is_growing, forgets, other)?;
+        self.builder.position_at_end(other);
+        // Any other text has its end past its last place, so each byte is the runtime's to add.
+        let past = integer.const_all_ones().const_to_pointer(pointer);
+        let (other_end, other_last) = match growing.short {
+            Some(short) => self.grows_short(text, short, past)?,
+            None => (past, pointer.const_null()),
+        };
+        let from = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(forgets);
         self.builder.build_store(field(4)?, integer.const_zero())?;
         let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
@@ -1079,16 +1098,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let last = unsafe { self.builder.build_gep(byte, start, &[whole], "")? };
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
-        // Any other text has its end past its last place, so each byte is the runtime's to add.
-        let past = integer.const_all_ones().const_to_pointer(pointer);
         let ends = self.builder.build_phi(pointer, "")?;
-        ends.add_incoming(&[(&past, from), (&end, forgets)]);
+        ends.add_incoming(&[(&other_end, from), (&end, forgets)]);
         let lasts = self.builder.build_phi(pointer, "")?;
-        lasts.add_incoming(&[(&pointer.const_null(), from), (&last, forgets)]);
+        lasts.add_incoming(&[(&other_last, from), (&last, forgets)]);
         self.builder.build_store(growing.end, ends.as_basic_value())?;
         self.builder.build_store(growing.last, lasts.as_basic_value())?;
 
         Ok(())
+    }
+
+    /// Has a short text go on in the room, and gives its end and the last place for a word there. Any other text has none.
+    fn grows_short(
+        &self,
+        text: PointerValue<'context>,
+        short: PointerValue<'context>,
+        past: PointerValue<'context>,
+    ) -> Result<(PointerValue<'context>, PointerValue<'context>), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let place = self.builder.build_struct_gep(layouts::grown_string(self.context), text, 3, "")?;
+        let last = self.last_short(short)?;
+        let length = self.builder.build_load(integer, place, "")?.into_int_value();
+        let is_empty = self.builder.build_int_compare(IntPredicate::EQ, length, integer.const_zero(), "")?;
+        let (from, lifts, after) = (self.current()?, self.block("lifts"), self.block("after"));
+        self.builder.build_conditional_branch(is_empty, after, lifts)?;
+        self.builder.position_at_end(lifts);
+        let function = self.letter_function("sharp_text_lift", &[text.into(), short.into()], Some(Type::Text));
+        let moved = self.called(function, &[text.into(), short.into()])?.into_pointer_value();
+        let has_none = self.builder.build_is_null(moved, "")?;
+        let end = self.builder.build_select(has_none, past, moved, "")?.into_pointer_value();
+        let lifted_last = self.builder.build_select(has_none, pointer.const_null(), last, "")?.into_pointer_value();
+        let lifts = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let ends = self.builder.build_phi(pointer, "")?;
+        ends.add_incoming(&[(&short, from), (&end, lifts)]);
+        let lasts = self.builder.build_phi(pointer, "")?;
+        lasts.add_incoming(&[(&last, from), (&lifted_last, lifts)]);
+
+        Ok((ends.as_basic_value().into_pointer_value(), lasts.as_basic_value().into_pointer_value()))
+    }
+
+    /// The last place of the room with a word after it.
+    fn last_short(&self, short: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let at = integer.const_int(u64::from(SHORT_WORDS) - 1, false);
+
+        // SAFETY: the room has that many words.
+        Ok(unsafe { self.builder.build_in_bounds_gep(integer, short, &[at], "")? })
     }
 
     /// Has the text say its length again, which only the loop knew.
@@ -1101,7 +1159,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (says, after) = (self.block("says"), self.block("after"));
         self.builder.build_conditional_branch(grew, says, after)?;
         self.builder.position_at_end(says);
-        let text = self.builder.build_load(pointer, self.locals[growing.local.0], "")?.into_pointer_value();
+        let slot = self.locals[growing.local.0];
+        let text = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        if let Some(short) = growing.short {
+            let is_short = self.builder.build_int_compare(IntPredicate::EQ, last, self.last_short(short)?, "")?;
+            let (asks, lays, long) = (self.block("asks"), self.block("lays"), self.block("long"));
+            self.builder.build_conditional_branch(is_short, asks, long)?;
+            self.builder.position_at_end(asks);
+            let end = self.builder.build_load(pointer, growing.end, "")?.into_pointer_value();
+            let is_empty = self.builder.build_int_compare(IntPredicate::EQ, end, short, "")?;
+            self.builder.build_conditional_branch(is_empty, after, lays)?;
+            self.builder.position_at_end(lays);
+            let passed = [text.into(), short.into(), end.into()];
+            let function = self.letter_function("sharp_text_lay", &passed, Some(Type::Text));
+            let laid = self.called(function, &passed.map(Into::into))?;
+            self.builder.build_store(slot, laid)?;
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(long);
+        }
         let field = |index: u32| self.builder.build_struct_gep(layout, text, index, "");
         let start = self.builder.build_load(pointer, field(2)?, "")?.into_pointer_value();
         let end = self.builder.build_load(pointer, growing.end, "")?.into_pointer_value();
