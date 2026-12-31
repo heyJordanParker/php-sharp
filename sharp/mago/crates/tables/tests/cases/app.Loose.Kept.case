@@ -87,4 +87,13 @@ public class Kept // expect: too-wide-member, unused-class
     {
         this.use(n is int); // expect: redundant-type-comparison
     }
+
+    public Iterable<int> many() // expect: too-wide-member
+    {
+        yield 1;
+
+        return 2; // expect: hidden-generator-return
+    }
+
+    public never forever() {} // expect: too-wide-member, missing-return-statement
 }

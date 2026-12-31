@@ -160,6 +160,8 @@ struct Checker<'tables> {
     must_use: Vec<u32>,
     /// Whether the body is one that runs on no object: a static method's or a law's.
     no_this: bool,
+    /// Whether the method's body yields, so what it returns reaches no caller.
+    generator: bool,
     /// Whether a written type argument's bound is being read.
     bounding: bool,
     /// The built-ins, and each plain PHP class and function taken in so far.
@@ -273,6 +275,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         written_arguments: Vec::new(),
         must_use: Vec::new(),
         no_this: false,
+        generator: false,
         bounding: false,
         declared_read: false,
         alone: None,
@@ -1187,6 +1190,7 @@ impl Checker<'_> {
         self.effects.owed = None;
         self.this = self.instance(class);
         self.no_this = false;
+        self.generator = false;
     }
 
     /// A property's default and the bodies of its hooks.
@@ -1787,10 +1791,11 @@ impl Checker<'_> {
                 }
             }
             _ => {
-                self.statement(inner);
                 let yields = (inner.row..self.tables.files[inner.file as usize][inner.row as usize].end)
                     .any(|row| self.kind(At { file: inner.file, row }) == NodeKind::Yield);
-                if !self.now.dead && !matches!(self.returns, VOID | NEVER) && !yields {
+                self.generator = yields;
+                self.statement(inner);
+                if !self.now.dead && self.returns != VOID && !yields {
                     self.found("missing-return-statement", at);
                 }
             }
@@ -2315,6 +2320,8 @@ impl Checker<'_> {
                         let value = self.value(returned, self.returns);
                         if let Some(all) = self.lambda {
                             self.lambda = Some(self.types.unite(all, value));
+                        } else if self.generator && self.types.shape(self.returns) == Shape::Iterable {
+                            self.found("hidden-generator-return", returned);
                         } else if self.returns == VOID && value != VOID {
                             self.found("invalid-return-statement", at);
                         } else {
