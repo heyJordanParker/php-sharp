@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7456,6 +7456,172 @@ a1 b2 c3123
 b!+a!+c!
 OUTPUT
 echo "the walks over a pattern's matches give what the lists of them hold"
+}
+
+small_maps() {
+# A small map keeps its entries in its own object, and an empty one is held for good
+cd "$project"
+"$sharp" new console small-maps-app
+cd small-maps-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private Map<string, int> kept = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string key(string name) => name + "";
+
+    private void show(string name, Map<string, int> map)
+    {
+        let text = "";
+        for (const [key, value] of map) {
+            text += ` ${key}=${value}`;
+        }
+        this.console.writeLine(`${name}:${text} (${map.count()})`);
+    }
+
+    private Map<string, int> filled(int count)
+    {
+        Map<string, int> map = [:];
+        for (let index = 0; index < count; index++) {
+            map[`k${index}`] = index;
+        }
+
+        return map;
+    }
+
+    private int popped(List<int> steps)
+    {
+        List<int> stack = [];
+        List<int> other = [1];
+        let sum = 0;
+        for (const step of steps) {
+            if (step > 0) {
+                stack.add(step);
+                other.add(stack.count());
+            } else if (stack.count() > 0 && other.count() > 0) {
+                sum = sum * 3 + stack.removeLast() + other.removeLast();
+                sum %= 1000003;
+            } else {
+                stack = [...other, step];
+            }
+        }
+
+        return sum * 1000 + stack.count() * 10 + other.count();
+    }
+
+    public void main()
+    {
+        for (let count = 0; count < 10; count++) {
+            this.show(`${count}`, this.filled(count));
+        }
+        Map<string, int> first = [:];
+        let second = first;
+        second[this.key("a")] = 1;
+        let third = second;
+        third[this.key("b")] = 2;
+        third[this.key("c")] = 3;
+        this.show("first", first);
+        this.show("second", second);
+        this.show("third", third);
+        for (const [key, value] of third) {
+            third[`${key}${key}`] = value * 2;
+            third.remove(key);
+        }
+        this.show("third", third);
+        third = [:];
+        third[this.key("z")] = 26;
+        this.show("third", third);
+        for (let turn = 0; turn < 40; turn++) {
+            this.kept[`${turn % 5}`] = turn;
+            this.kept.remove(`${turn % 3}`);
+        }
+        this.show("kept", this.kept);
+        Map<int, Map<int, List<Tree>>> deep = [:];
+        for (let index = 0; index < 30; index++) {
+            let inner = deep[index % 3] ?? [:];
+            let trees = inner[index % 7] ?? [];
+            trees.add(new Tree(`t${index}`, [:]));
+            inner[index % 7] = trees;
+            deep[index % 3] = inner;
+        }
+        let total = 0;
+        for (const [outer, inner] of deep) {
+            for (const [key, trees] of inner) {
+                total = (total * 7 + outer * key + trees.count()) % 99991;
+            }
+        }
+        this.console.writeLine(`${total}`);
+        const root = new Tree("root", [:]);
+        root.below[this.key("self")] = root;
+        for (let index = 0; index < 6; index++) {
+            root.below[`${index}`] = new Tree(`${index}`, root.below);
+        }
+        this.console.writeLine(`${root.size(3)}`);
+        Set<int> numbers = [];
+        for (const number of [5, 3, 5, 9, 3, 1, 7, 5]) {
+            numbers.add(number);
+        }
+        this.console.writeLine(numbers.toList().map((int number) => `${number}`).join(","));
+        this.console.writeLine(`${this.popped([1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0])}`);
+    }
+}
+SHARP
+cat > app/Tree.sharp <<'SHARP'
+namespace App;
+
+internal class Tree
+{
+    public Tree(
+        private string name,
+        internal Map<string, Tree> below { get; set; },
+    ) {}
+
+    internal int size(int depth)
+    {
+        let size = this.name.length();
+        if (depth > 0) {
+            for (const [key, tree] of this.below) {
+                size += key.length() + tree.size(depth - 1);
+            }
+        }
+
+        return size;
+    }
+}
+SHARP
+"$sharp" debug native "$project/small-maps" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/small-maps" > small-maps.out
+diff - small-maps.out <<'OUTPUT'
+0: (0)
+1: k0=0 (1)
+2: k0=0 k1=1 (2)
+3: k0=0 k1=1 k2=2 (3)
+4: k0=0 k1=1 k2=2 k3=3 (4)
+5: k0=0 k1=1 k2=2 k3=3 k4=4 (5)
+6: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 (6)
+7: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6 (7)
+8: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6 k7=7 (8)
+9: k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6 k7=7 k8=8 (9)
+first: (0)
+second: a=1 (1)
+third: a=1 b=2 c=3 (3)
+third: aa=2 bb=4 cc=6 (3)
+third: z=26 (1)
+kept: 3=38 4=39 (2)
+48780
+500
+5,3,9,1,7
+556623010
+OUTPUT
+echo "small maps grow, share and lose their entries"
 }
 
 cut_texts() {

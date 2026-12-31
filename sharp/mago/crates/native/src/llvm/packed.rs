@@ -239,13 +239,41 @@ impl<'context> Writer<'context, '_, '_> {
         part.map_or(Ok(entry), |key| self.within_entry(entry, pack, key))
     }
 
+    /// The one table of no entries that the program holds of the shape.
     pub(super) fn new_packed(&self, pack: Pack) -> Result<BasicValueEnum<'context>, Failure> {
+        let (integer, half) = (self.context.i64_type(), self.context.i32_type());
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let truth = self.context.bool_type();
-        let new = self.packed_function("sharp_packed_new", Some(pointer.into()), &[pointer.into(), truth.into()]);
-        let leads = truth.const_int(pack.leads.into(), false);
+        let shape = self.shape(pack)?;
+        let name = format!("empty.{}.{}", shape.get_name().to_string_lossy(), pack.leads);
+        if let Some(empty) = self.module.get_global(&name) {
+            return Ok(empty.as_pointer_value().into());
+        }
+        let outside = |name: &str| {
+            let found = self.module.get_global(name);
 
-        self.called(new, &[self.shape(pack)?.into(), leads.into()])
+            found.unwrap_or_else(|| self.module.add_global(self.context.i8_type(), None, name)).as_pointer_value()
+        };
+        let table = if pack.leads { outside("sharp_leading_entries") } else { self.literal };
+        let parts: [BasicValueEnum<'context>; 9] = [
+            integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
+            table.into(),
+            integer.const_zero().into(),
+            // A place that holds no entry, as an address that is no null.
+            integer.const_int(8, false).const_to_pointer(pointer).into(),
+            integer.const_zero().into(),
+            half.const_zero().into(),
+            // The shift that leaves one of the two chains.
+            half.const_int(63, false).into(),
+            outside("sharp_no_heads").into(),
+            shape.into(),
+        ];
+        let object = self.context.const_struct(&parts, false);
+        // Each holder writes the count, so the object is no constant.
+        let empty = self.module.add_global(object.get_type(), None, &name);
+        empty.set_initializer(&object);
+        empty.set_linkage(Linkage::Private);
+
+        Ok(empty.as_pointer_value().into())
     }
 
     /// Adds or replaces the entry of the key in the table the slot holds, which takes both. It says whether it is new.
@@ -280,7 +308,12 @@ impl<'context> Writer<'context, '_, '_> {
         self.builder.build_conditional_branch(there, writes, adds)?;
         self.builder.position_at_end(adds);
         let add = self.packed_function("sharp_packed_add", Some(pointer.into()), &[pointer.into(), integer.into()]);
-        let added = self.called(add, &[table.into(), key.hash.into()])?.into_pointer_value();
+        let grown = self.called(add, &[table.into(), key.hash.into()])?.into_pointer_value();
+        self.builder.build_store(slot, grown)?;
+        let places = self.builder.build_struct_gep(layouts::keyed(self.context), grown, super::entries::PLACES, "")?;
+        let places = self.builder.build_load(integer, places, "")?.into_int_value();
+        let last = self.builder.build_int_sub(places, integer.const_int(1, false), "")?;
+        let added = self.packed_at(grown, last, key.pack, None)?;
         self.store_element(self.within_entry(added, key.pack, true)?, held)?;
         if let Some(value) = value {
             self.store_element(self.within_entry(added, key.pack, false)?, value)?;

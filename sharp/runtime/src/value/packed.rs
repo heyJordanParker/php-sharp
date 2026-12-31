@@ -4,7 +4,8 @@
 //!
 //! It keeps its entries in the order they were added, and chains them, as [`super::Keyed`] does. Each entry starts with
 //! the place of the next one in its chain and the low half of its key's hash, and then come its key and its value. The
-//! starts of the chains lie behind the last entry it has room for.
+//! starts of the chains lie behind the last entry it has room for. A small table has all of that behind its own object, and
+//! one with no entries is one that the program holds for good, as an empty list is.
 
 #![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one entry are safe for one reason")]
 
@@ -19,6 +20,7 @@ use super::Header;
 use super::List;
 use super::Object;
 use super::Reference;
+use super::Table;
 use super::Text;
 use super::fields::FieldList;
 use super::heads_of;
@@ -57,10 +59,15 @@ enum Kind {
 /// The place that ends a chain, and what an empty table reads as the start of each.
 const END: u32 = u32::MAX;
 
+/// What an empty table has for its chains.
+#[unsafe(export_name = "sharp_no_heads")]
 static NO_HEADS: [u32; 2] = [END; 2];
 
 /// The room of a table that gets its first entry.
 const FEW: usize = 2;
+
+/// The most room that a table has behind its own object.
+const BEHIND: usize = 4;
 
 /// The word an entry starts with, before its key.
 const HEAD: usize = 1;
@@ -87,10 +94,18 @@ struct Plain(Entries);
 #[repr(transparent)]
 struct Leading(Entries);
 
-impl Body for Plain {}
+impl Body for Plain {
+    fn behind(&self) -> usize {
+        self.0.behind()
+    }
+}
 
 impl Body for Leading {
     const VISIT: Option<Visit> = Some(visit);
+
+    fn behind(&self) -> usize {
+        self.0.behind()
+    }
 }
 
 /// The table as compiled code holds it.
@@ -254,7 +269,16 @@ impl Entries {
         unsafe { std::slice::from_raw_parts_mut(self.heads.cast_mut(), heads_of(self.room as usize)) }
     }
 
-    /// The words of all the room and of the heads, as the `Vec` they came from.
+    /// The words that lie behind the object.
+    fn behind(&self) -> usize {
+        if self.is_behind() { words_for(self.room as usize, self.shape.size()) } else { 0 }
+    }
+
+    fn is_behind(&self) -> bool {
+        self.room > 0 && std::ptr::eq(self.start.as_ptr(), std::ptr::from_ref(self).wrapping_add(1).cast())
+    }
+
+    /// The words of all the room and of the heads, as the `Vec` they came from, where they don't lie behind the object.
     fn words(&mut self) -> Vec<u64> {
         let size = self.shape.size();
         let all = if self.room == 0 { 0 } else { words_for(self.room as usize, size) };
@@ -266,21 +290,24 @@ impl Entries {
     /// Holds the words, which have the room for so many entries and their heads, and chains the entries.
     fn hold(&mut self, words: Vec<u64>, room: usize) {
         let mut words = ManuallyDrop::new(words);
-        let heads = heads_of(room);
-        // SAFETY: a `Vec`'s pointer is never null, and the heads lie behind the room for the entries.
-        unsafe {
-            self.start = NonNull::new_unchecked(words.as_mut_ptr());
-            self.heads = words.as_mut_ptr().add(room * self.shape.size()).cast();
-        }
+        // SAFETY: a `Vec`'s pointer is never null.
+        self.hold_at(unsafe { NonNull::new_unchecked(words.as_mut_ptr()) }, room);
+    }
+
+    fn hold_at(&mut self, start: NonNull<u64>, room: usize) {
+        self.start = start;
+        // SAFETY: the heads lie behind the room for the entries.
+        self.heads = unsafe { start.as_ptr().add(room * self.shape.size()).cast() };
         self.room = room as u32;
-        self.shift = 64 - heads.ilog2();
+        self.shift = 64 - heads_of(room).ilog2();
         self.chain_all();
     }
 
-    /// Takes the gaps out when they are more than one entry in 32, and else doubles the room.
+    /// Takes the gaps out when they are more than one entry in 32, and else doubles the room, where it doesn't lie behind
+    /// the object. It says whether there is room now.
     #[cold]
     #[inline(never)]
-    fn make_room(&mut self) {
+    fn make_room(&mut self) -> bool {
         let size = self.shape.size();
         if self.places > self.length + (self.length >> 5) {
             let mut kept = 0;
@@ -294,12 +321,16 @@ impl Entries {
             }
             self.places = kept;
             self.chain_all();
+        } else if self.is_behind() {
+            return false;
         } else {
             let room = (self.room as usize * 2).max(FEW);
             let mut words = self.words();
             words.reserve_exact(words_for(room, size) - words.len());
             self.hold(words, room);
         }
+
+        true
     }
 
     fn chain_all(&mut self) {
@@ -331,30 +362,47 @@ impl Entries {
         }
     }
 
-    fn copy(&self) -> Self {
+    /// A table with room for so many entries that holds those of this one, whose holders of what they refer to it takes
+    /// over.
+    fn moved(&self, room: usize, leads: bool) -> Packed {
         let size = self.shape.size();
-        let mut copy = Self::new(self.shape);
-        if self.length == 0 {
-            return copy;
+        let mut entries = Self::new(self.shape);
+        let fill = |start: *mut u64| {
+            for (place, entry) in self.each().enumerate() {
+                // SAFETY: the room is for as many entries as this table has at least, and is apart from them.
+                unsafe { start.add(place * size).copy_from_nonoverlapping(entry, size) };
+            }
+        };
+        if room > BEHIND {
+            let mut words = Vec::with_capacity(words_for(room, size));
+            fill(words.as_mut_ptr());
+            (entries.length, entries.places) = (self.length, self.length);
+            entries.hold(words, room);
+            return Packed::new(entries, leads);
         }
-        let room = self.length.next_power_of_two().max(FEW);
-        let mut words = Vec::with_capacity(words_for(room, size));
-        for entry in self.each() {
-            self.shape.each(entry, hold);
-            // SAFETY: the entry has as many words.
-            words.extend_from_slice(unsafe { std::slice::from_raw_parts(entry, size) });
-        }
-        (copy.length, copy.places) = (self.length, self.length);
-        copy.hold(words, room);
+        let place = |start: NonNull<u64>| {
+            fill(start.as_ptr());
+            (entries.length, entries.places) = (self.length, self.length);
+            entries.hold_at(start, room);
 
-        copy
+            entries
+        };
+        let words = words_for(room, size);
+
+        Packed(if leads {
+            Reference::with_room(words, |start| Leading(place(start)))
+        } else {
+            Reference::with_room(words, |start| Plain(place(start)))
+        })
     }
 }
 
 impl Drop for Entries {
     fn drop(&mut self) {
         self.let_go();
-        drop(self.words());
+        if !self.is_behind() {
+            drop(self.words());
+        }
     }
 }
 
@@ -381,20 +429,45 @@ impl Packed {
     /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
     fn own(&mut self) -> &mut Entries {
         if self.0.holders() > 1 {
-            let leads = self.0.header().table.get().visit.is_some();
-            *self = Self::new(self.entries().copy(), leads);
+            let entries = self.entries();
+            entries.each().for_each(|entry| entries.shape.each(entry, hold));
+            *self = entries.moved(entries.length.next_power_of_two().max(FEW), self.leads());
         }
 
+        self.alone()
+    }
+
+    /// What the object holds, which has one holder.
+    fn alone(&mut self) -> &mut Entries {
         // SAFETY: as in `entries`, and no other holder reads it.
         unsafe { &mut self.0.0.cast::<Object<Plain>>().as_mut().body.0 }
     }
+
+    fn leads(&self) -> bool {
+        self.0.header().table.get().visit.is_some()
+    }
+
+    /// The table with room for one more entry, which has one holder: a new object where all that it has room for lies
+    /// behind this one.
+    #[cold]
+    #[inline(never)]
+    fn with_room(mut self) -> Self {
+        if self.alone().make_room() {
+            return self;
+        }
+        let leads = self.leads();
+        let entries = self.alone();
+        let larger = entries.moved(entries.room as usize * 2, leads);
+        // The new one holds what the entries refer to.
+        (entries.length, entries.places) = (0, 0);
+
+        larger
+    }
 }
 
-/// A `Map` or a `Set` with no entries, of which `leads` says whether one can lead to an object that is in a cycle.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_packed_new(shape: &'static Shape, leads: bool) -> Packed {
-    Packed::new(Entries::new(shape), leads)
-}
+/// The table of an empty `Map` whose entries can lead to an object that is in a cycle.
+#[unsafe(export_name = "sharp_leading_entries")]
+static LEADING: Table = Object::<Leading>::OF;
 
 /// The hash of a `string` that is a key, for the functions that take one. That of an `int` is the number.
 #[unsafe(no_mangle)]
@@ -465,15 +538,14 @@ pub extern "C" fn sharp_packed_own(mut table: Packed) -> Packed {
     table
 }
 
-/// Adds an entry for a key the table does not have, whose key and value the caller writes after its head. Nobody else
-/// holds the table.
+/// Adds an entry for a key the table does not have, whose key and value the caller writes after its head: it is the last
+/// one. Nobody else holds the table, which may be another object then.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_packed_add(table: ManuallyDrop<Packed>, hash: u64) -> *mut u64 {
-    let mut table = table;
-    let entries = table.own();
-    if entries.places == entries.room as usize {
-        entries.make_room();
+pub extern "C" fn sharp_packed_add(mut table: Packed, hash: u64) -> Packed {
+    if table.entries().places == table.entries().room as usize {
+        table = table.with_room();
     }
+    let entries = table.alone();
     let place = entries.places;
     let entry = entries.at(place, entries.shape.size());
     // SAFETY: the shift leaves a chain the table has, and there is room at the place.
@@ -485,7 +557,7 @@ pub extern "C" fn sharp_packed_add(table: ManuallyDrop<Packed>, hash: u64) -> *m
     entries.places += 1;
     entries.length += 1;
 
-    entry
+    table
 }
 
 /// Removes the key, and says whether the table had it.
@@ -544,8 +616,7 @@ pub unsafe extern "C" fn sharp_packed_remove(table: &mut Packed, key: *const u64
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_packed_clear(table: &mut Packed) {
-    let leads = table.0.header().table.get().visit.is_some();
-    *table = Packed::new(Entries::new(table.entries().shape), leads);
+    *table = Packed::new(Entries::new(table.entries().shape), table.leads());
 }
 
 /// The `List` of the keys, in the order they were added, of which `leads` says whether one can lead to an object that is

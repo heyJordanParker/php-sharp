@@ -21,7 +21,7 @@ use crate::walk::each;
 
 /// Where [`layouts::keyed`] holds the entries and their number, the removed ones included.
 pub(super) const LISTED: u32 = 3;
-const PLACES: u32 = 4;
+pub(super) const PLACES: u32 = 4;
 
 /// Where [`layouts::entry`] holds each part.
 const VALUE: u32 = 0;
