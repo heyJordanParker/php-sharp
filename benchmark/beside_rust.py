@@ -92,6 +92,14 @@ int main(int count, char **arguments) {
 """
 
 
+# These print the microseconds of each of their parts last on its line.
+TIMED = {"idioms", "language", "library"}
+
+
+def result(name, output):
+    return re.sub(rb" \d+$", b"", output, flags=re.M) if name in TIMED else output
+
+
 def once(command):
     """The output, CPU milliseconds and peak bytes of one run."""
     told, tell = os.pipe()
@@ -148,7 +156,7 @@ def main():
         for _ in range(given.rounds if name != "hello" else given.rounds * 10):
             for side, command in sides.items():
                 runs[side].append(once(command))
-        if runs["sharp"][0][0] != runs["rust"][0][0]:
+        if result(name, runs["sharp"][0][0]) != result(name, runs["rust"][0][0]):
             failed.append(name)
             print(f"{name:<12}prints\n{runs['sharp'][0][0].decode()}and its twin\n{runs['rust'][0][0].decode()}")
             continue
