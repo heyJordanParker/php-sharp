@@ -1947,6 +1947,11 @@ impl Writer<'_> {
             },
             Type::Float => Instruction::Float { operator, to, left, right },
             Type::Mixed => Instruction::Operate { operator, to, left, right },
+            Type::Object if operator == Binary::Equal => Instruction::SameObject { to, left, right },
+            Type::Object if operator == Binary::NotEqual => {
+                self.instructions.push(Instruction::SameObject { to, left, right });
+                Instruction::Unary { operator: Unary::Not, to, from: to }
+            }
             Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
             Type::Text if operator == Binary::NotEqual => {
                 self.instructions.push(Instruction::TextEqual { to, left, right });

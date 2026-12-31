@@ -300,11 +300,13 @@ fn started(object: &Reference, this: &Fiber, values: Vec<Mixed>) -> Mixed {
 
 /// What a compiled generator does with the fiber its function runs on, with no call by name: starts it, goes on with
 /// it, or throws in it. Gives what it suspended with.
+#[must_use]
 pub fn start_with(object: &Reference, arguments: Vec<Mixed>) -> Mixed {
     started(object, fiber(object), arguments)
 }
 
 /// Goes on with the suspended fiber, whose `suspend` gives the value, or throws it.
+#[must_use]
 pub fn go_on_with(object: &Reference, value: Mixed, throws: bool) -> Mixed {
     resumed(object, fiber(object), vec![value], throws)
 }
@@ -352,6 +354,11 @@ unsafe extern "C" fn suspend(_: *const c_void, arguments: *const Words, count: u
 }
 
 /// Suspends the running fiber with the value, and gives what it is resumed with.
+///
+/// # Panics
+///
+/// Panics where what `Fiber::throw` gave is no `Throwable`.
+#[must_use]
 pub fn pause(value: Mixed) -> Words {
     let Some(object) = RUNNING.with(|running| running.borrow().last().cloned()) else {
         return Words::new(refuse("Cannot suspend outside of a fiber"));

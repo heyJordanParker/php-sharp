@@ -483,6 +483,12 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    /// `===` of two objects.
+    SameObject {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
     TextEqual {
         to: Register,
         left: Register,
@@ -2179,6 +2185,13 @@ fn turns<const WINDOW: usize>(
                     value!(to) = Mixed::String(sharp_runtime::value::sharp_text_int(word!(from)));
                 }
                 Instruction::TextLength { to, from } => word!(to) = text(&value!(from))?.len() as i64,
+                Instruction::SameObject { to, left, right } => {
+                    let same = matches!(
+                        (&value!(left), &value!(right)),
+                        (Mixed::Object(one), Mixed::Object(two)) if one.object() == two.object()
+                    );
+                    word!(to) = i64::from(same);
+                }
                 Instruction::TextEqual { to, left, right } => {
                     word!(to) = i64::from(text(&value!(left))? == text(&value!(right))?);
                 }
