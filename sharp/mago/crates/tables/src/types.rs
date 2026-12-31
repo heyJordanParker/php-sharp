@@ -33,6 +33,8 @@ pub enum Shape {
     Variable,
     /// A type that follows an argument: what is tested, against what, and the two types. Its key is 1 when negated.
     Conditional,
+    /// A generic enum's case, as a test reads it. Its key is the case's name, and its argument the enum's type.
+    Case,
 }
 
 pub const NEVER: TypeId = 0;

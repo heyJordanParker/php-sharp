@@ -4,6 +4,7 @@
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
+use crate::Name;
 use crate::declarations::At;
 use crate::types::ANY;
 use crate::types::MIXED;
@@ -36,10 +37,16 @@ impl Checker<'_> {
     /// Keeps the type the test of the hint at `hint`, of a value of `tested`, reads, when the engine tests it by its
     /// whole text.
     pub(super) fn test(&mut self, hint: At, tested: TypeId) {
+        // A case is one of its enum's values and no type, so only a generic enum's reads type arguments.
+        if let Some(named) = self.case(hint) {
+            if let Some(case) = self.generic_case(named, tested) {
+                self.reads(hint, case);
+            }
+
+            return;
+        }
         let of = self.hint(hint, self.class, self.member);
-        if let Some(case) = self.generic_case(of, tested) {
-            self.reads(hint, case);
-        } else if self.read_whole(hint, of) {
+        if self.read_whole(hint, of) {
             self.reads(hint, of);
         }
     }
@@ -63,25 +70,23 @@ impl Checker<'_> {
 
     /// A case of a generic enum takes the type arguments of the value it tests, as `Result.Err` takes those of a
     /// `Result<Order, PaymentError>`, spec section 31.
-    fn generic_case(&mut self, of: TypeId, tested: TypeId) -> Option<TypeId> {
-        if self.types.shape(of) != Shape::Class {
-            return None;
-        }
-        let class = self.types.all[of as usize].key;
-        let declared = &self.declarations.classes[class as usize];
-        if declared.kind != NodeKind::EnumCase || declared.parameters.is_empty() {
-            return None;
-        }
+    fn generic_case(&mut self, named: Name, tested: TypeId) -> Option<TypeId> {
+        let text = self.tables.names.text(named);
+        let split = text.iter().rposition(|&byte| byte == b'\\')?;
+        let case = text[split + 1..].to_vec();
+        let case = self.tables.names.intern(&case);
         let held = &self.types.all[tested as usize];
-        let arguments = if held.shape == Shape::Class { held.arguments.clone() } else { Box::default() };
+        if held.shape != Shape::Class || self.declarations.classes[held.key as usize].parameters.is_empty() {
+            return None;
+        }
 
-        Some(self.types.make(Shape::Class, class, &arguments))
+        Some(self.types.make(Shape::Case, case, &[tested]))
     }
 
     /// Whether the engine tests the type `of`, written at `hint`, by its whole text: a type parameter, a generic class
     /// with its type arguments, a collection, a class value, `Any`, `Object`, a tuple, a function type, a union, an
     /// intersection, a nullable type or a plain PHP trait, and never a class or a scalar alone.
-    fn read_whole(&mut self, hint: At, of: TypeId) -> bool {
+    fn read_whole(&self, hint: At, of: TypeId) -> bool {
         let mut written = hint;
         while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
             && let Some(&inner) = self.parts(written).first()

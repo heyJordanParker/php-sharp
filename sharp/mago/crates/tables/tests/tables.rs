@@ -292,3 +292,13 @@ fn a_typeof_reads_the_type_the_engine_tests() {
 
     assert_eq!(read, pairs(&[("List<int>", "List<int>"), ("TItem", "$0")]));
 }
+
+#[test]
+fn a_case_of_a_generic_enum_reads_the_type_arguments_of_the_value() {
+    let read = tested(
+        "public bool m(Choice<int> v)\n{\n    return v is Choice.Done d;\n}\n}\n\n\
+         public enum Choice<T>\n{\n    case Failed;\n    case Done(T value);",
+    );
+
+    assert_eq!(read, pairs(&[("Choice.Done", "App.Choice.Done<int>")]));
+}

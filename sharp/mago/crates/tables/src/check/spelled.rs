@@ -40,6 +40,15 @@ impl Classes<'_> {
                 if made.arguments.is_empty() { name } else { format!("{name}<{}>", parts(0)) }
             }
             Shape::List => format!("List<{}>", parts(0)),
+            Shape::Case => {
+                let held = &self.types.all[made.arguments[0] as usize];
+                let name = self.declarations.classes[held.key as usize].name;
+                let name = String::from_utf8_lossy(self.tables.names.text(name)).replace('\\', ".");
+                let case = String::from_utf8_lossy(self.tables.names.text(made.key));
+                let given = held.arguments.iter().map(|&one| self.spelled(one)).collect::<Vec<_>>().join(", ");
+
+                if given.is_empty() { format!("{name}.{case}") } else { format!("{name}.{case}<{given}>") }
+            }
             Shape::Set => format!("Set<{}>", parts(0)),
             Shape::Map => format!("Map<{}>", parts(0)),
             Shape::Iterable => format!("Iterable<{}>", parts(0)),
