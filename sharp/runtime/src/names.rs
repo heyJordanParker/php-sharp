@@ -3443,13 +3443,24 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
     let Mixed::Array(arguments) = (*arguments.lent()).clone() else {
         return Words::new(Mixed::Null);
     };
+
+    Words::new(call_spread(&callee, &arguments, &from))
+}
+
+/// Calls the value with the arguments of an array, as `...` passes them.
+///
+/// # Panics
+///
+/// Panics for a value that is not callable in a program that holds no `Error` to throw.
+#[must_use]
+pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
     crate::library::declare();
 
-    Words::new(call_with(&callee, &arguments, &from, &from).unwrap_or_else(|| {
+    call_with(callee, arguments, from, from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
 
         Mixed::Null
-    }))
+    })
 }
 
 /// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value

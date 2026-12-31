@@ -173,14 +173,24 @@ pub unsafe extern "C" fn sharp_shared_of(value: *const Words) -> Words {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_property_share(object: *const Words, name: ManuallyDrop<value::Text>) -> Shared {
     // SAFETY: the caller's contract above.
-    let Mixed::Object(object) = (unsafe { read(object) }) else {
-        panic!("Attempt to assign property \"{}\" on a value that is no object", String::from_utf8_lossy(&name));
+    let held = unsafe { read(object) };
+
+    of_property(&held, &name).unwrap_or_else(|| {
+        panic!("Attempt to assign property \"{}\" on a value that is no object", String::from_utf8_lossy(&name))
+    })
+}
+
+/// The shared value that is the object's property, or none for a value that is no object.
+#[must_use]
+pub fn of_property(object: &Mixed, name: &[u8]) -> Option<Shared> {
+    let Mixed::Object(object) = object else {
+        return None;
     };
     let class = crate::names::class_of(&Mixed::Object(object.clone()), b"");
     let declared_by =
-        crate::names::property_declared(&class, Some(&object), &name).map_or(class, |declared| declared.declared_by);
+        crate::names::property_declared(&class, Some(object), name).map_or(class, |declared| declared.declared_by);
 
-    Shared::of_property(object, name.to_vec(), declared_by)
+    Some(Shared::of_property(object.clone(), name.to_vec(), declared_by))
 }
 
 #[unsafe(no_mangle)]

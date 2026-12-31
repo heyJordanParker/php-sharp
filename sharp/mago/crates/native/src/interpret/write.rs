@@ -371,6 +371,31 @@ impl Writer<'_> {
         self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
     }
 
+    /// Writes the instruction on the array the place holds. A property's array is taken out of it for the write, which
+    /// then changes it where it lies, and put back.
+    fn in_place(&mut self, place: &Place, write: impl FnOnce(Register) -> Instruction) -> Result<(), String> {
+        match place {
+            Place::Local(array) => {
+                let array = self.local(*array)?.at;
+                self.instructions.push(write(array));
+            }
+            Place::Field(object, class, at) => {
+                if file(self.field(*class, *at)?)? != File::Value {
+                    return Err("A write into a property that holds no array".to_owned());
+                }
+                let object = self.operand(object)?;
+                let field = advance(0, *at)?;
+                let array = self.take(File::Value)?;
+                self.instructions.push(Instruction::TakeField { to: array, object, at: field });
+                self.instructions.push(write(array));
+                self.instructions.push(Instruction::PutField { object, at: field, from: array });
+            }
+            Place::Element(..) => return Err("A write into a list of lists is not interpreted yet".to_owned()),
+        }
+
+        Ok(())
+    }
+
     /// The register of the values file that holds a part of a call on a shared value.
     fn shared_part(&mut self, part: Option<&Expression>) -> Result<Register, String> {
         let at = self.take(File::Value)?;
@@ -428,6 +453,8 @@ impl Writer<'_> {
                 | "sharp_silence"
                 | "sharp_unsilence"
                 | "sharp_call_value"
+                | "sharp_call_spread"
+                | "sharp_property_share"
                 | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
@@ -441,7 +468,7 @@ impl Writer<'_> {
                 "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
-            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share", ..)
+            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share" | "sharp_offset_unset", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -1023,21 +1050,18 @@ impl Writer<'_> {
             Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
             // Only a compiled exception object holds a message of its own, apart from its property.
             Statement::Message(..) => {}
-            Statement::ArraySet(Place::Local(array), key, value) => {
-                let array = self.local(*array)?.at;
+            Statement::ArraySet(place, key, value) => {
                 let key = self.first_operand(key, value)?;
                 let value = self.operand(value)?;
-                self.instructions.push(Instruction::Insert { array, key, value });
+                self.in_place(place, |array| Instruction::Insert { array, key, value })?;
             }
-            Statement::ArrayPush(Place::Local(array), value) => {
-                let array = self.local(*array)?.at;
+            Statement::ArrayPush(place, value) => {
                 let value = self.operand(value)?;
-                self.instructions.push(Instruction::Push { array, value });
+                self.in_place(place, |array| Instruction::Push { array, value })?;
             }
-            Statement::ArrayIncrement(Place::Local(array), key) => {
-                let array = self.local(*array)?.at;
+            Statement::ArrayIncrement(place, key) => {
                 let key = self.operand(key)?;
-                self.instructions.push(Instruction::Increment { array, key });
+                self.in_place(place, |array| Instruction::Increment { array, key })?;
             }
             _ => return Err(format!("This statement is not interpreted yet: {statement:?}")),
         }
@@ -1523,29 +1547,33 @@ impl Writer<'_> {
                 self.call_named(named.iter(), by, arguments, to)?;
             }
             Expression::Mutate("sharp_array_share" | "sharp_mixed_share", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
-                self.instructions.push(Instruction::ShareEntry { to, array, key });
+                self.in_place(place, |array| Instruction::ShareEntry { to, array, key })?;
             }
             Expression::Mutate("sharp_array_bind" | "sharp_mixed_bind", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let key = self.shared_part(passed.first())?;
                 let shared = self.shared_part(passed.get(1))?;
-                self.instructions.push(Instruction::BindEntry { array, key: Some(key), shared });
+                self.in_place(place, |array| Instruction::BindEntry { array, key: Some(key), shared })?;
             }
             Expression::Mutate("sharp_array_bind_next" | "sharp_mixed_bind_next", place, passed, _) => {
-                let Place::Local(array) = &**place else {
-                    return Err("A reference into a property's array is not interpreted yet".to_owned());
-                };
-                let array = self.local(*array)?.at;
                 let shared = self.shared_part(passed.first())?;
-                self.instructions.push(Instruction::BindEntry { array, key: None, shared });
+                self.in_place(place, |array| Instruction::BindEntry { array, key: None, shared })?;
+            }
+            Expression::Mutate("sharp_offset_unset", place, passed, _) => {
+                let key = self.shared_part(passed.first())?;
+                self.in_place(place, |array| Instruction::Remove { array, key })?;
+            }
+            Expression::Runtime("sharp_property_share", _, passed) => {
+                let [object, Expression::Text(name)] = passed.as_slice() else {
+                    return Err("A reference to a property of no name".to_owned());
+                };
+                let object = self.shared_part(Some(object))?;
+                let name = self.text(name);
+                self.instructions.push(Instruction::PropertyShare { to, object, name });
+            }
+            Expression::Runtime("sharp_call_spread", _, passed) => {
+                let (from, given) = passed.split_last().ok_or("A call of no value")?;
+                self.call_named(std::iter::once(from), By::Spread, given, to)?;
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;

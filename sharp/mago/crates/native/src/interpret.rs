@@ -30,6 +30,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Words;
+use sharp_runtime::shared;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
@@ -611,6 +612,28 @@ enum Instruction {
         at: Register,
         from: Register,
     },
+    /// The property's value, which the property holds no more when it is an array.
+    TakeField {
+        to: Register,
+        object: Register,
+        at: Register,
+    },
+    /// Gives the property back the array taken from it.
+    PutField {
+        object: Register,
+        at: Register,
+        from: Register,
+    },
+    /// `unset` of the key of what the register holds.
+    Remove {
+        array: Register,
+        key: Register,
+    },
+    PropertyShare {
+        to: Register,
+        object: Register,
+        name: u32,
+    },
     /// Calls the function the class of the object holds in the slot, as `Call` does.
     Invoke {
         slot: Register,
@@ -806,6 +829,8 @@ enum Instruction {
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// A call of a value with the arguments of an array.
+    Spread,
     /// The function of a row of the library.
     Row,
     /// The same, for one that reads which class calls it.
@@ -1733,6 +1758,37 @@ fn turns(
                     let value = value!(from).clone();
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
+                Instruction::TakeField { to, object, at: field } => {
+                    let object = object_of(&value!(object))?;
+                    let found = object.field(usize::from(field)).ok_or(Fault::Form)?;
+                    if matches!(found, Mixed::Array(_)) {
+                        object.set_field(usize::from(field), Mixed::Null).ok_or(Fault::Form)?;
+                    }
+                    value!(to) = found;
+                }
+                Instruction::PutField { object, at: field, from } => {
+                    let value = std::mem::replace(&mut value!(from), Mixed::Null);
+                    // An object stays in its property, whose method may have given the property another.
+                    if matches!(value, Mixed::Array(_)) {
+                        object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
+                    }
+                }
+                Instruction::Remove { array, key } => match object_entries(&value!(array)) {
+                    Some(held) => {
+                        let passed = vec![held, value!(key).clone()];
+                        called!(names::invoke_method(b"offsetUnset", passed, b""));
+                    }
+                    None => {
+                        if !matches!(value!(array), Mixed::Null) && !is_unset(&value!(array)) {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.remove(&key);
+                        }
+                    }
+                },
+                Instruction::PropertyShare { to, object, name } => {
+                    let name = written.texts.get(name as usize).ok_or(Fault::Form)?;
+                    value!(to) = shared::of_property(&value!(object), name).ok_or(Fault::Form)?.into_value();
+                }
                 Instruction::CallNamed { to, name, by, first, count } => {
                     // The call takes its arguments, so no register holds an object past it.
                     let passed = &mut v[first as usize..][..count as usize];
@@ -1875,6 +1931,10 @@ fn turns(
                             unsafe { answered.take() }
                         }
                         (By::Callable, _) => called!(callable::made(given, b"")),
+                        (By::Spread, [from, ..]) => match given.as_slice() {
+                            [callee, Mixed::Array(arguments)] => names::call_spread(callee, arguments, from),
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);

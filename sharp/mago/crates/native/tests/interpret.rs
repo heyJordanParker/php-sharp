@@ -14489,3 +14489,39 @@ echo json_encode(f());
 
     Ok(())
 }
+
+/// What PHP 8.5 prints: a property's array takes writes and `unset`, a property takes a reference, and a call passes
+/// the arguments of an array.
+#[test]
+fn a_text_writes_and_references_properties_and_spreads_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Bag {
+    public array $items = [];
+    public int $count = 0;
+    public function fill() {
+        $this->items['a'] = 1;
+        $this->items[] = 2;
+        $this->items['b'] = count($this->items);
+        $kept = $this->items;
+        unset($this->items['a']);
+        return json_encode($this->items) . json_encode($kept);
+    }
+}
+$bag = new Bag();
+echo $bag->fill(), ';';
+$count = &$bag->count;
+$count = 7;
+echo $bag->count, ';';
+function joined($first, $second = 'none') { return \"$first,$second\"; }
+$in_order = [1, 2];
+echo joined(...$in_order), ';', joined(...[3, 4]);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = r#"{"0":2,"b":2}{"a":1,"0":2,"b":2};7;1,2;3,4"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
