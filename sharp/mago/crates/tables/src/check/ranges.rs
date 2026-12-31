@@ -14,7 +14,7 @@ pub(super) const ALL: Range = (i64::MIN, i64::MAX);
 
 impl Checker<'_> {
     /// The value of an integer literal.
-    fn integer(&self, at: At) -> Option<i64> {
+    pub(super) fn integer(&self, at: At) -> Option<i64> {
         let written = match self.kind(at) {
             NodeKind::Literal => *self.parts(at).first()?,
             _ => at,

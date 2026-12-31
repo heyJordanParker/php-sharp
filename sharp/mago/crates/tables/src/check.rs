@@ -169,6 +169,8 @@ struct Checker<'tables> {
     /// The target an assignment writes, and the read `??` guards.
     writing: Option<At>,
     quiet: Option<At>,
+    /// The last member a `?.` chain left that is never null itself.
+    shortened: Option<At>,
     report: Report,
     /// The rows of the method being checked whose value is a `Routes`.
     routes: Vec<u32>,
@@ -226,6 +228,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         lambda: None,
         writing: None,
         quiet: None,
+        shortened: None,
         routes: Vec::new(),
         effects: effects::Effects::default(),
         values: values::Values::default(),
@@ -1294,9 +1297,15 @@ impl Checker<'_> {
                     }
                     b"==" | b"!=" => {
                         let same = (operator == b"==") == yes;
-                        if let Some(local) = self.read(parts[0]) {
-                            if self.kind(parts[2]) == NodeKind::Literal {
-                                let test = u64::from(self.name(parts[2]));
+                        // The literal may stand on either side.
+                        let (tested, literal) = if self.kind(parts[0]) == NodeKind::Literal {
+                            (parts[2], parts[0])
+                        } else {
+                            (parts[0], parts[2])
+                        };
+                        if let Some(local) = self.read(tested) {
+                            if self.kind(literal) == NodeKind::Literal {
+                                let test = u64::from(self.name(literal));
                                 out.push(Atom { local: local as u32, test, holds: same });
                             }
                         }
@@ -1342,6 +1351,72 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Whether `at` is true or false from what is written alone.
+    fn constant(&mut self, at: At) -> Option<bool> {
+        let parts = self.parts(at);
+        match self.kind(at) {
+            NodeKind::Literal => match self.text(self.name(at)) {
+                b"true" => Some(true),
+                b"false" => Some(false),
+                _ => None,
+            },
+            NodeKind::Parenthesized => self.constant(*parts.first()?),
+            NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"!" => {
+                self.constant(parts[1]).map(|inner| !inner)
+            }
+            NodeKind::ConstantAccess => {
+                let local = &self.locals[self.read(at)?];
+                match (local.fixed, local.from) {
+                    (Some(locals::Fixed::Const), Some(from)) => self.constant(from),
+                    _ => None,
+                }
+            }
+            NodeKind::Binary if parts.len() == 3 => {
+                let (left, right) = (self.number(parts[0])?, self.number(parts[2])?);
+                match self.text(self.name(parts[1])) {
+                    b"==" | b"===" => Some(left == right),
+                    b"!=" | b"!==" => Some(left != right),
+                    b"<" => Some(left < right),
+                    b">" => Some(left > right),
+                    b"<=" => Some(left <= right),
+                    b">=" => Some(left >= right),
+                    _ => None,
+                }
+            }
+            NodeKind::Is if parts.len() == 2 => {
+                let pattern = self.child(parts[1], NodeKind::TypePattern)?;
+                let hint = self.child(pattern, NodeKind::Hint)?;
+                if self.case(hint).is_some() {
+                    return None;
+                }
+                let wanted = self.hint(hint, self.class, self.member);
+                let of = self.type_at(parts[0]);
+                if self.types.is_any(of) || self.types.holds(of, NULL) {
+                    return None;
+                }
+                if self.fits(of, wanted) {
+                    return Some(true);
+                }
+                // No value is of two of these at once.
+                let plain = |one: TypeId| matches!(one, BOOL | INT | FLOAT | TEXT);
+
+                (plain(of) && plain(wanted)).then_some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// The number `at` is written to be, or the only one its local can hold.
+    fn number(&mut self, at: At) -> Option<i64> {
+        if self.kind(at) == NodeKind::LiteralInteger {
+            return self.integer(at);
+        }
+        let local = self.read(at)?;
+        let (low, high) = self.now.ranges[local];
+
+        (low == high).then_some(low)
     }
 
     /// The name of the case a pattern's hint tests, when it tests a case rather than a type.
@@ -1450,7 +1525,9 @@ impl Checker<'_> {
                     _ => continue,
                 };
                 if atom.holds && tested == NULL {
-                    self.now.types[local] = NULL;
+                    // A value that is never null leaves nothing where it is tested to be null.
+                    let may = self.types.is_any(current) || self.types.holds(current, NULL);
+                    self.now.types[local] = if may { NULL } else { NEVER };
                 } else if !atom.holds {
                     self.now.types[local] = self.types.without(current, tested);
                 }
@@ -1473,6 +1550,28 @@ impl Checker<'_> {
             self.found("invalid-operand", at);
         }
         self.paradox(at);
+    }
+
+    /// The condition of an `if` or a loop. One that is true or false from what is written is refused as that, and a
+    /// loop that is always `true` is how a loop is written to leave by `break`.
+    fn statement_condition(&mut self, at: At, looped: bool) {
+        let value = self.value(at, BOOL);
+        if !self.fits(value, BOOL) {
+            self.found("invalid-operand", at);
+        }
+        match self.constant(at) {
+            Some(true) if looped => {}
+            Some(always) => {
+                match self.kind(at) {
+                    NodeKind::Binary => self.found("redundant-comparison", at),
+                    NodeKind::Is if always => self.found("redundant-type-comparison", at),
+                    NodeKind::Is => self.found("impossible-type-comparison", at),
+                    _ => {}
+                }
+                self.found(if always { "redundant-condition" } else { "impossible-condition" }, at);
+            }
+            None => self.paradox(at),
+        }
     }
 
     // ---- statements
@@ -1678,7 +1777,7 @@ impl Checker<'_> {
             return;
         };
         let reached = !self.now.dead;
-        self.condition(condition);
+        self.statement_condition(condition, false);
         if reached && self.now.dead {
             self.found("unevaluated-code", condition);
         }
@@ -1761,7 +1860,7 @@ impl Checker<'_> {
             }
         }
         if let Some(condition) = condition {
-            self.condition(condition);
+            self.statement_condition(condition, true);
         }
         let before = self.now.clone();
         if let Some(condition) = condition {
@@ -2217,6 +2316,10 @@ impl Checker<'_> {
             self.counted(target);
         }
         let into_static = local.is_none() && self.wrote_static;
+        if operator.as_slice() == b"??=" {
+            let held = local.map_or(wanted, |local| self.now.types[local]);
+            self.coalesced(at, target, held);
+        }
         let got = self.value(value, wanted);
         if into_static && self.holds_effect_object(got) {
             self.found("effect-object-in-static", value);
@@ -2277,6 +2380,7 @@ impl Checker<'_> {
                 self.quiet = Some(first);
                 let left = self.value(first, wanted);
                 self.quiet = None;
+                self.coalesced(at, first, left);
                 let left = self.types.without(left, NULL);
                 let right = self.value(second, if self.types.is_any(wanted) { left } else { wanted });
                 self.one_of(at);
@@ -2541,6 +2645,39 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of the member at `at`, which holds null where a `?.` of its chain can leave it.
+    fn left_by_chain(&mut self, at: At, value: TypeId, optional: bool) -> TypeId {
+        if !optional {
+            return value;
+        }
+        if !self.types.holds(value, NULL) {
+            self.shortened = Some(at);
+        }
+
+        self.types.unite(value, NULL)
+    }
+
+    /// Refuses a `??` or `??=` at `at` whose left side `left` is never null. A `Map` key may be missing, and a `List`
+    /// index throws instead.
+    fn coalesced(&mut self, at: At, left: At, held: TypeId) {
+        if self.kind(left) == NodeKind::ArrayAccess {
+            let Some(&collection) = self.parts(left).first() else {
+                return;
+            };
+            let of = self.type_at(collection);
+            let of = self.types.without(of, NULL);
+            if self.types.shape(of) == Shape::List {
+                self.found("invalid-array-access", left);
+            }
+
+            return;
+        }
+        let open = matches!(self.types.shape(held), Shape::Any | Shape::Parameter | Shape::Variable);
+        if !open && !self.types.holds(held, NULL) {
+            self.found("redundant-null-coalesce", at);
+        }
+    }
+
     /// What stands before a member's name: its type, whether a class was named, and whether `?.` guards it.
     fn receiver(&mut self, at: At, before: At, guarded: bool) -> (TypeId, bool, bool) {
         if let Some(named) = self.static_target(before) {
@@ -2551,6 +2688,11 @@ impl Checker<'_> {
         }
         let mut of = self.value(before, ANY);
         let nullable = self.types.holds(of, NULL);
+        // Inside a chain that a `?.` already leaves, only a member that may itself be null needs another.
+        let skipped = self.shortened == Some(before);
+        if guarded && (!nullable || skipped) && !self.types.is_any(of) {
+            self.found("redundant-nullsafe-operator", at);
+        }
         let guarded = guarded || self.skips(before);
         if nullable {
             if !guarded {
@@ -2692,7 +2834,7 @@ impl Checker<'_> {
             }
         }
 
-        if optional { self.types.unite(value, NULL) } else { value }
+        self.left_by_chain(at, value, optional)
     }
 
     /// The arguments of a call of `member`, checked against its parameters.
@@ -2965,7 +3107,7 @@ impl Checker<'_> {
             }
         }
 
-        if optional && value != VOID { self.types.unite(value, NULL) } else { value }
+        if value == VOID { value } else { self.left_by_chain(at, value, optional) }
     }
 
     fn function(&mut self, at: At, parts: &[At]) -> TypeId {

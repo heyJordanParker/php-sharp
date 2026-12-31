@@ -38,11 +38,11 @@ public class Nulls // expect: too-wide-member, unused-class
 
     public void conditions(Leaf surely, Leaf? maybe, string text, bool flag, int number) // expect: too-wide-member
     {
-        if (1 == 1) {} // expect: redundant-condition
-        if (1 > 2) {} // expect: impossible-condition
+        if (1 == 1) {} // expect: redundant-condition, redundant-comparison
+        if (1 > 2) {} // expect: impossible-condition, redundant-comparison
         if (text is int) {} // expect: impossible-condition, impossible-type-comparison
-        if (text is string) {} // expect: redundant-condition
-        if (surely is Leaf) {} // expect: redundant-condition
+        if (text is string) {} // expect: redundant-condition, redundant-type-comparison
+        if (surely is Leaf) {} // expect: redundant-condition, redundant-type-comparison
         if (maybe is Leaf) {}
         if (text == null) {} // expect: impossible-condition, redundant-comparison
         if (text != null) {} // expect: redundant-comparison, redundant-condition
@@ -59,8 +59,8 @@ public class Nulls // expect: too-wide-member, unused-class
         const t = true ? 1 : 2;
         const u = flag ? 1 : 2;
         let count = 3;
-        if (count > 1) {} // expect: redundant-condition
-        if (count == 3) {} // expect: redundant-condition
+        if (count > 1) {} // expect: redundant-condition, redundant-comparison
+        if (count == 3) {} // expect: redundant-condition, redundant-comparison
         while (false) {} // expect: impossible-condition
     }
 
@@ -75,8 +75,8 @@ public class Nulls // expect: too-wide-member, unused-class
         }
         if (maybe != null) {} // expect: redundant-comparison, redundant-condition
         if (number > 5) {
-            if (number > 3) {} // expect: redundant-condition
-            if (number < 2) {} // expect: impossible-condition
+            if (number > 3) {} // expect: redundant-condition, redundant-comparison
+            if (number < 2) {} // expect: impossible-condition, redundant-comparison
         }
     }
 }
