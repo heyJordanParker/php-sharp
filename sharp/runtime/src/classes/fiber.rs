@@ -275,24 +275,46 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
 }
 
 unsafe extern "C" fn start(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| {
-        if this.status.get() != Status::Ready {
-            return refuse("Cannot start a fiber that has already been started");
-        }
-        let Some(stack) = Stack::new() else {
-            return refuse("Fiber stack allocate failed: no memory left");
-        };
-        // SAFETY: the stack is mapped, and lives while the fiber may run.
-        this.context.set(unsafe { make_fcontext(stack.top(), STACK, run) });
-        this.stack.set(Some(stack));
-        let arguments = Array::list(values.iter().cloned());
-        this.arguments.replace(values);
-
-        go_on(object, this, b"Fiber::start", arguments)
-    };
+    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| started(object, this, values);
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }
+}
+
+/// Starts a fiber, which runs until it first suspends.
+fn started(object: &Reference, this: &Fiber, values: Vec<Mixed>) -> Mixed {
+    if this.status.get() != Status::Ready {
+        return refuse("Cannot start a fiber that has already been started");
+    }
+    let Some(stack) = Stack::new() else {
+        return refuse("Fiber stack allocate failed: no memory left");
+    };
+    // SAFETY: the stack is mapped, and lives while the fiber may run.
+    this.context.set(unsafe { make_fcontext(stack.top(), STACK, run) });
+    this.stack.set(Some(stack));
+    let arguments = Array::list(values.iter().cloned());
+    this.arguments.replace(values);
+
+    go_on(object, this, b"Fiber::start", arguments)
+}
+
+/// What a compiled generator does with the fiber its function runs on, with no call by name: starts it, goes on with
+/// it, or throws in it. Gives what it suspended with.
+pub fn start_with(object: &Reference, arguments: Vec<Mixed>) -> Mixed {
+    started(object, fiber(object), arguments)
+}
+
+/// Goes on with the suspended fiber, whose `suspend` gives the value, or throws it.
+pub fn go_on_with(object: &Reference, value: Mixed, throws: bool) -> Mixed {
+    resumed(object, fiber(object), vec![value], throws)
+}
+
+/// What the fiber's function returned, once it ended.
+#[must_use]
+pub fn ended_with(object: &Reference) -> Option<Mixed> {
+    let this = fiber(object);
+
+    matches!(this.status.get(), Status::Returned | Status::Threw).then(|| this.returned.borrow().clone())
 }
 
 /// Goes on with a suspended fiber, whose `suspend` gives the value, or throws it.
@@ -325,6 +347,12 @@ unsafe extern "C" fn throw(_: *const c_void, arguments: *const Words, count: usi
 unsafe extern "C" fn suspend(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     let value = unsafe { passed(arguments, count) }.into_iter().next().unwrap_or(Mixed::Null);
+
+    pause(value)
+}
+
+/// Suspends the running fiber with the value, and gives what it is resumed with.
+pub fn pause(value: Mixed) -> Words {
     let Some(object) = RUNNING.with(|running| running.borrow().last().cloned()) else {
         return Words::new(refuse("Cannot suspend outside of a fiber"));
     };
