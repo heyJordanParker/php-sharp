@@ -420,14 +420,14 @@ impl Checker<'_> {
 
             requester.and_then(|one| of(Some(one))).or_else(|| of(None)).map(|one| (number, one))
         };
-        let tested = overrides.iter().copied().filter(|&one| self.modules.all[one].kind == Kind::Test);
+        let mut tested = overrides.iter().copied().filter(|&one| self.modules.all[one].kind == Kind::Test);
         if let Some(node) = tested.find_map(found) {
             return Some(node);
         }
         let reached = |number: &usize| self.modules.all[*number].kind == Kind::Base;
         let mut at = space;
         loop {
-            let near = overrides
+            let mut near = overrides
                 .iter()
                 .copied()
                 .filter(|one| !reached(one))
