@@ -1775,7 +1775,7 @@ macro_rules! list_changes {
     ($($element:ty: $clear:ident $take_out:ident $insert:ident $extend:ident,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $clear(list: &mut List<$element>) {
-            list.change(Vec::clear);
+            list.clear();
         }
 
         /// Has the values after the one at the index move to its place. The compiled code read it before, and holds it.

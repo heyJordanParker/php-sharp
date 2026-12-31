@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use mago_hash::HashSet;
 
 use super::constant::is_constant;
+use super::constant::is_empty_list;
 use super::direct::Direct;
 use super::stacked::stacked;
 use super::steady::Kills;
@@ -139,7 +140,9 @@ impl<'program> Lender<'program> {
 
     /// Whether the expression is a collection that is made once.
     pub(super) fn is_constant(&self, expression: &Expression) -> bool {
-        is_constant(expression) && !self.new.contains(&std::ptr::from_ref(expression)) && !self.stacks(expression)
+        let is_new = self.new.contains(&std::ptr::from_ref(expression)) && !is_empty_list(expression);
+
+        is_constant(expression) && !is_new && !self.stacks(expression)
     }
 
     /// Whether the value of the expression is one that another holder keeps until its statement is done.

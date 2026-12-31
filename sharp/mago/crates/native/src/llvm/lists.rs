@@ -453,18 +453,64 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             };
             let count = self.builder.build_int_mul(turns, integer.const_int(*times, false), "")?;
-            let name = format!("sharp_list_expect_{}", name_of(element));
+            let held = self.load(list.0)?.into_pointer_value();
+            // A list that holds nothing yet gives its place to one of its own with the room.
+            let empty = self.empty_list(element);
+            let is_empty = self.builder.build_int_compare(IntPredicate::EQ, held, empty, "")?;
+            let adds = self.builder.build_int_compare(IntPredicate::NE, count, integer.const_zero(), "")?;
+            let begins = self.builder.build_and(is_empty, adds, "")?;
+            let (new, old, after) = (self.block("new"), self.block("old"), self.block("after"));
+            self.builder.build_conditional_branch(begins, new, old)?;
+            self.builder.position_at_end(new);
+            let roomy = self.roomy_list(element, count)?;
+            let slot = self.builder.build_struct_gep(layouts::list(self.context), roomy, CAPACITY, "")?;
+            let capacity = self.builder.build_load(self.context.i32_type(), slot, "")?;
+            let capacity = Memory::Capacity.read(self.context, capacity)?.into_int_value();
+            let capacity = self.builder.build_int_z_extend(capacity, integer, "")?;
+            let is_enough = self.builder.build_int_compare(IntPredicate::UGE, capacity, count, "")?;
+            let from_new = self.current()?;
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(old);
             let signature = self.context.bool_type().fn_type(&[pointer.into(), integer.into()], false);
-            let function =
-                self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, signature, None));
-            let held = self.load(list.0)?;
-            let has_room = self.called(function, &[held.into(), count.into()])?.into_int_value();
+            let function = self.runtime_function(&format!("sharp_list_expect_{}", name_of(element)), signature);
+            let made = self.called(function, &[held.into(), count.into()])?;
+            let from_old = self.current()?;
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(after);
+            let own = self.builder.build_phi(pointer, "")?;
+            own.add_incoming(&[(&roomy, from_new), (&held, from_old)]);
+            let has_room = self.builder.build_phi(self.context.bool_type(), "")?;
+            has_room.add_incoming(&[(&is_enough, from_new), (&made, from_old)]);
+            let has_room = has_room.as_basic_value().into_int_value();
+            self.builder.build_store(self.locals[list.0], own.as_basic_value())?;
             if alone(list) {
                 self.roomy.push((*list, has_room));
             }
         }
 
         Ok(())
+    }
+
+    /// A list of the program's own with no elements and room for `count` of them.
+    fn roomy_list(&self, element: Element, count: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let (pointer, small, bool) =
+            (self.context.ptr_type(AddressSpace::default()), self.context.i32_type(), self.context.bool_type());
+        let name = format!("sharp_list_roomy_{}", name_of(element));
+        let list = if let Element::Flat(flat) = element {
+            let (words, counted) = flat.words();
+            let signature = pointer.fn_type(&[count.get_type().into(), small.into(), small.into(), bool.into()], false);
+            let shape = [small.const_int(words as u64, false), small.const_int(counted.into(), false)];
+            let leads = bool.const_int(flat.leads().into(), false);
+            let taken = [count.into(), shape[0].into(), shape[1].into(), leads.into()];
+
+            self.called(self.runtime_function(&name, signature), &taken)?
+        } else {
+            let signature = pointer.fn_type(&[count.get_type().into()], false);
+
+            self.called(self.runtime_function(&name, signature), &[count.into()])?
+        };
+
+        Ok(list.into_pointer_value())
     }
 
     /// Whether the first word of an object says that it has one holder.

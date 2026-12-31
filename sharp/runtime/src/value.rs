@@ -3,6 +3,8 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one list are safe for one reason")]
+
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
@@ -24,6 +26,8 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::heap::sharp_allocate;
+use crate::heap::sharp_free;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
@@ -313,6 +317,11 @@ pub(crate) trait Body: 'static {
     const VISIT: Option<Visit> = None;
     /// In place of `VISIT`, for a body that starts green.
     const TABLES: Option<&'static Tables> = None;
+
+    /// How many words of room the object has behind it, which [`Reference::with_room`] took.
+    fn behind(&self) -> usize {
+        0
+    }
 }
 
 /// An object Rust makes: the header, then what it holds.
@@ -323,15 +332,9 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table {
-        free: Self::free,
-        visit: T::VISIT,
-        numbered: 0,
-        json: None,
-        keyed: None,
-        value: 0,
-        shared: Self::free,
-    };
+    const TABLE: &'static Table = &Self::OF;
+    const OF: Table =
+        Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, keyed: None, value: 0, shared: Self::free };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -343,8 +346,16 @@ impl<T: Body> Object<T> {
     }
 
     unsafe extern "C" fn drop_box(object: NonNull<Header>) {
-        // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
-        drop(unsafe { Box::from_raw(object.cast::<Self>().as_ptr()) });
+        let object = object.cast::<Self>();
+        // SAFETY: only `Reference` gives an object this table, and its last holder is gone.
+        unsafe {
+            let words = object.as_ref().body.behind();
+            if words == 0 {
+                return drop(Box::from_raw(object.as_ptr()));
+            }
+            object.drop_in_place();
+            sharp_free(object.as_ptr().cast(), size_of::<Self>() + words * size_of::<u64>());
+        }
     }
 }
 
@@ -429,6 +440,22 @@ impl Reference {
         let header = Header::of(table);
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
+    }
+
+    /// A new object with so many words of room behind it, whose body is made of where that room starts.
+    pub(crate) fn with_room<T>(words: usize, body: impl FnOnce(NonNull<u64>) -> T) -> Self
+    where
+        T: Body,
+    {
+        let object = sharp_allocate(size_of::<Object<T>>() + words * size_of::<u64>()).cast::<Object<T>>();
+        // SAFETY: the memory is new, and large enough for the object and the room.
+        unsafe {
+            let object = NonNull::new_unchecked(object);
+            let body = body(object.add(1).cast());
+            object.write(Object { header: Header::of(Object::<T>::TABLE), body });
+
+            Self(object.cast())
+        }
     }
 
     /// A new object of the built-in class the table is of.
@@ -654,8 +681,10 @@ impl Drop for Reference {
 /// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
 /// object holds, the values of an array that is a list, and the entries of a table.
 ///
-/// The first element leaves with no other moving: the start goes on past it, and `skipped` counts the places before it.
+/// The first element leaves with no other moving: the start goes on past it, and `around` counts the places before it.
 /// One that comes before the first takes the last of those places.
+///
+/// A few elements stand right behind the parts, in the object itself, until there are more than it has room for.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Elements<T> {
@@ -663,7 +692,36 @@ pub(crate) struct Elements<T> {
     length: usize,
     /// How many there is room for from the start on.
     capacity: u32,
-    skipped: u32,
+    around: Around,
+}
+
+/// How many places a list skipped before its first element, and how many words of room its object has behind it.
+#[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct Around(u32);
+
+impl Around {
+    const NOTHING: Self = Self::behind(0);
+    /// The most places a list skips. Its elements move back to the start of their room before there are more.
+    pub(crate) const MOST: usize = (1 << 24) - 1;
+
+    /// Around a list that skipped none, with so many words behind it, 255 at most.
+    pub(crate) const fn behind(words: usize) -> Self {
+        Self((words as u32) << 24)
+    }
+
+    pub(crate) const fn words(self) -> usize {
+        (self.0 >> 24) as usize
+    }
+
+    pub(crate) const fn skipped(self) -> usize {
+        self.0 as usize & Self::MOST
+    }
+
+    /// The same object's, once the list skipped so many, [`Self::MOST`] at most.
+    pub(crate) const fn past(self, skipped: usize) -> Self {
+        Self((self.0 & !(Self::MOST as u32)) | skipped as u32)
+    }
 }
 
 /// The number of places as a list holds it.
@@ -681,8 +739,8 @@ pub(crate) fn wanted_ahead(length: usize, spare: usize) -> usize {
 
 /// The room for so many more that a list with `skipped` places before its elements asks for as it grows. Moving them
 /// there again and again would take longer than the elements that left.
-pub(crate) fn wanted(length: usize, skipped: u32, more: usize) -> usize {
-    if skipped > 0 && (skipped as usize) < length / 2 { more.max(length) } else { more }
+pub(crate) fn wanted(length: usize, skipped: usize, more: usize) -> usize {
+    if skipped > 0 && skipped < length / 2 { more.max(length) } else { more }
 }
 
 pub const LIST: Layout = Layout {
@@ -693,7 +751,7 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
         offset_of!(Object<Elements<u64>>, body.capacity),
-        offset_of!(Object<Elements<u64>>, body.skipped),
+        offset_of!(Object<Elements<u64>>, body.around),
     ],
     size: Some(size_of::<Object<Elements<u64>>>()),
 };
@@ -704,7 +762,37 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: places(elements.capacity()), skipped: 0 }
+        Self { start, length: elements.len(), capacity: places(elements.capacity()), around: Around::NOTHING }
+    }
+
+    /// No elements, with the words from `start` on as their room, which stand behind the object they are of.
+    fn behind(start: NonNull<u64>, words: usize) -> Self {
+        let capacity = places(words * size_of::<u64>() / size_of::<T>());
+
+        Self { start: start.cast(), length: 0, capacity, around: Around::behind(words) }
+    }
+
+    /// Whether the elements stand in the room behind the object.
+    fn is_behind(&self) -> bool {
+        self.around.words() > 0 && std::ptr::eq(self.room().0.cast(), std::ptr::from_ref(self).wrapping_add(1))
+    }
+
+    /// Moves the elements to a room of their own, for as many as `capacity`.
+    fn move_out(&mut self, capacity: usize) {
+        let mut moved = Vec::with_capacity(capacity);
+        // SAFETY: there is room for them, and they are the list's no more where they were.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.start.as_ptr(), moved.as_mut_ptr(), self.length);
+            moved.set_len(self.length);
+        }
+        self.become_of(moved);
+    }
+
+    /// Has the list hold the elements in place of those it had, which are no longer its own.
+    fn become_of(&mut self, elements: Vec<T>) {
+        let mut held = Self::new(elements);
+        held.around = Around::behind(self.around.words());
+        std::mem::forget(std::mem::replace(self, held));
     }
 
     /// The elements there is room for.
@@ -716,33 +804,63 @@ impl<T> Elements<T> {
     fn take_first(&mut self) -> T {
         // SAFETY: the list has an element there, which it does not hold from here on.
         let first = unsafe { self.start.read() };
-        // SAFETY: the next place is one of the list's, or its end.
-        self.start = unsafe { self.start.add(1) };
         self.length -= 1;
-        self.capacity -= 1;
-        self.skipped += 1;
+        self.skip(1);
 
         first
     }
 
+    /// Leaves so many more places before the elements, which start after them.
+    fn skip(&mut self, count: usize) {
+        let skipped = self.around.skipped() + count;
+        if skipped > Around::MOST {
+            let (room, capacity) = self.room();
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe {
+                std::ptr::copy(self.start.add(count).as_ptr(), room, self.length);
+                self.start = NonNull::new_unchecked(room);
+            }
+            self.capacity = places(capacity);
+            self.around = self.around.past(0);
+            return;
+        }
+        // SAFETY: the list has as many places there.
+        self.start = unsafe { self.start.add(count) };
+        self.capacity -= places(count);
+        self.around = self.around.past(skipped);
+    }
+
     /// Takes the element at `index` out, which the list has.
     pub(crate) fn take(&mut self, index: usize) -> T {
-        if index == 0 { self.take_first() } else { self.change(|held| held.remove(index)) }
+        if index == 0 {
+            return self.take_first();
+        }
+        self.length -= 1;
+        // SAFETY: the list has an element there, and those behind it take its place and the next ones.
+        unsafe {
+            let place = self.start.add(index);
+            let taken = place.read();
+            place.copy_from(place.add(1), self.length - index);
+
+            taken
+        }
     }
 
     /// Puts `element` before the first one.
     fn put_first(&mut self, element: T) {
-        if self.skipped == 0 {
+        if self.around.skipped() == 0 {
             let more = wanted_ahead(self.length, self.capacity() - self.length);
-            self.change(|held| held.reserve(more));
-            let ahead = (self.capacity() - self.length).div_ceil(2);
+            if more > 0 {
+                self.change(|held| held.reserve(more));
+            }
+            let ahead = (self.capacity() - self.length).div_ceil(2).min(Around::MOST);
             // SAFETY: there is room for so many more.
             let start = unsafe { self.start.add(ahead) };
             // SAFETY: as above, and `T` moves as its bytes do.
             unsafe { self.start.copy_to(start, self.length) };
             self.start = start;
             self.capacity -= places(ahead);
-            self.skipped = places(ahead);
+            self.around = self.around.past(ahead);
         }
         // SAFETY: the list has a place before its start, which holds no element.
         self.start = unsafe { self.start.sub(1) };
@@ -750,29 +868,53 @@ impl<T> Elements<T> {
         unsafe { self.start.write(element) };
         self.length += 1;
         self.capacity += 1;
-        self.skipped -= 1;
+        self.around = self.around.past(self.around.skipped() - 1);
     }
 
     /// Puts `element` before the one at `index`, or at the end.
     pub(crate) fn insert(&mut self, index: usize, element: T) {
-        if index == 0 { self.put_first(element) } else { self.change(|held| held.insert(index, element)) }
+        if index == 0 {
+            return self.put_first(element);
+        }
+        assert!(index <= self.length, "an element comes into a list or behind its last one");
+        if self.length == self.capacity() {
+            self.grow();
+        }
+        // SAFETY: there is room for one more, and the elements from there on move by one place.
+        unsafe {
+            let place = self.start.add(index);
+            place.copy_to(place.add(1), self.length - index);
+            place.write(element);
+        }
+        self.length += 1;
     }
 
     /// Drops each element but the `length` from `start` on, which stay where they are.
     fn keep(&mut self, start: usize, length: usize) {
-        let elements = self.start;
-        // SAFETY: the list has so many elements before the ones that stay.
-        self.start = unsafe { elements.add(start) };
         let end = start + length;
-        let behind = self.length - end;
+        for (from, count) in [(0, start), (end, self.length - end)] {
+            // SAFETY: these are elements the list has, and gives up here.
+            unsafe { Self::let_go(self.start.add(from), count) };
+        }
         self.length = length;
-        self.capacity -= places(start);
-        self.skipped += places(start);
-        for (from, count) in [(0, start), (end, behind)] {
-            // SAFETY: these are elements the list had.
-            let first = unsafe { elements.add(from) };
-            // SAFETY: the list has them no more.
-            unsafe { Self::let_go(first, count) };
+        self.skip(start);
+    }
+
+    /// Drops every element. Their room stays.
+    fn clear(&mut self) {
+        let count = std::mem::take(&mut self.length);
+        // SAFETY: the list had as many, and has none now.
+        unsafe { Self::let_go(self.start, count) };
+    }
+
+    /// Puts the elements in the order that names the place of each once.
+    fn order(&mut self, order: Vec<usize>) {
+        let mut ordered: Vec<T> = Vec::with_capacity(self.length);
+        // SAFETY: each element moves out once, and then all of them move back.
+        unsafe {
+            ordered.extend(order.into_iter().map(|at| std::ptr::read(&raw const self[at])));
+            std::ptr::copy_nonoverlapping(ordered.as_ptr(), self.start.as_ptr(), self.length);
+            ordered.set_len(0);
         }
     }
 
@@ -794,7 +936,7 @@ impl<T> Elements<T> {
 
     /// Where the room of the list starts, and how many elements there is room for from there on.
     fn room(&self) -> (*mut T, usize) {
-        let skipped = self.skipped as usize;
+        let skipped = self.around.skipped();
 
         // SAFETY: the list has so many places before its start.
         (unsafe { self.start.sub(skipped) }.as_ptr(), self.capacity() + skipped)
@@ -802,8 +944,11 @@ impl<T> Elements<T> {
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        if self.is_behind() {
+            self.move_out(self.length * 2);
+        }
         let (room, capacity) = self.room();
-        if self.skipped > 0 {
+        if self.around.skipped() > 0 {
             // SAFETY: the elements move to the start of the list's own room.
             unsafe { std::ptr::copy(self.start.as_ptr(), room, self.length) };
         }
@@ -811,7 +956,7 @@ impl<T> Elements<T> {
         // process that ends, as no runtime function returns from a panic.
         let mut held = unsafe { Vec::from_raw_parts(room, self.length, capacity) };
         let given = change(&mut held);
-        std::mem::forget(std::mem::replace(self, Self::new(held)));
+        self.become_of(held);
 
         given
     }
@@ -833,7 +978,15 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        let more = wanted(self.length, self.skipped, 1);
+        self.reserve(1);
+    }
+
+    /// Makes room for as many more elements, and at least for twice as many as there was room for.
+    fn reserve(&mut self, more: usize) {
+        if self.is_behind() {
+            return self.move_out((self.length + more).max(self.length * 2));
+        }
+        let more = wanted(self.length, self.around.skipped(), more);
         self.change(|held| held.reserve(more));
     }
 
@@ -868,6 +1021,10 @@ impl<T: Clone> Clone for Elements<T> {
 }
 
 impl<T: 'static> Body for Elements<T> {
+    fn behind(&self) -> usize {
+        self.around.words()
+    }
+
     // A list of numbers holds no object, so losing a holder never makes it one to look at.
     const VISIT: Option<Visit> = if needs_drop::<T>() { Some(visit_elements::<T>) } else { None };
 }
@@ -904,11 +1061,21 @@ impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
         // SAFETY: the list holds each of its elements.
         unsafe { Self::let_go(self.start, self.length) };
+        if self.is_behind() {
+            return;
+        }
         let (room, capacity) = self.room();
         // SAFETY: the parts are those `new` took from a `Vec`, whose elements were dropped.
         drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
     }
 }
+
+/// The most words of elements that a list keeps in its own object.
+const BEHIND: usize = 8;
+
+/// The most words of elements that a list keeps in its own object where the source writes them. LLVM knows where the
+/// elements of a list are that has them apart, and one the source writes with more is seldom one of many.
+const WRITTEN: usize = 4;
 
 /// A `List<T>`. A function takes it for the one `T` the compiler knows, so no element is tested while it runs.
 #[repr(transparent)]
@@ -919,6 +1086,9 @@ impl<T: 'static> List<T> {
     /// The most bytes a list takes for what a loop is about to add. Room that is never filled takes no memory, but counts
     /// as held, and the loop may end long before it added as many.
     const MOST: usize = 32 * 1024 * 1024;
+
+    /// How many elements a list that starts to grow has room for.
+    const FEW: usize = if size_of::<T>() == 1 { 8 } else { 4 };
 
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
@@ -949,10 +1119,36 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::new(self.to_vec())));
+            *self = Self::with_copies(self, self.len().max(Self::FEW));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
+    }
+
+    /// The list of copies of the elements, with room for as many as `room`: in its own object where that is enough.
+    fn with_copies(elements: &[T], room: usize) -> Self
+    where
+        T: Clone,
+    {
+        let words = (room * size_of::<T>()).div_ceil(size_of::<u64>());
+        if words == 0 || words > BEHIND {
+            let mut copies = Vec::with_capacity(room);
+            copies.extend_from_slice(elements);
+
+            return Self::new(copies);
+        }
+        let held = |start: NonNull<u64>| {
+            let mut held = Elements::<T>::behind(start, words);
+            for (at, element) in elements.iter().enumerate() {
+                // SAFETY: there is room for `room` elements, of which these are the first.
+                unsafe { held.start.add(at).write(element.clone()) };
+            }
+            held.length = elements.len();
+
+            held
+        };
+
+        Self(Reference::with_room(words, held), PhantomData)
     }
 
     /// Makes room for as many elements as the caller is about to add, where nobody else holds the list, and says whether
@@ -966,10 +1162,23 @@ impl<T: 'static> List<T> {
         let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
         if elements.capacity() - elements.length < more {
             // One that has elements may be added to again and again, so it at least doubles.
-            elements.change(|held| if held.capacity() == 0 { held.reserve_exact(more) } else { held.reserve(more) });
+            if elements.capacity() == 0 {
+                elements.change(|held| held.reserve_exact(more));
+            } else {
+                elements.reserve(more);
+            }
         }
 
         elements.capacity() - elements.length >= more
+    }
+
+    /// A list of no elements with room for as many as the caller is about to add, unless they take too much. The room is
+    /// never the object's own, whose address no other place knows then, so LLVM can tell the elements from all others.
+    fn roomy(room: i64) -> Self {
+        let most = Self::MOST / size_of::<T>().max(1);
+        let room = usize::try_from(room).ok().filter(|room| (1..=most).contains(room));
+
+        Self::new(Vec::with_capacity(room.unwrap_or(0)))
     }
 
     /// The `length` elements from `start` on: the list itself where nobody else holds it and they are most of it.
@@ -978,7 +1187,7 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 || length < self.own().capacity() / 2 {
-            return Self::new(self[start..start + length].to_vec());
+            return Self::with_copies(&self[start..start + length], length);
         }
         self.own().keep(start, length);
 
@@ -1014,16 +1223,21 @@ impl<T: 'static> List<T> {
         self.own().take(index)
     }
 
+    /// Drops every element.
+    pub(crate) fn clear(&mut self)
+    where
+        T: Clone,
+    {
+        self.own().clear();
+    }
+
     /// The list with one holder and room for one more element: a copy of one with other holders.
     fn with_room(mut self) -> Self
     where
         T: Clone,
     {
         if self.holders() > 1 {
-            let mut copy = Vec::with_capacity(self.len() + self.len().max(4));
-            copy.extend_from_slice(&self);
-
-            return Self::new(copy);
+            return Self::with_copies(&self, self.len() + self.len().max(Self::FEW));
         }
         self.own().grow();
 
@@ -1038,14 +1252,7 @@ impl<T: 'static> List<T> {
         if self.holders() > 1 {
             return Self::new(order.into_iter().map(|at| self[at].clone()).collect());
         }
-        self.change(|held| {
-            let mut ordered = Vec::with_capacity(held.len());
-            // SAFETY: `order` names each element once, so each moves out of `held` once, which then has none.
-            ordered.extend(order.into_iter().map(|at| unsafe { std::ptr::read(&raw const held[at]) }));
-            // SAFETY: as above.
-            unsafe { held.set_len(0) };
-            *held = ordered;
-        });
+        self.own().order(order);
 
         self
     }
@@ -1055,7 +1262,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        self.change(|held| held.push(element));
+        self.own().push(element);
     }
 
     /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
@@ -1093,6 +1300,19 @@ impl<T: 'static> List<T> {
     ///
     /// `values` points at `count` elements, which the caller gives up.
     unsafe fn copied(values: *const T, count: usize) -> Self {
+        let words = (count * size_of::<T>()).div_ceil(size_of::<u64>());
+        if (1..=WRITTEN).contains(&words) {
+            let held = |start: NonNull<u64>| {
+                let mut held = Elements::<T>::behind(start, words);
+                // SAFETY: there is room for `count` elements, and the caller's contract is above.
+                unsafe { std::ptr::copy_nonoverlapping(values, held.start.as_ptr(), count) };
+                held.length = count;
+
+                held
+            };
+
+            return Self(Reference::with_room(words, held), PhantomData);
+        }
         let mut elements = Vec::with_capacity(count);
         // SAFETY: there is room for `count` elements, and the caller's contract is above.
         unsafe { std::ptr::copy_nonoverlapping(values, elements.as_mut_ptr(), count) };
@@ -1257,13 +1477,19 @@ pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<
 }
 
 /// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, the same
-/// with room for one more element, and one that makes room in `list` for what a loop is about to add.
+/// with room for one more element, one that makes room in `list` for what a loop is about to add, and a new list that has
+/// that room.
 macro_rules! changes {
-    ($($element:ty: $own:ident $grow:ident $expect:ident,)*) => {
+    ($($element:ty: $own:ident $grow:ident $expect:ident $roomy:ident,)*) => {
         $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $expect(list: ManuallyDrop<Option<List<$element>>>, more: i64) -> bool {
                 ManuallyDrop::into_inner(list).is_some_and(|list| ManuallyDrop::new(list).expect(more))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $roomy(room: i64) -> List<$element> {
+                List::roomy(room)
             }
 
             #[cold]
@@ -1284,11 +1510,11 @@ macro_rules! changes {
 }
 
 changes! {
-    i64: sharp_list_own_words sharp_list_grow_words sharp_list_expect_words,
-    bool: sharp_list_own_bytes sharp_list_grow_bytes sharp_list_expect_bytes,
+    i64: sharp_list_own_words sharp_list_grow_words sharp_list_expect_words sharp_list_roomy_words,
+    bool: sharp_list_own_bytes sharp_list_grow_bytes sharp_list_expect_bytes sharp_list_roomy_bytes,
     Reference: sharp_list_own_references sharp_list_grow_references
-        sharp_list_expect_references,
-    Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed,
+        sharp_list_expect_references sharp_list_roomy_references,
+    Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed sharp_list_roomy_mixed,
 }
 
 /// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
@@ -2823,6 +3049,7 @@ mod tests {
     use super::Entries;
     use super::Key;
     use super::Keyed;
+    use super::List;
 
     #[test]
     fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
@@ -2888,6 +3115,54 @@ mod tests {
                 assert!(list.len() == deque.len() && list.capacity() >= list.len());
             }
             assert!(list.iter().eq(deque));
+        }
+        assert!(held.iter().all(|one| Rc::strong_count(one) == 1));
+    }
+
+    #[test]
+    fn a_short_list_leaves_its_object_only_as_it_grows() {
+        let held: Vec<Rc<usize>> = (0..7).map(Rc::new).collect();
+        let mut seed = 11usize;
+        for turn in 0..2_000 {
+            let (mut list, mut deque) = (List::with_copies(&held[..turn % 5], turn % 5), VecDeque::new());
+            deque.extend(&held[..turn % 5]);
+            for _ in 0..turn % 40 {
+                seed = seed * 16_807 % 2_147_483_647;
+                let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
+                match seed / 8 % 9 {
+                    0..=2 => {
+                        list.add(Rc::clone(one));
+                        deque.push_back(one);
+                    }
+                    3 => {
+                        list.insert(at, Rc::clone(one));
+                        deque.insert(at, one);
+                    }
+                    4 if at < deque.len() => assert_eq!(Some(&list.take(at)), deque.remove(at)),
+                    5 => {
+                        list = list.ordered((0..deque.len()).rev().collect());
+                        deque = deque.into_iter().rev().collect();
+                    }
+                    6 => {
+                        let count = (deque.len() - at) / 2;
+                        list = list.run(at, count);
+                        deque = deque.range(at..at + count).copied().collect();
+                    }
+                    7 => {
+                        let other = list.clone();
+                        list.add(Rc::clone(one));
+                        assert!(other.iter().eq(deque.iter().copied()));
+                        deque.push_back(one);
+                    }
+                    8 => assert!(list.is_empty() || list.expect(seed as i64 % 9 + 1)),
+                    _ if seed.is_multiple_of(5) => {
+                        list.clear();
+                        deque.clear();
+                    }
+                    _ => {}
+                }
+                assert!(list.iter().eq(deque.iter().copied()));
+            }
         }
         assert!(held.iter().all(|one| Rc::strong_count(one) == 1));
     }

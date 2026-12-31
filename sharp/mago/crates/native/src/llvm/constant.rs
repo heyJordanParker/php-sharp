@@ -7,16 +7,19 @@
 use inkwell::AddressSpace;
 use inkwell::module::Linkage;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::PointerValue;
 
 use super::Failure;
 use super::Writer;
 use super::layouts;
+use super::lists;
+use crate::mir::Element;
 use crate::mir::Expression;
 
 /// Whether the expression is a collection of which the source writes each key and each value.
 pub(super) fn is_constant(expression: &Expression) -> bool {
     match expression {
-        Expression::List(_, values) => !values.is_empty() && values.iter().all(is_written),
+        Expression::List(_, values) => values.iter().all(is_written),
         Expression::Table { entries, .. } => {
             let written = |(key, value): &(_, Option<_>)| is_written(key) && value.as_ref().is_none_or(is_written);
 
@@ -24,6 +27,12 @@ pub(super) fn is_constant(expression: &Expression) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the expression is a list of no elements. Adding to one makes a list of its own, so code that does so at once
+/// starts with it too.
+pub(super) fn is_empty_list(expression: &Expression) -> bool {
+    matches!(expression, Expression::List(_, values) if values.is_empty())
 }
 
 fn is_written(value: &Expression) -> bool {
@@ -37,6 +46,11 @@ fn is_written(value: &Expression) -> bool {
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The collection of [`is_constant`], which each thread makes once and holds for good.
     pub(super) fn constant(&mut self, expression: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        if let Expression::List(element, values) = expression
+            && values.is_empty()
+        {
+            return Ok(self.empty_list(*element).into());
+        }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let kept = self.module.add_global(pointer, None, "constant");
         kept.set_initializer(&pointer.const_null());
@@ -65,5 +79,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         constant.add_incoming(&[(&before, read), (&new, written)]);
 
         Ok(constant.as_basic_value())
+    }
+
+    /// The one list of no elements that the program holds of the kind.
+    pub(super) fn empty_list(&self, element: Element) -> PointerValue<'context> {
+        let (integer, half) = (self.context.i64_type(), self.context.i32_type());
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mut name = format!("empty.{}", lists::name_of(element));
+        let mut table = self.literal;
+        let mut parts: Vec<BasicValueEnum<'context>> = vec![
+            // A place that holds no element, as an address that is no null.
+            integer.const_int(8, false).const_to_pointer(pointer).into(),
+            integer.const_zero().into(),
+            half.const_zero().into(),
+            half.const_zero().into(),
+        ];
+        if let Element::Flat(flat) = element {
+            let (words, counted) = flat.words();
+            name = format!("{name}.{words}.{counted}.{}", flat.leads());
+            parts.extend([
+                half.const_int(words as u64, false).into(),
+                BasicValueEnum::from(half.const_int(counted.into(), false)),
+            ]);
+            if flat.leads() {
+                let leading = || self.module.add_global(self.context.i8_type(), None, "sharp_leading_table");
+                table = self.module.get_global("sharp_leading_table").unwrap_or_else(leading).as_pointer_value();
+            }
+        }
+        if let Some(global) = self.module.get_global(&name) {
+            return global.as_pointer_value();
+        }
+        parts.splice(0..0, [integer.const_int(layouts::HELD_FOR_GOOD, false).into(), table.into()]);
+        let object = self.context.const_struct(&parts, false);
+        // Each holder writes the count, so the object is no constant.
+        let global = self.module.add_global(object.get_type(), None, &name);
+        global.set_initializer(&object);
+        global.set_linkage(Linkage::Private);
+
+        global.as_pointer_value()
     }
 }

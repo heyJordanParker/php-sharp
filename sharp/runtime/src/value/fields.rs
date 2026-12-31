@@ -2,15 +2,19 @@
 //! code reads and writes it as any list. It says once how many words an element takes and which of them are counted
 //! references, so one set of functions serves every class.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one list are safe for one reason")]
+
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
+use super::Around;
 use super::Body;
 use super::Header;
 use super::List;
 use super::Object;
 use super::Reference;
+use super::Table;
 use super::places;
 use super::wanted;
 use super::wanted_ahead;
@@ -23,9 +27,12 @@ struct Fields {
     start: NonNull<u64>,
     length: usize,
     capacity: u32,
-    skipped: u32,
+    around: Around,
     shape: Shape,
 }
+
+/// The most words of elements that a list keeps in its own object.
+const BEHIND: usize = 16;
 
 /// What each element is: its words, and a bit for each of them that is a counted reference or null.
 #[derive(Clone, Copy)]
@@ -42,11 +49,23 @@ struct Plain(Fields);
 #[repr(transparent)]
 struct Leading(Fields);
 
-impl Body for Plain {}
+impl Body for Plain {
+    fn behind(&self) -> usize {
+        self.0.around.words()
+    }
+}
 
 impl Body for Leading {
     const VISIT: Option<Visit> = Some(visit);
+
+    fn behind(&self) -> usize {
+        self.0.around.words()
+    }
 }
+
+/// The table of a list of no elements that compiled code holds for good, where they could lead to a cycle.
+#[unsafe(export_name = "sharp_leading_table")]
+static LEADING: Table = Object::<Leading>::OF;
 
 impl Shape {
     const fn size(self) -> usize {
@@ -100,12 +119,51 @@ impl Fields {
 
         let capacity = places(words.capacity() / shape.size());
 
-        Self { start, length: words.len() / shape.size(), capacity, skipped: 0, shape }
+        Self { start, length: words.len() / shape.size(), capacity, around: Around::behind(0), shape }
+    }
+
+    /// Whether the elements stand in the room behind the object.
+    fn is_behind(&self) -> bool {
+        self.around.words() > 0 && std::ptr::eq(self.room().0.cast(), std::ptr::from_ref(self).wrapping_add(1))
+    }
+
+    /// Moves the elements to a room of their own, for as many as `capacity`.
+    fn move_out(&mut self, capacity: usize) {
+        let mut moved = Vec::with_capacity(capacity * self.shape.size());
+        moved.extend_from_slice(self.words());
+        self.become_of(moved);
+    }
+
+    /// Has the list hold the words in place of those it had, which are no longer its own.
+    fn become_of(&mut self, words: Vec<u64>) {
+        let mut held = Self::new(words, self.shape);
+        held.around = Around::behind(self.around.words());
+        std::mem::forget(std::mem::replace(self, held));
+    }
+
+    /// Leaves so many more places before the elements, which start after them.
+    fn skip(&mut self, count: usize) {
+        let (size, skipped) = (self.shape.size(), self.around.skipped() + count);
+        if skipped > Around::MOST {
+            let (room, words) = self.room();
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe {
+                std::ptr::copy(self.start.add(count * size).as_ptr(), room, self.length * size);
+                self.start = NonNull::new_unchecked(room);
+            }
+            self.capacity = places(words / size);
+            self.around = self.around.past(0);
+            return;
+        }
+        // SAFETY: the list has as many places there.
+        self.start = unsafe { self.start.add(count * size) };
+        self.capacity -= places(count);
+        self.around = self.around.past(skipped);
     }
 
     /// Where the room of the list starts, and how many words there is room for from there on.
     fn room(&self) -> (*mut u64, usize) {
-        let (size, skipped) = (self.shape.size(), self.skipped as usize);
+        let (size, skipped) = (self.shape.size(), self.around.skipped());
 
         // SAFETY: the list has so many places before its start.
         (unsafe { self.start.sub(skipped * size) }.as_ptr(), (self.capacity as usize + skipped) * size)
@@ -114,14 +172,15 @@ impl Fields {
     /// Takes the element at an index the list has out of it, whose words another holds.
     fn take_out(&mut self, index: usize) {
         let size = self.shape.size();
-        if index > 0 {
-            return self.change(|words| drop(words.drain(index * size..(index + 1) * size)));
-        }
-        // SAFETY: the next place is one of the list's, or its end.
-        self.start = unsafe { self.start.add(size) };
         self.length -= 1;
-        self.capacity -= 1;
-        self.skipped += 1;
+        if index == 0 {
+            return self.skip(1);
+        }
+        // SAFETY: the list has an element there, and those behind it take its place and the next ones.
+        unsafe {
+            let place = self.start.add(index * size);
+            place.copy_from(place.add(size), (self.length - index) * size);
+        }
     }
 
     fn words(&self) -> &[u64] {
@@ -134,33 +193,36 @@ impl Fields {
         let (size, end) = (self.shape.size(), start + length);
         self.shape.let_go(&self.words()[..start * size]);
         self.shape.let_go(&self.words()[end * size..]);
-        // SAFETY: the list has so many elements before the ones that stay.
-        self.start = unsafe { self.start.add(start * size) };
         self.length = length;
-        self.capacity -= places(start);
-        self.skipped += places(start);
+        self.skip(start);
     }
 
     /// Puts an element, which the words are, before the one at the index, or at the end.
     fn put_in(&mut self, index: usize, element: &[u64]) {
         let size = self.shape.size();
         if index > 0 {
+            assert!(index <= self.length, "an element comes into a list or behind its last one");
             self.reserve(1, true);
-            let at = index * size;
-
-            return self.change(|words| drop(words.splice(at..at, element.iter().copied())));
+            // SAFETY: there is room for one more, and the elements from there on move by one place.
+            unsafe {
+                let place = self.start.add(index * size);
+                place.copy_to(place.add(size), (self.length - index) * size);
+                place.copy_from_nonoverlapping(NonNull::from_ref(element).cast(), size);
+            }
+            self.length += 1;
+            return;
         }
-        if self.skipped == 0 {
+        if self.around.skipped() == 0 {
             let more = wanted_ahead(self.length, self.capacity as usize - self.length);
             self.reserve(more, true);
-            let ahead = (self.capacity as usize - self.length).div_ceil(2);
+            let ahead = (self.capacity as usize - self.length).div_ceil(2).min(Around::MOST);
             // SAFETY: there is room for so many more elements.
             let start = unsafe { self.start.add(ahead * size) };
             // SAFETY: as above.
             unsafe { self.start.copy_to(start, self.length * size) };
             self.start = start;
             self.capacity -= places(ahead);
-            self.skipped = places(ahead);
+            self.around = self.around.past(ahead);
         }
         // SAFETY: the list has a place before its start.
         self.start = unsafe { self.start.sub(size) };
@@ -168,21 +230,24 @@ impl Fields {
         unsafe { self.start.copy_from_nonoverlapping(NonNull::from_ref(element).cast(), size) };
         self.length += 1;
         self.capacity += 1;
-        self.skipped -= 1;
+        self.around = self.around.past(self.around.skipped() - 1);
     }
 
     /// Changes the words as a `Vec`'s. `change` leaves room for whole elements alone, so the room says what it is.
     fn change<R>(&mut self, change: impl FnOnce(&mut Vec<u64>) -> R) -> R {
         let size = self.shape.size();
+        if self.is_behind() {
+            self.move_out(self.length);
+        }
         let (room, capacity) = self.room();
-        if self.skipped > 0 {
+        if self.around.skipped() > 0 {
             // SAFETY: the elements move to the start of the list's own room.
             unsafe { std::ptr::copy(self.start.as_ptr(), room, self.length * size) };
         }
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed.
         let mut words = unsafe { Vec::from_raw_parts(room, self.length * size, capacity) };
         let given = change(&mut words);
-        std::mem::forget(std::mem::replace(self, Self::new(words, self.shape)));
+        self.become_of(words);
 
         given
     }
@@ -193,9 +258,13 @@ impl Fields {
         if capacity - self.length >= more {
             return;
         }
-        let more = wanted(self.length, self.skipped, more);
+        let more = wanted(self.length, self.around.skipped(), more);
         let least = if doubles { (capacity * 2).max(4) } else { 0 };
-        let more = (self.length + more).max(least) - self.length;
+        let total = (self.length + more).max(least);
+        if self.is_behind() {
+            return self.move_out(total);
+        }
+        let more = total - self.length;
         let size = self.shape.size();
         self.change(|words| words.reserve_exact(more * size));
     }
@@ -204,6 +273,9 @@ impl Fields {
 impl Drop for Fields {
     fn drop(&mut self) {
         self.shape.let_go(self.words());
+        if self.is_behind() {
+            return;
+        }
         let (room, capacity) = self.room();
         // SAFETY: the parts are those of a `Vec`, whose elements were let go.
         drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
@@ -269,7 +341,50 @@ impl FieldList {
     fn part(&self, start: usize, length: usize) -> Self {
         let size = self.size();
 
-        self.with(self.fields().words()[start * size..(start + length) * size].to_vec())
+        self.with_copies(&self.fields().words()[start * size..(start + length) * size], length)
+    }
+
+    /// A list of its kind that holds what the words refer to once more, with room for as many elements as `room`: in its
+    /// own object where that is enough.
+    fn with_copies(&self, words: &[u64], room: usize) -> Self {
+        let shape = self.fields().shape;
+        shape.hold(words);
+
+        Self::copied(words, room, shape, self.0.header().table.get().visit.is_some())
+    }
+
+    /// The list of the elements the words are, whose references it takes over, with room for as many as `room`.
+    fn copied(words: &[u64], room: usize, shape: Shape, leads: bool) -> Self {
+        let behind = room * shape.size();
+        if behind == 0 || behind > BEHIND {
+            let mut held = Vec::with_capacity(behind);
+            held.extend_from_slice(words);
+
+            return Self::new(Fields::new(held, shape), leads);
+        }
+        let fields = |start: NonNull<u64>| {
+            // SAFETY: there is room for the words, which are no part of what is new.
+            unsafe { start.copy_from_nonoverlapping(NonNull::from_ref(words).cast(), words.len()) };
+
+            Fields {
+                start,
+                length: words.len() / shape.size(),
+                capacity: places(room),
+                around: Around::behind(behind),
+                shape,
+            }
+        };
+
+        Self(if leads {
+            Reference::with_room(behind, |start| Leading(fields(start)))
+        } else {
+            Reference::with_room(behind, |start| Plain(fields(start)))
+        })
+    }
+
+    /// How many elements a list that starts to grow has room for.
+    fn few(&self) -> usize {
+        if self.size() * 4 <= BEHIND { 4 } else { (BEHIND / self.size()).max(1) }
     }
 
     /// Where each element is.
@@ -288,16 +403,16 @@ impl FieldList {
             return self.gathered(order.into_iter());
         }
         let fields = self.own();
-        let size = fields.shape.size();
-        fields.change(|words| {
-            *words = match size {
-                1 => gathered::<1>(words, &order),
-                2 => gathered::<2>(words, &order),
-                3 => gathered::<3>(words, &order),
-                4 => gathered::<4>(words, &order),
-                _ => order.iter().flat_map(|at| &words[at * size..][..size]).copied().collect(),
-            };
-        });
+        let (size, words) = (fields.shape.size(), fields.words());
+        let ordered = match size {
+            1 => gathered::<1>(words, &order),
+            2 => gathered::<2>(words, &order),
+            3 => gathered::<3>(words, &order),
+            4 => gathered::<4>(words, &order),
+            _ => order.iter().flat_map(|at| &words[at * size..][..size]).copied().collect(),
+        };
+        // SAFETY: as many words take the places of the ones they were read from.
+        unsafe { fields.start.copy_from_nonoverlapping(NonNull::from_ref(&*ordered).cast(), ordered.len()) };
 
         self
     }
@@ -324,7 +439,7 @@ impl FieldList {
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
     fn own(&mut self) -> &mut Fields {
         if self.0.holders() > 1 {
-            *self = self.part(0, self.count());
+            *self = self.with_copies(self.fields().words(), self.count().max(self.few()));
         }
 
         // SAFETY: as in `fields`, and no other holder reads it.
@@ -357,7 +472,7 @@ pub unsafe extern "C" fn sharp_list_fields(
     // SAFETY: the caller's contract above.
     let values = unsafe { std::slice::from_raw_parts(values, count * shape.size()) };
 
-    FieldList::new(Fields::new(values.to_vec(), shape), leads)
+    FieldList::copied(values, count, shape, leads)
 }
 
 /// The `List` of the elements of `left`, then of `right`.
@@ -380,6 +495,11 @@ pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
+    if list.0.holders() > 1 {
+        let count = list.count();
+
+        return list.with_copies(list.fields().words(), count + count.max(list.few()));
+    }
     list.own().reserve(1, true);
 
     list
@@ -401,6 +521,17 @@ pub extern "C" fn sharp_list_expect_fields(list: ManuallyDrop<Option<FieldList>>
     list.fields().capacity as usize - list.fields().length >= more
 }
 
+/// A list of no elements with room for as many as the caller is about to add, unless they take too much.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_roomy_fields(room: i64, words: u32, counted: u32, leads: bool) -> FieldList {
+    let shape = Shape { words, counted };
+    let most = List::<u64>::MOST / (shape.size() * size_of::<u64>());
+    let room = usize::try_from(room).ok().filter(|room| (1..=most).contains(room));
+
+    // As for any other list, the room is not the object's own.
+    FieldList::new(Fields::new(Vec::with_capacity(room.unwrap_or(0) * shape.size()), shape), leads)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_reversed_fields(list: ManuallyDrop<FieldList>) -> FieldList {
     list.gathered((0..list.count()).rev())
@@ -420,9 +551,9 @@ pub extern "C" fn sharp_list_slice_fields(mut list: FieldList, start: usize, len
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_clear_fields(list: &mut FieldList) {
     let fields = list.own();
-    let shape = fields.shape;
-    let gone = fields.change(std::mem::take);
-    shape.let_go(&gone);
+    let count = std::mem::take(&mut fields.length) * fields.shape.size();
+    // SAFETY: the list had as many words there, which are nobody's now.
+    fields.shape.let_go(unsafe { std::slice::from_raw_parts(fields.start.as_ptr(), count) });
 }
 
 #[unsafe(no_mangle)]
@@ -468,7 +599,7 @@ mod tests {
             offset_of!(Fields, start),
             offset_of!(Fields, length),
             offset_of!(Fields, capacity),
-            offset_of!(Fields, skipped),
+            offset_of!(Fields, around),
         ];
 
         assert_eq!(parts.map(|part| body + part), LIST.offsets[2..]);

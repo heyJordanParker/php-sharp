@@ -192,6 +192,13 @@ void describeMemory(Module &module) {
     allocate->setWillReturn();
     allocate->setDoesNotThrow();
   }
+  // A list that holds nothing yet is one that only its holder knows, whose elements no code reaches but through it.
+  for (Function &function : module)
+    if (function.getName().starts_with("sharp_list_roomy_")) {
+      function.addRetAttr(Attribute::NoAlias);
+      function.addRetAttr(Attribute::NonNull);
+      function.setWillReturn();
+    }
   if (Function *free = module.getFunction(Free)) {
     free->addFnAttr(kind(AllocFnKind::Free));
     free->addFnAttr("alloc-family", "sharp");
