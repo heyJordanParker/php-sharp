@@ -30,21 +30,24 @@ Nested `Database.transaction(...)` calls did not issue `SAVEPOINT` / `ROLLBACK T
 
 ## Solution
 
-Move savepoints out of `Left out` in `Sharp.Data/Precedent.md` and implement savepoint-backed nested transactions directly in `Database.transaction(...)` (no new public method required):
+Move savepoints out of `Left out` in `Sharp.Data/Precedent.md` and make nested `Database.transaction(...)` savepoint-backed across the whole transaction lifecycle (`Database`, `TransactionScope`, `Events`, and `TransactionParticipant` / `DbContext`), with zero new public API:
 
-1. Track nesting depth (`depth`) on the connection/session:
-   - **`depth == 0` (outermost transaction):** Keep existing `BEGIN` / `COMMIT` / `ROLLBACK` behavior (including isolation level and conflict retry).
-   - **`depth > 0` (nested transaction):**
-     - Issue `SAVEPOINT sharp_sp_<depth>` before running the body.
-     - On normal return, issue `RELEASE SAVEPOINT sharp_sp_<depth>`.
-     - On any thrown exception, issue `ROLLBACK TO SAVEPOINT sharp_sp_<depth>` followed by `RELEASE SAVEPOINT sharp_sp_<depth>`, then rethrow the exception.
-2. Because `ROLLBACK TO SAVEPOINT` restores PostgreSQL's transaction state to before the failed statement, the outer transaction can catch the exception and continue issuing queries and commit cleanly.
+1. **Single owner (`Database` + `TransactionScope`):**
+   - `Database` adds `protected virtual async void savepoint(string name)`, `releaseSavepoint(string name)`, and `rollbackToSavepoint(string name)` (defaulting to standard SQL `SAVEPOINT <name>`, `RELEASE SAVEPOINT <name>`, `ROLLBACK TO SAVEPOINT <name>`, supported identically by PostgreSQL, MySQL, and SQLite).
+   - `TransactionScope` holds a monotonic `nextSavepoint` counter so sequential and nested savepoints (`sharp_sp_1`, `sharp_sp_2`, ...) never collide.
+   - Outermost `Database.transaction(...)` keeps its existing `BEGIN` / `COMMIT` / `ROLLBACK` and `ATTEMPTS = 5` conflict-retry loop. Nested `Database.transaction(...)` never retries conflicts on its own; it rolls back its savepoint and rethrows so only the outermost transaction retries serialization/deadlock conflicts.
+2. **Events scoped per savepoint (`Internal.holdEmits`):**
+   - Each nested `Database.transaction(...)` opens a nested `Internal.holdEmits()` scope. On `RELEASE SAVEPOINT`, its held dispatches append to the parent scope (still waiting for outer commit); on `ROLLBACK TO SAVEPOINT`, `Internal.dropEmits` discards them so rolled-back nested work never fires events when the outer transaction commits.
+3. **`TransactionParticipant` (`DbContext`) scoped per savepoint:**
+   - `TransactionParticipant` checkpoints its pending `TransactionChanges` and tracked entity states when a nested savepoint opens, merges on `RELEASE SAVEPOINT`, and restores/discards them on `ROLLBACK TO SAVEPOINT` so `transactionCommitting` and `DbContext` never see rolled-back rows.
+   - Because `DbContext.saveChanges()` already wraps its write in `this.database.transaction(...)`, catching a `SaveChangesError` (unique violation `23505`) inside an outer transaction automatically rolls back its savepoint and keeps PostgreSQL healthy.
 
 ## Ways
 
 - **CURRENT (nested `transaction` runs directly in outer transaction):** Any caught SQL error aborts PostgreSQL with `SQLSTATE 25P02`. Rejected.
-- **Add a separate `Database.savepoint(...)` method:** Forces callers to know whether they are already inside a transaction and breaks composable helpers that call `Database.transaction(...)`. Rejected.
-- **Nested `Database.transaction(...)` uses SQL `SAVEPOINT` automatically (picked):** Composable across helpers, zero new public API surface, matches Laravel `DB::transaction`, Django `transaction.atomic`, and EF Core savepoints across PostgreSQL, MySQL, and SQLite.
+- **Shape A (SQL `SAVEPOINT` only, without scoping `holdEmits` or `TransactionParticipant`):** Fixes `SQLSTATE 25P02`, but events emitted or `DbContext` changes recorded inside a rolled-back nested transaction leak into the outer commit. Rejected.
+- **Shape B (add a separate `Database.savepoint(...)` method):** Forces callers to know whether a transaction is already open and breaks composable helpers (including `DbContext.saveChanges()`) that call `Database.transaction(...)`. Rejected.
+- **Shape C (nested `Database.transaction(...)` uses SQL `SAVEPOINT` with scoped `holdEmits` and `TransactionParticipant` checkpoints, picked):** Keeps one composable transaction API, fixes `25P02` on raw SQL and `DbContext.saveChanges()`, and keeps events and `DbContext` change tracking consistent with SQL rollback across PostgreSQL, MySQL, and SQLite.
 
 ## User's perspective
 
@@ -139,12 +142,14 @@ Owned by `sharp/composer/library/Sharp/Data`.
 1. Failing-first test `savepointKeepsTheTransactionAfterACaughtDuplicate` on PostgreSQL, MySQL, and SQLite:
    - Outer `transaction` inserts row `"a"`, nested `transaction` inserts duplicate `"a"` (throws constraint violation), outer catches it and inserts row `"b"`, outer commits.
    - Assert both `"a"` and `"b"` exist in the table and no `SQLSTATE 25P02` is thrown.
-2. Nested savepoint rollback test: an inner `transaction` that writes row `"c"` then throws rolls back `"c"` while keeping outer row `"a"`.
+2. Nested savepoint rollback test: an inner `transaction` that writes row `"c"` and emits an event, then throws, rolls back `"c"`, drops the emitted event, and discards its `DbContext` `TransactionChanges` while keeping outer row `"a"`.
+3. Caught `DbContext.saveChanges()` duplicate inside an outer `Database.transaction(...)` recovers cleanly on PostgreSQL without `SQLSTATE 25P02`.
 
 ## Done when
 
-1. Nested `Database.transaction(...)` uses SQL savepoints and `savepointKeepsTheTransactionAfterACaughtDuplicate` passes on PostgreSQL, MySQL, and SQLite.
+1. Nested `Database.transaction(...)` uses SQL savepoints with scoped `holdEmits` and `TransactionParticipant` checkpoints, and all three verification tests pass on PostgreSQL, MySQL, and SQLite.
 
 ## Revisions
 
 - 1: First revision.
+- 2: Shifted left across the whole `Database` / `TransactionScope` / `Events` / `DbContext` transaction architecture: added savepoint-scoped `Internal.holdEmits` (so rolled-back nested work never emits events on outer commit), `TransactionParticipant` savepoint checkpoints (so `DbContext` / `transactionCommitting` never see rolled-back changes), monotonic savepoint names on `TransactionScope`, and confirmed `DbContext.saveChanges()` becomes savepoint-safe automatically without retrying conflicts inside a savepoint.
