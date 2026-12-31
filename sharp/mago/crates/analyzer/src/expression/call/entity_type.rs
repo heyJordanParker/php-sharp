@@ -19,6 +19,8 @@ use crate::utils::names::display_sharp_type;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
+/// A struct one column holds as its hash, which is read back with no constructor call.
+const HASHED: &str = "Sharp\\Security\\Hashed";
 
 /// The attributes of `Sharp.Data` that describe the column or relation a property is.
 const PROPERTY_ATTRIBUTES: [&str; 9] = [
@@ -70,8 +72,8 @@ pub(crate) fn check_field_attributes(context: &mut Context<'_, '_>, class: &Clas
 
 /// Reports what is wrong with the entity class the type argument `value` of a call of a method that `[EntityType]` marks
 /// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
-/// collection with no `[ToJson]`, which no column holds, and a `[ForeignKey]` that is not on a relation to an entity or has not its key's type. A type parameter is the
-/// caller's to bound.
+/// collection with no `[ToJson]`, which no column holds, a struct its columns can't build again, and a `[ForeignKey]`
+/// that is not on a relation to an entity or has not its key's type. A type parameter is the caller's to bound.
 pub(crate) fn check_entity_type_argument(context: &mut Context<'_, '_>, value: &TUnion, span: Span) {
     if value.has_template_types() || value.is_mixed() {
         return;
@@ -144,6 +146,17 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
             let held = display_sharp_type(context, &held);
             problems.push(format!(
                 "`{entity}.{name}` is {} `{held}`, which no column holds. Store it as JSON: [ToJson].",
+                article(&held)
+            ));
+        }
+        if let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union)
+            && !computed
+            && !property.has_attribute(codebase, word(TO_JSON))
+            && !property.has_attribute(codebase, word(NOT_MAPPED))
+            && let Some((held, parameter)) = unbuilt_struct(context, union)
+        {
+            problems.push(format!(
+                "`{entity}.{name}` is {} `{held}`, whose columns can't build it again: its constructor takes `{parameter}`, and no property of that name stores it. Declare the property, or store it as JSON: [ToJson].",
                 article(&held)
             ));
         }
@@ -300,6 +313,38 @@ fn is_unstored_collection(context: &Context<'_, '_>, union: &TUnion) -> bool {
         TAtomic::Array(_) => true,
         _ => false,
     }
+}
+
+/// The struct `union` is that its columns can't build again, with the constructor parameter at fault. A struct is one
+/// column for each property it stores, and is read back through its constructor, which takes each property by its name.
+/// A backed struct is one column its `parse` reads.
+fn unbuilt_struct(context: &Context<'_, '_>, union: &TUnion) -> Option<(String, String)> {
+    let codebase = context.codebase;
+    let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+    let class = codebase.get_class_like(bare.get_single_named_object()?.name)?;
+    if !class.flags.is_struct()
+        || class.struct_backing_type.is_some()
+        || codebase.class_key(class.name) == codebase.class_key(word(HASHED))
+    {
+        return None;
+    }
+    let stored = |parameter: &str| {
+        class.properties.iter().any(|(name, property)| {
+            property_name(name) == parameter
+                && !property.flags.is_static()
+                && !property.flags.is_field()
+                && (!property.flags.is_virtual_property() || property.hooks.contains_key(&word("set")))
+        })
+    };
+    let constructor = codebase.get_method(class.name, word("__construct"))?;
+    let missing = constructor
+        .parameters
+        .iter()
+        .filter(|parameter| !parameter.flags.has_default())
+        .map(|parameter| property_name(&parameter.name.0))
+        .find(|parameter| !stored(parameter))?;
+
+    Some((display_sharp_type(context, &bare), missing))
 }
 
 /// The class name without its namespace.

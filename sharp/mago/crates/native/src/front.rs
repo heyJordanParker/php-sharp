@@ -577,7 +577,7 @@ const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empt
 const JSON_SERIALIZABLE: &[u8] = b"jsonserializable";
 const JSON_SERIALIZE: &[u8] = b"jsonSerialize";
 /// The `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE` and `JSON_PRESERVE_ZERO_FRACTION` that write a value's stored
-/// text, which a `Hashed` hashes.
+/// text, which a `Hashed` hashes where its value is no string.
 const STORED_JSON_FLAGS: i64 = 64 | 256 | 1024;
 
 /// The field of a case of a backed machine that holds its value, which `Json.encode` writes.
@@ -9048,13 +9048,13 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
-            // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.
+            // A `Hashed` hashes and checks a string as it is, and any other value's stored text.
             if matches!(builtin.symbol, "sharp_hash_value" | "sharp_verify_hash")
                 && let Some(value) = values.pop()
             {
                 let flags = mir::Expression::Int(STORED_JSON_FLAGS);
-                let encoded = vec![value, flags, mir::Expression::Int(0)];
-                values.push(json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded)));
+                let text = mir::Expression::Runtime("sharp_hashed_text", Type::Text, vec![value, flags]);
+                values.push(json_written(body, text));
             }
 
             if builtin.symbol == "sharp_byte_values" {

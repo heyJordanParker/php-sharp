@@ -209,13 +209,29 @@ mod text {
         }
     }
 
-    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
+    /// The text a `Hashed` hashes: a string as it is, as other systems hash a password, and any other value's stored
+    /// text, or null where JSON can't hold it, as `sharp_json_encode` gives.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_hashed_text(value: *const Slot, flags: i64) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        match Mixed::of_slot(unsafe { &*value }) {
+            Mixed::String(text) => Some(text),
+            // SAFETY: the caller's contract above.
+            _ => unsafe { sharp_json_encode(value, flags, 0) },
+        }
+    }
+
+    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's text.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {
         Text::new(hash::password_hash(&stored).into_bytes())
     }
 
-    /// `Internal.verifyHash`: whether `hashed` is the hash of the stored text `stored`.
+    /// `Internal.verifyHash`: whether `hashed` is the hash of the text `stored`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
         hash::password_verify(&stored, &hashed)
