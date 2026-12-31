@@ -116,6 +116,8 @@ pub struct Classes<'run> {
     pub tables: &'run Tables,
     pub declarations: &'run Declarations,
     pub types: &'run Types,
+    /// The effects each `uses` a function type writes lists, by its key.
+    pub uses: &'run [Vec<u32>],
 }
 
 /// Compiles one file, from its answers.
@@ -3322,7 +3324,16 @@ impl Checker<'_> {
         answers.targets.dedup_by_key(|target| target.row);
         answers.tested.sort_unstable();
         answers.tested.dedup_by_key(|test| test.0);
-        compile(file, answers, &Classes { tables: self.tables, declarations: &self.declarations, types: &self.types });
+        compile(
+            file,
+            answers,
+            &Classes {
+                tables: self.tables,
+                declarations: &self.declarations,
+                types: &self.types,
+                uses: self.values.listed(),
+            },
+        );
     }
 
     /// Keeps the type of the expression at `at`.
@@ -3802,7 +3813,7 @@ impl Checker<'_> {
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
                 if let Some(hint) = self.child(at, NodeKind::Hint) {
-                    self.test(hint, ANY);
+                    self.typeof_test(hint);
                 }
                 let asked = self.types.without(wanted, NULL);
                 let class = matches!(self.types.shape(asked), Shape::Class | Shape::Parameter)

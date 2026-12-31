@@ -51,6 +51,7 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file;
 use mago_syntax::parser::parse_file_with_dialect;
 use mago_syntax::settings::ParserSettings;
+use mago_tables::check::load::Plain;
 use mago_word::WordSet;
 use mago_word::empty_word;
 
@@ -492,7 +493,8 @@ fn checked_file_with_effects<R>(
         .map(|(path, code)| fixture_file(path, code))
         .collect();
     let project = library_files.iter().chain(given.iter().map(|(given, _)| *given)).chain([file]);
-    let tests = runtime_tests(project).remove(&file.id).unwrap_or_default();
+    let plain = given.iter().map(|(given, _)| *given).filter(|given| !Dialect::of(given).is_sharp()).collect();
+    let tests = runtime_tests(project, &Given(plain)).remove(&file.id).unwrap_or_default();
     match check(file, program, names, &input, &metadata, &effects, forms, &tests, &issues) {
         Ok(checked) => Ok(then(&checked, &metadata, &effects)),
         Err(Refusal::Parse(errors)) => {
@@ -523,4 +525,34 @@ fn diagnostic(code: &str, span: Option<Span>, severity: &str, message: &str) -> 
     });
 
     format!("{line}:{column} {severity} error: {message}")
+}
+
+/// The plain PHP files a case is given, as the plain PHP its PHP# files reach.
+struct Given<'files>(Vec<&'files File>);
+
+impl Plain for Given<'_> {
+    fn project_files(&self) -> Vec<File> {
+        self.0.iter().map(|&file| file.clone()).collect()
+    }
+
+    fn class(&self, full: &[u8]) -> Option<File> {
+        let short = full.rsplit(|&byte| byte == b'\\').next()?;
+        let declared = |file: &&&File| {
+            ["class ", "interface ", "trait ", "enum "].iter().any(|kind| {
+                let declaration = [kind.as_bytes(), short].concat();
+
+                file.contents().windows(declaration.len()).any(|window| window == declaration)
+            })
+        };
+
+        self.0.iter().find(declared).map(|&file| file.clone())
+    }
+
+    fn functions(&self) -> Vec<File> {
+        Vec::new()
+    }
+
+    fn holders(&self, _namespace: &[u8]) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
 }

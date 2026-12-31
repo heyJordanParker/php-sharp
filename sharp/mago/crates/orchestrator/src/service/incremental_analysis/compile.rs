@@ -41,6 +41,8 @@ use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::TType;
+use mago_composer::autoload::Autoload;
+use mago_composer::autoload::vendor_folder;
 use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
 use mago_database::file::File;
@@ -92,10 +94,12 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
 use mago_syntax::error::SYNTAX_ERROR_CODE;
 use mago_syntax::parser::parse_file_with_settings;
+use mago_tables::project::Packages;
 use mago_word::Word;
 use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
+use std::path::PathBuf;
 
 use super::IncrementalAnalysisService;
 use super::codex::LibraryCodex;
@@ -3549,6 +3553,25 @@ impl IncrementalAnalysisService {
     /// written, as `tsc` emits despite type errors, spec section 27. A panic of `output` is a defect of the compiler,
     /// which refuses the file with an [`INTERNAL_COMPILER_ERROR`] naming it, as rustc reports a panic and
     /// rust-analyzer turns one into a failed request.
+    /// The plain PHP Composer's autoload maps of the workspace lead to.
+    fn packages(&self) -> Packages {
+        // A workspace file's name is its path from the workspace.
+        let workspace: PathBuf = self
+            .database
+            .files()
+            .find_map(|file| {
+                let path = file.path.as_ref()?;
+                let depth = file.name.split(|&byte| byte == b'/').count();
+
+                (file.file_type == FileType::Host).then(|| path.ancestors().nth(depth).map(PathBuf::from))?
+            })
+            .unwrap_or_default();
+        // A project with no `composer.json`, or one that can't be read, has no plain PHP to load.
+        let autoload = vendor_folder(&workspace).ok().and_then(|vendor| Autoload::read(&vendor).ok()).flatten();
+
+        Packages(autoload, workspace)
+    }
+
     fn checked_all<T>(
         &self,
         files: &[&Arc<File>],
@@ -3561,7 +3584,9 @@ impl IncrementalAnalysisService {
     where
         T: Send,
     {
-        let tests = self.runtime_tests.get_or_init(|| runtime_tests(self.database.files().map(AsRef::as_ref)));
+        let tests = self
+            .runtime_tests
+            .get_or_init(|| runtime_tests(self.database.files().map(AsRef::as_ref), &self.packages()));
         let none = RuntimeTests::default();
         files
             .par_iter()

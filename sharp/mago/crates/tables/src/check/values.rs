@@ -33,6 +33,13 @@ pub(super) struct Values {
     held: Vec<Held>,
 }
 
+impl Values {
+    /// The effects each `uses` a function type writes lists, the first for the key after [`PURE`].
+    pub(super) fn listed(&self) -> &[Vec<u32>] {
+        &self.listed
+    }
+}
+
 impl Checker<'_> {
     /// The key of a function type written with the `uses` at `uses`.
     pub(super) fn function_cap(&mut self, uses: Option<At>) -> u32 {

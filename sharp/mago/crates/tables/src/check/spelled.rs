@@ -33,9 +33,9 @@ impl Classes<'_> {
                 members.join(" & ")
             }
             Shape::Object => "Object".to_owned(),
+            Shape::Class if self.is_class_value(made.key) => format!("Class<{}>", parts(0)),
             Shape::Class => {
-                let name = self.declarations.classes[made.key as usize].name;
-                let name = String::from_utf8_lossy(self.tables.names.text(name)).replace('\\', ".");
+                let name = self.class_name(made.key).unwrap_or_default();
 
                 if made.arguments.is_empty() { name } else { format!("{name}<{}>", parts(0)) }
             }
@@ -56,7 +56,19 @@ impl Classes<'_> {
             Shape::Function => {
                 let result = made.arguments.first().map_or_else(|| "void".to_owned(), |&one| self.spelled(one));
 
-                format!("Function<{result}({})>", parts(1))
+                // The first list a `uses` writes has the key after that of a function with none.
+                let listed = (made.key & 0x8000_0000 == 0).then(|| made.key.checked_sub(2)).flatten();
+                let mut uses: Vec<String> = listed
+                    .and_then(|place| self.uses.get(place as usize))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&class| self.class_name(class))
+                    .collect();
+                uses.sort_unstable();
+                uses.dedup();
+                let uses = if uses.is_empty() { String::new() } else { format!(" uses {}", uses.join(", ")) };
+
+                format!("Function<{result}({}){uses}>", parts(1))
             }
             Shape::Parameter if made.key & 0x8000_0000 == 0 => format!("#{}", made.key & 0xff),
             Shape::Parameter => format!("${}", made.key & 0xff),
@@ -83,5 +95,19 @@ impl Classes<'_> {
             // Nothing types it, or it follows an argument, which no compiled type does.
             Shape::Any | Shape::Variable | Shape::Conditional => "Any?".to_owned(),
         }
+    }
+
+    /// The full dotted name of the class `class`.
+    fn class_name(&self, class: u32) -> Option<String> {
+        let name = self.declarations.classes.get(class as usize)?.name;
+
+        Some(String::from_utf8_lossy(self.tables.names.text(name)).replace('\\', "."))
+    }
+
+    fn is_class_value(&self, class: u32) -> bool {
+        self.declarations
+            .classes
+            .get(class as usize)
+            .is_some_and(|one| self.tables.names.text(one.name) == b"Sharp\\Class")
     }
 }

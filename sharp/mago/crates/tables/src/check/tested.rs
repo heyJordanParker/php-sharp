@@ -8,6 +8,7 @@ use crate::Name;
 use crate::declarations::At;
 use crate::types::ANY;
 use crate::types::MIXED;
+use crate::types::NULL;
 use crate::types::OBJECT;
 use crate::types::Shape;
 use crate::types::TypeId;
@@ -21,7 +22,8 @@ impl Checker<'_> {
             let one = At { file: pattern.file, row };
             match self.kind(one) {
                 NodeKind::ListPattern => {
-                    let read = self.types.make(Shape::List, 0, &[MIXED]);
+                    let element = self.types.unite(MIXED, NULL);
+                    let read = self.types.make(Shape::List, 0, &[element]);
                     self.reads(one, read);
                 }
                 NodeKind::TypePattern => {
@@ -53,12 +55,7 @@ impl Checker<'_> {
 
     /// Keeps what a `catch` of the type at `hint` reads, each member of a union by itself, since each catches its own.
     pub(super) fn caught_tests(&mut self, hint: At) {
-        let mut written = hint;
-        while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
-            && let Some(&inner) = self.parts(written).first()
-        {
-            written = inner;
-        }
+        let written = self.written(hint);
         if self.kind(written) == NodeKind::UnionHint {
             for member in self.parts(written) {
                 self.caught_tests(member);
@@ -66,6 +63,35 @@ impl Checker<'_> {
         } else {
             self.test(hint, ANY);
         }
+    }
+
+    /// Keeps what `typeof` of the type at `hint` reads: the type of any but a class alone, `Self`, and a generic class
+    /// whose objects carry no type arguments, as a plain PHP one.
+    pub(super) fn typeof_test(&mut self, hint: At) {
+        let of = self.hint(hint, self.class, self.member);
+        let generic = self.kind(self.written(hint)) == NodeKind::GenericHint;
+        if self.types.shape(of) == Shape::Class && !self.is_trait(of) {
+            let class = self.types.all[of as usize].key;
+            let declared = &self.declarations.classes[class as usize];
+            let carries = generic && !declared.parameters.is_empty() && self.sharp(class);
+            let value = generic && self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Class";
+            if !carries && !value {
+                return;
+            }
+        }
+        self.reads(hint, of);
+    }
+
+    /// The type the hint at `hint` writes, inside the rows that only hold it.
+    fn written(&self, hint: At) -> At {
+        let mut written = hint;
+        while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
+            && let Some(&inner) = self.parts(written).first()
+        {
+            written = inner;
+        }
+
+        written
     }
 
     /// A case of a generic enum takes the type arguments of the value it tests, as `Result.Err` takes those of a
@@ -87,14 +113,8 @@ impl Checker<'_> {
     /// with its type arguments, a collection, a class value, `Any`, `Object`, a tuple, a function type, a union, an
     /// intersection, a nullable type or a plain PHP trait, and never a class or a scalar alone.
     fn read_whole(&self, hint: At, of: TypeId) -> bool {
-        let mut written = hint;
-        while matches!(self.kind(written), NodeKind::Hint | NodeKind::ParenthesizedHint)
-            && let Some(&inner) = self.parts(written).first()
-        {
-            written = inner;
-        }
         let composite = matches!(
-            self.kind(written),
+            self.kind(self.written(hint)),
             NodeKind::GenericHint
                 | NodeKind::UnionHint
                 | NodeKind::IntersectionHint

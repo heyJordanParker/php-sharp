@@ -40,6 +40,7 @@ mago-codex = { workspace = true, features = ["serde"] }
 mago-analyzer = { workspace = true }
 mago-guard = { workspace = true }
 mago-sharp-bridge = { workspace = true }
+mago-tables = { workspace = true }
 mago-composer = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 bincode = { workspace = true }

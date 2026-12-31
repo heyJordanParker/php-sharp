@@ -23,7 +23,6 @@ workspace = true
 
 [dependencies]
 mago-tables = { workspace = true }
-mago-composer = { workspace = true }
 mago-allocator = { workspace = true }
 mago-analyzer = { workspace = true }
 mago-codex = { workspace = true }

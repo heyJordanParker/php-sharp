@@ -254,7 +254,7 @@ fn an_is_reads_the_type_the_engine_tests() {
             ("TItem", "$0"),
             ("int?", "int?"),
             ("Object", "Object"),
-            ("[]", "List<Any>"),
+            ("[]", "List<Any?>"),
         ])
     );
 }
