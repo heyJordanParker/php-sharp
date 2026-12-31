@@ -179,6 +179,7 @@ struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
     answers: HashMap<u32, Answers>,
+    handed: HashSet<u32>,
     app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
@@ -349,6 +350,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
+        handed: HashSet::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -367,6 +369,14 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.root_namespaces();
     checker.externs();
     checker.stated_signatures();
+    // These type expressions of their own, so they run before the walk hands any file over.
+    checker.field_attributes();
+    checker.project_shape();
+    checker.family_keys();
+    checker.declared_values();
+    checker.extern_lines();
+    checker.readonly_declarations();
+    checker.late_after("walk");
     // A file's answers are held until its last class is checked.
     let mut open = None;
     for class in 1..checker.declarations.classes.len() as u32 {
@@ -378,20 +388,17 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         }
         checker.class(class);
     }
+    checker.late_after("walked");
     if let Some(done) = open {
         checker.hand(done, compile);
     }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
-    checker.field_attributes();
-    checker.late_after("field_attributes");
     checker.reserved_namespaces();
     checker.late_after("reserved_namespaces");
     checker.route_paths();
     checker.late_after("route_paths");
     checker.mcp_tools();
     checker.late_after("mcp_tools");
-    checker.project_shape();
-    checker.late_after("project_shape");
     checker.extern_properties();
     checker.late_after("extern_properties");
     checker.written_type_arguments();
@@ -400,20 +407,12 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.late_after("inheritance");
     checker.use_rules();
     checker.late_after("use_rules");
-    checker.family_keys();
-    checker.late_after("family_keys");
-    checker.declared_values();
-    checker.late_after("declared_values");
     checker.modules();
     checker.late_after("modules");
     checker.imports();
     checker.late_after("imports");
-    checker.extern_lines();
-    checker.late_after("extern_lines");
     checker.effect_declarations();
     checker.late_after("effect_declarations");
-    checker.readonly_declarations();
-    checker.late_after("readonly_declarations");
     checker.unused_members();
     checker.late_after("unused_members");
     checker.uninitialized_properties();
@@ -3322,6 +3321,9 @@ impl Checker<'_> {
         let Some(mut answers) = self.answers.remove(&file) else {
             return;
         };
+        if !self.handed.insert(file) {
+            eprintln!("twice {file}");
+        }
         // A body checked again for a loop answers again.
         answers.targets.sort_unstable();
         answers.targets.dedup_by_key(|target| target.row);
