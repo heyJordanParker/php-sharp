@@ -1786,6 +1786,33 @@ impl Checker<'_> {
 
     // ---- statements
 
+    /// Whether the statement `at` only reads or writes down a value. What it computes besides is the semantic pass's.
+    fn does_nothing(&self, at: At) -> bool {
+        match self.kind(at) {
+            NodeKind::Literal
+            | NodeKind::LiteralInteger
+            | NodeKind::LiteralFloat
+            | NodeKind::LiteralString
+            | NodeKind::CompositeString
+            | NodeKind::ConstantAccess
+            | NodeKind::PropertyAccess
+            | NodeKind::NullSafePropertyAccess
+            | NodeKind::ArrowFunction
+            | NodeKind::Closure
+            | NodeKind::Array => true,
+            NodeKind::Binary => {
+                let parts = self.parts(at);
+                parts.len() == 3
+                    && self.text(self.name(parts[1])) == b"??"
+                    && matches!(
+                        self.kind(parts[2]),
+                        NodeKind::ConstantAccess | NodeKind::Literal | NodeKind::LiteralString
+                    )
+            }
+            _ => false,
+        }
+    }
+
     fn statement(&mut self, at: At) {
         let parts = self.parts(at);
         if self.kind(at) == NodeKind::Emit {
@@ -1821,7 +1848,7 @@ impl Checker<'_> {
                 for one in parts {
                     self.alone = Some(one);
                     let held = self.value(one, ANY);
-                    if self.read(one).is_some() {
+                    if self.does_nothing(one) {
                         self.found("unused-statement", one);
                     }
                     if self.run(held) != held {
