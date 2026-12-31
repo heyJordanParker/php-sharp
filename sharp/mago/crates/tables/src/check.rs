@@ -105,6 +105,9 @@ pub struct Report {
     pub answers: Vec<Vec<TypeId>>,
     /// The member each call, `new` and member access runs, by file, in the order of the rows.
     pub targets: Vec<Vec<Target>>,
+    /// The type arguments each generic call takes, one per parameter in declaration order, by the file and row of
+    /// the call. A `new` takes those of the type it answers.
+    pub type_arguments: HashMap<(u32, u32), Box<[TypeId]>>,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
     /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
@@ -346,6 +349,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
             types: 0,
             answers: Vec::new(),
             targets: Vec::new(),
+            type_arguments: HashMap::default(),
             found: Vec::new(),
             why: BTreeMap::new(),
             repeats: Vec::new(),
@@ -4588,6 +4592,15 @@ impl Checker<'_> {
             } else if let Some(&(_, argument)) = given.iter().find(|one| one.0 == parameter) {
                 self.bounded(parameter, argument, given, at);
             }
+        }
+        if count > 0 {
+            let taken = (0..count)
+                .map(|number| {
+                    let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
+                    given.iter().find(|one| one.0 == parameter).map_or(parameter, |one| one.1)
+                })
+                .collect();
+            self.report.type_arguments.insert((at.file, at.row), taken);
         }
     }
 
