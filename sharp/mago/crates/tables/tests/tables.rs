@@ -90,7 +90,9 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
         .iter()
         .map(|found| {
             let (name, source) = &sources[found.file as usize];
-            let at = tables.files[found.file as usize][found.row as usize].at as usize;
+            let mut one = Tables::default();
+            one.read(&arena, &File::ephemeral(name.clone().into_bytes().into(), source.clone().into_bytes().into()));
+            let at = one.offsets[found.row as usize] as usize;
             let line = source.as_bytes()[..at].split(|&byte| byte == b'\n').count();
             format!("{name}:{line} {}", found.code)
         })

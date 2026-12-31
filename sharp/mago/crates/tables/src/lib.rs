@@ -69,8 +69,6 @@ pub struct Row {
     pub kind: NodeKind,
     /// The resolved name of an identifier, the text of a variable or a member's name, or 0.
     pub name: Name,
-    /// The offset of the node in its file.
-    pub at: u32,
     /// The number, in its file, of the first row after this node's subtree.
     pub end: u32,
 }
@@ -126,6 +124,9 @@ pub struct Tables {
     /// Whether the project is a library, whose uses are in the projects that install it.
     pub library: bool,
     pub declarations: Vec<Declaration>,
+    /// The offset in its file of each row of the file read last. A project's rows hold none, so what reports a line
+    /// reads that file again.
+    pub offsets: Vec<u32>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,
 }
@@ -135,6 +136,7 @@ impl Tables {
     pub fn read(&mut self, arena: &LocalArena, file: &File) {
         let program = parse_file(arena, file);
         let resolved = NameResolver::new(arena).resolve(program);
+        self.offsets.clear();
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
@@ -221,7 +223,8 @@ impl<'arena> Reader<'_, 'arena> {
         };
 
         let row = self.tables.reading.len();
-        self.tables.reading.push(Row { kind, name, at: span.start.offset, end: 0 });
+        self.tables.reading.push(Row { kind, name, end: 0 });
+        self.tables.offsets.push(span.start.offset);
         // A name's row holds its whole text, so the parts it is written in add nothing.
         if kind != NodeKind::Identifier {
             node.visit_children(&mut |child| self.node(child));

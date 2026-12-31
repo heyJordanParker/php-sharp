@@ -69,6 +69,10 @@ fn main() -> std::io::Result<()> {
         arena.reset();
     }
 
+    // The check reads no syntax tree of the files read above, so their arena goes before it starts.
+    drop(arena);
+    let mut arena = LocalArena::new();
+
     if std::env::var_os("TABLES_DUMP").is_some() {
         for rows in &tables.files {
             let mut ends: Vec<u32> = Vec::new();
@@ -111,8 +115,8 @@ fn main() -> std::io::Result<()> {
     if std::env::var_os("TABLES_LINES").is_some() {
         for found in &report.found {
             let path = &paths[found.file as usize];
-            let at = tables.files[found.file as usize][found.row as usize].at as usize;
             let contents = std::fs::read(path)?;
+            let at = offset(&mut arena, &contents, found.row);
             let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
             println!("@{}:{line} {}", path.display(), found.code);
         }
@@ -122,8 +126,8 @@ fn main() -> std::io::Result<()> {
     if let Some(wanted) = std::env::var_os("TABLES_SHOW") {
         for found in report.found.iter().filter(|found| *found.code == *wanted).take(8) {
             let path = &paths[found.file as usize];
-            let at = tables.files[found.file as usize][found.row as usize].at as usize;
             let contents = std::fs::read(path)?;
+            let at = offset(&mut arena, &contents, found.row);
             let before = &contents[..at.min(contents.len())];
             let start = before.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
             let end =
@@ -142,6 +146,15 @@ fn main() -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+/// The offset of the row `row` in a file holding `contents`, read again.
+fn offset(arena: &mut LocalArena, contents: &[u8], row: u32) -> usize {
+    let mut one = Tables::default();
+    one.read(arena, &File::ephemeral(b"".to_vec().into(), contents.to_vec().into()));
+    arena.reset();
+
+    one.offsets[row as usize] as usize
 }
 
 /// The plain PHP Composer's autoload maps lead to.
