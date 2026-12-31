@@ -249,6 +249,9 @@ fn each(
     mut take: impl FnMut(Option<Mixed>, Mixed) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let mut iterated = at(a, 0).clone();
+    if let Some(elements) = crate::classes::iterator::elements(&iterated) {
+        iterated = elements;
+    }
     if let Mixed::Array(array) = &iterated {
         for (key, value) in array.iter() {
             take(keyed.then(|| key_value(&key)), value)?;

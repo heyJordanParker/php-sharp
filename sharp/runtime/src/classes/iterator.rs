@@ -33,6 +33,15 @@ pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
     Words::new(walked)
 }
 
+/// What an object of a class that is an `Iterable` gives for a `foreach`: its `elements`.
+pub(crate) fn elements(value: &Mixed) -> Option<Mixed> {
+    let Mixed::Object(object) = value else {
+        return None;
+    };
+    (object.properties().is_none() && !has(value, b"getIterator") && has(value, b"elements"))
+        .then(|| call(value, b"elements").received())
+}
+
 /// The entry an `Iterator` of the program gives after `from` turns, where the object is one.
 pub(crate) fn walked(value: &Mixed, from: usize, keyed: bool) -> Option<Option<(usize, Option<Key>, Mixed)>> {
     if !has(value, b"valid") {

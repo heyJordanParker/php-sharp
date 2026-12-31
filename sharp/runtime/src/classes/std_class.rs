@@ -252,6 +252,9 @@ fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Optio
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
 #[must_use]
 pub fn iterable(subject: &Mixed, file: &[u8], line: i64) -> Mixed {
+    if let Some(elements) = classes::iterator::elements(subject) {
+        return iterable(&elements, file, line);
+    }
     if matches!(subject, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) {
         return subject.clone();
     }
