@@ -50,6 +50,8 @@ const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
 const APPEND_CUT: &str = "sharp_text_append_cut";
 const WRITE_CUT: &str = "sharp_text_write_cut";
+const APPEND_NUMBER: &str = "sharp_text_append_int";
+const WRITE_NUMBER: &str = "sharp_text_write_int";
 const CUT: &str = "sharp_text_cut";
 /// How many bytes a character is written with at most.
 const WORD: u64 = 8;
@@ -790,7 +792,12 @@ pub(super) struct Growing<'context> {
 const SHORT_WORDS: u32 = 3;
 
 /// The most parts of a text that go to its end one by one.
-const MOST_APART: usize = 4;
+const MOST_APART: usize = 8;
+
+/// Whether the parts are few enough to go to the end of a text one by one.
+pub(super) fn go_apart(parts: &[&Expression]) -> bool {
+    parts.len() <= MOST_APART && parts.iter().all(|part| is_one(part) || is_text(part))
+}
 
 /// Whether the part is a text the source writes.
 fn is_text(part: &Expression) -> bool {
@@ -813,7 +820,7 @@ pub(super) fn added_to(value: &Expression) -> Option<(Local, Vec<&Expression>)> 
 }
 
 /// Whether [`Writer::append_one`] adds the part of a text.
-pub(super) fn is_one(part: &Expression) -> bool {
+fn is_one(part: &Expression) -> bool {
     match part {
         Expression::At(_, part) | Expression::Then(_, part) => is_one(part),
         // A choice of two texts the source writes needs no text made.
@@ -823,7 +830,6 @@ pub(super) fn is_one(part: &Expression) -> bool {
             beside(one, two) || beside(two, one)
         }
         Expression::Text(text) => number(text).is_some(),
-        Expression::IntToText(_) => false,
         _ => true,
     }
 }
@@ -1303,8 +1309,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             !reads && (!catches || is_quiet(part))
         };
-        let few = others.len() < MOST_APART && parts.iter().all(|part| is_one(part) || is_text(part));
-        if !few || !(others.is_empty() && is_one(first) || others.iter().all(|part| is_apart(part))) {
+        if !go_apart(parts) || !(others.is_empty() && is_one(first) || others.iter().all(|part| is_apart(part))) {
             return Ok(false);
         }
         for part in parts {
@@ -1316,8 +1321,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(true)
     }
 
-    /// Adds the part at the end of the text in the slot, where it is one text that is no `int`'s and no long one the
-    /// source writes, and says whether it did. `local` is the one whose slot that is.
+    /// Adds the part at the end of the text in the slot, where it is one text that is no long one the source writes, and says whether it did. `local` is the one whose slot that is.
     pub(super) fn append_one(
         &mut self,
         slot: PointerValue<'context>,
@@ -1383,6 +1387,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Call(function, given) if self.cuts(*function, given) => {
                 self.append_cut(slot, part, given)?;
+            }
+            Expression::IntToText(number) => {
+                let number = self.value(number)?;
+                let written = self.write_at_end(slot, WRITE_NUMBER, &[number])?;
+                let moved = self.give_slot(slot)?;
+                let passed = [moved.into(), number];
+                let function = self.letter_function(APPEND_NUMBER, &passed, None);
+                self.builder.build_call(function, &passed.map(Into::into), "")?;
+                self.take_slot(slot, moved)?;
+                self.goes_on_at(written)?;
             }
             _ => self.append_part(slot, part)?,
         }

@@ -341,6 +341,7 @@ struct Runtime<'context> {
     statics: FunctionValue<'context>,
     free: FunctionValue<'context>,
     join: FunctionValue<'context>,
+    join_longer: FunctionValue<'context>,
     /// What adds to the text in a slot.
     append: FunctionValue<'context>,
     int_to_text: FunctionValue<'context>,
@@ -368,6 +369,15 @@ fn flatten<'body>(parts: &'body [Expression], flat: &mut Vec<&'body Expression>)
             Expression::Join(inner) => flatten(inner, flat),
             _ => flat.push(part),
         }
+    }
+}
+
+/// How many bytes the part of a text has at least.
+fn least_length(part: &Expression) -> usize {
+    match borrow::without_site(part) {
+        Expression::Text(text) => text.len(),
+        Expression::IntToText(_) => 1,
+        _ => 0,
     }
 }
 
@@ -676,6 +686,11 @@ fn emit<'context>(
         free: deallocator(context, module, free),
         join: module.add_function(
             "sharp_text_join",
+            pointer.fn_type(&[pointer.into(), integer.into(), integer.into()], false),
+            None,
+        ),
+        join_longer: module.add_function(
+            "sharp_text_join_longer",
             pointer.fn_type(&[pointer.into(), integer.into(), integer.into()], false),
             None,
         ),
@@ -4535,7 +4550,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let [words, count, ints] = self.parts(&flat)?;
         let owned = self.kept.split_off(mark);
-        let joined = self.called(self.runtime.join, &[words.into(), count.into(), ints.into()])?;
+        // What the source writes says of most texts of more than two words that they are.
+        let least: usize = flat.iter().map(|part| least_length(part)).sum();
+        let join = if least > WHOLE_WORDS { self.runtime.join_longer } else { self.runtime.join };
+        let joined = self.called(join, &[words.into(), count.into(), ints.into()])?;
         for value in owned {
             self.release(value)?;
         }

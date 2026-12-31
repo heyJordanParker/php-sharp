@@ -519,7 +519,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // The text itself, and the write of it.
                 added.extend([text, text]);
                 grown.push(text);
-                if !parts.iter().all(|part| letters::is_one(part)) {
+                if !letters::go_apart(&parts) {
                     named.push(text);
                 }
             }

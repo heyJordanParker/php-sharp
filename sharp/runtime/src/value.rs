@@ -1034,17 +1034,24 @@ impl Text {
 
     /// A text of its own copy of `bytes`, which are one word or two at most and not none.
     fn short(bytes: &[u8]) -> Self {
-        let length = bytes.len();
+        let next = if bytes.len() > WORD { word_of(bytes, WORD) } else { 0 };
+
+        Self::of_words((word_of(bytes, 0), next), bytes.len())
+    }
+
+    /// The text of the first `length` bytes of these words, at least one, whose others are 0.
+    #[inline]
+    fn of_words((first, next): (u64, u64), length: usize) -> Self {
         assert!((1..=UNKEPT).contains(&length), "a text of one word or two");
         let write = |room: *mut u8| {
             let room = room.cast::<[u8; WORD]>();
             // SAFETY: the room has a whole word for the first bytes.
-            unsafe { room.write(word_bytes(word_of(bytes, 0))) };
+            unsafe { room.write(word_bytes(first)) };
             if length > WORD {
                 // SAFETY: as above, and one for the bytes after them.
                 let last = unsafe { room.add(1) };
                 // SAFETY: as above.
-                unsafe { last.write(word_bytes(word_of(bytes, WORD))) };
+                unsafe { last.write(word_bytes(next)) };
             }
         };
 
@@ -1754,11 +1761,46 @@ struct Parts<'parts> {
 }
 
 impl Parts<'_> {
+    /// The text of the parts, where it is one of two words at most and each `int` among them has few digits. The words
+    /// of the parts go into its own one after another, so nothing is written twice.
+    #[inline]
+    fn short(&self) -> Option<Text> {
+        let (mut held, mut length, mut ints) = (0u128, 0, self.ints);
+        for word in self.words {
+            let is_int = ints & 1 == 1;
+            ints >>= 1;
+            let (added, more) = if is_int {
+                digits(word.cast_signed())?
+            } else {
+                // SAFETY: the word is a text's, which is one pointer that is never null.
+                let text = unsafe { &*std::ptr::from_ref(word).cast::<Text>() };
+                if text.len() > UNKEPT {
+                    return None;
+                }
+                let (first, next) = text.words();
+
+                (u128::from(first) | (u128::from(next) << 64), text.len())
+            };
+            if length + more > UNKEPT {
+                return None;
+            }
+            // No part of a byte follows one that ends the last word.
+            held |= if length == 0 { added } else { added << (length * 8 % 128) };
+            length += more;
+        }
+
+        (length > 0).then(|| Text::of_words((held as u64, (held >> 64) as u64), length))
+    }
+
     /// Calls `each` with every part, as a text or as an `int`.
     #[inline]
     fn each(&self, mut each: impl FnMut(Result<&Text, i64>)) {
-        for (place, word) in self.words.iter().enumerate() {
-            if place < 64 && (self.ints >> place) & 1 == 1 {
+        let mut ints = self.ints;
+        for word in self.words {
+            let is_int = ints & 1 == 1;
+            // A part past the last bit is a text.
+            ints >>= 1;
+            if is_int {
                 each(Err(word.cast_signed()));
             } else {
                 // SAFETY: the word is a text's, which is one pointer that is never null.
@@ -1788,14 +1830,86 @@ impl Parts<'_> {
                 room = unsafe { room.add(text.len()) };
             }
             Err(value) => {
-                let length = decimal_length(value);
-                // SAFETY: as above.
-                unsafe { write_decimal(value, room, length) };
+                let length = if let Some((digits, length)) = few_digits(value) {
+                    // SAFETY: as above.
+                    unsafe { copy_to(room, &word_bytes(digits)[..length]) };
+                    length
+                } else {
+                    let length = decimal_length(value);
+                    // SAFETY: as above.
+                    unsafe { write_decimal(value, room, length) };
+                    length
+                };
                 // SAFETY: as above.
                 room = unsafe { room.add(length) };
             }
         });
     }
+}
+
+/// A number in decimal that takes sixteen bytes at most, with the first byte lowest, and how many they are.
+#[inline]
+fn digits(value: i64) -> Option<(u128, usize)> {
+    let size = value.unsigned_abs();
+    let (digits, count) = if let Some((digits, count)) = few_digits_above(size) {
+        (u128::from(digits), count)
+    } else {
+        // The last eight digits are written with the zeros they start with.
+        let (first, count) = few_digits_above(size / EIGHT)?;
+        let last = eight_digits(size % EIGHT) | ZEROS;
+
+        (u128::from(first) | (u128::from(last) << (count * 8)), count + WORD)
+    };
+    if value >= 0 {
+        return Some((digits, count));
+    }
+
+    (count < UNKEPT).then(|| ((digits << 8) | u128::from(b'-'), count + 1))
+}
+
+/// The first number of nine digits.
+const EIGHT: u64 = 100_000_000;
+
+/// Eight times the digit 0.
+const ZEROS: u64 = 0x3030_3030_3030_3030;
+
+/// The value of each of the eight digits of a number, the first of them in the lowest byte.
+#[inline]
+fn eight_digits(value: u64) -> u64 {
+    // Each step parts every number the word holds in two of half as many digits, by the inverse of a power of ten.
+    let fours = (value / 10_000) | ((value % 10_000) << 32);
+    let high = ((fours * 10_486) >> 20) & 0x0000_007F_0000_007F;
+    let twos = high | ((fours - high * 100) << 16);
+    let high = ((twos * 103) >> 10) & 0x000F_000F_000F_000F;
+
+    high | ((twos - high * 10) << 8)
+}
+
+/// A number in decimal that takes eight bytes at most, its sign among them, in one word with the first byte lowest, and
+/// how many they are.
+#[inline]
+fn few_digits(value: i64) -> Option<(u64, usize)> {
+    if value < 0 {
+        let (digits, count) = few_digits_above(value.unsigned_abs()).filter(|(_, count)| *count < WORD)?;
+
+        return Some(((digits << 8) | u64::from(b'-'), count + 1));
+    }
+
+    few_digits_above(value.cast_unsigned())
+}
+
+#[inline]
+fn few_digits_above(value: u64) -> Option<(u64, usize)> {
+    if value < 10 {
+        return Some((u64::from(b'0') + value, 1));
+    }
+    if value >= EIGHT {
+        return None;
+    }
+    let digits = eight_digits(value);
+    let zeros = digits.trailing_zeros() / 8;
+
+    Some(((digits | ZEROS) >> (zeros * 8), WORD - zeros as usize))
 }
 
 /// How many bytes `value` takes in decimal.
@@ -1862,6 +1976,22 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const u64, count: usize, ints: 
     // SAFETY: the caller's contract above.
     let parts = Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints };
 
+    parts.short().unwrap_or_else(|| join_longer(&parts))
+}
+
+/// As [`sharp_text_join`], of parts that are longer than two words together.
+///
+/// # Safety
+///
+/// As there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_join_longer(parts: *const u64, count: usize, ints: u64) -> Text {
+    // SAFETY: the caller's contract above.
+    join_longer(&Parts { words: unsafe { std::slice::from_raw_parts(parts, count) }, ints })
+}
+
+#[inline(never)]
+fn join_longer(parts: &Parts<'_>) -> Text {
     // SAFETY: the parts write as many bytes as they are long.
     let write = |room: *mut u8| unsafe { parts.write(room) };
 
@@ -1953,6 +2083,43 @@ pub unsafe extern "C" fn sharp_text_write(end: *mut u8, last: *const u8, part: M
 
     // SAFETY: the bytes end inside the room.
     unsafe { end.add(part.len()) }
+}
+
+/// Writes a number in decimal as [`sharp_text_write`] writes a text.
+///
+/// # Safety
+///
+/// As for [`sharp_text_write`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_write_int(end: *mut u8, last: *const u8, value: i64) -> *mut u8 {
+    if end.cast_const() <= last
+        && let Some((digits, length)) = few_digits(value)
+    {
+        // SAFETY: the room takes a word.
+        unsafe { end.cast::<[u8; WORD]>().write(word_bytes(digits)) };
+
+        // SAFETY: as above.
+        return unsafe { end.add(length) };
+    }
+    let length = decimal_length(value);
+    if length > room_from(end, last) {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the room takes the digits.
+    unsafe { write_decimal(value, end, length) };
+
+    // SAFETY: the digits end inside the room.
+    unsafe { end.add(length) }
+}
+
+/// Adds a number in decimal at the end of the text the slot holds, as [`sharp_text_append`] does.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_append_int(text: &mut Text, value: i64) {
+    let length = decimal_length(value);
+    // SAFETY: the room takes the digits.
+    let write = |room: *mut u8| unsafe { write_decimal(value, room, length) };
+    // SAFETY: the digits are as many as the length says.
+    unsafe { text.append(length, write) };
 }
 
 /// Writes a part of a text as [`sharp_text_write`] does. Gives null too where a place is outside the text, or no byte of
@@ -2125,6 +2292,9 @@ pub extern "C" fn sharp_text_kept(text: ManuallyDrop<Text>) -> Text {
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
+    if let Some((digits, length)) = few_digits(value) {
+        return Text::of_words((digits, 0), length);
+    }
     let length = decimal_length(value);
 
     // SAFETY: the number writes as many bytes as it is long.
@@ -5348,6 +5518,46 @@ mod tests {
     use super::Entries;
     use super::Key;
     use super::Keyed;
+    use super::Text;
+    use super::digits;
+    use super::sharp_text_join;
+    use super::sharp_text_join_longer;
+
+    #[test]
+    fn a_number_of_few_digits_is_written_as_rust_writes_it() {
+        let ends = (0..19).flat_map(|power| (-1..=1).map(move |by| 10i64.pow(power) + by));
+        let many = (0..200_000)
+            .map(|at| at * 7_919)
+            .chain((0..200_000).map(|at: i64| at.wrapping_mul(54_321_987_654_321).rem_euclid(10i64.pow(16))));
+        for value in ends.chain(many).chain([i64::MAX]).flat_map(|value| [value, -value]).chain([i64::MIN]) {
+            let written = value.to_string();
+            let read =
+                digits(value).map(|(bytes, count)| String::from_utf8_lossy(&bytes.to_le_bytes()[..count]).into_owned());
+            assert_eq!(read, Some(written).filter(|written| written.len() <= 16), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_joined_text_holds_its_parts_and_zeros_up_to_a_whole_word() {
+        let parts = ["", "a", "é", "seven b", "eight by", "nine byte", "sixteen byte txt", "seventeen byte tx"]
+            .map(|text| Text::copied(text.as_bytes()));
+        let numbers = [0, 7, -7, 12_345_678, -12_345_678, 123_456_789_012_345, i64::MIN];
+        for one in &parts {
+            for other in &parts {
+                for number in numbers {
+                    let words = [one, other].map(|text| text.0.0.as_ptr() as u64);
+                    let held = [words[0], number.cast_unsigned(), words[1]];
+                    // SAFETY: the texts live on, and the second part is a number.
+                    let joined = unsafe { sharp_text_join(held.as_ptr(), 3, 0b10) };
+                    // SAFETY: as above.
+                    let longer = unsafe { sharp_text_join_longer(held.as_ptr(), 3, 0b10) };
+                    let written = [&**one, number.to_string().as_bytes(), &**other].concat();
+                    assert_eq!((&*joined, &*longer), (&*written, &*written));
+                    assert_eq!(joined.key_hash(), Text::copied(&written).key_hash());
+                }
+            }
+        }
+    }
 
     #[test]
     fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
