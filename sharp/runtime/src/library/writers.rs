@@ -770,6 +770,14 @@ fn replacing(arguments: &mut [Mixed], replace_in: Replacing) -> Given {
     Ok(answer)
 }
 
+/// The value as a `string` that is searched where it is, with no copy, and keeps what was once found out of it.
+fn text(value: &Mixed) -> Text {
+    match value {
+        Mixed::String(held) => held.clone(),
+        other => Text::new(bytes(other)),
+    }
+}
+
 /// The arguments of `preg_match` and `preg_match_all` after `$matches`: the flags, of those the call takes, and the
 /// byte the search starts at.
 fn flags_and_offset(arguments: &[Mixed], name: &str, orders: i64) -> Result<(i64, usize), (&'static [u8], String)> {
@@ -780,7 +788,10 @@ fn flags_and_offset(arguments: &[Mixed], name: &str, orders: i64) -> Result<(i64
         return Err((b"ValueError", why));
     }
     let offset = arguments.get(4).map_or(0, int);
-    let length = bytes(at(arguments, 1)).len() as i64;
+    let length = match at(arguments, 1) {
+        Mixed::String(subject) => subject.len(),
+        other => bytes(other).len(),
+    } as i64;
     let offset = if offset < 0 { (length + offset).max(0) } else { offset };
 
     Ok((flags, usize::try_from(offset).unwrap_or(0)))
@@ -836,7 +847,7 @@ fn filled(arguments: &mut [Mixed], matches: Array) {
 
 fn preg_match(arguments: &mut [Mixed]) -> Given {
     let (flags, offset) = flags_and_offset(arguments, "preg_match", 0)?;
-    let (pattern, subject) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let (pattern, subject) = (bytes(at(arguments, 0)), text(at(arguments, 1)));
     let Ok(found) = pcre::preg_match_from(&pattern, &subject, offset, &mut names::warn) else {
         filled(arguments, Array::new());
 
@@ -851,7 +862,7 @@ fn preg_match(arguments: &mut [Mixed]) -> Given {
 
 fn preg_match_all(arguments: &mut [Mixed]) -> Given {
     let (flags, offset) = flags_and_offset(arguments, "preg_match_all", PATTERN_ORDER | SET_ORDER)?;
-    let (pattern, subject) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let (pattern, subject) = (bytes(at(arguments, 0)), text(at(arguments, 1)));
     let Ok(found) = pcre::preg_match_all_from(&pattern, &subject, offset, &mut names::warn) else {
         filled(arguments, Array::new());
 
