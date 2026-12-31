@@ -383,29 +383,53 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.field_attributes();
+    checker.late_after("field_attributes");
     checker.reserved_namespaces();
+    checker.late_after("reserved_namespaces");
     checker.route_paths();
+    checker.late_after("route_paths");
     checker.mcp_tools();
+    checker.late_after("mcp_tools");
     checker.project_shape();
+    checker.late_after("project_shape");
     checker.extern_properties();
+    checker.late_after("extern_properties");
     checker.written_type_arguments();
+    checker.late_after("written_type_arguments");
     checker.inheritance();
+    checker.late_after("inheritance");
     checker.use_rules();
+    checker.late_after("use_rules");
     checker.family_keys();
+    checker.late_after("family_keys");
     checker.declared_values();
+    checker.late_after("declared_values");
     checker.modules();
+    checker.late_after("modules");
     checker.imports();
+    checker.late_after("imports");
     checker.extern_lines();
+    checker.late_after("extern_lines");
     checker.effect_declarations();
+    checker.late_after("effect_declarations");
     checker.readonly_declarations();
+    checker.late_after("readonly_declarations");
     checker.unused_members();
+    checker.late_after("unused_members");
     checker.uninitialized_properties();
+    checker.late_after("uninitialized_properties");
     checker.variances();
+    checker.late_after("variances");
     checker.behaviors();
+    checker.late_after("behaviors");
     checker.machines();
+    checker.late_after("machines");
     checker.check_runs_app();
+    checker.late_after("check_runs_app");
     checker.written_declarations();
+    checker.late_after("written_declarations");
     checker.refuse_effects();
+    checker.late_after("refuse_effects");
     // A name a pattern compares with is no type it fails to find.
     let compared = std::mem::take(&mut checker.compared_names);
     checker
@@ -3284,6 +3308,13 @@ impl Checker<'_> {
         }
 
         value
+    }
+
+    fn late_after(&mut self, pass: &str) {
+        if !self.answers.is_empty() {
+            let kept: usize = self.answers.values().filter(|one| !one.types.is_empty()).count();
+            eprintln!("late {pass} files={} typed={kept}", self.answers.len());
+        }
     }
 
     /// Gives the answers of `file` to `compile`, and keeps none.
