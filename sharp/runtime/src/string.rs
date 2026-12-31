@@ -75,6 +75,49 @@ const TRIES: usize = 64;
 /// The most bytes of a text that is searched at each of its places.
 const SHORT: usize = 32;
 
+/// Where a needle of `size` bytes, two to eight, first starts in a text of `length` that is not shorter and has at most
+/// sixteen, which its two words hold with 0 for each byte past the end. The text's bytes are compared all at once with
+/// the first byte of the needle and with its last.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn find_in_words(words: (u64, u64), length: usize, needle: u64, size: usize) -> Option<usize> {
+    let held = || {
+        use std::arch::x86_64::_mm_cmpeq_epi8;
+        use std::arch::x86_64::_mm_movemask_epi8;
+        use std::arch::x86_64::_mm_set_epi64x;
+        use std::arch::x86_64::_mm_set1_epi8;
+
+        #[inline]
+        #[target_feature(enable = "sse2")]
+        fn places(words: (u64, u64), first: u64, last: u64) -> (u32, u32) {
+            let held = _mm_set_epi64x(words.1.cast_signed(), words.0.cast_signed());
+            let places = |byte: u64| {
+                let same = _mm_cmpeq_epi8(held, _mm_set1_epi8((byte as u8).cast_signed()));
+
+                _mm_movemask_epi8(same).cast_unsigned()
+            };
+
+            (places(first), places(last))
+        }
+
+        // SAFETY: every x86-64 processor has SSE2.
+        unsafe { places(words, needle, needle >> (8 * (size - 1))) }
+    };
+    let (first, last) = held();
+    let mut starts = first & (last >> (size - 1)) & (u32::MAX >> (31 - (length - size)));
+    let text = u128::from(words.0) | (u128::from(words.1) << 64);
+    let past = 64 - 8 * size;
+    while starts != 0 {
+        let at = starts.trailing_zeros();
+        if (((text >> (8 * at)) as u64) ^ needle) << past == 0 {
+            return Some(at as usize);
+        }
+        starts &= starts - 1;
+    }
+
+    None
+}
+
 /// Where `needle`, of at most a word, first starts in a text that is not shorter. A word of the text at a time says at
 /// which of its bytes the first one of the needle is, and the needle is compared with the word that starts there.
 fn find_in_short(text: &[u8], needle: &[u8]) -> Option<usize> {
@@ -113,6 +156,13 @@ pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     };
     let starts = text.len().checked_sub(needle.len())? + 1;
     if text.len() <= SHORT && needle.len() <= 8 {
+        #[cfg(target_arch = "x86_64")]
+        if text.len() <= 16 {
+            let word = |from| crate::value::word_of(text, from);
+
+            return find_in_words((word(0), word(8)), text.len(), crate::value::word_of(needle, 0), needle.len());
+        }
+
         return find_in_short(text, needle);
     }
     for (tried, at) in memchr_iter(first, &text[..starts]).enumerate() {

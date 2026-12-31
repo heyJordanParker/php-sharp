@@ -402,3 +402,19 @@ fn str_ireplace_matches_in_either_case_and_keeps_the_rest() {
 
     assert_eq!((replaced, count), (b"x-cxD".to_vec(), 2));
 }
+
+#[test]
+fn a_short_needle_is_found_where_it_first_starts() {
+    let mut seed = 7_u64;
+    let mut next = |most: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % most
+    };
+    for _ in 0..200_000 {
+        let text: Vec<u8> = (0..next(36)).map(|_| b"ab"[next(2) as usize]).collect();
+        let needle: Vec<u8> = (0..1 + next(9)).map(|_| b"ab"[next(2) as usize]).collect();
+        let first = text.windows(needle.len()).position(|part| part == needle);
+
+        assert_eq!(strpos(&text, &needle, 0), Ok(first.map(|at| at as i64)), "{text:?} {needle:?}");
+    }
+}

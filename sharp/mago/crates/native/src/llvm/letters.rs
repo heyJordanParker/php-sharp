@@ -45,6 +45,9 @@ const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
 const APPEND_CUT: &str = "sharp_text_append_cut";
+const CUT: &str = "sharp_text_cut";
+/// How many words sharp/runtime's `CutRoom` has.
+const CUT_WORDS: u32 = 5;
 /// The byte of a text of one byte below 128, and below 0 for any other text.
 pub(super) const BYTE: &str = "sharp_letter_byte";
 /// The first code point of a text, or below 0 where it has none.
@@ -682,6 +685,14 @@ pub(super) fn part(value: &Expression) -> Option<&Expression> {
     }
 }
 
+/// Whether the text can be read twice where it stands, as an element of a list can.
+fn reads_again(text: &Expression) -> bool {
+    match without_site(text) {
+        Expression::Index(list, index, _) => reads_again(list) && is_quiet(index),
+        text => is_quiet(text),
+    }
+}
+
 /// Whether the function is `substring`, which gives the characters between two places, or up to the end of the text.
 fn is_substring(function: &Function) -> bool {
     let local = |value: &Expression, place| *without_site(value) == Expression::Local(Local(place));
@@ -1092,17 +1103,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Whether the call only gives a part of a text, and its arguments can be worked out twice.
     fn cuts(&self, function: FunctionId, given: &[Expression]) -> bool {
-        let Some(function) = self.program.get(function.0) else {
+        let (Some(function), [text, start, end]) = (self.program.get(function.0), given) else {
             return false;
         };
-        let ends = given.get(2).map(without_site);
-        let is_known = match ends {
-            Some(Expression::Some(end)) => is_quiet(end),
-            Some(Expression::Null(_)) => true,
+        let is_known = match without_site(end) {
+            Expression::Some(end) => is_quiet(end),
+            Expression::Null(_) => true,
             _ => false,
         };
 
-        is_known && given[..2].iter().all(is_quiet) && is_substring(function)
+        is_known && reads_again(text) && is_quiet(start) && is_substring(function)
     }
 
     /// Adds a part of a text with no text made of it. Where the runtime leaves that, the call gives the part, or throws.
@@ -1135,6 +1145,52 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(after);
 
         self.let_go(text, lent)
+    }
+
+    /// As [`Self::lend_beside`], for an operator that only reads the bytes of a text while it runs, and keeps it nowhere.
+    /// A part of a text whose places can be worked out twice is then none of its own: it lies in room of this
+    /// function's, and its bytes where they are.
+    pub(super) fn read_beside(
+        &mut self,
+        text: &'body Expression,
+        after: &[&'body Expression],
+    ) -> Result<(BasicValueEnum<'context>, bool), Failure> {
+        let given = match without_site(text) {
+            Expression::Call(function, given) if self.cuts(*function, given) => given,
+            _ => return self.lend_beside(text, after, false),
+        };
+        let [of, start, end] = given.as_slice() else {
+            return self.lend_beside(text, after, false);
+        };
+        let beside: Vec<&Expression> = [start, end].into_iter().chain(after.iter().copied()).collect();
+        if !self.lender.as_ref().is_some_and(|lender| lender.lends_beside(of, &beside, false)) {
+            return self.lend_beside(text, after, false);
+        }
+        let of = self.borrowed(of)?;
+        let start = self.value(start)?;
+        let (stop, ends) = match without_site(end) {
+            Expression::Some(end) => (self.value(end)?, true),
+            _ => (self.context.i64_type().const_zero().into(), false),
+        };
+        let ends = self.context.bool_type().const_int(ends.into(), false);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let room = self.room(self.context.i64_type().array_type(CUT_WORDS).into())?;
+        let passed = [room.into(), of, start, stop, ends.into()];
+        let function = self.letter_function(CUT, &passed, Some(Type::Bool));
+        let done = self.called(function, &passed.map(Into::into))?.into_int_value();
+        let from = self.builder.get_insert_block().ok_or(Failure::new("a cut in no block"))?;
+        let (asks, after) = (self.block("asks"), self.block("after"));
+        self.expect(done, after, asks)?;
+        self.builder.position_at_end(asks);
+        let made = self.value(text)?;
+        let last = self.builder.get_insert_block().ok_or(Failure::new("a part in no block"))?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let read = self.builder.build_phi(pointer, "")?;
+        read.add_incoming(&[(&room, from), (&made, last)]);
+
+        // The release of the one in the room does nothing.
+        Ok((read.as_basic_value(), false))
     }
 
     /// Adds the text that the part gives at the end of the text in the slot, one of a single byte as a character.

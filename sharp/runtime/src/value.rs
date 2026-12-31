@@ -913,6 +913,11 @@ static GROWN: Table = text_table(free_grown);
 /// A text whose bytes are part of another's.
 static VIEW: Table = text_table(free_view);
 
+/// A text in its reader's own room, whose bytes are part of another's.
+static CUT: Table = text_table(free_none);
+
+unsafe extern "C" fn free_none(_: NonNull<Header>) {}
+
 const fn text_table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
     Table { free, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: free }
 }
@@ -1520,6 +1525,17 @@ impl Text {
         word_of(bytes, 0).swap_bytes()
     }
 
+    /// Where the part first starts in the text.
+    #[inline]
+    pub(crate) fn find(&self, part: &Self) -> Option<usize> {
+        #[cfg(target_arch = "x86_64")]
+        if self.len() <= UNKEPT && (2..=WORD.min(self.len())).contains(&part.len()) {
+            return crate::string::find_in_words(self.words(), self.len(), part.words().0, part.len());
+        }
+
+        crate::string::find(self, part)
+    }
+
     /// Whether the two are the same bytes, which mostly short keys are asked.
     #[inline]
     fn same(&self, other: &Self) -> bool {
@@ -1745,6 +1761,61 @@ pub extern "C" fn sharp_text_append_cut(
         // SAFETY: the copy writes each of the bytes.
         unsafe { text.append(part.len(), write) };
     }
+
+    true
+}
+
+/// The memory a caller has for a text that lasts as long as one call reads it: a header, where the bytes are and how
+/// many, and then a short text's own two words or a longer one's hash.
+pub type CutRoom = [u64; 5];
+
+/// Writes a part of a text into the caller's room as a text no holder frees.
+///
+/// The part goes from `start` to `stop`, or to the end where nothing `ends` it, and its bytes stay in `of`. Gives false
+/// where a place is outside the text, or no byte of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_cut(
+    room: &mut std::mem::MaybeUninit<CutRoom>,
+    of: ManuallyDrop<Text>,
+    start: i64,
+    stop: i64,
+    ends: bool,
+) -> bool {
+    let (start, stop) = (start as u64, if ends { stop as u64 } else { of.len() as u64 });
+    // A place below 0 is one far past the end here.
+    if start > stop || stop > of.len() as u64 {
+        return false;
+    }
+    let (start, length) = (start as usize, (stop - start) as usize);
+    let room = NonNull::from(room).cast::<Object<Bytes>>();
+    // SAFETY: the room goes on past what every text's object starts with.
+    let rest = unsafe { room.add(1) }.cast::<u64>();
+    let (table, at, words) = if of.len() <= UNKEPT {
+        let (first, last) = of.words();
+        if (first | last) & HIGH != 0 {
+            return false;
+        }
+        let held = (u128::from(first) | (u128::from(last) << 64)).unbounded_shr(8 * start as u32);
+        let held = held & !u128::MAX.unbounded_shl(8 * length as u32);
+
+        (&INLINE, rest.cast(), (held as u64, (held >> 64) as u64))
+    } else {
+        if !of.is_ascii() {
+            return false;
+        }
+        let part = &of[start..start + length];
+        if length <= UNKEPT {
+            (&INLINE, rest.cast(), (word_of(part, 0), word_of(part, WORD)))
+        } else {
+            // Its bytes are ASCII, as the whole text's are.
+            (&CUT, NonNull::from(part).cast(), (ASCII, 0))
+        }
+    };
+    // SAFETY: the room holds these two words after that.
+    unsafe { rest.cast::<(u64, u64)>().write(words) };
+    let header = Header { holders: Cell::new(LASTING), table: TableCell::new(table) };
+    // SAFETY: the room is the caller's own, and nothing else names it.
+    unsafe { room.write(Object { header, body: Bytes { start: at, length } }) };
 
     true
 }

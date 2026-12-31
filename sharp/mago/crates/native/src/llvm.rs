@@ -440,6 +440,23 @@ fn deallocator<'context>(context: &'context Context, module: &Module<'context>, 
     function
 }
 
+/// The functions of sharp/runtime that read the bytes of the texts they are given, and give a number or a `bool`. They
+/// keep none of the texts, and run none of the program's code.
+const READS_BYTES: [&str; 12] = [
+    "sharp_float_read",
+    "sharp_hash_text",
+    "sharp_int_read",
+    "sharp_mb_strlen",
+    "sharp_mb_strpos",
+    "sharp_mb_strrpos",
+    "sharp_str_contains",
+    "sharp_str_ends_with",
+    "sharp_str_starts_with",
+    "sharp_strlen",
+    "sharp_text_compare",
+    "sharp_text_matches",
+];
+
 /// The runtime's functions that find a class, a method or a field by its name while the program runs.
 const CALLED_BY_NAME: [&str; 37] = [
     "sharp_eval",
@@ -3545,7 +3562,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return Ok((slot.into_pointer_value(), table, lent));
         }
-        let (key, key_lent) = self.lend_beside(key, &[], calls)?;
+        let (key, key_lent) =
+            if kind == Type::Text { self.read_beside(key, &[])? } else { self.lend_beside(key, &[], calls)? };
         self.kept.truncate(mark);
         let word = self.word(key, kind)?;
         let slot = self.found(table, word)?;
@@ -4493,13 +4511,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (left, right) = (lhs.into_pointer_value(), rhs.into_pointer_value());
         let one = self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?;
         self.builder.build_conditional_branch(one, after, asks)?;
+        // Null is no text, and two of other lengths, as most that differ are, need none of their bytes read.
         self.builder.position_at_end(asks);
+        let (first, both, compares) = (self.block("first"), self.block("both"), self.block("compares"));
+        let missing = self.builder.build_is_null(left, "")?;
+        self.builder.build_conditional_branch(missing, after, first)?;
+        self.builder.position_at_end(first);
+        let missing = self.builder.build_is_null(right, "")?;
+        self.builder.build_conditional_branch(missing, after, both)?;
+        self.builder.position_at_end(both);
+        let ([_, one], [_, two]) = (self.held_text(left)?, self.held_text(right)?);
+        let alike =
+            self.builder.build_int_compare(IntPredicate::EQ, one.into_int_value(), two.into_int_value(), "")?;
+        self.builder.build_conditional_branch(alike, compares, after)?;
+        self.builder.position_at_end(compares);
         let asked = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?;
         let asked_end = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         let equal = self.builder.build_phi(self.context.bool_type(), "")?;
-        equal.add_incoming(&[(&self.context.bool_type().const_all_ones(), before), (&asked, asked_end)]);
+        let (yes, no) = (self.context.bool_type().const_all_ones(), self.context.bool_type().const_zero());
+        equal.add_incoming(&[(&yes, before), (&no, asks), (&no, first), (&no, both), (&asked, asked_end)]);
         let equal = equal.as_basic_value().into_int_value();
 
         Ok(match operator {
@@ -5099,12 +5131,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if let Some(value) = self.linear(expression)? {
                     return Ok(Some(value));
                 }
-                let (lhs, left_lent) = self.lend_beside(lhs, &[rhs], false)?;
+                let (lhs, left_lent) = if *kind == Type::Text {
+                    self.read_beside(lhs, &[rhs])?
+                } else {
+                    self.lend_beside(lhs, &[rhs], false)?
+                };
                 let mark = self.kept.len();
                 if !left_lent {
                     self.keep(lhs);
                 }
-                let (rhs, right_lent) = self.lend_beside(rhs, &[], false)?;
+                let (rhs, right_lent) =
+                    if *kind == Type::Text { self.read_beside(rhs, &[])? } else { self.lend_beside(rhs, &[], false)? };
                 self.kept.truncate(mark);
                 let compared = match kind {
                     Type::Object => Some(self.same(*operator, lhs, rhs)?),
@@ -5277,7 +5314,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         Expression::Local(local) if lent => self.load(local.0)?,
                         argument => {
                             let after: Vec<&Expression> = arguments[place + 1..].iter().collect();
-                            let (value, lent) = self.lend_beside(argument, &after, true)?;
+                            let (value, lent) = if READS_BYTES.contains(symbol) {
+                                self.read_beside(argument, &after)?
+                            } else {
+                                self.lend_beside(argument, &after, true)?
+                            };
                             if !lent {
                                 self.keep(value);
                                 held.push(value);

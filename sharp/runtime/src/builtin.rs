@@ -320,9 +320,13 @@ macro_rules! of_two_strings {
 }
 
 of_two_strings! {
-    sharp_str_contains string::str_contains,
     sharp_str_ends_with ends_with,
     sharp_str_starts_with starts_with,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_str_contains(text: ManuallyDrop<Text>, part: ManuallyDrop<Text>) -> bool {
+    text.find(&part).is_some()
 }
 
 fn starts_with(text: &[u8], start: &[u8]) -> bool {
