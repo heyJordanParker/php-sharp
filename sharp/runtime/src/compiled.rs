@@ -506,7 +506,7 @@ const FLOAT: u64 = 8;
 const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
-const STRICT: u64 = 128;
+pub(crate) const STRICT: u64 = 128;
 /// An object of `stdClass`, where `OBJECT` takes one of any class.
 const STD_CLASS: u64 = 256;
 
@@ -758,6 +758,26 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     };
 
     read.ok_or(value)
+}
+
+/// The types a property's written type names, as `read_as` numbers them, or none where the type names more than numbers,
+/// `bool`, `string` and null.
+pub(crate) fn mask_of(written: &[u8]) -> Option<u64> {
+    let written = std::str::from_utf8(written).ok()?;
+    let (nullable, types) = written.strip_prefix('?').map_or((false, written), |types| (true, types));
+    let mut mask = if nullable { NULL } else { 0 };
+    for named in types.split('|') {
+        mask |= match named.trim().to_ascii_lowercase().as_str() {
+            "int" => INT,
+            "float" => FLOAT,
+            "string" => STRING,
+            "bool" => BOOL,
+            "null" => NULL,
+            _ => return None,
+        };
+    }
+
+    (mask != 0).then_some(mask)
 }
 
 #[unsafe(no_mangle)]

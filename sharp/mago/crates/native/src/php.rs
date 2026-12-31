@@ -1341,6 +1341,8 @@ impl<'program> Front<'program> {
                         state,
                         writers,
                         nullable: false,
+                        strict: false,
+                        strict: false,
                         word: None,
                         set: None,
                     }

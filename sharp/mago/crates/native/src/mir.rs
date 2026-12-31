@@ -146,6 +146,8 @@ pub struct Property {
     pub writers: u8,
     /// Whether its type is `T?` for a `T` its field holds as a pointer, so a write of null stays null.
     pub nullable: bool,
+    /// Whether a write by name takes a value of its type alone, as every value that crosses into PHP# does.
+    pub strict: bool,
 }
 
 /// A class as its objects are laid out: one slot for each field.

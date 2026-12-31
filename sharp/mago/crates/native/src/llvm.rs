@@ -629,8 +629,19 @@ fn emit<'context>(
                 let takes = names.literal(&property.takes).into();
                 let state = context.i8_type().const_int(u64::from(property.state), false).into();
                 let writers = context.i8_type().const_int(u64::from(property.writers), false).into();
-                let shape =
-                    [held[0], held[1], visibility.into(), read.into(), written_as, write.into(), takes, state, writers];
+                let strict = context.i8_type().const_int(u64::from(property.strict), false).into();
+                let shape = [
+                    held[0],
+                    held[1],
+                    visibility.into(),
+                    read.into(),
+                    written_as,
+                    write.into(),
+                    takes,
+                    state,
+                    writers,
+                    strict,
+                ];
                 fields.push(context.const_struct(&shape, false));
             }
             if let Some(first) = fields.first() {

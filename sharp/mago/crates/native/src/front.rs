@@ -15336,6 +15336,18 @@ fn hook_body<'program>(hook: &'program PropertyHook<'program>) -> Option<&'progr
     }
 }
 
+/// The type a field of a number, a `bool` or a `string` writes, as PHP names it, and none for any other.
+fn scalar_text(kind: mir::Type, written: &Written) -> Vec<u8> {
+    let name: &[u8] = match kind {
+        mir::Type::Int => b"int",
+        mir::Type::Float => b"float",
+        mir::Type::Bool => b"bool",
+        mir::Type::Text => b"string",
+        _ => return Vec::new(),
+    };
+    if matches!(written, Written::Nullable(_)) { [b"?".as_slice(), name].concat() } else { name.to_vec() }
+}
+
 /// Each field of a PHP# class under the name PHP reads it by, in the order of the fields. A field the compiler adds
 /// has no name, so no call reads it by one.
 fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> {
@@ -15362,13 +15374,14 @@ fn named_fields(template: &Declared, kinds: &[mir::Type]) -> Vec<mir::Property> 
             name: member.map_or_else(Vec::new, |member| member.name.clone()),
             visibility,
             declared_by: template.name.clone(),
-            written: Vec::new(),
+            written: scalar_text(*kind, written),
             word: None,
             set: None,
             takes: Vec::new(),
             state: 0,
             writers,
             nullable: matches!(written, Written::Nullable(_)),
+            strict: true,
         }
     });
 

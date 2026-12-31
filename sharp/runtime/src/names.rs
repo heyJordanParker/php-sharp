@@ -215,6 +215,7 @@ pub struct Field {
     takes: Text,
     state: State,
     writers: Writers,
+    strict: bool,
 }
 
 /// Who may write a property, where that is fewer than may read it.
@@ -1231,6 +1232,8 @@ struct Place {
     read: Read,
     write: Call,
     takes: Vec<u8>,
+    written: Vec<u8>,
+    strict: bool,
     state: State,
     writers: Writers,
 }
@@ -1249,6 +1252,8 @@ fn places(object: &Reference) -> Option<(Vec<u8>, Vec<Place>)> {
         read: field.read,
         write: field.write,
         takes: field.takes.clone(),
+        written: field.written.clone(),
+        strict: field.strict,
         state: field.state,
         writers: field.writers,
     });
@@ -1258,6 +1263,25 @@ fn places(object: &Reference) -> Option<(Vec<u8>, Vec<Place>)> {
 
 /// Writes the value to the property, and gives false where it throws PHP's `TypeError`.
 fn put(object: &Reference, class: &[u8], place: &Place, value: Mixed) -> bool {
+    let mut value = value;
+    let mask = place.strict.then(|| crate::compiled::mask_of(&place.written)).flatten();
+    if let Some(mask) = mask {
+        match crate::compiled::read_as(value, mask | crate::compiled::STRICT) {
+            Ok(read) => value = read,
+            Err(refused) => {
+                let message = format!(
+                    "Cannot assign {} to property {}::${} of type {}",
+                    type_name(&refused),
+                    String::from_utf8_lossy(class).replace('.', "\\"),
+                    String::from_utf8_lossy(&place.name),
+                    String::from_utf8_lossy(&place.written)
+                );
+                assert!(raise(b"typeerror", &message), "{message}");
+
+                return false;
+            }
+        }
+    }
     if !place.takes.is_empty() && !is_a(&value, &place.takes) {
         let message = format!(
             "Cannot assign {} to property {}::${} of type {}",
