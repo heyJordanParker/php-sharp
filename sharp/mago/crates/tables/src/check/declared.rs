@@ -269,7 +269,7 @@ impl Checker<'_> {
                     continue;
                 }
                 if let Some((class, member)) = self.named_member(one)
-                    && self.declarations.members[member as usize].sort == Sort::Case
+                    && self.declarations.members[member as usize].sort == crate::declarations::Sort::Case
                     && !cases.contains(&(class, member))
                 {
                     cases.push((class, member));
@@ -281,7 +281,7 @@ impl Checker<'_> {
             let declared = self.declarations.classes[class as usize]
                 .members
                 .values()
-                .filter(|&&member| self.declarations.members[member as usize].sort == Sort::Case)
+                .filter(|&&member| self.declarations.members[member as usize].sort == crate::declarations::Sort::Case)
                 .count();
 
             written > 1 && written < declared
