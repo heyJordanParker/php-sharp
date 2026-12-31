@@ -157,7 +157,17 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         None => object.field(at),
     };
     let call = |method: &[u8]| names::invoke_method(method, vec![value.clone()], name);
-    if class.form.serializes {
+    if names::is_enum(name)
+        && let Some(at) = class.form.properties.iter().position(|(property, ..)| property == b"name")
+    {
+        let case = field(at).map(|case| text_of(&case, &mut names::warn)).unwrap_or_default();
+        let held = [name.as_slice(), b":", &case].concat();
+        written.extend_from_slice(b"E:");
+        written.extend_from_slice(itoa::Buffer::new().format(held.len()).as_bytes());
+        written.extend_from_slice(b":\"");
+        written.extend_from_slice(&held);
+        written.extend_from_slice(b"\";");
+    } else if class.form.serializes {
         let Mixed::Array(held) = call(b"__serialize") else {
             let why = format!("{}::__serialize() must return an array", String::from_utf8_lossy(name));
             let _ = names::raise(b"TypeError", &why);
