@@ -1268,6 +1268,20 @@ impl Checker<'_> {
                         }
                     }
                 }
+                // A property with accessors writes its default after them.
+                NodeKind::HookedProperty => {
+                    if let Some(&value) = self.parts(one).last()
+                        && !matches!(self.kind(value), NodeKind::PropertyHookList | NodeKind::PropertyItem)
+                    {
+                        self.start(class, u32::MAX);
+                        if builds {
+                            self.hold(effects::Held::Builds);
+                        }
+                        let got = self.value(value, held);
+                        let code = "invalid-property-default-value";
+                        self.take(got, held, value, code, code);
+                    }
+                }
                 NodeKind::PropertyHook => {
                     let named = self.child(one, NodeKind::LocalIdentifier);
                     sets = named.is_some_and(|name| self.text(self.name(name)) != b"get");

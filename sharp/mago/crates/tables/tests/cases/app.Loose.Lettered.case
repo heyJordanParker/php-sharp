@@ -6,4 +6,6 @@ public class Lettered // expect: too-wide-member, unused-class
     {
         return text["x"]; // expect: invalid-array-index
     }
+
+    public string label { get; set; } = 5; // expect: invalid-property-default-value, too-wide-member
 }
