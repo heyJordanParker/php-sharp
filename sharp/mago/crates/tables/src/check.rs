@@ -3447,7 +3447,7 @@ impl Checker<'_> {
     fn null_pattern(&self, pattern: At) -> bool {
         let mut inner = pattern;
         while let &[one] = self.parts(inner).as_slice() {
-            if !matches!(self.kind(inner), NodeKind::Pattern | NodeKind::LiteralPattern) {
+            if self.kind(inner) == NodeKind::NotPattern {
                 return false;
             }
             inner = one;

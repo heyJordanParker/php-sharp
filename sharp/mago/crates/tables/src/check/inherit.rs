@@ -77,7 +77,7 @@ impl Checker<'_> {
         }
     }
 
-    fn sharp(&self, class: u32) -> bool {
+    pub(super) fn sharp(&self, class: u32) -> bool {
         (self.declarations.classes[class as usize].at.file as usize) < self.tables.files.len()
     }
 
