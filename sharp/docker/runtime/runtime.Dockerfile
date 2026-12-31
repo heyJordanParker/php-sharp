@@ -52,6 +52,8 @@ RUN set -eux; \
 	apt-get upgrade -y --no-install-recommends; \
 	apt-get install -y --no-install-recommends \
 		ca-certificates \
+# PHP#: the tool an app's health check calls, which the shipped images have always held.
+		curl \
 # PHP#: the runtime libraries of PHP's build, which its configure options link.
 		libedit2 \
 		libicu76 \
@@ -152,7 +154,7 @@ RUN set -eux; \
 		/var/cache/fontconfig
 
 # PHP#: what only the build stages run: phpize's build packages, as docker-library's image keeps them, the parser
-# generator scripts/dev/genfiles runs in the source stage, and the download tools. The source, engine, php-build and
+# generator scripts/dev/genfiles runs in the source stage, and xz-utils. The source, engine, php-build and
 # extension-build stages start here, and no image that ships does.
 FROM runtime-base AS build-base
 
@@ -182,7 +184,6 @@ RUN set -eux; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends \
 		$PHPIZE_DEPS \
-		curl \
 		xz-utils \
 		bison \
 	; \
