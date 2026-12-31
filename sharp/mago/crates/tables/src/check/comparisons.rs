@@ -64,7 +64,7 @@ impl Checker<'_> {
                 if low == high {
                     return Some(Known::Int(low));
                 }
-                if self.locals[local].fixed != Some(super::locals::Fixed::Const) {
+                if !matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const)) {
                     return None;
                 }
                 let value = self.locals[local].from?;
