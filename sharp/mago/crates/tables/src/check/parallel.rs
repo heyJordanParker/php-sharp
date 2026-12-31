@@ -119,6 +119,12 @@ impl Checker<'_> {
             None => {
                 if let Some(&holder) = self.parts(at).first() {
                     self.parallel_mutate(holder);
+                    // Today's check also calls a write into a struct the function didn't make a shared one.
+                    let taken = self.of_struct(at)
+                        && self.read(holder).is_some_and(|local| self.locals[local].origin != Origin::Made);
+                    for site in &mut self.sites_open {
+                        site.writes |= taken;
+                    }
                 }
             }
         }

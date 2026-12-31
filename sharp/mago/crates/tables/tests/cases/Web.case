@@ -295,9 +295,9 @@ public class Owned
             list[0].count = 1;
             return 1;
         });
-        points.parallel().map(one => {
+        points.parallel().map(one => { // expect: parallel-shared-write
             let p = one;
-            p.x = 1;
+            p.x = 1; // expect: invalid-property-write
             return p.x;
         });
 
