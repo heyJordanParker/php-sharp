@@ -2123,10 +2123,10 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let rest_blob = tree.get(REST).and_then(|(_, id)| objects.read_blob(id).ok());
-        eprintln!("RESTDEBUG blob {:?}", rest_blob.as_ref().map(Vec::len));
+        let _ = std::fs::write("/tmp/th_ika7yk3twbiz/restdebug1.txt", format!("blob {:?}", rest_blob.as_ref().map(Vec::len)));
         let decoded = rest_blob.as_deref().and_then(|bytes| bytes.strip_prefix(key)).map(decode_part::<CodebaseMetadata>);
         if let Some(Err(error)) = &decoded {
-            eprintln!("RESTDEBUG decode {error}");
+            let _ = std::fs::write("/tmp/th_ika7yk3twbiz/restdebug2.txt", format!("decode {error}"));
         }
         let Some(Ok(rest)) = decoded else {
             return Ok(false);
