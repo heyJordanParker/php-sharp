@@ -107,11 +107,15 @@ remove_project($root);
 php app/Console/Probe.sharp
   BEGIN
   INSERT first
+  SAVEPOINT sharp_sp_1
   INSERT first again
+  RELEASE SAVEPOINT sharp_sp_1
   COMMIT
   BEGIN
   INSERT second
+  SAVEPOINT sharp_sp_1
   INSERT second again
+  RELEASE SAVEPOINT sharp_sp_1
   COMMIT
   first kept, second kept
 exit 0
