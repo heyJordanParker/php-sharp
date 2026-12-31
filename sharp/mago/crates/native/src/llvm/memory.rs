@@ -3,13 +3,19 @@
 //! LLVM keeps a list's length in a register over a loop that writes its elements, since no element is a length. The
 //! runtime's own code says nothing of what it reads and writes, so LLVM takes it to touch anything.
 
+use inkwell::basic_block::BasicBlock;
 use inkwell::context::Context;
+use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
+use inkwell::values::CallSiteValue;
+use inkwell::values::InstructionOpcode;
 use inkwell::values::InstructionValue;
+use inkwell::values::MetadataValue;
 
 use super::Failure;
+use super::borrow::is_plain;
 
 /// What a place in memory holds.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +38,8 @@ pub(super) enum Memory<'context> {
     Byte,
     /// How many threads have something to throw that a `finally` threw as its body was let go.
     Pending,
+    /// An object that a list or a field holds.
+    Held,
     /// A field of an object, by its place and its type.
     Field(usize, BasicTypeEnum<'context>),
 }
@@ -50,6 +58,7 @@ impl<'context> Memory<'context> {
             Self::Bytes => "bytes".to_owned(),
             Self::Byte => "byte".to_owned(),
             Self::Pending => "pending".to_owned(),
+            Self::Held => "object".to_owned(),
             Self::Element(kind) => format!("element {}", kind_of(kind)?),
             Self::Field(index, kind) => format!("field {index} {}", kind_of(kind)?),
         })
@@ -68,9 +77,16 @@ impl<'context> Memory<'context> {
         };
         let root = context.metadata_node(&[context.metadata_string("sharp").into()]);
         let start = integer.const_zero();
-        let of = context.metadata_node(&[context.metadata_string(&name).into(), root.into(), start.into()]);
+        let part =
+            |name: &str, whole| context.metadata_node(&[context.metadata_string(name).into(), whole, start.into()]);
+        let is_held = matches!(self, Self::Element(kind) | Self::Field(_, kind) if kind.is_pointer_type());
+        let whole = if is_held { part("object", root.into()) } else { root };
+        let of = part(&name, whole.into());
         set("tbaa", &[of.into(), of.into(), start.into()])?;
-        // An object that is read has a holder.
+        // Only the program's own code writes these, but for the counts of the holders.
+        if access.get_opcode() == InstructionOpcode::Load && !matches!(self, Self::Holders | Self::Pending) {
+            set("alias.scope", &[own_scope(context).into()])?;
+        }
         if matches!(self, Self::Holders) && access.get_type().is_int_type() {
             let most = integer.const_int(i64::MAX.cast_unsigned(), false);
             set("range", &[integer.const_int(super::lists::HOLDER, false).into(), most.into()])?;
@@ -93,6 +109,50 @@ impl<'context> Memory<'context> {
 
         Ok(value)
     }
+}
+
+/// What LLVM calls the memory that the program's own code writes, and no function of the runtime that leaves it alone.
+fn own_scope(context: &Context) -> MetadataValue<'_> {
+    let domain = context.metadata_node(&[context.metadata_string("sharp").into()]);
+
+    context.metadata_node(&[context.metadata_string("own").into(), domain.into()])
+}
+
+/// Says of each call of a function of the runtime that leaves the lists and the fields of the program as they are that it
+/// does, so what the program read of them before the call is still so after it. Where the program has no `__destruct`,
+/// what lets go of an object is such a call too.
+pub(super) fn leave_alone<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    destructs: bool,
+) -> Result<(), Failure> {
+    let own = context.metadata_node(&[own_scope(context).into()]);
+    let kind = context.get_kind_id("noalias");
+    for function in module.get_functions() {
+        let releases = !destructs && function.get_name().to_bytes().starts_with(b"release");
+        for instruction in function.get_basic_block_iter().flat_map(BasicBlock::get_instructions) {
+            if instruction.get_opcode() != InstructionOpcode::Call {
+                continue;
+            }
+            let called = CallSiteValue::try_from(instruction).ok().and_then(CallSiteValue::get_called_fn_value);
+            let leaves = called.map_or(releases, |called| called.get_name().to_str().is_ok_and(leaves_alone));
+            if leaves {
+                instruction.set_metadata(own, kind).map_err(|_| Failure::new("a call takes no metadata"))?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether the runtime's function only reads what it is given, or makes a value of its own.
+fn leaves_alone(symbol: &str) -> bool {
+    const LEAVE: [&str; 5] =
+        ["sharp_list_own_", "sharp_list_index_of_", "sharp_packed_find", "sharp_table_find", "sharp_packed_hash_"];
+    const CHANGE: [&str; 3] = ["sharp_list_", "sharp_text_splice", "sharp_text_set_offset"];
+    let is_one = |starts: &[&str]| starts.iter().any(|start| symbol.starts_with(start));
+
+    is_one(&LEAVE) || is_plain(symbol) && !is_one(&CHANGE)
 }
 
 /// The type of a value in one register. Every other one is read and written in parts, which stay without a tag.

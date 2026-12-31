@@ -474,7 +474,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<PointerValue<'context>, Failure> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let list = self.builder.build_load(pointer, slot, "")?;
+        let list = Memory::Held.read(self.context, list)?.into_pointer_value();
         let mut fits = Vec::new();
         if !owned {
             let holders = self.builder.build_load(integer, list, "")?.into_int_value();
@@ -511,7 +512,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .get_function(&name)
             .unwrap_or_else(|| self.module.add_function(&name, pointer.fn_type(&[pointer.into()], false), None));
         let own = self.called(function, &[list.into()])?;
-        self.builder.build_store(slot, own)?;
+        Memory::Held.tag(self.context, self.builder.build_store(slot, own)?)?;
         self.builder.build_unconditional_branch(goes_on)?;
         self.builder.position_at_end(goes_on);
         let held = self.builder.build_phi(pointer, "")?;

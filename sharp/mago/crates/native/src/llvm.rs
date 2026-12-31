@@ -279,6 +279,8 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     take::take(&mut program);
     flat::flatten(&mut program);
     let traces = emit(&context, &module, &program, settings).map_err(|failure| failure.0)?;
+    let destructs = program.classes.iter().any(|class| class.destructs);
+    memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {

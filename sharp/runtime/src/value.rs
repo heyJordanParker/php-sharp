@@ -1266,6 +1266,8 @@ changes! {
 /// functions the runtime calls.
 pub struct Keying {
     pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> u8,
+            #[cold]
+            #[inline(never)]
     pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
 }
 

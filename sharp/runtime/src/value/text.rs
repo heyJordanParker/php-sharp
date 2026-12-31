@@ -940,18 +940,17 @@ impl Text {
     #[inline]
     pub(crate) fn same(&self, other: &Self) -> bool {
         let words = [self.bytes().known(), other.bytes().known()];
-        if words[0] & LENGTH != words[1] & LENGTH {
+        let length = words[0] & LENGTH;
+        if length != words[1] & LENGTH {
             return false;
         }
-        let (one, other) = (self.held(words[0]), other.held(words[1]));
-        let are_whole = (words[0] | words[1]) & APART == 0;
-        if one.is_empty() || one.len() < 8 && !are_whole {
-            return same_for(one, other, are_whole);
+        if (words[0] | words[1]) & APART != 0 {
+            return sharp_text_same_apart(self.0.0, other.0.0);
         }
         // SAFETY: each has a word of bytes, which a shorter one that ends in them fills up with zeros.
         let starts = unsafe { *one.as_ptr().cast::<[u8; 8]>() == *other.as_ptr().cast::<[u8; 8]>() };
 
-        starts && (one.len() <= 8 || same_for(one, other, are_whole))
+        starts && (length <= 8 || same_for(one, other))
     }
 
     /// How many hold the text.
@@ -1098,10 +1097,19 @@ impl Deref for Text {
     }
 }
 
-/// [`Text::same`], for two texts of one length, of which `are_whole` says whether both end in their bytes.
+/// [`Text::same`], for two texts of one length that don't both end in their bytes.
 #[inline(never)]
-fn same_for(one: &[u8], other: &[u8], are_whole: bool) -> bool {
-    if one.len() > SHORT || !are_whole {
+#[unsafe(no_mangle)]
+extern "C" fn sharp_text_same_apart(one: NonNull<Header>, other: NonNull<Header>) -> bool {
+    let [one, other] = [one, other].map(|object| ManuallyDrop::new(Text(Reference(object))));
+
+    are_same(&one, &other)
+}
+
+/// [`Text::same`], for the bytes of two texts of one length that end in them.
+#[inline(never)]
+fn same_for(one: &[u8], other: &[u8]) -> bool {
+    if one.len() > SHORT {
         return are_same(one, other);
     }
     let (first, second) = (one.as_ptr().cast::<[u8; 8]>(), other.as_ptr().cast::<[u8; 8]>());

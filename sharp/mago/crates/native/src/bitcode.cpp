@@ -166,6 +166,20 @@ std::error_code writeModule(const Module &module, const char *path) {
 
 void describeMemory(Module &module) {
   LLVMContext &context = module.getContext();
+  // LLVM takes a read of the word of a text, which threads share, to write anything.
+  if (Function *reads = module.getFunction("sharp_text_same_apart")) {
+    reads->setMemoryEffects(MemoryEffects::readOnly());
+    reads->setWillReturn();
+  }
+  // C says what these do, and the ones Rust brings along could be replaced by any others.
+  for (StringRef name : {"bcmp", "memcmp", "strlen"})
+    if (Function *reads = module.getFunction(name)) {
+      reads->setMemoryEffects(MemoryEffects::argMemOnly(ModRefInfo::Ref));
+      reads->setWillReturn();
+      reads->setDoesNotThrow();
+      reads->setDoesNotFreeMemory();
+      reads->setNoSync();
+    }
   auto kind = [&](AllocFnKind kind) { return Attribute::get(context, Attribute::AllocKind, uint64_t(kind)); };
   if (Function *allocate = module.getFunction(Allocate)) {
     allocate->addFnAttr(kind(AllocFnKind::Alloc | AllocFnKind::Uninitialized));
