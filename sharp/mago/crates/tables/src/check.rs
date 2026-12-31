@@ -3405,10 +3405,10 @@ impl Checker<'_> {
                 if compares && first_class {
                     self.compared(at, left, b"<=>");
                 }
+                let unordered = first_class && self.lacks(held[0], b"<=>");
                 let failed = |of| of == FALSE || self.falsable(of);
                 let number = |of| matches!(of, INT | FLOAT);
                 let mixed = held[0] == TEXT && number(held[1]) || held[1] == TEXT && number(held[0]);
-                let unordered = first_class && self.lacks(held[0], b"<=>");
                 if compares && (failed(left) || failed(right) || first_class != second_class || mixed || unordered) {
                     self.found("invalid-operand", at);
 
