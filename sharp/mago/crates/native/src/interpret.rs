@@ -2168,11 +2168,7 @@ fn turns(
                 }
                 Instruction::TextLength { to, from } => word!(to) = text(&value!(from))?.len() as i64,
                 Instruction::SameObject { to, left, right } => {
-                    let same = matches!(
-                        (&value!(left), &value!(right)),
-                        (Mixed::Object(one), Mixed::Object(two)) if one.object() == two.object()
-                    );
-                    word!(to) = i64::from(same);
+                    word!(to) = i64::from(value!(left).identical(&value!(right)));
                 }
                 Instruction::TextEqual { to, left, right } => {
                     word!(to) = i64::from(text(&value!(left))? == text(&value!(right))?);
