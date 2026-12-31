@@ -122,7 +122,9 @@ unsafe extern "C" fn each(context: *mut Context, passed: *mut c_void) -> c_int {
     // SAFETY: `passed` is the list `levels` gives.
     let frames = unsafe { &mut *passed.cast::<Vec<(usize, usize)>>() };
     // SAFETY: `context` is the frame the unwinder is at.
-    let (address, function) = unsafe { (_Unwind_GetIP(context), _Unwind_GetRegionStart(context)) };
+    let address = unsafe { _Unwind_GetIP(context) };
+    // SAFETY: as above.
+    let function = unsafe { _Unwind_GetRegionStart(context) };
     frames.push((address, function));
     // Past `main` stands only the process's start, and past a fiber's first function only the start of its stack. Both
     // have no unwind table, so the unwinder would read every table of the program to look for one.
