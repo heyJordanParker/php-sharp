@@ -927,9 +927,11 @@ namespace App;
 public class Slip
 {
     public late (int|string)? code { get; set; }
-    public late Any? extra { get; set; }
+    private late Any? extra;
 
     public string kind() => this.code == null ? "null" : "value";
+
+    public void keep(int? held) { this.extra = held; }
 
     public string more() => this.extra == null ? "null" : "value";
 }
@@ -945,7 +947,7 @@ $slip->kind();                       // "value"
 $slip->code = null;
 $slip->kind();                       // "null": a written null is a value
 (new App\Slip())->kind();            // throws: "App.Slip.code is read before its first write."
-$slip->extra = null;
+$slip->keep(null);
 $slip->more();                       // "null"
 (new App\Slip())->more();            // throws: "App.Slip.extra is read before its first write."
 ```
