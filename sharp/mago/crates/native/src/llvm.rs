@@ -150,7 +150,11 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
         TargetTriple::create(&format!("{}-unknown-linux-musl", std::env::consts::ARCH))
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
-    let level = OptimizationLevel::Default;
+    let level = match std::env::var("SHARP_CODEGEN").as_deref() {
+        Ok("less") => OptimizationLevel::Less,
+        Ok("none") => OptimizationLevel::None,
+        _ => OptimizationLevel::Default,
+    };
     let machine = target
         .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
