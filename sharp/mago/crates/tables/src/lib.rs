@@ -134,9 +134,9 @@ pub struct Tables {
     /// Whether the project is a library, whose uses are in the projects that install it.
     pub library: bool,
     pub declarations: Vec<Declaration>,
-    /// The offset in its file of each row of the file read last. A project's rows hold none, so what reports a line
-    /// reads that file again.
-    pub offsets: Vec<u32>,
+    /// Where each row of the file read last starts and ends in it. A project's rows hold neither, so what reports a
+    /// line, or reads an answer at a node, reads that file again.
+    pub offsets: Vec<(u32, u32)>,
     /// The rows of the file being read, kept for the next file to fill again.
     reading: Vec<Row>,
 }
@@ -148,7 +148,18 @@ impl Tables {
         let mut one = Self::default();
         one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
 
-        one.offsets[row as usize] as usize
+        one.offsets[row as usize].0 as usize
+    }
+
+    /// The row of each node of the file `name` holding `contents`, by its kind and where it starts and ends, which
+    /// is how compiling and law proving find a node's answers.
+    pub fn rows_by_node(arena: &LocalArena, name: &[u8], contents: &[u8]) -> HashMap<(NodeKind, u32, u32), u32> {
+        let mut one = Self::default();
+        one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
+
+        let rows = one.files.first().into_iter().flatten().zip(&one.offsets).enumerate();
+
+        rows.map(|(row, (node, &(start, end)))| ((node.kind, start, end), row as u32)).collect()
     }
 
     /// Reads `file` into rows. The parsed tree lives in `arena` until the caller resets it.
@@ -191,7 +202,7 @@ impl<'arena> Reader<'_, 'arena> {
             let row = self.tables.reading.len();
             let name = self.source(keyword);
             self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: row as u32 + 1 });
-            self.tables.offsets.push(keyword.span.start.offset);
+            self.tables.offsets.push((keyword.span.start.offset, keyword.span.end.offset));
 
             return;
         }
@@ -276,7 +287,7 @@ impl<'arena> Reader<'_, 'arena> {
 
         let row = self.tables.reading.len();
         self.tables.reading.push(Row { kind, name, end: 0 });
-        self.tables.offsets.push(span.start.offset);
+        self.tables.offsets.push((span.start.offset, span.end.offset));
         // A machine is an enum but for its keyword, which alone says so.
         if let Node::Enum(declaration) = node
             && declaration.is_machine()
@@ -284,7 +295,7 @@ impl<'arena> Reader<'_, 'arena> {
             let at = self.tables.reading.len();
             let name = self.source(&declaration.r#enum);
             self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: at as u32 + 1 });
-            self.tables.offsets.push(declaration.r#enum.span.start.offset);
+            self.tables.offsets.push((declaration.r#enum.span.start.offset, declaration.r#enum.span.end.offset));
         }
         // A name's row holds its whole text, so the parts it is written in add nothing.
         if kind != NodeKind::Identifier {

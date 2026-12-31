@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use mago_allocator::LocalArena;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_syntax::cst::NodeKind;
 use mago_tables::Tables;
 use mago_tables::check::load::Plain;
+use mago_tables::types::INT;
 
 /// The planted plain PHP: a class's file writes its full name with `.`, and `functions.*.php` files load always.
 struct Planted(PathBuf);
@@ -128,4 +130,30 @@ fn every_planted_mistake_is_reported_and_nothing_else() {
 
     assert_eq!(reported, expected);
     assert!(refused);
+}
+
+/// Compiling asks for the answer of a node by its kind and where it stands, so each has to be the one checked there.
+#[test]
+fn an_answer_is_read_at_its_node() {
+    let source = "namespace App;\n\npublic class Sum\n{\n    public string label(int count)\n    {\n        \
+                  const next = count + 1;\n        return `${next}`;\n    }\n}\n";
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.as_bytes().to_vec().into()));
+    arena.reset();
+    let rows = Tables::rows_by_node(&arena, b"app/Sum.sharp", source.as_bytes());
+    let at = |kind, written: &str| {
+        let start = source.find(written).unwrap() as u32;
+
+        rows[&(kind, start, start + written.len() as u32)] as usize
+    };
+    let plain = Planted(PathBuf::from("none"));
+    let mut read = Vec::new();
+
+    mago_tables::check::check(&mut tables, &plain, &mut |_, answers, _| {
+        read.push(answers.types[at(NodeKind::Binary, "count + 1")]);
+        read.push(answers.types[at(NodeKind::ConstantAccess, "count + 1".split(' ').next().unwrap())]);
+    });
+
+    assert_eq!(read, [INT, INT]);
 }
