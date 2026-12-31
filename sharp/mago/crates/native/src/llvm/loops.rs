@@ -233,8 +233,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for local in self.texts_to_grow(turns) {
             self.growing.push(self.grows_from_here(local)?);
         }
-        // The texts say their lengths once the loop is done.
-        let (after, done) = if self.growing.len() > growing { (self.block("done"), after) } else { (after, after) };
+        let moving = self.moving.len();
+        if !self.lender.as_ref().is_none_or(borrow::Lender::catches) && !jumps_far(turns) {
+            for local in self.lists_to_move(turns) {
+                self.moving.push(self.moves_from_here(local)?);
+            }
+        }
+        // The texts and the lists say their lengths once the loop is done.
+        let ends = self.growing.len() > growing || self.moving.len() > moving;
+        let (after, done) = if ends { (self.block("done"), after) } else { (after, after) };
         let changes = self.changes(turns, fields);
         let walks = self.walks.len();
         let walk = self.walk_of(turns, &changes.written)?;
@@ -278,6 +285,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.position_at_end(after);
             for grown in self.growing.split_off(growing) {
                 self.grew(grown)?;
+            }
+            for moved in self.moving.split_off(moving) {
+                self.has_moved(moved)?;
             }
             self.builder.build_unconditional_branch(done)?;
         }
@@ -408,6 +418,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The place and the length of the list, where the loop around the code reads them once.
     pub(super) fn known(&self, list: &Expression) -> Option<Header<'context>> {
+        let Some(header) = self.steady(list) else {
+            let Some(Held::Local(local)) = self.stands_at(list) else {
+                return None;
+            };
+
+            return self.moved_to(self.moving_of(local)?).ok();
+        };
+
+        Some(header)
+    }
+
+    /// As [`Self::known`], of a list that no turn of the loop changes.
+    fn steady(&self, list: &Expression) -> Option<Header<'context>> {
         let list = self.stands_at(list)?;
 
         self.headers.iter().find(|header| header.list == list).copied()
@@ -817,6 +840,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn header(&self, held: Held) -> Result<Header<'context>, Failure> {
+        if let Held::Local(local) = held
+            && let Some(moving) = self.moving_of(local)
+        {
+            return self.moved_to(moving);
+        }
+
+        self.read_header(held)
+    }
+
+    /// Reads where the list starts and how long it is from the list itself, or zero for null.
+    pub(super) fn read_header(&self, held: Held) -> Result<Header<'context>, Failure> {
         let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
         let list = self.read_held(held)?.into_pointer_value();
         let (reads, goes_on) = (self.block("reads"), self.block("goes_on"));
@@ -985,7 +1019,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Count(list) => {
                 let is_row = self.stands_at(list).is_some_and(|list| self.rows.contains(&list));
 
-                (is_row || self.known(list).is_some()).then_some(false)
+                (is_row || self.steady(list).is_some()).then_some(false)
             }
             Expression::Binary(Binary::Add | Binary::Subtract, Type::Int, one, two) => {
                 Some(follows(one)? | follows(two)?)
@@ -1030,9 +1064,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             } else {
                 self.builder.build_int_sub(end, start, "")?
             };
+            let slot = self.locals[list.0];
             let list = self.load(list.0)?.into_pointer_value();
-            let (_, length) = self.elements(list)?;
-            let room = self.room_of(list)?;
+            let (_, length) = self.elements_in(slot, list)?;
+            let room = self.room_in(slot, list)?;
             let some = self.builder.build_int_compare(IntPredicate::SLT, length, room, "")?;
             let left = self.builder.build_int_sub(room, length, "")?;
             let enough = self.builder.build_int_compare(IntPredicate::ULT, turns, left, "")?;
@@ -1080,7 +1115,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 None => self.load(local.0)?.into_int_value(),
             },
             Expression::Int(value) => self.context.i64_type().const_int(value.cast_unsigned(), true),
-            Expression::Count(list) => match self.known(list) {
+            Expression::Count(list) => match self.steady(list) {
                 Some(header) => header.length,
                 None => return Err(Failure::new("a loop counts a list it does not know")),
             },

@@ -104,6 +104,7 @@ mod loops;
 mod made;
 mod measured;
 mod moves;
+mod moving;
 mod numbers;
 mod parse;
 mod parted;
@@ -826,6 +827,7 @@ fn emit<'context>(
         alone: Vec::new(),
         with_room: Vec::new(),
         growing: Vec::new(),
+        moving: Vec::new(),
         walks: Vec::new(),
         aliases: Vec::new(),
         headers: Vec::new(),
@@ -2303,6 +2305,8 @@ struct Writer<'context, 'program, 'body> {
     with_room: Vec<Local>,
     /// The texts in locals that the loop around the code only adds to, with what says whether each has room of its own.
     growing: Vec<letters::Growing<'context>>,
+    /// The lists whose length only a loop around the code knows.
+    moving: Vec<moving::Moving<'context>>,
     /// The loops around the code that walk over the characters of a text.
     walks: Vec<letters::Walk<'context>>,
     /// The locals that hold in each turn of the loops around the code what another one does.
@@ -4024,7 +4028,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let (start, length) = match known {
             Some(header) => (header.start, header.length),
-            None => self.elements(list)?,
+            None => self.elements_in(slot, list)?,
         };
         if !self.proven.is_inside(source) {
             self.within(index, length)?;
@@ -4048,7 +4052,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             return Ok(value);
         }
-        let alone = self.held_alone(list)?;
+        let alone = match self.moving_in(slot) {
+            Some(moving) => self.moves_alone(moving)?,
+            None => self.held_alone(list)?,
+        };
         let (writes, copies, after) = (self.block("writes"), self.block("copies"), self.block("after"));
         self.expect(alone, writes, copies)?;
         self.builder.position_at_end(writes);
@@ -4084,18 +4091,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
         self.lead(list, value)?;
-        let (start, length) = self.elements(list)?;
+        let (start, length) = self.elements_in(slot, list)?;
         if let Place::Local(local) = place
             && self.proven.has_room(*local)
         {
-            return self.add_at(list, (start, length), value, element);
+            return self.add_at((slot, list), (start, length), value, element);
         }
-        let room = self.room_of(list)?;
+        let room = self.room_in(slot, list)?;
         // The room of a list whose first elements went is negative, and holds more than how much is left.
         let has_room = self.builder.build_int_compare(IntPredicate::SLT, length, room, "")?;
         let fits = match place {
             Place::Local(local) if self.alone.contains(&loops::Held::Local(*local)) => has_room,
             place if self.is_own(place) => has_room,
+            _ if self.moving_in(slot).is_some() => has_room,
             _ => self.builder.build_and(self.held_alone(list)?, has_room, "")?,
         };
         let (writes, grows, after) = (self.block("writes"), self.block("grows"), self.block("after"));
@@ -4113,7 +4121,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.expect(fits, writes, grows)?;
         }
         self.builder.position_at_end(writes);
-        self.add_at(list, (start, length), value, element)?;
+        self.add_at((slot, list), (start, length), value, element)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(grows);
         let moved = self.give_slot(slot)?;
@@ -4137,10 +4145,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(room.into_int_value())
     }
 
-    /// Adds the value to a list with room for it, which starts there and is that long.
+    /// Adds the value to the list in the slot, which has room for it, starts there and is that long.
     fn add_at(
         &self,
-        list: PointerValue<'context>,
+        (slot, list): (PointerValue<'context>, PointerValue<'context>),
         (start, length): (PointerValue<'context>, IntValue<'context>),
         value: BasicValueEnum<'context>,
         element: Element,
@@ -4149,9 +4157,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let end = unsafe { self.builder.build_gep(value.get_type(), start, &[length], "")? };
         self.tag_store(self.builder.build_store(end, value)?, Memory::of_element(element))?;
         let longer = self.builder.build_int_nuw_add(length, self.context.i64_type().const_int(1, false), "")?;
-        let place = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
 
-        self.tag_store(self.builder.build_store(place, longer)?, Memory::Length)
+        self.set_length(slot, list, longer)
     }
 
     /// Tells the collector of the list, once it is about to hold the value, where the value is the first in it that can
@@ -4202,7 +4209,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let held = value_type(self.context, kind);
         let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
-        let (start, length) = self.elements(list)?;
+        let moving = self.moving_in(slot);
+        let (start, length) = self.elements_in(slot, list)?;
         let rest = self.builder.build_int_sub(length, integer.const_int(1, false), "")?;
         let is_last = if is_last {
             self.context.bool_type().const_all_ones()
@@ -4211,7 +4219,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let (ends, shortens) = (self.block("ends"), self.block("shortens"));
         let (calls, after) = (self.block("calls"), self.block("after"));
-        let first = if index.is_const() && index.get_zero_extended_constant() == Some(0) {
+        let is_first = index.is_const() && index.get_zero_extended_constant() == Some(0);
+        let first = if is_first && moving.is_none() {
             Some(self.remove_first(list, (start, length), kind, after)?)
         } else {
             None
@@ -4220,6 +4229,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(ends);
         if alone {
             self.builder.build_unconditional_branch(shortens)?;
+        } else if let Some(moving) = moving {
+            self.expect(self.moves_alone(moving)?, shortens, calls)?;
         } else {
             self.expect(self.held_alone(list)?, shortens, calls)?;
         }
@@ -4228,8 +4239,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let place = unsafe { self.builder.build_in_bounds_gep(held, start, &[index], "")? };
         let taken = self.builder.build_load(held, place, "")?;
         self.tag(taken, Memory::of_element(kind.element()))?;
-        let counted = self.builder.build_struct_gep(layouts::list(self.context), list, 3, "")?;
-        self.tag_store(self.builder.build_store(counted, rest)?, Memory::Length)?;
+        self.set_length(slot, list, rest)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(calls);
         let moved = self.give_slot(slot)?;
@@ -4254,6 +4264,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             called.try_as_basic_value().unwrap_basic()
         };
+        let calls = self.current()?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         let phi = self.builder.build_phi(held, "")?;
@@ -6070,6 +6081,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(growing) = self.growing_in(slot) {
             self.grew(growing)?;
         }
+        if let Some(moving) = self.moving_in(slot) {
+            self.has_moved(moving)?;
+        }
         let Some(local) = self.locals.iter().position(|local| *local == slot).filter(|_| self.coroutine.is_none())
         else {
             return Ok(slot);
@@ -6088,6 +6102,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         if let Some(growing) = self.growing_in(slot) {
             self.grows_again(growing)?;
+        }
+        if let Some(moving) = self.moving_in(slot) {
+            self.moved_again(moving)?;
         }
 
         Ok(())

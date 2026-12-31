@@ -172,6 +172,14 @@ fn between(value: &Expression, first: u8, last: u8) -> Expression {
     Expression::And(Box::new(from), Box::new(compare(Binary::LessOrEqual, value, i64::from(last))))
 }
 
+/// Whether the code point is ASCII, as one test: no other number has these bits alone.
+fn is_short(point: &Expression) -> Expression {
+    let others =
+        Expression::Binary(Binary::BitwiseAnd, Type::Int, Box::new(point.clone()), Box::new(Expression::Int(!0x7F)));
+
+    compare(Binary::Equal, &others, 0)
+}
+
 /// Whether the code point, which is ASCII, is of the class, or none for a class this does not know.
 fn is_of(class: &[u8], point: &Expression) -> Option<Expression> {
     let either = |one, other| Expression::Or(Box::new(one), Box::new(other));
@@ -222,7 +230,7 @@ impl Change for Characters<'_> {
             Box::new(Expression::Local(point)),
             Box::new(Expression::Int(ONE)),
         );
-        let short = between(&Expression::Local(point), 0, 0x7F);
+        let short = is_short(&Expression::Local(point));
         let short = Expression::Conditional(
             Box::new(short),
             Box::new(Expression::Runtime(TEXT, Type::Text, vec![number])),
@@ -628,7 +636,7 @@ impl Numbers<'_> {
                 let Some(is) = is_of(&class, &point) else {
                     return;
                 };
-                *found = either(between(&point, 0, 0x7F), is, call);
+                *found = either(is_short(&point), is, call);
             }
             Asked::Digit(_) => {
                 self.parts(&mut call);
