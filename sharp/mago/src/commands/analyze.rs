@@ -85,6 +85,7 @@ use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
 use crate::commands::fix::host_failure;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::KeptServer;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -143,6 +144,11 @@ pub struct AnalyzeCommand {
     /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
     #[arg(skip)]
     pub keeps_hosts_run: bool,
+
+    /// Hands the analysis to the command that follows, when no extension host is enabled, which `build` sets for a
+    /// native compile.
+    #[arg(skip)]
+    pub keeps_server: bool,
 
     /// List all available analyzer issue codes in JSON format.
     ///
@@ -553,7 +559,14 @@ impl AnalyzeCommand {
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
             outcome.carries.tests = Some(tests);
         }
-        server.leak();
+        if self.keeps_server
+            && exit_code == ExitCode::SUCCESS
+            && !configuration.extension_hosts.values().any(|host| host.enabled)
+        {
+            outcome.carries.server = Some(KeptServer(server));
+        } else {
+            server.leak();
+        }
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
 
         let drop_orchestrator_start = trace_enabled.then(Instant::now);

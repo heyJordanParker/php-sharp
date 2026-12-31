@@ -325,10 +325,12 @@ fn native_run(
     let executable = app.root.join(".sharp").join("native").join(stem);
     if build {
         // The build checks the project and keeps its analysis, which the compile below starts from.
-        let outcome = BuildCommand::default().execute(configuration.clone(), color_choice)?;
+        let mut outcome = BuildCommand { keeps_server: true, ..BuildCommand::default() }
+            .execute(configuration.clone(), color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
+        let server = outcome.carries.server.take().map(|kept| kept.0);
         let (runtime, system) = app.install.native();
         for held in [&runtime, &system] {
             if !held.exists() {
@@ -353,7 +355,7 @@ fn native_run(
             program: Some(program.to_string_lossy().into_owned()),
             tests: false,
         };
-        let code = compile.execute(configuration, color_choice)?;
+        let code = compile.execute_from(server, configuration, color_choice)?;
         if code != ExitCode::SUCCESS {
             return Ok(code);
         }
