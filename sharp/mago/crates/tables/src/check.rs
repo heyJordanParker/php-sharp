@@ -372,12 +372,6 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     // The walk takes the classes the project declares: a pass may load more of the prelude's.
     let declared = checker.declarations.classes.len() as u32;
     // These type expressions of their own, so they run before the walk hands any file over.
-    checker.field_attributes();
-    checker.project_shape();
-    checker.family_keys();
-    checker.declared_values();
-    checker.extern_lines();
-    checker.readonly_declarations();
     // A file's answers are held until its last class is checked.
     let mut last = HashMap::default();
     for class in 1..declared {
@@ -415,6 +409,12 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
         .report
         .found
         .retain(|one| one.code != "non-existent-class-like" || !compared.contains(&(one.file, one.row)));
+    checker.field_attributes();
+    checker.project_shape();
+    checker.family_keys();
+    checker.declared_values();
+    checker.extern_lines();
+    checker.readonly_declarations();
     // The files with no class, which only the passes after the walk check.
     let late: Vec<u32> = checker.answers.keys().copied().collect();
     for file in late {
