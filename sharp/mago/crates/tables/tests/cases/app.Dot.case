@@ -1,0 +1,10 @@
+namespace App;
+
+public struct Dot // expect: too-wide-member, unused-class
+{
+    public int x { get; init; } // expect: too-wide-member
+    public int y { get; private init; } // expect: too-wide-member, uninitialized-property
+    private int z; // expect: uninitialized-property
+
+    public Dot origin() => new Dot {}; // expect: missing-required-property, too-wide-member
+}

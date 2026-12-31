@@ -1,0 +1,15 @@
+namespace App;
+
+public class Vague<T, TUnused> // expect: too-wide-member, unused-class, unused-template-parameter
+{
+    protected Any? inside = null;
+    public List<Any?> many { get; set; } = []; // expect: imprecise-type, too-wide-member
+    public Map<string, Any?> keyed { get; set; } = [:]; // expect: imprecise-type, too-wide-member
+
+    public void take(Any? value) {} // expect: imprecise-type, too-wide-member
+    public Any? give() => null; // expect: imprecise-type, too-wide-member
+    internal Any? hidden() => null;
+    private Any? secret() => null; // expect: unused-method
+    public T? first<TItem>() => null; // expect: too-wide-member, unused-template-parameter
+    public Vague(Any? seed, public Any? kept { get; }) {} // expect: imprecise-type, imprecise-type, too-wide-member
+}

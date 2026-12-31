@@ -1,0 +1,15 @@
+namespace App;
+
+public class Unset // expect: too-wide-member, unused-class
+{
+    public required string name { get; init; } // expect: too-wide-member
+    public int count { get; set; } // expect: too-wide-member, uninitialized-property
+    public string label { get; } // expect: too-wide-member, uninitialized-property
+    private int hidden; // expect: uninitialized-property
+    public int? maybe { get; set; } // expect: too-wide-member, uninitialized-property
+    private string note; // expect: uninitialized-property, unused-property
+
+    public int peek() => this.hidden; // expect: too-wide-member
+
+    public Unset make() => new Unset(); // expect: missing-required-property, too-wide-member
+}

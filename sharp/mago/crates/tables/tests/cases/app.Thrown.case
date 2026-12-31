@@ -1,0 +1,21 @@
+namespace App;
+
+public class Thrown : Exception // expect: php-exception-name, too-wide-member, unused-class
+{
+    public void run(int n) // expect: too-wide-member
+    {
+        if (n == 0) {
+            throw new RuntimeException("x"); // expect: php-exception-name
+        }
+        try {
+            this.run(n - 1);
+        } catch (LogicException e) { // expect: php-exception-name
+            throw new Exception("y", 0, e); // expect: php-exception-name
+        }
+        const a = "a" == "b"; // expect: invalid-operand, redundant-comparison
+        const b = "a" != "a"; // expect: invalid-operand, redundant-comparison
+        const c = 1 == 2; // expect: redundant-comparison
+        const d = n == n;
+        const e = `x` == "y"; // expect: invalid-operand, redundant-comparison
+    }
+}
