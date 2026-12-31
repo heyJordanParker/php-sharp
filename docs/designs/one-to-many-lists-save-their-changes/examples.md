@@ -99,13 +99,13 @@ foreach (var entry in context.ChangeTracker.Entries<Volume>()) {
 }
 ```
 
-### Rust (SQLx on PostgreSQL 18 `RETURNING OLD.*, NEW.*`)
+### Rust (SQLx on PostgreSQL 17 with `SELECT ... FOR UPDATE` + `RETURNING`)
 ```rust
-let row = sqlx::query!(
-    "UPDATE volumes SET title = $1 WHERE id = $2 RETURNING OLD.title AS old_title, NEW.title AS new_title",
-    next_title, id
-).fetch_one(&mut *tx).await?;
-if row.old_title != row.new_title {
-    log(format!("title went from {} to {}", row.old_title, row.new_title)).await?;
+let before = sqlx::query!("SELECT title FROM volumes WHERE id = $1 FOR UPDATE", id)
+    .fetch_one(&mut *tx).await?;
+let after = sqlx::query!("UPDATE volumes SET title = $1 WHERE id = $2 RETURNING title", next_title, id)
+    .fetch_one(&mut *tx).await?;
+if before.title != after.title {
+    log(format!("title went from {} to {}", before.title, after.title)).await?;
 }
 ```

@@ -31,7 +31,7 @@ Summary: **65 KEEP**, **16 MODIFY**, **17 DELETE**, **2 MD** (`Precedent.md` mod
 5. `MigrationsScaffolder.sharp` — MODIFY: accept `List<Class<Object>> entities` (`[Table]` classes) instead of `DbContext` subclasses.
 6. `ModelBuilder.sharp` — MODIFY: hold global query filters (`hasQueryFilter`) on `Database`/model config without static per-`DbContext`-class cache.
 7. `ModelSchema.sharp` — MODIFY: discover `[Table]` classes directly instead of scanning `DbSet<T>` properties on `DbContext`; replace `DbContext.columnOf()` with `EntityCodec.columnOf()`.
-8. `Query.sharp` — MODIFY: update `"DbSet.…"` error messages to `"TableQuery.…"`; support `RETURNING` (`OLD.*`, `NEW.*` on PG 18+).
+8. `Query.sharp` — MODIFY: update `"DbSet.…"` error messages to `"TableQuery.…"`; support `RETURNING` clause generation.
 9. `QueryFilter.sharp` — MODIFY: bind filter closures without requiring a `DbContext` instance.
 10. `QueryWriter.sharp` — MODIFY: take stateless `Dialect`, `EntityModel` resolver, and active filters instead of `DbContext`.
 11. `TransactionChanges.sharp` — MODIFY: hold coalesced `List<RowChange<Object>>` (with `entries<T>(): List<RowChange<T>>`) accumulated from executed statements in `TransactionScope`, rolled back cleanly on nested savepoint rollback.
@@ -87,11 +87,11 @@ Summary: **65 KEEP**, **16 MODIFY**, **17 DELETE**, **2 MD** (`Precedent.md` mod
 28. Rule on stored rows after a save -> `DbStatementInterceptor.after(DbStatement, int affected)` (runs inside the same transaction with `before`/`after` rows in `DbStatement.changes`).
 29. Check final state of a transaction and refuse commit -> `DbTransactionInterceptor.committing(Database, TransactionChanges)` (receives coalesced `RowChange`s where insert+delete of same row cancels out; throwing rolls back).
 30. Checked query from raw SQL -> `db.from<T>().fromSql(sql, params).filter(...)`.
-31. See what a save changes -> `DbStatement.changes` / `TransactionChanges.entries<T>()` (`RowChange<T>` with `before` and `after` rows, captured via PG 18 `RETURNING OLD.*, NEW.*` or `SELECT ... FOR UPDATE` when interceptors are registered) plus `.returning()` / `.returningOne()`.
+31. See what a save changes -> `DbStatement.changes` / `TransactionChanges.entries<T>()` (`RowChange<T>` with `before` and `after` rows, captured via uniform `SELECT ... FOR UPDATE` on PG 17/MySQL and `SELECT` on SQLite when interceptors are registered) plus `.returning()` / `.returningOne()`.
 
 ## 3. Compiler, Bridge, CLI, Docs, Tests, and Open Designs
 - **Analyzer (`sharp/mago/crates/analyzer/`):**
-  - `expression/call/entity_type.rs`: require `[InverseProperty]` and `[UsingEntity]` lists to be read-only `late List<T> { get; }` with no default `= []` (error: ``{written} is a loaded relation list. Declare it `late List<{element}> { get; }` (read-only); write rows through `Database.insert` and `Database.delete`.``), so `shelf.volumes.add(v)` fails at compile time (`Cannot write to read-only property`); require `[ForeignKey]` reference nullability to match its FK column; update `[Key]` message (`insert` instead of `saveChanges`).
+  - `expression/call/entity_type.rs`: require `[InverseProperty]` and `[UsingEntity]` lists to be read-only `late List<T> { get; }` with no default `= []` (error: ``{written} is a loaded relation list. Declare it `late List<{element}> { get; }` (read-only); write rows through `Database.insert` and `Database.delete`.``), so `shelf.volumes.add(v)` fails at compile time via `method_call.rs:984` (`property_assignment::analyze(..., PropertyWriteKind::Mutation)` -> `visibility/mod.rs:755` `IssueCode::InvalidPropertyWrite`); require `[ForeignKey]` reference nullability to match its FK column; update `[Key]` message (`insert` instead of `saveChanges`).
   - `expression/call/query_lambda.rs` & `method_call.rs`: replace `DB_SET` with `TABLE_QUERY` (`Sharp\Data\TableQuery`) for `check_include_chain`, and retarget `check_upsert_key` to `Database::upsert` / `UpsertBuilder`.
 - **Bridge (`sharp/mago/crates/sharp-bridge/`):**
   - `lower/mapping.rs`: delete `lazy` change-tracking flag; keep `__sharpMapping` and `__sharpRow`.
