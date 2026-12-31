@@ -20,11 +20,11 @@ public class Basket // expect: too-wide-member, unused-class
 
     public Basket again(Basket from) // expect: too-wide-member
     {
-        const fresh = new Basket() with { copied = Ticket.open() };
-        const bad = from with { copied = Ticket.open() }; // expect: invalid-machine
+        const fresh = from with { copied: from.copied };  // expect: invalid-machine
+        const bad = from with { copied: Ticket.open() }; // expect: invalid-machine
         if (from.status is Ticket.Draft draft) {
-            return from with { copied = draft.pay(1) }; // expect: invalid-machine
+            return from with { copied: draft.pay(1) }; // expect: invalid-machine
         }
-        return fresh with { copied = bad.copied };  // expect: invalid-machine
+        return fresh with { copied: bad.copied };
     }
 }
