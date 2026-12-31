@@ -1820,7 +1820,11 @@ impl Checker<'_> {
                     None if self.returns != VOID && self.lambda.is_none() => {
                         self.found("invalid-return-statement", at);
                     }
-                    None => {}
+                    None => {
+                        if let Some(all) = self.lambda {
+                            self.lambda = Some(self.types.unite(all, VOID));
+                        }
+                    }
                 }
                 self.now.dead = true;
             }
@@ -3896,6 +3900,10 @@ impl Checker<'_> {
                 let outer = self.lambda.replace(NEVER);
                 self.statement(body);
                 taken[0] = self.lambda.take().unwrap_or(VOID);
+                // A block that returns no value and reaches its end returns nothing.
+                if taken[0] == NEVER && !self.now.dead {
+                    taken[0] = VOID;
+                }
                 self.lambda = outer;
             } else {
                 taken[0] = self.value(body, returns);
