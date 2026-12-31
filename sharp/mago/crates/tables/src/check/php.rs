@@ -176,7 +176,7 @@ impl Checker<'_> {
     pub(super) fn outside_protected(&self, member: u32) -> bool {
         let declared = &self.declarations.members[member as usize];
         if declared.sort == Sort::Property {
-            let variable = word(&[b"$", self.tables.names.text(declared.name)].concat());
+            let variable = word([b"$", self.tables.names.text(declared.name)].concat());
             let owner = self.outside.get(&declared.class);
 
             return owner

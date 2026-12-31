@@ -38,7 +38,7 @@ impl Place {
             Self::Property => 1 << 3,
             Self::Constant => 1 << 4,
             Self::Parameter => 1 << 5,
-            Self::Promoted => 1 << 3 | 1 << 5,
+            Self::Promoted => (1 << 3) | (1 << 5),
         }
     }
 }

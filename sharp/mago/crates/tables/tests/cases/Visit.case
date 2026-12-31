@@ -3,6 +3,7 @@ namespace Sharp.Planted;
 import Sharp.Data.Key;
 import Sharp.Data.NotMapped;
 import Sharp.Data.Table;
+import Sharp.Data.Index;
 
 [Table]
 public class Visitor
