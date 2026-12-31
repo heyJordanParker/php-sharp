@@ -13,7 +13,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -21,6 +20,7 @@ use std::time::Instant;
 
 use hashbrown::HashMap;
 
+use crate::hook::Hook;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;
@@ -149,13 +149,13 @@ thread_local! {
     .map(|name| Text::new(name.as_bytes().to_vec()));
 }
 
-/// Whether no object of the program can lead back to itself.
-static NONE: AtomicBool = AtomicBool::new(false);
+/// Keeps an object to look at later, in a program whose objects can lead back to themselves.
+static KEEP: Hook<unsafe fn(NonNull<Header>)> = Hook::new();
 
-/// Says that no object of the program can lead back to itself, so none is kept to look at.
+/// Says that an object of the program can lead back to itself, so those that lose a holder are looked at.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_cycles_none() {
-    NONE.store(true, Ordering::Relaxed);
+pub extern "C" fn sharp_cycles() {
+    KEEP.set(keep_root);
 }
 
 /// Keeps `object`, which lost a holder and has others left, to look at later.
@@ -165,9 +165,16 @@ pub extern "C" fn sharp_cycles_none() {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
-    if NONE.load(Ordering::Relaxed) {
-        return;
+    if let Some(keep) = KEEP.get() {
+        // SAFETY: the caller's contract above.
+        unsafe { keep(object) };
     }
+}
+
+/// # Safety
+///
+/// As [`sharp_cycle_root`].
+unsafe fn keep_root(object: NonNull<Header>) {
     // SAFETY: the caller's contract above.
     let header = unsafe { object.as_ref() };
     // Most objects that lose a holder lose another one before a collection runs.
@@ -629,6 +636,7 @@ mod tests {
     use super::Each;
     use super::Visit;
     use super::gc_collect_cycles;
+    use super::sharp_cycles;
     use crate::mixed::Array;
     use crate::mixed::Mixed;
     use crate::value;
@@ -695,6 +703,7 @@ mod tests {
 
     #[test]
     fn only_an_array_that_held_an_array_is_recorded_and_once() {
+        sharp_cycles();
         let mut list = Array::list([Mixed::Int(1), Mixed::Int(2)]);
         let mut table = Array::new();
         table.insert(Key::Text(Text::new(b"name".to_vec())), Mixed::text(b"value"));
@@ -735,6 +744,7 @@ mod tests {
 
     #[test]
     fn a_cycle_runs_what_it_has_to_close_before_it_is_freed() {
+        sharp_cycles();
         let held = Rc::new(RefCell::new(Mixed::Null));
         let object = Reference::keeping(0, Box::new(Open { held: Rc::clone(&held), open: true }));
         *held.borrow_mut() = Mixed::Object(object.clone());
@@ -747,6 +757,7 @@ mod tests {
 
     #[test]
     fn a_cycle_let_go_after_a_collection_kept_it_is_freed() {
+        sharp_cycles();
         LIVE.set(1);
         let parent = Reference::new(Parent { children: Array::new() });
         // SAFETY: the object is a `Parent`, which nothing reads now.
@@ -762,6 +773,7 @@ mod tests {
 
     #[test]
     fn cycles_through_arrays_are_freed_as_they_are_made() {
+        sharp_cycles();
         let mut most = 0;
         for at in 0..CYCLES {
             cycle(at % 2 == 0);

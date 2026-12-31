@@ -57,6 +57,7 @@ use crate::given;
 use crate::greatest;
 use crate::letters;
 use crate::link::MACOS;
+use crate::live::BY_NAME;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Catch;
@@ -151,12 +152,13 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 
 /// Writes `program` to `object`, whose `main` calls the program's and returns its exit code.
 ///
-/// It is optimized with what it calls of the `runtime` archive it links, where the archive has its bitcode beside it.
+/// It is optimized with what it calls of the `runtime` archive it links, where the archive has its bitcode beside it. It
+/// gives whether a panic can end the program where it stands, as nothing walks its stack or goes on after a panic.
 ///
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<(), String> {
+pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<bool, String> {
     write(program, None, runtime, object)
 }
 
@@ -165,7 +167,7 @@ pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<(), String> {
+pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<bool, String> {
     write(program, Some(settings), runtime, object)
 }
 
@@ -184,53 +186,14 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     let level = OptimizationLevel::Default;
     // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
     let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
+    // A Linux executable stands at a fixed address, so its code names an address as a number.
+    let relocations = if cfg!(target_os = "macos") { RelocMode::PIC } else { RelocMode::Static };
     let machine = target
-        .create_target_machine(&triple, processor, "", level, RelocMode::PIC, CodeModel::Default)
+        .create_target_machine(&triple, processor, "", level, relocations, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
     Ok((triple, machine))
 }
-
-/// The runtime's functions that find a class, a method or a field of the program by its name.
-const BY_NAME: [&str; 37] = [
-    "sharp_eval",
-    "sharp_include",
-    "sharp_require",
-    "sharp_call_method",
-    "sharp_call_static",
-    "sharp_new_built_in",
-    "sharp_offset_get",
-    "sharp_offset_isset",
-    "sharp_offset_set",
-    "sharp_object_offset_set",
-    "sharp_iterator",
-    "sharp_offset_push",
-    "sharp_offset_unset",
-    "sharp_offset_count",
-    "sharp_offset_count_mode",
-    "sharp_call_value",
-    "sharp_call_spread",
-    "sharp_spread",
-    "sharp_method_target",
-    "sharp_property",
-    "sharp_property_isset",
-    "sharp_new_of",
-    "sharp_load_class",
-    "sharp_clone_object",
-    "sharp_generator",
-    "sharp_suspend",
-    "sharp_suspend_pair",
-    "sharp_suspend_from",
-    "sharp_callable",
-    "sharp_callable_method",
-    "sharp_callable_value",
-    "sharp_property_set",
-    "sharp_property_write",
-    "sharp_unpack",
-    "sharp_library_row",
-    "sharp_variable",
-    "sharp_look_step",
-];
 
 /// Whether code that only knows a name may read or write a field, or call a method.
 fn finds_by_name(program: &Program) -> bool {
@@ -289,7 +252,7 @@ fn shows_fields(program: &Program) -> bool {
     shows
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<(), String> {
+fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<bool, String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -320,11 +283,17 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
         module.verify().map_err(|message| message.to_string())?;
     }
     bitcode::optimize(&module, &machine, runtime)?;
-    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
-    let written =
-        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
-    traces.write(&context, &module, written.as_slice())?;
-    machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
+    let ending = traces.is_none();
+    if let Some(traces) = traces {
+        // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy
+        // is.
+        let written =
+            machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
+        traces.write(&context, &module, written.as_slice())?;
+    }
+    machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())?;
+
+    Ok(ending)
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
@@ -453,7 +422,7 @@ fn emit<'context>(
     module: &Module<'context>,
     program: &Program,
     settings: Option<&[u8]>,
-) -> Result<trace::Traces<'context>, Failure> {
+) -> Result<Option<trace::Traces<'context>>, Failure> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -1004,7 +973,7 @@ fn emit<'context>(
 
         web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
 
-        return Ok(traces);
+        return Ok(Some(traces));
     }
 
     let status = context.i32_type();
@@ -1012,16 +981,19 @@ fn emit<'context>(
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
+    let plain = by_name::leave_out(context, module)?;
     keep_arguments(context, module, &builder, main)?;
+    if !plain {
+        trace::hand(context, module, &builder)?;
+    }
     if let Some(declare) = names_declared {
         declared::names(context, module, &builder, declare)?;
     }
-    by_name::leave_out(context, module)?;
     // A paused body holds its locals, which can lead back to it.
     let pauses = program.functions.iter().any(|function| function.asynchronous || function.yields.is_some());
-    if program.acyclic && !pauses {
+    if !program.acyclic || pauses {
         let nothing = context.void_type().fn_type(&[], false);
-        builder.build_call(module.add_function("sharp_cycles_none", nothing, None), &[], "")?;
+        builder.build_call(module.add_function("sharp_cycles", nothing, None), &[], "")?;
     }
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
@@ -1064,7 +1036,7 @@ fn emit<'context>(
 
     traces.finish();
 
-    Ok(traces)
+    Ok((!plain).then_some(traces))
 }
 
 /// Hands `main`'s arguments to the runtime.
@@ -1081,12 +1053,6 @@ fn keep_arguments<'context>(
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
     ];
     builder.build_call(keep, &arguments, "")?;
-    let pointer = context.ptr_type(AddressSpace::default());
-    let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
-    let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
-    let takes = context.void_type().fn_type(&[pointer.into()], false);
-    let handed = module.add_function("sharp_trace_table", takes, None);
-    builder.build_call(handed, &[table.into()], "")?;
 
     Ok(())
 }

@@ -2660,9 +2660,10 @@ impl Tables {
         root.implements.iter().find_map(|(base, _)| self.plain.get(base))
     }
 
-    /// The program of the functions [`lower`] wrote for each file.
+    /// The program of the functions [`lower`] wrote for each file. `whole` says that no package's code joins it, which
+    /// calls what no code here does.
     #[must_use]
-    pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
+    pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>, whole: bool) -> mir::Program {
         functions.extend(self.equality_functions.iter().cloned());
         let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
         // A body refused part way leaves the lambdas it numbered unwritten, which nothing calls.
@@ -2692,8 +2693,17 @@ impl Tables {
         });
 
         let mut classes: Vec<mir::Class> = self.layouts.iter().chain(&added.classes).cloned().collect();
+        let mut made = vec![true; classes.len()];
+        if whole {
+            let (mut roots, mut held) = (vec![main], Vec::new());
+            if let Some(worker) = &worker {
+                roots.extend([worker.start, worker.stop]);
+                held.push(worker.kept);
+            }
+            made = crate::live::keep(&mut classes, &mut functions, &roots, &held);
+        }
         let changed = cycles::Changed::of(&classes, &functions);
-        for (index, cyclic) in cycles::taking_part(&self.reaches, &classes, &changed).into_iter().enumerate() {
+        for (index, cyclic) in cycles::taking_part(&self.reaches, &classes, &made, &changed).into_iter().enumerate() {
             classes[index].cyclic = cyclic;
         }
         let acyclic = classes.iter().all(|class| !class.cyclic);

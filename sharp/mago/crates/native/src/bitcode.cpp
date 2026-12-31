@@ -7,11 +7,13 @@
 
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/IRMover.h"
+#include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
@@ -106,6 +108,51 @@ void endAtPanics(Function &function) {
   function.setDoesNotThrow();
 }
 
+// Gives the function a body that is the one instruction `last` writes.
+void rewrite(Function &function, function_ref<void(IRBuilder<> &)> last) {
+  function.deleteBody();
+  function.setPersonalityFn(nullptr);
+  IRBuilder<> builder(BasicBlock::Create(function.getContext(), "", &function));
+  last(builder);
+}
+
+// The function of Rust's own library whose mangled name holds `part`.
+Function *ofRust(Module &module, StringRef part) {
+  for (Function &function : module)
+    if (!function.isDeclaration() && function.getName().contains(part))
+      return &function;
+  return nullptr;
+}
+
+// Leaves out the calls Rust lists where a panic sets RUST_BACKTRACE, whose reader of debug information is the largest
+// part of a small program, and a program has none for it to read. The panic still says its message and its line.
+bool listNoCalls(Module &module) {
+  Function *lists = ofRust(module, "16DisplayBacktrace");
+  if (lists)
+    rewrite(*lists, [&](IRBuilder<> &builder) { builder.CreateRet(Constant::getNullValue(lists->getReturnType())); });
+  return lists;
+}
+
+// Has a panic end the program where it stands, so no function says what it does as one goes through it.
+bool endAllAtPanics(Module &module) {
+  Function *starts = ofRust(module, "18___rust_start_panic");
+  if (!starts)
+    return false;
+  rewrite(*starts, [&](IRBuilder<> &builder) {
+    builder.CreateCall(module.getOrInsertFunction("abort", builder.getVoidTy()));
+    builder.CreateUnreachable();
+  });
+  for (Function &function : module) {
+    function.removeFnAttr(Attribute::UWTable);
+    if (!function.isDeclaration())
+      endAtPanics(function);
+    else if (!function.isIntrinsic())
+      function.setDoesNotThrow();
+  }
+  module.setUwtable(UWTableKind::None);
+  return true;
+}
+
 std::error_code writeModule(const Module &module, const char *path) {
   std::error_code failed;
   raw_fd_ostream file(path, failed, sys::fs::OF_None);
@@ -171,13 +218,17 @@ ModulePassManager takeMemoryIn(Module &module) {
 
 } // namespace
 
-// Splits the bitcode at `path` into the object at `object`, which holds all of it, and the bitcode at `inlined`, which
-// holds what programs take in. It gives null, or a message LLVMDisposeMessage frees.
+// Splits the bitcode at `path` into the object at `object`, which holds all of it, the one at `ending`, which holds all of
+// it for a program no panic goes through, and the bitcode at `inlined`, which holds what programs take in. It gives null,
+// or a message LLVMDisposeMessage frees.
 extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *path, const char *object,
-                                     const char *inlined) {
+                                     const char *ending, const char *inlined) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   target.Options.FunctionSections = true;
   target.Options.DataSections = true;
+  // lld drops the table of what a function does as it unwinds with the function only where the two are tied together,
+  // which GNU's assembler can't say before 2.36. LLVM writes the object itself.
+  const_cast<MCAsmInfo &>(target.getMCAsmInfo()).setBinutilsVersion({2, 36});
   LLVMContext context;
   auto file = MemoryBuffer::getFile(path);
   if (!file)
@@ -198,14 +249,18 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
       if (variable.isThreadLocal())
         variable.setThreadLocalMode(GlobalValue::LocalExecTLSModel);
 
+  if (!listNoCalls(module))
+    return refuse("Rust's library has no list of calls to leave out of a panic");
   std::error_code failed;
-  {
+  for (const char *written : {object, ending}) {
     // The code generator changes the module, so it writes a copy.
     auto copy = CloneModule(module);
+    if (written == ending && !endAllAtPanics(*copy))
+      return refuse("Rust's library has no start of a panic to end the program at");
     run(target, *copy, PipelineTuningOptions(), [&](PassBuilder &) { return takeMemoryIn(*copy); });
-    raw_fd_ostream out(object, failed, sys::fs::OF_None);
+    raw_fd_ostream out(written, failed, sys::fs::OF_None);
     if (failed)
-      return refuse(Twine(object) + ": " + failed.message());
+      return refuse(Twine(written) + ": " + failed.message());
     legacy::PassManager passes;
     if (target.addPassesToEmitFile(passes, out, nullptr, CodeGenFileType::ObjectFile))
       return refuse("LLVM writes no object for this machine");

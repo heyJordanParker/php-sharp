@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
 
+use crate::hook::Hook;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::value::Header;
@@ -18,8 +19,19 @@ thread_local! {
     static WAITING: RefCell<BTreeMap<u32, NonNull<Header>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+/// What the end of the program does with the objects whose `__destruct` has yet to run.
+#[derive(Clone, Copy)]
+struct Last {
+    destruct: unsafe extern "C" fn(NonNull<Header>) -> bool,
+    run: fn(),
+    forget: fn(),
+}
+
+static LAST: Hook<Last> = Hook::new();
+
 /// Has the object run its `__destruct` once, which its class declares.
 pub fn arm(object: &Reference) {
+    LAST.set(Last { destruct: sharp_destruct, run: run_all, forget: forget_all });
     if let Some(number) = object.arm() {
         let _ = WAITING.try_with(|waiting| waiting.borrow_mut().insert(number, object.object_pointer()));
     }
@@ -36,6 +48,16 @@ pub unsafe extern "C" fn sharp_arm(object: NonNull<Header>) -> names::Words {
     arm(&std::mem::ManuallyDrop::new(unsafe { Reference::unheld(object) }));
 
     names::Words::default()
+}
+
+/// As [`sharp_destruct`], where an object of the program has one to run.
+///
+/// # Safety
+///
+/// As [`sharp_destruct`].
+pub(crate) unsafe fn destruct(object: NonNull<Header>) -> bool {
+    // SAFETY: the caller's contract above.
+    LAST.get().is_some_and(|last| unsafe { (last.destruct)(object) })
 }
 
 /// Runs the object's `__destruct` where it has yet to run.
@@ -75,6 +97,12 @@ pub unsafe extern "C" fn sharp_destruct(object: NonNull<Header>) -> bool {
 /// Those one of them makes run theirs too. An exception no statement is left to take, or one that leaves a method here,
 /// ends the program.
 pub fn end() {
+    if let Some(last) = LAST.get() {
+        (last.run)();
+    }
+}
+
+fn run_all() {
     loop {
         if let Some(raised) = crate::cycles::sharp_pending_take() {
             let raised = std::mem::ManuallyDrop::new(raised).object_pointer();
@@ -96,6 +124,12 @@ pub fn end() {
 
 /// Has no object left run its `__destruct` at the end, as PHP after a fatal error.
 pub fn forget() {
+    if let Some(last) = LAST.get() {
+        (last.forget)();
+    }
+}
+
+fn forget_all() {
     let _ = WAITING.try_with(|waiting| {
         for object in std::mem::take(&mut *waiting.borrow_mut()).into_values() {
             // SAFETY: an object leaves the list before it is freed.

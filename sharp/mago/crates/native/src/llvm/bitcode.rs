@@ -17,25 +17,29 @@ unsafe extern "C" {
         machine: LLVMTargetMachineRef,
         path: *const c_char,
         object: *const c_char,
+        ending: *const c_char,
         inlined: *const c_char,
     ) -> *mut c_char;
     fn sharp_optimize(machine: LLVMTargetMachineRef, program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
 }
 
-/// Splits the bitcode of a runtime into `object`, which holds all of it, and `inlined`, which holds what programs inline.
+/// Splits the bitcode of a runtime into `object`, which holds all of it, `ending`, which holds all of it for a program a
+/// panic ends where it stands, and `inlined`, which holds what programs inline.
 ///
-/// A program finds the second beside the runtime's archive, under the archive's name with `.bc`.
+/// A program finds the last beside the runtime's archive, under the archive's name with `.bc`.
 ///
 /// # Errors
 ///
 /// Returns LLVM's message when it can't read the bitcode or write a file.
-pub fn split(bitcode: &Path, object: &Path, inlined: &Path) -> Result<(), String> {
+pub fn split(bitcode: &Path, object: &Path, ending: &Path, inlined: &Path) -> Result<(), String> {
     let (_, machine) = super::machine()?;
-    let [bitcode, object, inlined] = [bitcode, object, inlined].map(text);
-    let (bitcode, object, inlined) = (bitcode?, object?, inlined?);
+    let [bitcode, object, ending, inlined] = [bitcode, object, ending, inlined].map(text);
+    let (bitcode, object, ending, inlined) = (bitcode?, object?, ending?, inlined?);
 
     // SAFETY: the machine is live, and each text ends in zero and outlives the call.
-    said(unsafe { sharp_split_runtime(machine.as_mut_ptr(), bitcode.as_ptr(), object.as_ptr(), inlined.as_ptr()) })
+    said(unsafe {
+        sharp_split_runtime(machine.as_mut_ptr(), bitcode.as_ptr(), object.as_ptr(), ending.as_ptr(), inlined.as_ptr())
+    })
 }
 
 /// Optimizes `module`, with what it calls of the bitcode beside the `runtime` archive, where there is one.

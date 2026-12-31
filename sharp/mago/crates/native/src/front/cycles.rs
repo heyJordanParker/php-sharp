@@ -70,8 +70,8 @@ fn reach_of(kind: Type) -> Reach {
 }
 
 /// Whether each class can reach itself. `reaches` gives what each field of the first classes can hold, and the types of
-/// their fields say it for the rest.
-pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], written: &Changed) -> Vec<bool> {
+/// their fields say it for the rest. A class that is not `made` has no objects.
+pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], made: &[bool], written: &Changed) -> Vec<bool> {
     // The classes, then any class of the program, then any object.
     let (program, any) = (classes.len(), classes.len() + 1);
     let mut edges: Vec<Vec<(usize, bool)>> = classes
@@ -80,6 +80,9 @@ pub(super) fn taking_part(reaches: &[Vec<Reach>], classes: &[Class], written: &C
         .map(|(class, layout)| {
             let own = reaches.get(class);
             let mut edges = Vec::new();
+            if !made[class] {
+                return edges;
+            }
             for (field, kind) in layout.fields.iter().enumerate() {
                 let reach = own.and_then(|own| own.get(field).cloned()).unwrap_or_else(|| reach_of(*kind));
                 let changes = written.field(class, field);

@@ -49,6 +49,7 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
+use crate::hook::Hook;
 use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -447,6 +448,7 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_names(declare: extern "C" fn()) {
     let _ = PROGRAM.set(declare);
+    FATAL.set(fatal);
 }
 
 /// Declares the names of the program's own code, at the first look at a name.
@@ -679,6 +681,7 @@ pub fn declare_class(
     parent: &[u8],
     above: &[Vec<u8>],
 ) {
+    FATAL.set(fatal);
     let mut names = changing();
     // A class of a file that does more than declare gives its text's hash and the file, each after a mark.
     let mut name = name;
@@ -2586,8 +2589,14 @@ pub fn thrown() -> Option<Mixed> {
     (!object.is_null()).then(|| unsafe { Words { word: object.addr() as u64, tag: crate::mixed::OBJECT }.take() })
 }
 
+static FATAL: Hook<fn(&str, &Mixed) -> Option<String>> = Hook::new();
+
 /// What PHP prints for the exception of a PHP class that no code catches, or nothing for any other object.
-pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
+pub(crate) fn told_of(class: &str, exception: &Mixed) -> Option<String> {
+    FATAL.get().and_then(|fatal| fatal(class, exception))
+}
+
+fn fatal(class: &str, exception: &Mixed) -> Option<String> {
     let Mixed::Object(object) = exception else {
         return None;
     };

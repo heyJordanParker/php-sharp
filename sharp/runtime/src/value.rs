@@ -1905,7 +1905,7 @@ static FIELDS: Table = Table {
 /// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
 unsafe extern "C" fn free_fields(object: NonNull<Header>) {
     // SAFETY: the object is live, and this is what frees it.
-    if !unsafe { crate::destructors::sharp_destruct(object) } {
+    if !unsafe { crate::destructors::destruct(object) } {
         // SAFETY: only an object of `Fields` has this free in its table.
         unsafe { Object::<Fields>::free(object) };
     }
@@ -2036,7 +2036,7 @@ impl Reference {
     pub(crate) fn close(&self) {
         if self.armed() {
             // SAFETY: this holder keeps the object live.
-            unsafe { crate::destructors::sharp_destruct(self.0) };
+            unsafe { crate::destructors::destruct(self.0) };
         } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {

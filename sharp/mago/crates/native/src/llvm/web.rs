@@ -143,6 +143,7 @@ pub(super) fn main<'context>(
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     builder.position_at_end(context.append_basic_block(main, "entry"));
     super::keep_arguments(context, module, &builder, main)?;
+    super::trace::hand(context, module, &builder)?;
     if let Some(declare) = names {
         super::declared::names(context, module, &builder, declare)?;
     }

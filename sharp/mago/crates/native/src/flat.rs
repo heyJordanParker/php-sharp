@@ -136,6 +136,10 @@ pub(crate) fn flatten(program: &mut Program) {
             let taken = |function: FunctionId| flattens.changed_signature(function.0);
             unreached(class, &taken);
         }
+        // A call of what an object has in a slot is given the object, so none may name a function that takes its fields.
+        for method in &mut class.methods {
+            *method = method.filter(|method| !flattens.takes_fields(method.0));
+        }
         for (kind, node) in class.fields.iter_mut().zip(fields) {
             if let Some(node) = node {
                 *kind = flattens.kind(*node, *kind);
@@ -1379,6 +1383,13 @@ impl Flattens {
     }
 
     /// Whether the function takes or gives a value another way than before.
+    /// Whether the function takes the object it is a method of as its fields.
+    fn takes_fields(&self, function: usize) -> bool {
+        let object = self.locals[function].first().copied().flatten();
+
+        object.is_some_and(|object| matches!(self.decided.get(&self.root(object)), Some(Type::Struct(_))))
+    }
+
     fn changed_signature(&self, function: usize) -> bool {
         let nodes = self.locals[function].iter().chain([&self.returns[function]]).flatten();
 

@@ -80,13 +80,16 @@ pub struct NativeRuntimeCommand {
     /// The object to write, which holds all of the runtime's Rust.
     pub object: PathBuf,
 
+    /// The object to write for the programs a panic ends where it stands.
+    pub ending: PathBuf,
+
     /// The bitcode to write, which holds what programs inline.
     pub inlined: PathBuf,
 }
 
 impl NativeRuntimeCommand {
     pub fn execute(self) -> ExitCode {
-        mago_native::llvm::split(&self.bitcode, &self.object, &self.inlined)
+        mago_native::llvm::split(&self.bitcode, &self.object, &self.ending, &self.inlined)
             .map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS)
     }
 }
@@ -189,7 +192,7 @@ impl NativeCommand {
             }
             if found == used {
                 let children = tables.plain_children();
-                break (tables.program(functions), plain, children);
+                break (tables.program(functions, plain.is_empty()), plain, children);
             }
             if found.len() > SPECIALIZATIONS {
                 return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -237,8 +240,9 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &self.runtime, &object)
         };
-        let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+        let linked = written.and_then(|ending| {
+            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, &self.executable)
+        });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }

@@ -71,17 +71,23 @@ impl Library {
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
+/// A program that is `ending`, as `write_object` says, links the runtime a panic ends the program in where it stands,
+/// which holds nothing of what a function does as a panic goes through it.
+///
 /// # Errors
 ///
 /// Returns a message when a path holds a zero byte or lld refuses the link, whose own messages go to standard error.
 pub fn link(
     object: &Path,
     runtime: &Path,
+    ending: bool,
     libraries: &[Library],
     system: &System,
     executable: &Path,
 ) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
+    let shorter = runtime.with_extension("ending.a");
+    let archive = if ending && shorter.exists() { &shorter } else { runtime };
     let mut tables = Vec::new();
     let mut called = Vec::new();
     for library in libraries {
@@ -103,19 +109,19 @@ pub fn link(
                 .into_iter()
                 .map(str::to_owned)
                 .chain(["-syslibroot".to_owned(), text(sdk), "-dead_strip".to_owned()])
-                .chain(["-o".to_owned(), text(executable), text(object), text(runtime)])
+                .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        // What the libraries were built from says nothing of the program, so only the names of functions stay.
+        // The program names its own functions in a trace, so the executable needs no names beside its code.
         System::Musl { libraries: musl } => {
-            ["ld.lld", "-static", "--gc-sections", "--strip-debug", "--eh-frame-hdr", "-o"]
+            ["ld.lld", "-static", "--gc-sections", "--strip-all", "--eh-frame-hdr", "-o"]
                 .into_iter()
                 .map(str::to_owned)
                 .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
                 .chain([text(object)])
                 .chain(tables)
-                .chain([text(runtime), "--start-group".to_owned()])
+                .chain([text(archive), "--start-group".to_owned()])
                 .chain(called)
                 .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
                 .chain([text(&musl.join("crtn.o"))])

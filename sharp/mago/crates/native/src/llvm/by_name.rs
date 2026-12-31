@@ -4,6 +4,8 @@
 //! of the runtime. Most programs name what they call in their code, and link that alone.
 
 use inkwell::AddressSpace;
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
@@ -138,21 +140,26 @@ fn is_plain(name: &str) -> bool {
 }
 
 /// Has the program link none of PHP's classes and functions but those it calls, where it calls nothing that looks one
-/// up.
-pub(super) fn leave_out<'context>(context: &'context Context, module: &Module<'context>) -> Result<(), Failure> {
+/// up, and gives whether it is so. Such a program does not read the calls it is in either, so nothing walks its stack.
+pub(super) fn leave_out<'context>(context: &'context Context, module: &Module<'context>) -> Result<bool, Failure> {
     let asks = module.get_functions().any(|function| {
         let called = function.as_global_value().as_pointer_value().get_first_use().is_some();
 
         called && function.count_basic_blocks() == 0 && function.get_name().to_str().is_ok_and(|name| !is_plain(name))
     });
     if asks {
-        return Ok(());
+        return Ok(false);
     }
     let pointer = context.ptr_type(AddressSpace::default());
     let given = module.add_function("sharp_built_ins", pointer.fn_type(&[], false), Some(Linkage::External));
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(given, "entry"));
     builder.build_return(Some(&pointer.const_null()))?;
+    let [walked, kept] = ["uwtable", "disable-tail-calls"];
+    for function in module.get_functions() {
+        function.remove_enum_attribute(AttributeLoc::Function, Attribute::get_named_enum_kind_id(walked));
+        function.remove_string_attribute(AttributeLoc::Function, kept);
+    }
 
-    Ok(())
+    Ok(true)
 }

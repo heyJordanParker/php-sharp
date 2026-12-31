@@ -230,7 +230,7 @@ pub(crate) fn end_on_a_throw() {
 /// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
-    crate::handlers::uncaught(|| {
+    crate::handlers::uncaught(&|| {
         let held = crate::names::Words::object(exception.cast());
         // SAFETY: the caller's exception is an object, whose holder it gives up here.
         unsafe { held.take() }
@@ -249,7 +249,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the exception's name points at its bytes.
     let name = unsafe { exception.name.read() };
     if exception.line == 0
-        && let Some(fatal) = crate::names::fatal(name.as_ref(), &held)
+        && let Some(fatal) = crate::names::told_of(name.as_ref(), &held)
     {
         crate::console::log(|output| output.write_all(fatal.as_bytes()));
         crate::handlers::sharp_shutdown();
