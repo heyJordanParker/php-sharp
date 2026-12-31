@@ -251,6 +251,11 @@ struct Slot {
 /// No register, where `foreach` has no key.
 const NONE: Register = Register::MAX;
 
+/// The words a register window holds where every function of the program fits, and where one does not. A window has a
+/// size the compiler knows, so no register access is checked.
+const NARROW: usize = 1 << 8;
+const WIDE: usize = 1 << 16;
+
 #[derive(Clone, Copy)]
 enum Instruction {
     /// Gives the globals the frame has back to their table. `kept` stays in its register too, as every one does when
@@ -939,6 +944,8 @@ pub(crate) type Later = Box<dyn Fn(usize) -> Option<(usize, u32)>>;
 
 struct Written {
     functions: Vec<Code>,
+    /// Whether every function's words fit the narrow register window.
+    narrow: bool,
     /// What the table of names knows each class by, for each declared in it.
     declared: Vec<Cell<u32>>,
     /// Declares a class written inside a block or a function, and gives its number and what the table of names
@@ -1181,7 +1188,7 @@ const SEGMENT: usize = 8 << 20;
 const LEFT: usize = 512 << 10;
 
 /// The runs that stay on the thread's own stack, which the smallest thread here holds.
-const ON_THE_THREAD: u32 = 32;
+const ON_THE_THREAD: u32 = 16;
 
 thread_local! {
     static NESTED: Cell<u32> = const { Cell::new(0) };
@@ -1355,13 +1362,19 @@ fn run_frames(
     };
 
     let turned = nesting.on_enough_stack(|| {
-        interpreting(&stand, || turns(&stand, main, arguments, values, words, suspension, runs, output))
+        interpreting(&stand, || {
+            if written.narrow {
+                turns::<NARROW>(&stand, main, arguments, values, words, suspension, runs, output)
+            } else {
+                turns::<WIDE>(&stand, main, arguments, values, words, suspension, runs, output)
+            }
+        })
     });
 
     turned.unwrap_or(Err(Fault::Deep))
 }
 
-fn turns(
+fn turns<const WINDOW: usize>(
     stand: &Stand,
     main: usize,
     arguments: Vec<Mixed>,
@@ -1421,7 +1434,14 @@ fn turns(
     let mut line = Vec::new();
     stand.frames.set(&raw const frames);
     'functions: loop {
-        let w = words.get_mut(base..base + code.words).ok_or(Fault::Form)?;
+        if words.len() < base + WINDOW {
+            // The pages a new allocation never writes take no memory, which growing by `resize` would.
+            let mut wider = vec![0i64; (base + WINDOW).max(words.len() * 2)];
+            let used = words.len().min(base + code.words);
+            wider.get_mut(..used).ok_or(Fault::Form)?.copy_from_slice(words.get(..used).ok_or(Fault::Form)?);
+            *words = wider;
+        }
+        let w: &mut [i64; WINDOW] = words.get_mut(base..).and_then(<[i64]>::first_chunk_mut).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
         stand.function.set(function);
         stand.bases.set((base, value_base));
@@ -1441,7 +1461,7 @@ fn turns(
             at += 1;
             macro_rules! word {
                 ($register:expr) => {
-                    w[$register as usize]
+                    w[$register as usize & (WINDOW - 1)]
                 };
             }
             macro_rules! value {
@@ -1487,9 +1507,6 @@ fn turns(
                     at = 0;
                     base += $first as usize;
                     value_base += $first_value as usize;
-                    if words.len() < base + code.words {
-                        words.resize(base + code.words, 0);
-                    }
                     if values.len() < value_base + code.values {
                         values.resize(value_base + code.values, Mixed::Null);
                     }

@@ -52,6 +52,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
         main.listed.clear();
     }
 
+    let narrow = functions.iter().all(|function| function.words <= super::NARROW);
     let methods = program.classes.iter();
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
@@ -61,6 +62,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
 
     Ok(Written {
         functions,
+        narrow,
         declared: Vec::new(),
         later: OnceCell::new(),
         methods,
