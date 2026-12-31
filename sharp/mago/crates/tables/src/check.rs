@@ -2184,6 +2184,8 @@ impl Checker<'_> {
         }
         if self.kind(target) == NodeKind::ArrayAccess {
             self.frozen_write(target);
+        } else if self.of_struct(target) {
+            self.found("invalid-property-write", target);
         }
         // `??=` writes the same value on each run.
         let counts = match operator.as_slice() {

@@ -101,7 +101,7 @@ impl Checker<'_> {
     }
 
     /// Whether `at` is a property of a struct, which only its constructor gives a value.
-    fn of_struct(&mut self, at: At) -> bool {
+    pub(super) fn of_struct(&mut self, at: At) -> bool {
         if !matches!(self.kind(at), NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess) {
             return false;
         }
