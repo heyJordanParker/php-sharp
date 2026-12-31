@@ -1,0 +1,9 @@
+namespace App.Kin;
+
+public interface Outline {} // expect: too-wide-member
+
+public class Sketch // expect: too-wide-member, unused-class
+{
+    [Outline] // expect: non-class-used-as-attribute
+    public void drawn() {} // expect: too-wide-member
+}
