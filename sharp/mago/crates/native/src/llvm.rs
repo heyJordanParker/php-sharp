@@ -664,7 +664,7 @@ fn emit<'context>(
                 declaring.call(context, module, declare_interfaces, &[name.into(), above.into()])?;
                 continue;
             }
-            let builder_of = by_class.get(class.name.as_slice()).map(|at| &methods[*at]);
+            let builder_of = by_class.get(class.spelled()).map(|at| &methods[*at]);
             let make = builder_of.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
             let above = names.literal(&class.above.join(&b'|'));

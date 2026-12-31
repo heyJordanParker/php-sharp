@@ -233,7 +233,10 @@ impl<'program> Front<'program> {
         self.hook = outer;
         written?;
 
-        Ok(super::script::scripted(name, parameters, body, statements, null))
+        // The program declares a compiled class's method from the class its function's name starts with.
+        let called = if self.script { name.to_vec() } else { [self.classes[class].full, b"::", name].concat() };
+
+        Ok(super::script::scripted(&called, parameters, body, statements, null))
     }
 
     fn hook_body(

@@ -1129,10 +1129,17 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
         }
         return object.field(at);
     }
+    let reference = object;
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     // A parent's private property of the name stands before the class's own.
-    let field = class.fields.iter().rev().find(|field| field.name == name)?;
+    let Some(field) = class.fields.iter().rev().find(|field| field.name == name) else {
+        let (hook, held) = (class.hook(name, "get")?, class.name.clone());
+        let object = Mixed::Object(reference.clone());
+        drop(names);
+
+        return Some(invoke_static(&held, &hook, vec![object], &held));
+    };
 
     Some(read(field.read, object))
 }
