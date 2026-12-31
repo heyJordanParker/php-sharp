@@ -261,7 +261,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         uses: Vec::new(),
         lambdas: 0,
         condition_at: None,
-        stated: Vec::new(),
+        written_arguments: Vec::new(),
         bounding: false,
         declared_read: false,
         alone: None,
@@ -962,7 +962,7 @@ impl Checker<'_> {
         if self.types.shape(wanted) == Shape::Parameter {
             match given.iter().position(|one| one.0 == wanted) {
                 // A written type argument says what its parameter is.
-                Some(_) if self.stated.contains(&wanted) => {}
+                Some(_) if self.written_arguments.contains(&wanted) => {}
                 Some(at) => given[at].1 = self.types.unite(given[at].1, value),
                 None => given.push((wanted, value)),
             }
@@ -3357,8 +3357,8 @@ impl Checker<'_> {
         let count = self.declarations.members[member as usize].type_parameters().len();
         for number in 0..count {
             let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
-            if self.stated.contains(&parameter) {
-                self.stated.retain(|&one| one != parameter);
+            if self.written_arguments.contains(&parameter) {
+                self.written_arguments.retain(|&one| one != parameter);
             } else if let Some(&(_, argument)) = given.iter().find(|one| one.0 == parameter) {
                 self.bounded(parameter, argument, given, at);
             }
@@ -3838,7 +3838,7 @@ impl Checker<'_> {
                 let argument = self.hint(hint, self.class, self.member);
                 let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
                 given.push((parameter, argument));
-                self.stated.push(parameter);
+                self.written_arguments.push(parameter);
                 self.bounded(parameter, argument, &given, hint);
             }
         }
