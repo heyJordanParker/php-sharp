@@ -1,5 +1,7 @@
 //! What a class takes from the classes and interfaces above it, spec sections 6.1 and 22.
 
+use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
@@ -14,6 +16,19 @@ use crate::types::TypeId;
 
 impl Checker<'_> {
     pub(super) fn inheritance(&mut self) {
+        for at in self.declarations.clashes.clone() {
+            if !self.library(at.file) {
+                self.found("named-constructor-clash", at);
+            }
+        }
+        // Each namespace, and each one it stands in.
+        let mut namespaces: HashSet<Vec<u8>> = HashSet::default();
+        for &namespace in self.declarations.namespaces.values() {
+            let text = self.tables.names.text(namespace);
+            namespaces.extend(
+                (0..=text.len()).filter(|&end| end == text.len() || text[end] == b'\\').map(|end| text[..end].to_vec()),
+            );
+        }
         for class in 1..self.declarations.classes.len() as u32 {
             let declared = &self.declarations.classes[class as usize];
             let (at, outer, above) = (declared.at, declared.outer, declared.above.clone());
@@ -21,6 +36,13 @@ impl Checker<'_> {
                 continue;
             }
             let kind = self.declarations.classes[class as usize].kind;
+            let called = self.declarations.classes[class as usize].name;
+            if namespaces.contains(self.text(called)) {
+                self.found("name-already-in-use", at);
+            }
+            if kind != NodeKind::Interface {
+                self.ambiguous(class, at);
+            }
             for hint in above {
                 let above = self.hint(hint, class, u32::MAX);
                 if self.types.shape(above) != Shape::Class {
@@ -122,6 +144,58 @@ impl Checker<'_> {
             || self.declares(member, b"override") && !self.declares(member, b"final"))
     }
 
+    /// Whether `member` is a property with a `get` alone, which keeps what it was built with.
+    fn get_only(&self, member: u32) -> bool {
+        let declared = &self.declarations.members[member as usize];
+        if declared.sort != Sort::Property || !self.sharp(declared.class) {
+            return false;
+        }
+        let Some(list) = self.child(declared.at, NodeKind::PropertyHookList) else {
+            return false;
+        };
+
+        self.parts(list).into_iter().all(|hook| {
+            self.child(hook, NodeKind::LocalIdentifier).is_none_or(|named| self.text(self.name(named)) == b"get")
+        })
+    }
+
+    /// Refuses the class `class` when two of what stands above it each give one method a body, and it writes none.
+    fn ambiguous(&mut self, class: u32, at: At) {
+        let above = self.ancestors(class);
+        let givers: Vec<u32> = above
+            .iter()
+            .copied()
+            .filter(|&one| self.declarations.classes[one as usize].kind == NodeKind::Interface && self.sharp(one))
+            .collect();
+        if givers.is_empty() {
+            return;
+        }
+        let mut given: HashMap<Name, Vec<u32>> = HashMap::default();
+        for &giver in &givers {
+            for (&name, &member) in &self.declarations.classes[giver as usize].members {
+                let declared = &self.declarations.members[member as usize];
+                if declared.sort == Sort::Method && !declared.is_static && !self.bodiless(member) {
+                    given.entry(name).or_default().push(giver);
+                }
+            }
+        }
+        for (name, mut from) in given {
+            if self.declarations.classes[class as usize].members.contains_key(&name) {
+                continue;
+            }
+            // What an interface below another gives stands before the other's.
+            let below: Vec<Vec<u32>> = from.iter().map(|&one| self.ancestors(one)).collect();
+            from.retain(|one| !below.iter().any(|all| all.contains(one)));
+            let parent = above.iter().any(|&one| {
+                self.declarations.classes[one as usize].kind == NodeKind::Class
+                    && self.declarations.classes[one as usize].members.contains_key(&name)
+            });
+            if from.len() + usize::from(parent) > 1 {
+                return self.found("ambiguous-inherited-member", at);
+            }
+        }
+    }
+
     /// How widely `member` is reached, from `private` up to `public`.
     fn width(&self, member: u32) -> u8 {
         let declared = &self.declarations.members[member as usize];
@@ -178,7 +252,8 @@ impl Checker<'_> {
         }
         let (replaced, mut given) = above.swap_remove(first);
         let closed = self.closed(replaced);
-        let implements = self.of_interface(replaced) && self.bodiless(replaced);
+        // An interface's property holds nothing, so a class's own implements it.
+        let implements = self.of_interface(replaced) && (sort == Sort::Property || self.bodiless(replaced));
         // A closed method's replacement is refused already, which `override` can't fix.
         let unfixable = sort == Sort::Method && closed;
         if sort != Sort::Constant && !overrides && !implements && !unfixable {
@@ -190,6 +265,13 @@ impl Checker<'_> {
             if sort == Sort::Method {
                 return;
             }
+        }
+        let named = |one: u32| self.kind(self.declarations.members[one as usize].at) == NodeKind::NamedConstructor;
+        if sort == Sort::Method
+            && self.sharp(self.declarations.members[replaced as usize].class)
+            && named(member) != named(replaced)
+        {
+            return self.found("named-constructor-clash", at);
         }
         match sort {
             Sort::Method => self.replaces_method(member, replaced, closed, &mut given),
@@ -204,6 +286,9 @@ impl Checker<'_> {
                 if self.width(member) < self.width(replaced) {
                     self.found("incompatible-property-access", at);
                 }
+                if self.get_only(replaced) && !self.get_only(member) {
+                    self.found("incompatible-readonly-modifier", at);
+                }
                 let [mine, theirs] = self.both(member, replaced, &given);
                 if !self.fits(mine, theirs) || changes && !self.fits(theirs, mine) {
                     self.found("incompatible-property-type", at);
@@ -213,7 +298,9 @@ impl Checker<'_> {
                 if closed {
                     self.found("override-final-constant", at);
                 }
-                if self.width(member) < self.width(replaced) {
+                if self.of_interface(replaced) && self.width(member) < 3 {
+                    self.found("incompatible-constant-visibility", at);
+                } else if self.width(member) < self.width(replaced) {
                     self.found("incompatible-constant-access", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);

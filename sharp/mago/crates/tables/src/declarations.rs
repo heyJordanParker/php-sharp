@@ -122,6 +122,8 @@ impl Member {
 pub struct Declarations {
     pub classes: Vec<Class>,
     pub members: Vec<Member>,
+    /// The method and the named constructor of one class that take one name, by the later one's row.
+    pub clashes: Vec<At>,
     /// The row of each effect the `uses` of a member lists, for those that list one.
     pub uses: HashMap<u32, Box<[At]>>,
     pub by_name: HashMap<Name, u32>,
@@ -313,8 +315,12 @@ impl Declarations {
                             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
                             .is_some_and(|one| modified(tables, one, b"ref"));
                         self.extensions.entry(called).or_default().push(member);
-                    } else {
-                        class.members.insert(called, member);
+                    } else if let Some(taken) = class.members.insert(called, member) {
+                        let named =
+                            |one: u32| kind(tables, self.members[one as usize].at) == NodeKind::NamedConstructor;
+                        if named(taken) != named(member) {
+                            self.clashes.push(self.members[member as usize].at);
+                        }
                     }
                     let promoted: Vec<u32> = self.promoted(tables, part, number);
                     for property in promoted {
