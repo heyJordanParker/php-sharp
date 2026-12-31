@@ -1,0 +1,6 @@
+namespace App.Loose;
+
+public interface Holds<T : Object> // expect: too-wide-member
+{
+    T held();
+}

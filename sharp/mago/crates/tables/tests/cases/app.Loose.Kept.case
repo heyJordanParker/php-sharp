@@ -73,4 +73,13 @@ public class Kept // expect: too-wide-member, unused-class
         this.use(one.total); // expect: non-existent-property
         this.use(typeof(Kept).LOOP); // expect: invalid-class-string-expression
     }
+
+    public void caught() // expect: too-wide-member
+    {
+        try {
+            this.side();
+        } catch (Side side) { // expect: invalid-catch-type-not-class-or-interface, no-valid-catch-type-found
+            this.use(side);
+        }
+    }
 }

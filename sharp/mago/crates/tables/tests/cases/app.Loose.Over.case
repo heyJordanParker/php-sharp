@@ -1,0 +1,5 @@
+namespace App.Loose;
+
+public class Over : Side // expect: too-wide-member, unused-class, invalid-implement
+{
+}

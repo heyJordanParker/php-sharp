@@ -1733,6 +1733,13 @@ impl Checker<'_> {
                     continue;
                 }
             };
+            let enumerated = held.is_some_and(|held| {
+                self.declarations.classes[self.types.all[held as usize].key as usize].kind == NodeKind::Enum
+            });
+            if enumerated {
+                self.found("invalid-catch-type-not-class-or-interface", at);
+                continue;
+            }
             let catches = held.is_some_and(|held| self.throwable(held) || self.interface(held));
             // A type parameter is caught as a `Throwable` whatever its bound.
             valid |= catches || self.types.shape(one) == Shape::Parameter;

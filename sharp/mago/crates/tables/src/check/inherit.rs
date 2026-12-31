@@ -52,7 +52,7 @@ impl Checker<'_> {
                 let [fixed, frozen, listed] = self.outside_declared(above);
                 let above_kind = self.declarations.classes[above as usize].kind;
                 // An enum is no class to stand on, and an enum stands on no class.
-                if listed || kind == NodeKind::Enum && above_kind == NodeKind::Class {
+                if listed || above_kind == NodeKind::Enum || kind == NodeKind::Enum && above_kind == NodeKind::Class {
                     self.found("invalid-implement", hint);
                 } else if fixed
                     || self.sharp(above) && self.modified(self.declarations.classes[above as usize].at, b"final")
@@ -62,6 +62,7 @@ impl Checker<'_> {
                     self.found("invalid-extend", hint);
                 }
             }
+            self.reached_twice(class, at);
             if kind == NodeKind::Enum {
                 self.case_values(at);
             }
@@ -162,6 +163,32 @@ impl Checker<'_> {
             .any(|row| self.kind(At { file: at.file, row }) == NodeKind::PropertyHookConcreteBody);
 
         (!set).then_some(bodied)
+    }
+
+    /// Refuses the class `class` when its header reaches one generic class or interface with two sets of types.
+    fn reached_twice(&mut self, class: u32, at: At) {
+        let own = self.instance(class);
+        let mut next = self.above(own);
+        let mut reached: HashMap<u32, TypeId> = HashMap::default();
+        let mut refused: Vec<u32> = Vec::new();
+        // A header that stands above itself ends here.
+        let mut left = self.declarations.classes.len();
+        while let Some(one) = next.pop() {
+            if self.types.shape(one) != Shape::Class || left == 0 {
+                continue;
+            }
+            left -= 1;
+            let above = self.types.all[one as usize].key;
+            if let Some(&other) = reached.get(&above) {
+                if other != one && !refused.contains(&above) {
+                    refused.push(above);
+                    self.found("invalid-implement", at);
+                }
+                continue;
+            }
+            reached.insert(above, one);
+            next.extend(self.above(one));
+        }
     }
 
     /// Refuses the class `class` when two of what stands above it each give one method a body, and it writes none.
