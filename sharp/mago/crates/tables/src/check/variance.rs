@@ -33,7 +33,7 @@ impl Checker<'_> {
     pub(super) fn variances(&mut self) {
         for class in 1..self.declarations.classes.len() as u32 {
             let at = self.declarations.classes[class as usize].at;
-            if at.file as usize >= self.tables.files.len() || self.marked(class).iter().all(|&way| way == Way::Both) {
+            if at.file as usize >= self.tables.files.len() || self.ways(class).iter().all(|&way| way == Way::Both) {
                 continue;
             }
             for hint in self.declarations.classes[class as usize].above.clone() {
@@ -131,7 +131,7 @@ impl Checker<'_> {
         let arguments = self.types.all[of as usize].arguments.clone();
         match shape {
             Shape::Parameter if key & 0x8000_0000 != 0 && (key & 0x7FFF_FFFF) >> 8 == class => {
-                let marked = self.marked(class).get((key & 0xFF) as usize).copied().unwrap_or(Way::Both);
+                let marked = self.ways(class).get((key & 0xFF) as usize).copied().unwrap_or(Way::Both);
 
                 marked != Way::Both && marked != way
             }
@@ -141,7 +141,7 @@ impl Checker<'_> {
                 .enumerate()
                 .any(|(number, &one)| self.breaks(class, one, if number == 0 { way } else { way.turned() })),
             Shape::Class => {
-                let marked = self.marked(key);
+                let marked = self.ways(key);
 
                 arguments.iter().enumerate().any(|(number, &one)| {
                     let way = match marked.get(number) {
