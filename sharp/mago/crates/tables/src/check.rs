@@ -2045,7 +2045,7 @@ impl Checker<'_> {
             NodeKind::Parenthesized => parts.first().map_or(ANY, |&one| self.value(one, wanted)),
             NodeKind::PropertyAccess | NodeKind::NullSafePropertyAccess => self.property(at, &parts, wanted),
             NodeKind::MethodCall | NodeKind::NullSafeMethodCall => self.call(at, &parts, wanted),
-            NodeKind::FunctionCall => self.function(at, &parts),
+            NodeKind::FunctionCall | NodeKind::NullSafeFunctionCall => self.function(at, &parts),
             NodeKind::Instantiation => self.instantiation(at, &parts, wanted),
             NodeKind::ArrayAccess if parts.len() == 2 => {
                 let mut of = self.value(parts[0], ANY);
@@ -2055,11 +2055,22 @@ impl Checker<'_> {
                 } else {
                     self.nullable(of, at, "possibly-null-array-access", "null-array-access");
                 }
+                let nullable = self.types.holds(of, NULL);
                 of = self.types.without(of, NULL);
+                if self.scalar(of) && of != TEXT {
+                    self.value(parts[1], ANY);
+                    let code = if nullable { "possibly-invalid-array-access" } else { "invalid-array-access" };
+                    self.found(code, at);
+
+                    return ANY;
+                }
                 match self.types.shape(of) {
                     Shape::List => {
                         let index = self.value(parts[1], INT);
-                        self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
+                        // Today's check holds a write to a list to no key.
+                        if self.writing != Some(at) || self.compound {
+                            self.take(index, INT, parts[1], "mismatched-array-index", "mismatched-array-index");
+                        }
 
                         self.types.argument(of, 0)
                     }
@@ -2103,6 +2114,18 @@ impl Checker<'_> {
                         let this = self.tables.names.intern(b"this");
                         self.value(parts[1], ANY);
                         let Some((member, given)) = self.find(of, this) else {
+                            let class = self.types.all[of as usize].key;
+                            // A plain class may be indexed by an interface of PHP's, which names no indexer.
+                            let declared = self.declarations.classes[class as usize].at.file as usize;
+                            if declared < self.tables.files.len() && !self.open(class) {
+                                self.found("invalid-array-access", at);
+                                if !nullable {
+                                    self.found("invalid-array-index", parts[1]);
+                                }
+
+                                return ANY;
+                            }
+
                             return self.unknown("an index of another type");
                         };
                         let held = self.value_of(member);
@@ -2839,11 +2862,25 @@ impl Checker<'_> {
                 return if optional { self.types.unite(value, NULL) } else { value };
             }
 
+            let shape = self.types.shape(of);
+            if !named && (self.scalar(of) || matches!(shape, Shape::List | Shape::Map | Shape::Set)) {
+                self.found("invalid-property-access", at);
+
+                return ANY;
+            }
+            if !named && shape == Shape::Function {
+                self.found("non-existent-property", at);
+
+                return ANY;
+            }
+
             return self.unknown("a property of another type");
         };
         let sort = self.declarations.members[member as usize].sort;
         if !named && sort == Sort::Constant {
             self.found("non-existent-property", at);
+        } else if named && sort == Sort::Property && !self.declarations.members[member as usize].is_static {
+            self.found("invalid-static-property-access", at);
         } else {
             let writes = self.writing == Some(at) && !self.compound;
             let code = if writes { "invalid-property-write" } else { "invalid-property-read" };
@@ -3013,8 +3050,19 @@ impl Checker<'_> {
 
     /// The arguments of a call of the function value `value`, checked against the parameters its type lists, and
     /// what it returns.
-    fn applied(&mut self, value: TypeId, arguments: Option<At>, at: At) -> TypeId {
+    fn applied(&mut self, mut value: TypeId, arguments: Option<At>, at: At) -> TypeId {
+        let nullable = value != NULL && self.types.holds(value, NULL);
+        let guarded = self.kind(at) == NodeKind::NullSafeFunctionCall;
+        if nullable {
+            if !guarded {
+                self.found("invalid-callable", at);
+            }
+            value = self.types.without(value, NULL);
+        }
         if self.types.shape(value) != Shape::Function {
+            if self.scalar(value) {
+                self.found("invalid-callable", at);
+            }
             self.loose(arguments);
 
             return ANY;
@@ -3039,7 +3087,14 @@ impl Checker<'_> {
             }
         }
 
-        taken.first().copied().unwrap_or(ANY)
+        let returned = taken.first().copied().unwrap_or(ANY);
+
+        if nullable && guarded { self.types.unite(returned, NULL) } else { returned }
+    }
+
+    /// Whether a value of `of` is a number, a text or a `bool`, which has no property and takes no call.
+    fn scalar(&self, of: TypeId) -> bool {
+        matches!(self.types.shape(of), Shape::Bool | Shape::Int | Shape::Float | Shape::Text | Shape::Literal)
     }
 
     /// Types the arguments of a call whose parameters nothing names.
@@ -3105,6 +3160,12 @@ impl Checker<'_> {
                 return ANY;
             }
 
+            if !named && (self.scalar(of) || self.types.shape(of) == Shape::Function) {
+                self.found("non-existent-method", at);
+
+                return ANY;
+            }
+
             return self.unknown("a method of another type");
         };
         if alone && self.declarations.members[member as usize].mutates {
@@ -3140,6 +3201,10 @@ impl Checker<'_> {
         }
         let owner = &self.declarations.members[member as usize];
         let sort = owner.sort;
+        let through_class = named && matches!(self.kind(before), NodeKind::ConstantAccess | NodeKind::GenericClass);
+        if through_class && sort == Sort::Method && !owner.is_static && self.find(of, called).is_some() {
+            self.found("invalid-static-method-access", at);
+        }
         self.reach(member, false, at, "invalid-method-access");
         if sort != Sort::Method && sort != Sort::Case {
             let value = self.value_of(member);
