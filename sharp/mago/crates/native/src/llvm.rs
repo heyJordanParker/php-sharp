@@ -456,7 +456,7 @@ fn deallocator<'context>(context: &'context Context, module: &Module<'context>, 
 
 /// The functions of sharp/runtime that read the bytes of the texts they are given, and give a number or a `bool`. They
 /// keep none of the texts, and run none of the program's code.
-const READS_BYTES: [&str; 12] = [
+const READS_BYTES: [&str; 13] = [
     "sharp_float_read",
     "sharp_hash_text",
     "sharp_int_read",
@@ -469,6 +469,7 @@ const READS_BYTES: [&str; 12] = [
     "sharp_strlen",
     "sharp_text_compare",
     "sharp_text_matches",
+    "sharp_text_matches_short",
 ];
 
 /// The runtime's functions that find a class, a method or a field by its name while the program runs.
@@ -2559,7 +2560,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             }
             let outer = std::mem::replace(&mut self.mark, self.kept.len());
+            let whole = self.made_whole(statement)?;
             goes_on = self.statement(statement)?;
+            for moving in whole {
+                if goes_on {
+                    self.moved_again(moving)?;
+                }
+                self.moving.push(moving);
+            }
             self.mark = outer;
             if let Statement::Set(local, value) = statement
                 && borrow::makes_list(value)

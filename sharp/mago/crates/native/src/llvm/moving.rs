@@ -33,47 +33,112 @@ pub(super) struct Moving<'context> {
     pub alone: PointerValue<'context>,
 }
 
-impl<'context, 'body> Writer<'context, '_, 'body> {
-    /// The lists of numbers that the loop adds to or takes from, and does no more with than read and write elements.
-    pub(super) fn lists_to_move(&self, turns: Turns<'body>) -> Vec<Local> {
-        let (mut named, mut known, mut changed): (Vec<Local>, Vec<Local>, Vec<Local>) = Default::default();
-        turns.each(&mut |node| {
-            borrow::each_named(node, &mut |local| named.push(local));
-            match node {
-                Node::Expression(Expression::Index(list, ..) | Expression::Count(list)) => {
-                    if let Expression::Local(local) = borrow::without_site(list) {
-                        known.push(*local);
-                    }
+/// How often code names a list, and how often it does so to read or write an element, or to add or take one.
+#[derive(Default)]
+struct Names {
+    all: Vec<Local>,
+    known: Vec<Local>,
+    changed: Vec<Local>,
+}
+
+impl Names {
+    fn find(&mut self, node: Node<'_>) {
+        let Self { all, known, changed } = self;
+        borrow::each_named(node, &mut |local| all.push(local));
+        match node {
+            Node::Expression(Expression::Index(list, ..) | Expression::Count(list)) => {
+                if let Expression::Local(local) = borrow::without_site(list) {
+                    known.push(*local);
                 }
-                Node::Expression(Expression::SetElement(place, ..)) => {
-                    if let Place::Local(local) = place.as_ref() {
-                        known.push(*local);
-                    }
-                }
-                Node::Expression(Expression::Mutate(symbol, place, _, Some(_)))
-                    if symbol.starts_with("sharp_list_remove_at_") =>
-                {
-                    if let Place::Local(local) = place.as_ref() {
-                        changed.push(*local);
-                    }
-                }
-                Node::Statement(Statement::Append(Place::Local(local), _)) => changed.push(*local),
-                _ => {}
             }
-        });
-        let mut lists = changed.clone();
+            Node::Expression(Expression::SetElement(place, ..)) => {
+                if let Place::Local(local) = place.as_ref() {
+                    known.push(*local);
+                }
+            }
+            Node::Expression(Expression::Mutate(symbol, place, _, Some(_)))
+                if symbol.starts_with("sharp_list_remove_at_") =>
+            {
+                if let Place::Local(local) = place.as_ref() {
+                    changed.push(*local);
+                }
+            }
+            Node::Statement(Statement::Append(Place::Local(local), _)) => changed.push(*local),
+            // It is no list until it is given another value.
+            Node::Statement(Statement::End(local)) => all.push(*local),
+            _ => {}
+        }
+    }
+
+    /// Whether the code does more with the list than the words of it a loop keeps are enough for.
+    fn needs(&self, list: Local) -> bool {
+        let times = |among: &[Local]| among.iter().filter(|local| **local == list).count();
+
+        times(&self.all) != times(&self.known) + times(&self.changed)
+    }
+}
+
+/// Whether the statement alone does more with the list than the words of it a loop keeps are enough for.
+fn needs(statement: &Statement, list: Local) -> bool {
+    let mut names = Names::default();
+    borrow::each_statement(statement, &mut |node| names.find(node));
+
+    names.needs(list)
+}
+
+/// Whether each statement that [`needs`] the list stands in a branch, which most turns pass by, and holds no other.
+fn needs_seldom(statements: &[Statement], list: Local, in_branch: bool) -> bool {
+    statements.iter().filter(|statement| needs(statement, list)).all(|statement| match statement {
+        Statement::If { condition, then, otherwise } => {
+            let mut names = Names::default();
+            borrow::each(condition, &mut |node| names.find(node));
+
+            !names.needs(list) && needs_seldom(then, list, true) && needs_seldom(otherwise, list, true)
+        }
+        Statement::Set(..) | Statement::Evaluate(_) | Statement::Clear(_) => in_branch,
+        _ => false,
+    })
+}
+
+impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The lists of numbers that the loop adds to or takes from, and mostly does no more with than read and write
+    /// elements.
+    pub(super) fn lists_to_move(&self, turns: Turns<'body>) -> Vec<Local> {
+        let mut names = Names::default();
+        turns.each(&mut |node| names.find(node));
+        let mut lists = names.changed.clone();
         lists.sort_unstable_by_key(|local| local.0);
         lists.dedup();
-        let times = |among: &[Local], list: Local| among.iter().filter(|local| **local == list).count();
+        let seldom = |list: Local| {
+            let mut around = Names::default();
+            borrow::each(turns.condition, &mut |node| around.find(node));
+
+            !around.needs(list) && needs_seldom(turns.body, list, false) && needs_seldom(turns.step, list, false)
+        };
         let numbers = |list: Local| matches!(self.types[list.0], Type::List(element) if element != Element::Counted && element != Element::Mixed);
         lists.retain(|list| {
             numbers(*list)
-                && times(&named, *list) == times(&known, *list) + times(&changed, *list)
+                && (!names.needs(*list) || seldom(*list))
                 && self.moving_of(*list).is_none()
                 && self.lender.as_ref().is_some_and(|lender| !lender.local(*list))
         });
 
         if self.queues { Vec::new() } else { lists }
+    }
+
+    /// Has the lists that the statement needs whole say their lengths, and gives them to be read again after it.
+    pub(super) fn made_whole(&mut self, statement: &Statement) -> Result<Vec<Moving<'context>>, Failure> {
+        if self.moving.is_empty()
+            || !matches!(statement, Statement::Set(..) | Statement::Evaluate(_) | Statement::Clear(_))
+        {
+            return Ok(Vec::new());
+        }
+        let whole: Vec<_> = self.moving.extract_if(.., |moving| needs(statement, moving.local)).collect();
+        for moving in &whole {
+            self.has_moved(*moving)?;
+        }
+
+        Ok(whole)
     }
 
     pub(super) fn moving_of(&self, local: Local) -> Option<Moving<'context>> {

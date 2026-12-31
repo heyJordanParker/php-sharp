@@ -246,6 +246,25 @@ pub extern "C" fn sharp_text_matches(table: ManuallyDrop<Text>, text: ManuallyDr
     states[state * width].into()
 }
 
+/// [`sharp_text_matches`] by the table of a pattern with few states, whose steps are shifts of a number.
+#[expect(clippy::little_endian_bytes, reason = "the compiler writes the numbers so for every processor")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_matches_short(table: ManuallyDrop<Text>, text: ManuallyDrop<Text>) -> i64 {
+    let Some((kinds, rows)) = table.split_at_checked(256) else {
+        return 0;
+    };
+    let (rows, _) = rows.as_chunks::<8>();
+    let [ends, rows @ ..] = rows else {
+        return 0;
+    };
+    let mut state = 0u64;
+    for &byte in &**text {
+        state = u64::from_le_bytes(rows[usize::from(kinds[usize::from(byte)])]) >> (state & 63);
+    }
+
+    ((u64::from_le_bytes(*ends) >> (state & 63)) & 1).cast_signed()
+}
+
 /// Whether the text has characters and each is of the class, as a pattern writes it: 1 or 0, or null for a text that
 /// is not UTF-8.
 #[unsafe(no_mangle)]

@@ -31,7 +31,11 @@ impl Change for Patterned {
             && let Expression::Text(pattern) = without_site(pattern)
             && let Some(table) = table(pattern)
         {
-            *value = Expression::Runtime("sharp_text_matches", Type::Int, vec![Expression::Text(table), text.clone()]);
+            let (symbol, table) = match short(&table) {
+                Some(short) => ("sharp_text_matches_short", short),
+                None => ("sharp_text_matches", table),
+            };
+            *value = Expression::Runtime(symbol, Type::Int, vec![Expression::Text(table), text.clone()]);
         }
 
         false
@@ -83,6 +87,35 @@ fn table(pattern: &[u8]) -> Option<Vec<u8>> {
 
     places.table(start)
 }
+
+/// The table `sharp_text_matches_short` reads, for one of [`table`] with few enough states that a number holds what
+/// follows each of them. A step is then one shift of that number, which waits for no state to be looked up.
+///
+/// It holds the kind of each of the 256 bytes, a number with a bit where each state a text may end in stands, and then
+/// for each kind the number with the next state of each state. A state is told by where in a number it stands.
+fn short(table: &[u8]) -> Option<Vec<u8>> {
+    let (count, table) = table.split_first()?;
+    let (kinds, states) = table.split_at_checked(256)?;
+    let count = usize::from(*count);
+    let states: Vec<&[u8]> = states.chunks(count + 1).collect();
+    if states.len() > SHORT {
+        return None;
+    }
+    let row = |of: usize, scale: u64| {
+        let numbers = states.iter().zip(0..).map(|(state, at)| (scale * u64::from(state[of])) << (WIDTH * at));
+
+        numbers.fold(0u64, |row, number| row | number)
+    };
+    let rows = std::iter::once(row(0, 1)).chain((1..=count).map(|kind| row(kind, u64::from(WIDTH))));
+    let mut short = kinds.to_vec();
+    short.extend(rows.flat_map(u64::to_le_bytes));
+
+    Some(short)
+}
+
+/// How many bits of a number say where in one a state stands, and how many states a number has room for.
+const WIDTH: u32 = 6;
+const SHORT: usize = 10;
 
 struct Reader<'pattern> {
     pattern: &'pattern [u8],
