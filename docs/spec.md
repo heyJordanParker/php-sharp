@@ -919,6 +919,31 @@ $note->label = '';
 $note->kind();                       // "text": an empty string is no null
 ```
 
+<!-- example late-nullable-union -->
+```csharp
+// app/Slip.sharp
+namespace App;
+
+public class Slip
+{
+    public late int|string|null code { get; set; }
+
+    public string kind() => this.code == null ? "null" : "value";
+}
+```
+
+**A `late` member whose union holds `null` has the flag too,** so a written `null` reads as `null` and a member nobody wrote throws:
+
+<!-- example late-nullable-union: statements -->
+```php
+$slip = new App\Slip();
+$slip->code = 7;
+$slip->kind();                       // "value"
+$slip->code = null;
+$slip->kind();                       // "null": a written null is a value
+(new App\Slip())->kind();            // throws: "App.Slip.code is read before its first write."
+```
+
 <!-- example late-test-fields -->
 ```csharp
 // tests/CartTest.sharp
