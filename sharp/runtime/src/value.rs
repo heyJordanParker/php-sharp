@@ -27,6 +27,7 @@ use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
 use crate::heap::sharp_allocate;
+use crate::heap::free_object;
 use crate::heap::sharp_free;
 use crate::json::Described;
 use crate::layout::Layout;
@@ -322,6 +323,12 @@ pub(crate) trait Body: 'static {
     fn behind(&self) -> usize {
         0
     }
+
+    /// Whether the object's own memory, with the room behind it, is all that is freed with it.
+    #[inline(always)]
+    fn is_all(&self) -> bool {
+        false
+    }
 }
 
 /// An object Rust makes: the header, then what it holds.
@@ -337,6 +344,20 @@ impl<T: Body> Object<T> {
         Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, keyed: None, value: 0, shared: Self::free };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
+        // SAFETY: the object is not freed yet.
+        let body = unsafe { &object.cast::<Self>().as_ref().body };
+        let words = body.behind();
+        if T::VISIT.is_none() && words <= BEHIND && body.is_all() {
+            // SAFETY: the object takes as much memory, and the caller gives it up.
+            return unsafe { free_object(object.as_ptr().cast(), size_of::<Self>() + words * size_of::<u64>()) };
+        }
+        // SAFETY: the caller's contract, which is this function's.
+        unsafe { Self::free_all(object) };
+    }
+
+    /// Frees an object together with what it holds.
+    #[inline(never)]
+    unsafe fn free_all(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
             // SAFETY: the object is not freed yet.
             unsafe { sharp_cycle_forget(object) };
@@ -755,6 +776,12 @@ pub(crate) struct Elements<T> {
     around: Around,
 }
 
+/// Whether a list with room behind its object starts right there, with no place skipped.
+#[inline(always)]
+pub(crate) fn starts_behind<L>(list: &L, start: NonNull<u64>) -> bool {
+    std::ptr::eq(start.as_ptr().cast(), std::ptr::from_ref(list).wrapping_add(1))
+}
+
 /// How many places a list skipped before its first element, and how many words of room its object has behind it.
 #[derive(Debug, Clone, Copy)]
 #[repr(transparent)]
@@ -1103,8 +1130,14 @@ impl<T: Clone> Clone for Elements<T> {
 }
 
 impl<T: 'static> Body for Elements<T> {
+    #[inline(always)]
     fn behind(&self) -> usize {
         self.around.words()
+    }
+
+    #[inline(always)]
+    fn is_all(&self) -> bool {
+        !needs_drop::<T>() && self.around.words() > 0 && starts_behind(self, self.start.cast())
     }
 
     // A list of numbers holds no object, so losing a holder never makes it one to look at.

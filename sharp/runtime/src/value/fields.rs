@@ -16,6 +16,7 @@ use super::Object;
 use super::Reference;
 use super::Table;
 use super::places;
+use super::starts_behind;
 use super::wanted;
 use super::wanted_ahead;
 use crate::cycles::Each;
@@ -53,8 +54,14 @@ struct Plain(Fields);
 struct Leading(Fields);
 
 impl Body for Plain {
+    #[inline(always)]
     fn behind(&self) -> usize {
         self.0.around.words()
+    }
+
+    #[inline(always)]
+    fn is_all(&self) -> bool {
+        self.0.shape.counted == 0 && self.0.around.words() > 0 && starts_behind(self, self.0.start)
     }
 }
 
@@ -482,7 +489,12 @@ impl FieldList {
 
     /// How many elements a list that starts to grow has room for.
     fn few(&self) -> usize {
-        if self.size() * 4 <= BEHIND { 4 } else { (BEHIND / self.size()).max(1) }
+        match self.size() {
+            0..=4 => 4,
+            5 => 3,
+            6..=8 => 2,
+            _ => 1,
+        }
     }
 
     /// Where each element is.

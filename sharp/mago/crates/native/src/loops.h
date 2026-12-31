@@ -24,6 +24,11 @@ struct MergedPhis : llvm::PassInfoMixin<MergedPhis> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has the fields of a value that several ways lead to come from these ways one by one.
+struct SplitValues : llvm::PassInfoMixin<SplitValues> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Keeps each field that a loop writes in a register while the loop runs.
 struct KeptFields : llvm::PassInfoMixin<KeptFields> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

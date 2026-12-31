@@ -491,6 +491,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       passes.addPass(Recursions());
       FunctionPassManager cleans;
       cleans.addPass(SROAPass(SROAOptions::ModifyCFG));
+      cleans.addPass(SplitValues());
       cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
       cleans.addPass(InstCombinePass());
       cleans.addPass(SimplifyCFGPass());

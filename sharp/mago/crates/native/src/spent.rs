@@ -35,6 +35,14 @@ struct Uses {
 }
 
 impl Uses {
+    /// Whether no code but the statements names the local.
+    fn are_all_in(&self, local: Local, statements: &[Statement]) -> bool {
+        let mut found = Self { reads: vec![0; self.reads.len()], writes: vec![0; self.writes.len()] };
+        each_in(statements, &mut |node| found.node(node));
+
+        (found.reads[local.0], found.writes[local.0]) == (self.reads[local.0], self.writes[local.0])
+    }
+
     fn node(&mut self, node: Node<'_>) {
         if let Some(mut place) = node.changes() {
             while let Place::Element(outer, _) = place {
@@ -97,8 +105,9 @@ fn hand_on(statements: &mut Vec<Statement>, uses: &Uses, parameters: usize, loca
             && let Expression::Local(from) = *bare(value)
             && from.0 >= parameters
             && locals[from.0] == locals[to.0]
-            && [(uses.reads[from.0], uses.writes[from.0]), (1, uses.writes[to.0])] == [(1, 1); 2]
+            && (uses.reads[from.0], uses.writes[from.0]) == (1, 1)
             && let to = *to
+            && uses.are_all_in(to, &statements[at..])
             && let Some(Statement::Set(held, _)) =
                 statements[..at].iter_mut().find(|one| matches!(one, Statement::Set(set, _) if *set == from))
         {
