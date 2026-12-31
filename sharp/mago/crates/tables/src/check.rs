@@ -456,7 +456,8 @@ impl Checker<'_> {
             if let Some(class) = self.outside_class(one) {
                 // A name reached with no import is written in the case its class declares.
                 let declared = self.declarations.classes[class as usize].name;
-                if one == short && !resolved && !self.library(at.file) && self.text(declared) != self.text(one) {
+                if one == short && imported.is_none() && !self.library(at.file) && self.text(declared) != self.text(one)
+                {
                     continue;
                 }
 
