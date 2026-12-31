@@ -299,20 +299,27 @@ impl Checker<'_> {
                         | NodeKind::Instantiation
                         | NodeKind::Attribute
                         | NodeKind::GenericClass
+                        | NodeKind::BindingValue
+                        | NodeKind::BindingTarget
+                        | NodeKind::BindingClasses
                 );
                 if !naming {
                     continue;
                 }
-                let Some(&named) = self.parts(at).first() else {
-                    continue;
-                };
-                if !matches!(self.kind(named), NodeKind::Identifier | NodeKind::LocalIdentifier) {
-                    continue;
+                // A binding's list names a class in each of its parts, and every other row in its first one.
+                let mut parts = self.parts(at);
+                if self.kind(at) != NodeKind::BindingClasses {
+                    parts.truncate(1);
                 }
-                let called = self.name(named);
-                if let Some(class) = self.class_named(called, named) {
-                    let on = self.declarations.classes[class as usize].outer;
-                    self.reached.classes.insert((on, around.last().map_or(NOWHERE, |&(_, class)| class)));
+                for named in parts {
+                    if !matches!(self.kind(named), NodeKind::Identifier | NodeKind::LocalIdentifier) {
+                        continue;
+                    }
+                    let called = self.name(named);
+                    if let Some(class) = self.class_named(called, named) {
+                        let on = self.declarations.classes[class as usize].outer;
+                        self.reached.classes.insert((on, around.last().map_or(NOWHERE, |&(_, class)| class)));
+                    }
                 }
             }
         }

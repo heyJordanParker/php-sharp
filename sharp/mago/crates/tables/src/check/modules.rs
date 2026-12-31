@@ -175,6 +175,11 @@ impl Checker<'_> {
             _ => Lifetime::Transient,
         };
         let service = self.child(at, NodeKind::Hint).map(|hint| self.hint(hint, 0, u32::MAX));
+        if service == Some(ANY)
+            && let Some(named) = self.child(at, NodeKind::Hint).and_then(|one| self.child(one, NodeKind::Identifier))
+        {
+            self.bound_name(named);
+        }
         let service = service.filter(|&one| one != ANY);
         let target = self.child(at, NodeKind::BindingTarget).and_then(|one| self.child(one, NodeKind::Identifier));
         let target = target.and_then(|named| self.bound_class(named));
@@ -200,6 +205,14 @@ impl Checker<'_> {
         };
 
         Binding { at, lifetime, service, target, value }
+    }
+
+    /// Refuses the name `named` of a service that nothing declares.
+    fn bound_name(&mut self, named: At) {
+        let name = self.name(named);
+        if self.class_named(name, named).is_none() {
+            self.found_over("non-existent-class-like", named);
+        }
     }
 
     /// The class `named` names, which is refused when nothing declares one.
@@ -577,7 +590,7 @@ impl Checker<'_> {
 
     fn disposable(&mut self, class: u32) -> bool {
         std::iter::once(class)
-            .chain(self.parents(class))
+            .chain(self.ancestors(class))
             .any(|one| self.text(self.declarations.classes[one as usize].name) == b"Sharp\\Disposable")
     }
 
