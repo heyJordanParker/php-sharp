@@ -8,6 +8,7 @@ use crate::Name;
 use crate::declarations::Access;
 use crate::declarations::At;
 use crate::declarations::Sort;
+use crate::types::INT;
 use crate::types::Shape;
 use crate::types::TypeId;
 
@@ -346,8 +347,11 @@ impl Checker<'_> {
         let Some(hint) = self.child(backing, NodeKind::Hint) else {
             return;
         };
-        let wanted =
-            if self.text(self.name(hint)) == b"int" { NodeKind::LiteralInteger } else { NodeKind::LiteralString };
+        let wanted = if self.hint(hint, self.class, u32::MAX) == INT {
+            NodeKind::LiteralInteger
+        } else {
+            NodeKind::LiteralString
+        };
         let end = self.tables.files[at.file as usize][at.row as usize].end;
         let mut seen: Vec<Vec<u8>> = Vec::new();
         for row in at.row + 1..end {

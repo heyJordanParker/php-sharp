@@ -991,7 +991,12 @@ impl Checker<'_> {
     fn initial(&mut self, class: u32, at: At) {
         let row = self.parts(at).first().map_or(0, |one| one.row);
         let property = self.declarations.by_row.get(&(at.file, row)).copied();
-        let hint = self.parts(at).first().and_then(|&inner| self.child(inner, NodeKind::Hint));
+        // A constant writes its type beside its items, and a property inside its first part.
+        let hint = self
+            .parts(at)
+            .first()
+            .and_then(|&inner| self.child(inner, NodeKind::Hint))
+            .or_else(|| self.child(at, NodeKind::Hint));
         let held = match (hint, property) {
             (Some(hint), _) => self.hint(hint, class, u32::MAX),
             (None, Some(member)) => self.value_of(member),
@@ -2675,7 +2680,10 @@ impl Checker<'_> {
                 (NodeKind::KeyValueArrayElement, &[key, value]) => {
                     keyed = true;
                     let written = self.unwrapped(key);
-                    if matches!(self.kind(written), NodeKind::Literal | NodeKind::LiteralString) {
+                    if matches!(
+                        self.kind(written),
+                        NodeKind::Literal | NodeKind::LiteralString | NodeKind::LiteralInteger
+                    ) {
                         let text = self.text(self.name(written));
                         let text = text.strip_prefix(b"\"").and_then(|one| one.strip_suffix(b"\"")).unwrap_or(text);
                         let text = text.to_vec();
