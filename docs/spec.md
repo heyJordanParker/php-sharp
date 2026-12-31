@@ -931,7 +931,7 @@ public class Slip
 
     public string kind() => this.code == null ? "null" : "value";
 
-    public void keep(int? held) { this.extra = held; }
+    public void clear() { this.extra = null; }
 
     public string more() => this.extra == null ? "null" : "value";
 }
@@ -947,7 +947,7 @@ $slip->kind();                       // "value"
 $slip->code = null;
 $slip->kind();                       // "null": a written null is a value
 (new App\Slip())->kind();            // throws: "App.Slip.code is read before its first write."
-$slip->keep(null);
+$slip->clear();
 $slip->more();                       // "null"
 (new App\Slip())->more();            // throws: "App.Slip.extra is read before its first write."
 ```
