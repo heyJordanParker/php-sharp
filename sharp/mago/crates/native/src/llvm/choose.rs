@@ -183,9 +183,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (one, two) = (self.cost_of(first)?, self.cost_of(second)?);
                 let by = numbered(*operator, first, second).map(|(_, by)| by);
                 let checked = match operator {
-                    Binary::Add | Binary::Subtract => !self.proven.is_exact(expression),
+                    Binary::Add | Binary::Subtract => !self.is_exact(expression),
                     // A product by a number the source writes takes few steps.
-                    Binary::Multiply if by.is_some() => !self.proven.is_exact(expression),
+                    Binary::Multiply if by.is_some() => !self.is_exact(expression),
                     Binary::Divide | Binary::Remainder if by.is_some_and(|by| by > 1 && by.count_ones() == 1) => false,
                     Binary::ShiftLeft | Binary::ShiftRight if by.is_some_and(|by| (0..64).contains(&by)) => false,
                     Binary::BitwiseAnd | Binary::BitwiseOr | Binary::BitwiseXor => false,

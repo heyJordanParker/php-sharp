@@ -110,6 +110,7 @@ mod ready;
 mod rooms;
 mod scattered;
 mod sources;
+mod spans;
 mod spelled;
 mod statics;
 mod trace;
@@ -540,6 +541,7 @@ fn emit<'context>(
     let runs = known::run_by_slot(program);
     let keys_throw = keys::may_throw(program);
     let queues = program.functions.iter().any(takes_first);
+    let spans = spans::Spans::of(program);
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -785,6 +787,7 @@ fn emit<'context>(
         rows: Vec::new(),
         targets: Vec::new(),
         proven: loops::Proven::default(),
+        spans: &spans,
         in_case: None,
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
@@ -2232,6 +2235,8 @@ struct Writer<'context, 'program, 'body> {
     targets: Vec<loops::Target<'context>>,
     /// The checks the code being written needs none of.
     proven: loops::Proven,
+    /// What is known of the numbers of the whole program.
+    spans: &'body spans::Spans,
     /// What must hold for a sum being written to throw, where it is worked out in either case.
     in_case: Option<choose::Case<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
@@ -4314,6 +4319,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
     }
 
+    /// Says between which numbers the field that was read always is.
+    fn bound(&self, read: BasicValueEnum<'context>, class: ClassId, field: usize) -> Result<(), Failure> {
+        let (Some(span), Some(read)) = (self.spans.field(self.families[class.0], field), read.as_instruction_value())
+        else {
+            return Ok(());
+        };
+        if self.classes[class.0].fields[field] != Type::Int || read.get_opcode() != InstructionOpcode::Load {
+            return Ok(());
+        }
+        // The range goes round from the highest `int` to the lowest.
+        let [low, past] =
+            [span.low, span.high + 1].map(|end| self.context.i64_type().const_int(end as u64, true).into());
+        let range = self.context.metadata_node(&[low, past]);
+        read.set_metadata(range, self.context.get_kind_id("range")).map_err(|_| Failure::new("a read takes no range"))
+    }
+
     /// Says what kind of memory a store writes.
     fn tag_store(&self, access: InstructionValue<'context>, memory: Memory) -> Result<(), Failure> {
         let zero = self.context.i64_type().const_zero().into();
@@ -4493,6 +4514,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(true)
     }
 
+    /// Whether the operator never overflows, in the loop being written or anywhere.
+    fn is_exact(&self, operator: &Expression) -> bool {
+        self.proven.is_exact(operator) || self.spans.is_exact(operator)
+    }
+
     /// Whether two `string`s hold, or don't hold, the same bytes.
     fn equals(
         &self,
@@ -4521,8 +4547,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(missing, after, both)?;
         self.builder.position_at_end(both);
         let ([_, one], [_, two]) = (self.held_text(left)?, self.held_text(right)?);
-        let alike =
-            self.builder.build_int_compare(IntPredicate::EQ, one.into_int_value(), two.into_int_value(), "")?;
+        let alike = self.builder.build_int_compare(IntPredicate::EQ, one.into_int_value(), two.into_int_value(), "")?;
         self.builder.build_conditional_branch(alike, compares, after)?;
         self.builder.position_at_end(compares);
         let asked = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?;
@@ -5066,6 +5091,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (object, lent, slot, kind) = self.field(object, *class, *index, (&[], false))?;
                 let value = self.builder.build_load(kind, slot, "")?;
                 self.tag(value, Memory::Field(self.families[class.0], *index))?;
+                self.bound(value, *class, *index)?;
                 self.written(object, lent, value, *class, *index)?;
                 self.retain(value)?;
                 self.let_go(object, lent)?;
@@ -5118,6 +5144,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Unary(unary, operand) => {
                 let operand = self.value(operand)?;
                 match unary {
+                    Unary::NegateInt if self.spans.is_exact(expression) => {
+                        self.builder.build_int_nsw_neg(operand.into_int_value(), "")?.into()
+                    }
                     Unary::NegateInt => {
                         let zero = integer.const_zero();
                         self.checked("llvm.ssub.with.overflow", zero, operand.into_int_value())?.into()
@@ -5128,7 +5157,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
-                if let Some(value) = self.linear(expression)? {
+                if !self.is_exact(expression)
+                    && let Some(value) = self.linear(expression)?
+                {
                     return Ok(Some(value));
                 }
                 let (lhs, left_lent) = if *kind == Type::Text {
@@ -5168,12 +5199,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
-                    Type::Int if self.proven.is_exact(expression) || near_count(expression).is_some() => {
+                    Type::Int if self.is_exact(expression) || near_count(expression).is_some() => {
                         let (lhs, rhs) = (lhs.into_int_value(), rhs.into_int_value());
                         match operator {
                             Binary::Add => self.builder.build_int_nsw_add(lhs, rhs, "")?,
                             Binary::Subtract => self.builder.build_int_nsw_sub(lhs, rhs, "")?,
                             _ => self.builder.build_int_nsw_mul(lhs, rhs, "")?,
+                        }
+                        .into()
+                    }
+                    Type::Int if self.spans.is_natural(expression) => {
+                        let (lhs, rhs) = (lhs.into_int_value(), rhs.into_int_value());
+                        match operator {
+                            Binary::Divide => self.builder.build_int_unsigned_div(lhs, rhs, "")?,
+                            _ => self.builder.build_int_unsigned_rem(lhs, rhs, "")?,
                         }
                         .into()
                     }
@@ -5587,6 +5626,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
                 self.tag(value, Memory::Field(self.families[class.0], *index))?;
+                self.bound(value, *class, *index)?;
                 self.written(object, true, value, *class, *index)?;
                 value
             }
