@@ -51,7 +51,7 @@ impl Checker<'_> {
     }
 
     /// The way each type parameter of `class` may go, as its `out` or `in` says.
-    fn ways(&mut self, class: u32) -> Vec<Way> {
+    fn ways(&self, class: u32) -> Vec<Way> {
         let at = self.declarations.classes[class as usize].at;
         if at.file as usize >= self.tables.files.len() {
             return Vec::new();
@@ -110,7 +110,7 @@ impl Checker<'_> {
     }
 
     /// Whether the property `written` can be set after its object is built.
-    fn writable(&mut self, written: At) -> bool {
+    fn writable(&self, written: At) -> bool {
         if self.kind(written) == NodeKind::ComputedProperty {
             return false;
         }

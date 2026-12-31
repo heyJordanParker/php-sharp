@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public interface Outward<out T : Object> // expect: too-wide-member
+public interface Outward<out T : Object> // expect: too-wide-member, unused-class
 {
     T get();
 
