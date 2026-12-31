@@ -2617,12 +2617,6 @@ impl Checker<'_> {
             return ANY;
         };
         let operator = self.text(self.name(operator)).to_vec();
-        if operator != b"??" {
-            for side in [first, second] {
-                let held = self.type_at(side);
-                self.needed(held, side);
-            }
-        }
         match operator.as_slice() {
             b"&&" | b"||" => {
                 let left = self.condition(first);
@@ -2654,7 +2648,9 @@ impl Checker<'_> {
             }
             b"==" | b"!=" => {
                 let left = self.value(first, ANY);
+                let left = self.needed(left, first);
                 let right = self.value(second, ANY);
+                let right = self.needed(right, second);
                 self.compared(at, left, b"==");
                 self.compares_written(at, first, &operator, second);
                 self.selects(at, (first, left), (second, right));
@@ -2680,7 +2676,9 @@ impl Checker<'_> {
             }
             _ => {
                 let left = self.value(first, ANY);
+                let left = self.needed(left, first);
                 let right = self.value(second, ANY);
+                let right = self.needed(right, second);
                 let compares = matches!(operator.as_slice(), b"<" | b">" | b"<=" | b">=" | b"<=>");
                 let held = [left, right].map(|of| self.types.without(of, NULL));
                 let [first_class, second_class] = held.map(|of| self.types.shape(of) == Shape::Class);
