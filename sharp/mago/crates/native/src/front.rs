@@ -2906,9 +2906,16 @@ impl Tables {
         let index = found.unwrap_or_else(|| {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
             let cyclic = cycles::holds_objects(&fields);
+            // Each lambda has a class of its own, which a call by name finds `__invoke` in.
+            let (name, inherited) = match function {
+                Some(function) if name == b"lambda" => {
+                    (format!("lambda@{}", function.0).into_bytes(), vec![(b"__invoke".to_vec(), function)])
+                }
+                _ => (name.to_vec(), Vec::new()),
+            };
             let class = mir::Class {
                 late: Vec::new(),
-                name: name.to_vec(),
+                name,
                 fields,
                 methods,
                 cases: Vec::new(),
@@ -2918,7 +2925,7 @@ impl Tables {
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),
-                inherited: Vec::new(),
+                inherited,
                 parent: Vec::new(),
                 above: Vec::new(),
                 interface: false,
@@ -3980,10 +3987,24 @@ impl Tables {
         mir::FunctionId(self.first_added_function + added.functions.len() - 1)
     }
 
-    fn write_function(&self, number: mir::FunctionId, function: mir::Function) {
+    fn write_function(&self, number: mir::FunctionId, mut function: mir::Function) {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        // A lambda's function is its class's `__invoke`.
+        if function.name == b"lambda"
+            && let Some(class) = added.classes.iter().find(|class| class.methods.first() == Some(&Some(number)))
+        {
+            function.name = [class.name.as_slice(), b"::__invoke"].concat();
+        }
         if let Some(place) = added.functions.get_mut(number.0 - self.first_added_function) {
             *place = Some(function);
+        }
+    }
+
+    /// Gives the lambda's class the parameters its function takes, which a call by name checks.
+    fn sign_lambda(&self, class: mir::ClassId, function: mir::FunctionId, taken: Vec<mir::Taken>) {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(class) = added.classes.get_mut(class.0 - self.layouts.len()) {
+            class.signatures.push((function, taken));
         }
     }
 }
@@ -14480,6 +14501,12 @@ impl<'program, 'check> Front<'program, 'check> {
             .filter(|found| matches!(found, Concrete::Function(..)))
             .and_then(|found| type_of::type_text(&body.tables.templates, &body.tables.interfaces, &found));
         let class = body.tables.add_valued_class(b"lambda", fields, Some(number), value);
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        if let Some(Concrete::Function(_, written, _)) = &found
+            && let Some(taken) = body.tables.lambda_taken(written, taken)
+        {
+            body.tables.sign_lambda(class, number, taken);
+        }
 
         let mut inner = Body {
             awaits,

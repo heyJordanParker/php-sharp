@@ -683,6 +683,35 @@ impl Tables {
         Some((signature.id, taken))
     }
 
+    /// The parameters of a lambda whose class a call by name checks, or none where it takes no object.
+    pub(super) fn lambda_taken(
+        &self,
+        written: &[Concrete],
+        parameters: &[(&mago_syntax::cst::FunctionLikeParameter<'_>, Type)],
+    ) -> Option<Vec<mir::Taken>> {
+        if !parameters.iter().any(|(_, kind)| *kind == Type::Object) {
+            return None;
+        }
+        let mut taken = Vec::new();
+        for (at, ((_, kind), written)) in parameters.iter().zip(written).enumerate() {
+            let shown = type_text(&self.templates, &self.interfaces, written).unwrap_or_default();
+            let object = match kind {
+                Type::Object => {
+                    let classes = self.accepted_by(written)?;
+                    let shown_text = String::from_utf8_lossy(&shown);
+                    let told = format!("lambda(): Argument #{} must be of type {shown_text}, \0 given", at + 1);
+
+                    Some(mir::ClassCheck { classes, name: shown, told: told.into_bytes() })
+                }
+                _ => None,
+            };
+            let name = format!("$arg{at}").into_bytes();
+            taken.push(mir::Taken { name, written: Vec::new(), mask: None, default: None, object, convert: None });
+        }
+
+        Some(taken)
+    }
+
     /// The classes of the program an object of the type may be of, or none for a type that is no class.
     fn accepted_by(&self, written: &Concrete) -> Option<Vec<mir::ClassId>> {
         match written {
