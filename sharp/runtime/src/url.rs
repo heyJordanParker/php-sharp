@@ -510,8 +510,38 @@ pub(crate) fn post_variables(text: &[u8], warn: &mut Warn<'_>) -> Array {
     variables
 }
 
+/// The variables of a request's `cookie` header, as PHP reads `$_COOKIE`: the first of a plain name stays.
+pub fn cookies(header: &[u8], warn: &mut Warn<'_>) -> Array {
+    let mut cookies = Array::new();
+    let pairs = header.split(|&byte| byte == b';').map(|pair| pair.trim_ascii_start());
+    for (count, pair) in pairs.filter(|pair| !matches!(pair.first(), None | Some(b'='))).enumerate() {
+        if count == MOST_VARIABLES {
+            warn("Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini.");
+            break;
+        }
+        let (name, value) = match memchr(b'=', pair) {
+            Some(at) => (&pair[..at], rawurldecode(&pair[at + 1..])),
+            None => (pair, Vec::new()),
+        };
+        let value = Mixed::text(&value);
+        if name.contains(&b'[') {
+            register(&mut cookies, name.to_vec(), value);
+            continue;
+        }
+        let mut read = Array::new();
+        register(&mut read, name.to_vec(), value);
+        for (key, value) in &read {
+            if cookies.get(&key).is_none() {
+                cookies.insert(key, value);
+            }
+        }
+    }
+
+    cookies
+}
+
 /// `php_register_variable_ex`: puts `value` where a name such as `a[b][]` says.
-pub(crate) fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
+pub fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let spaces = name.iter().take_while(|&&byte| byte == b' ').count();
     name.drain(..spaces);
     // The name as it was given, as far as a forbidden prefix reaches.

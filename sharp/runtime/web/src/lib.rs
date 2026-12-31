@@ -20,6 +20,7 @@ use sharp_runtime::{compiled, console, database, handlers, heap, owners, statics
 use sharp_server::{App, Request, Serving, Settings};
 
 mod request;
+mod superglobals;
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
 type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
@@ -175,6 +176,7 @@ pub unsafe extern "C" fn sharp_serve(
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(heap::share);
     heap::limit_to(limit, exhausted);
     serve();
+    statics::answer_superglobals(superglobals::first_of);
     c_int::from(
         sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
             != ExitCode::SUCCESS,

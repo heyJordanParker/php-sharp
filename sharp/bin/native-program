@@ -2983,6 +2983,102 @@ if [[ $(sed 's|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; th
   exit 1
 fi
 echo "The native web app answered its routes."
+
+# Package code reads each request's own superglobals, as php-http fills them, also while others wait.
+mkdir -p "$project/globals/app"
+cd "$project/globals"
+printf '[workspace]\nname = "app/globals"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Reads.php <<'PHP'
+<?php
+
+namespace App;
+
+final class Reads
+{
+    public static function request(): string
+    {
+        return "{$_SERVER['REQUEST_METHOD']} {$_GET['n']} {$_POST['p']} {$_COOKIE['c']} {$_SERVER['HTTP_X_N']}\n";
+    }
+
+    public static function all(): string
+    {
+        $file = $_FILES['f'];
+        $lines = [
+            [$_SERVER['REQUEST_URI'], $_SERVER['QUERY_STRING'], json_encode($_GET), json_encode($_POST)],
+            [json_encode($_COOKIE), json_encode($_REQUEST)],
+            [$file['name'], $file['full_path'], $file['type'], file_get_contents($file['tmp_name']), $file['error']],
+            [$file['size'], $_FILES['none']['error'], $_SERVER['AUTH_TYPE'], $_SERVER['PHP_AUTH_USER']],
+            [$_SERVER['PHP_AUTH_PW'], $_SERVER['SERVER_NAME'], $_SERVER['SERVER_PROTOCOL'], $_SERVER['SCRIPT_NAME']],
+            [$_SERVER['REQUEST_TIME'] > 0 ? 'timed' : 'untimed', isset($_SERVER['PATH']) ? 'environment' : 'request'],
+        ];
+
+        return implode("\n", array_map(static fn (array $line): string => implode(' ', $line), $lines));
+    }
+}
+PHP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+extern Reads uses any;
+
+public class Web
+{
+    public Web(private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        if (context.request.headers["X-N"] == null) {
+            context.response.write(Reads.all());
+
+            return;
+        }
+
+        context.response.write(Reads.request());
+        await this.clock.sleep(Duration.ofSeconds(1));
+        context.response.write(Reads.request());
+    }
+}
+SHARP
+"$sharp" debug native "$project/read-globals" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo globals-address
+"$project/read-globals" --listen 127.0.0.1:0 > globals-address &
+server=$!
+read -r -t 30 _ _ _ address < globals-address
+printf 'first' > note.txt
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --user jo:secret \
+  --header 'cookie: a=1; a=2; b[x]=%20y' --form 'p=q' --form 'f=@note.txt;filename=dir/note.txt' \
+  --form 'none=@note.txt;filename=' "${address%/}/path?a.b=1&c%5B%5D=2")"
+curls=()
+for ((request = 0; request < 64; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 3 --header "x-n: $request" \
+    --header "cookie: c=$request" --data "p=$request" "${address%/}/?n=$request" > "globals-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+expected='/path?a.b=1&c%5B%5D=2 a.b=1&c%5B%5D=2 {"a_b":"1","c":["2"]} {"p":"q"}'$'\n'
+expected+='{"a":"1","b":{"x":" y"}} {"a_b":"1","c":["2"],"p":"q","a":"1","b":{"x":" y"}}'$'\n'
+expected+='note.txt dir/note.txt text/plain first 0'$'\n''5 4 Basic jo'$'\n'
+expected+='secret 127.0.0.1 HTTP/1.1 /read-globals'$'\n''timed request'
+if [[ $output != "$expected" ]]; then
+  echo "The native web program gave package code these superglobals: $output" >&2
+  exit 1
+fi
+for ((request = 0; request < 64; request++)); do
+  expected="POST $request $request $request $request"
+  if [[ $(<"globals-$request") != "$expected"$'\n'"$expected" ]]; then
+    echo "The native web program gave waiting request $request: $(<"globals-$request")" >&2
+    exit 1
+  fi
+done
+echo "Package code of the native web program read each request's own superglobals."
 }
 
 timeouts() {

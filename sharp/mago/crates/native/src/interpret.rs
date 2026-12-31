@@ -25,6 +25,7 @@ use sharp_runtime::library;
 use sharp_runtime::library::Interpreted;
 use sharp_runtime::library::Running;
 use sharp_runtime::library::interpreting;
+use sharp_runtime::listed;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -635,6 +636,14 @@ enum Instruction {
     Variables {
         to: Register,
         scope: u32,
+    },
+    /// PHP's `compact` of the variables `held` has, for the names in `named`.
+    Compact {
+        to: Register,
+        held: Register,
+        named: Register,
+        file: u32,
+        line: u32,
     },
     Run {
         to: Register,
@@ -2172,6 +2181,14 @@ fn turns(
                 Instruction::Variables { to, scope } => {
                     let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
                     value!(to) = Mixed::Array(variables_of(held, v));
+                }
+                Instruction::Compact { to, held, named, file, line } => {
+                    let (Mixed::Array(held), Mixed::Array(named)) = (&value!(held), &value!(named)) else {
+                        return Err(Fault::Form);
+                    };
+                    let file = written.texts.get(file as usize).ok_or(Fault::Form)?;
+                    let found = listed::sharp_compact(held.clone(), named.clone(), file.clone(), i64::from(line));
+                    value!(to) = Mixed::Array(found);
                 }
                 Instruction::Run { to, runs, code: run, once, file, scope } => {
                     let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;

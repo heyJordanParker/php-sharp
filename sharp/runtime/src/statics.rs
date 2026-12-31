@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStringExt;
+use std::sync::OnceLock;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -160,18 +161,30 @@ pub fn keep(key: Vec<u8>, value: Shared) {
     HELD.with_borrow_mut(|held| held.insert(key, value));
 }
 
+/// Gives what a superglobal of a name starts as for the web request the thread answers, and `None` outside one or for
+/// a name a request gives nothing.
+static OF_REQUEST: OnceLock<OfRequest> = OnceLock::new();
+
+pub type OfRequest = fn(&[u8]) -> Option<Mixed>;
+
+/// What a web program calls before it serves, so that its superglobals hold each request's values.
+pub fn answer_superglobals(of_request: OfRequest) {
+    let _ = OF_REQUEST.set(of_request);
+}
+
 /// What a superglobal of the name holds for the request, made by the first code that names it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_superglobal(name: ManuallyDrop<Text>) -> Shared {
     found(&name).unwrap_or_else(|| {
-        let shared = Shared::new(first_of(&name));
+        let first = OF_REQUEST.get().and_then(|of_request| of_request(&name)).unwrap_or_else(|| first_of(&name));
+        let shared = Shared::new(first);
         keep(name.to_vec(), shared.clone());
 
         shared
     })
 }
 
-/// What a superglobal starts as in a program no web request runs.
+/// What a superglobal starts as where no web request gives it.
 fn first_of(name: &[u8]) -> Mixed {
     let text = |bytes: Vec<u8>| Mixed::String(Text::new(bytes));
     let mut held = Array::new();

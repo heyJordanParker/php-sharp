@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ptr::NonNull;
+use std::time::SystemTime;
 
 use sharp_runtime::console;
 use sharp_runtime::mixed::Mixed;
@@ -18,6 +19,7 @@ use sharp_server::Request;
 
 thread_local! {
     static REQUEST: Cell<Option<NonNull<Request<'static>>>> = const { Cell::new(None) };
+    static STARTED: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
     static HEAD: RefCell<Head> = const { RefCell::new(Head::new()) };
 }
 
@@ -56,17 +58,25 @@ fn names(line: &[u8], name: &[u8]) -> bool {
 /// What a waiting request takes off its thread.
 pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
+    started: SystemTime,
     head: Head,
     posted: upload::Posted,
     routed: routing::Routed,
 }
 
 pub(crate) fn take() -> Held {
-    Held { request: REQUEST.take(), head: take_head(), posted: upload::take(), routed: routing::take() }
+    Held {
+        request: REQUEST.take(),
+        started: STARTED.get(),
+        head: take_head(),
+        posted: upload::take(),
+        routed: routing::take(),
+    }
 }
 
 pub(crate) fn put(held: Held) {
     REQUEST.set(held.request);
+    STARTED.set(held.started);
     HEAD.set(held.head);
     upload::put(held.posted);
     routing::put(held.routed);
@@ -79,6 +89,7 @@ pub(crate) fn put(held: Held) {
 /// Gives the status of a request whose upload failed, which `main` doesn't run for.
 pub(crate) fn begin(request: &Request<'_>) -> Result<(), i32> {
     REQUEST.set(Some(NonNull::from(request).cast()));
+    STARTED.set(SystemTime::now());
     drop(take_head());
     let content_type = request.fields.iter().find(|field| field.name.bytes().eq_ignore_ascii_case(b"content-type"));
     match content_type {
@@ -98,9 +109,14 @@ pub(crate) fn take_head() -> Head {
 }
 
 /// What `read` gives of the request this thread answers, or nothing outside a request.
-fn read<T: Default>(read: impl FnOnce(&Request<'_>) -> T) -> T {
+pub(crate) fn read<T: Default>(read: impl FnOnce(&Request<'_>) -> T) -> T {
     // SAFETY: `begin` holds the pointer only while the request it points at lives.
     REQUEST.get().map(|request| read(unsafe { request.as_ref() })).unwrap_or_default()
+}
+
+/// When the request this thread answers came in.
+pub(crate) fn started() -> SystemTime {
+    STARTED.get()
 }
 
 fn text(bytes: impl FnOnce(&Request<'_>) -> Vec<u8>) -> Text {

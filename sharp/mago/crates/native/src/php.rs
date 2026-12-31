@@ -3847,7 +3847,7 @@ impl<'program> Front<'program> {
             ForeachTarget::Value(target) => (None, target.value),
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
-        let referenced = if self.script { None } else { reference::referenced_value(value) };
+        let referenced = reference::referenced_value(value);
         // PHP finds the array of a loop by reference once, however its keys change while it runs.
         let found = match each.expression {
             Expression::ArrayAccess(_) if referenced.is_some() => self.hold_indexes(body, each.expression, written)?,
@@ -5830,7 +5830,7 @@ impl<'program> Front<'program> {
         if !self.script && name == b"extract" {
             return self.extract_variables(body, expression, &arguments);
         }
-        if !self.script && !self.scoped && name == b"compact" {
+        if !self.scoped && name == b"compact" {
             return self.compact_variables(body, expression, &arguments);
         }
         if let ([object, held, value, class], b"sharp_write_property") = (arguments.as_slice(), name.as_slice()) {

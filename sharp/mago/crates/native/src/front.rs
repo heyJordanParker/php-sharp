@@ -2640,6 +2640,12 @@ impl Tables {
         let reaches =
             holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, made)).collect()).collect();
         layouts.append(&mut statics_layouts);
+        // The singletons' class has its id from before the interfaces' layouts, so it comes first.
+        let worker = worker.map(|(class, building, ending)| {
+            layouts.push(class);
+
+            (mir::ClassId(layouts.len() - 1), building, ending)
+        });
         // Plain PHP reads an interface's constants through the interface, and takes its default bodies from the
         // trait `<Interface>\Defaults`.
         let mut interface_reads: HashMap<Vec<u8>, Vec<(Vec<u8>, mir::FunctionId)>> = HashMap::default();
@@ -2742,11 +2748,6 @@ impl Tables {
                 layouts.push(defaults);
             }
         }
-        let worker = worker.map(|(class, building, ending)| {
-            layouts.push(class);
-
-            (mir::ClassId(layouts.len() - 1), building, ending)
-        });
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
