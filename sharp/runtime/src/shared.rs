@@ -27,6 +27,7 @@ pub struct Shared(Reference);
 
 /// What follows the header: the value's word, then what the word is, and the property of an object it stands for where
 /// it is a reference to one, which holds no value of its own.
+#[repr(C)]
 struct Held(Cell<Slot>, Option<(Reference, Vec<u8>, Vec<u8>)>);
 
 impl Body for Held {

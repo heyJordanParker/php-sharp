@@ -39,6 +39,8 @@ pub struct Posted {
     fields: Array,
     /// In the order `$_FILES` lists them.
     files: Vec<File>,
+    /// What `$_FILES` starts as, which also has each field no file was chosen for.
+    superglobal: Array,
     /// Each temporary file the reading wrote.
     uploaded: Vec<Vec<u8>>,
 }
@@ -84,6 +86,18 @@ pub fn end() {
     for path in POSTED.take().uploaded {
         let _ = std::fs::remove_file(OsStr::from_bytes(&path));
     }
+}
+
+/// What `$_POST` starts as.
+#[must_use]
+pub fn posted_fields() -> Array {
+    POSTED.with_borrow(|posted| posted.fields.clone())
+}
+
+/// What `$_FILES` starts as.
+#[must_use]
+pub fn posted_files() -> Array {
+    POSTED.with_borrow(|posted| posted.superglobal.clone())
 }
 
 /// The fields of the form, as compiled code holds a `Map<int|string, Any?>`.
@@ -263,6 +277,25 @@ fn brackets_close(name: &[u8]) -> bool {
     open == 0
 }
 
+/// Puts one posted file in `$_FILES` as PHP does: each of its values under its own key, then what the brackets of the
+/// field's name say.
+fn list(files: &mut Array, field: &[u8], file_name: &[u8], file: Option<&File>) {
+    let (base, rest) = field.split_at(memchr(b'[', field).unwrap_or(field.len()));
+    let text = |bytes: &[u8]| Mixed::text(bytes);
+    let values = [
+        ("name", text(file.map_or(&[][..], |file| &file.file_name))),
+        ("full_path", text(file_name)),
+        ("type", text(file.map_or(&[][..], |file| &file.content_type))),
+        ("tmp_name", text(file.map_or(&[][..], |file| &file.path))),
+        // `UPLOAD_ERR_OK`, or `UPLOAD_ERR_NO_FILE`.
+        ("error", Mixed::Int(if file.is_some() { 0 } else { 4 })),
+        ("size", Mixed::Int(file.map_or(0, |file| file.size))),
+    ];
+    for (key, value) in values {
+        url::register(files, [base, b"[", key.as_bytes(), b"]", rest].concat(), value);
+    }
+}
+
 /// The bytes of `name` before its first NUL, where PHP's C reads a name to.
 fn to_nul(mut name: Vec<u8>) -> Vec<u8> {
     name.truncate(memchr(0, &name).unwrap_or(name.len()));
@@ -346,6 +379,7 @@ fn multipart(posted: &mut Posted, content_type: &[u8], body: &[u8]) -> Result<()
         }
         // A field with no file chosen gives none, and takes the place of the one before it.
         if file_name.is_empty() {
+            list(&mut posted.superglobal, &name, b"", None);
             url::register(&mut listed, name, Mixed::Null);
             continue;
         }
@@ -374,14 +408,16 @@ fn multipart(posted: &mut Posted, content_type: &[u8], body: &[u8]) -> Result<()
         let base = file_name.rsplit(|&byte| byte == b'/' || byte == b'\\').next().unwrap_or_default();
         let kind = kind.unwrap_or_default();
         let kind = &kind[..memchr(b';', &kind).unwrap_or(kind.len())];
-        url::register(&mut listed, name, Mixed::Int(read.len() as i64));
-        read.push(Some(File {
+        let file = File {
             name: Vec::new(),
             file_name: base.to_vec(),
             content_type: kind.to_vec(),
             size: data.len() as i64,
             path,
-        }));
+        };
+        list(&mut posted.superglobal, &name, &file_name, Some(&file));
+        url::register(&mut listed, name, Mixed::Int(read.len() as i64));
+        read.push(Some(file));
     }
     // A field with a number for its name is one PHP# leaves out, as php-http does.
     for (key, value) in &listed {
