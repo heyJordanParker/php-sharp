@@ -3615,6 +3615,8 @@ impl Tables {
             parts,
         ]);
         if element.is_counted() {
+            // The list of the values takes the memory that the parts were merged through.
+            body.push(mir::Statement::End(sorted));
             body.push(mir::Statement::Set(result, empty(element)));
             body.extend(each(mir::Statement::Append(mir::Place::Local(result), value(read(left)))));
         }
