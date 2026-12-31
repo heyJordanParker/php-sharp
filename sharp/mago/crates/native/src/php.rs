@@ -339,6 +339,7 @@ fn lower_reached(
         static_locals: HashMap::default(),
         scoped: false,
         weighed: HashSet::default(),
+        bounded: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
         first,
@@ -772,6 +773,8 @@ struct Front<'program> {
     /// The variables the method being written asks `is_int` or `is_float` of, whose sum, difference, product or
     /// negation may be the `float` PHP makes of an `int` past its range.
     weighed: HashSet<Vec<u8>>,
+    /// Whether the statement being written steps the counter its loop's condition bounds, which stays in an `int`.
+    bounded: bool,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -1283,6 +1286,49 @@ fn weighed_variables(node: Node<'_, '_>, weighed: &mut HashSet<Vec<u8>>) {
         weighed.insert(variable.name.to_vec());
     }
     visit_code(node, &mut |child| weighed_variables(child, weighed));
+}
+
+/// Whether two written numbers give a sum, difference or product in the range of an `int`.
+fn never_past(operator: mir::Binary, lhs: &mir::Expression, rhs: &mir::Expression) -> bool {
+    let (&mir::Expression::Int(one), &mir::Expression::Int(two)) = (lhs, rhs) else {
+        return false;
+    };
+
+    match operator {
+        mir::Binary::Add => one.checked_add(two).is_some(),
+        mir::Binary::Subtract => one.checked_sub(two).is_some(),
+        mir::Binary::Multiply => one.checked_mul(two).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a loop's step adds 1 to the variable its condition holds below another value, or takes 1 from one it holds
+/// above, which leaves it in the range of an `int`.
+fn bounds(condition: &Expression<'_>, step: &Expression<'_>) -> bool {
+    let (counter, up) = match step {
+        Expression::UnaryPostfix(unary) => {
+            (unary.operand, matches!(unary.operator, UnaryPostfixOperator::PostIncrement(_)))
+        }
+        Expression::UnaryPrefix(unary) => match unary.operator {
+            UnaryPrefixOperator::PreIncrement(_) => (unary.operand, true),
+            UnaryPrefixOperator::PreDecrement(_) => (unary.operand, false),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let (Expression::Variable(Variable::Direct(counter)), Expression::Binary(binary)) = (counter, condition) else {
+        return false;
+    };
+    let Expression::Variable(Variable::Direct(held)) = binary.lhs else {
+        return false;
+    };
+    let strict = match binary.operator {
+        BinaryOperator::LessThan(_) => up,
+        BinaryOperator::GreaterThan(_) => !up,
+        _ => false,
+    };
+
+    strict && held.name == counter.name
 }
 
 /// The sides and the runtime's operator of a `+`, `-`, `*` or negation, each of which may pass the range of an `int`.
@@ -3812,8 +3858,12 @@ impl<'program> Front<'program> {
                 let before = body.set.clone();
                 let turn = self.statements(body, r#for.body.statements())?;
                 let mut step = Vec::new();
+                let conditions = r#for.conditions.iter().next();
                 for increment in r#for.increments.iter() {
-                    step.push(self.effect(body, increment)?);
+                    self.bounded = conditions.is_some_and(|condition| bounds(condition, increment));
+                    let written = self.effect(body, increment);
+                    self.bounded = false;
+                    step.push(written?);
                 }
                 body.set = before;
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
@@ -5175,7 +5225,10 @@ impl<'program> Front<'program> {
         // The runtime throws the `DivisionByZeroError` a package catches, so a `%` that may divide by zero is its.
         let remainder = operator == mir::Binary::Remainder;
         let checked = remainder && !self.script && !never_zero(&rhs.0);
-        if both && !checked && !(remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
+        // An `int` past its range is a `float`, so a sum of two is of any type unless it is known to be in range.
+        let past = lhs.1 == Type::Int && rhs.1 == Type::Int && !remainder && !self.bounded;
+        let past = past && !never_past(operator, &lhs.0, &rhs.0);
+        if both && !past && !checked && !(remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
             let (lhs, rhs, kind) = self.alike(node, lhs, rhs)?;
 
             return Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), kind));
@@ -5386,7 +5439,9 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::Negation(_) => {
                     let (value, kind) = self.value(body, unary.operand)?;
                     let operator = match kind {
-                        Type::Int => mir::Unary::NegateInt,
+                        Type::Int if matches!(value, mir::Expression::Int(held) if held != i64::MIN) => {
+                            mir::Unary::NegateInt
+                        }
                         Type::Float => mir::Unary::NegateFloat,
                         // PHP multiplies a value of any type by -1.
                         _ => {
