@@ -251,8 +251,7 @@ unsafe extern "C" fn get_traits(_: *const c_void, arguments: *const Words, count
     })
 }
 
-/// `ReflectionObject::getTypeArguments()`: the type of each type argument of the object's class, as its class value
-/// writes it.
+/// `ReflectionObject::getTypeArguments()`: the type of each type argument of the object's class, as PHP# writes it.
 unsafe extern "C" fn get_type_arguments(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     let values = taken(unsafe { passed(arguments, count) });
@@ -266,7 +265,9 @@ unsafe extern "C" fn get_type_arguments(_: *const c_void, arguments: *const Word
     });
     let mut listed = Array::new();
     for argument in value.iter().flat_map(|value| crate::class_value::arguments(value)) {
-        listed.push(Mixed::String(Text::new(argument.to_vec())));
+        // The class value writes each class as PHP does, and this gives each as PHP# does.
+        let dotted = argument.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte });
+        listed.push(Mixed::String(Text::new(dotted.collect())));
     }
 
     Words::new(Mixed::Array(listed))
