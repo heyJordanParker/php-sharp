@@ -1826,6 +1826,13 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         $folder = "$work/$id";
         $named = native_harness($root, $harness, $files);
         write_project($root, $folder, $named, $files);
+        // A package of the harness is installed, so the compiler reads it as one that Composer gives the project.
+        foreach (array_keys($named) as $path) {
+            if (!str_starts_with($path, 'app/') && is_file("$folder/$path")) {
+                put("$folder/vendor/harness/$path", file_get_contents("$folder/$path"));
+                unlink("$folder/$path");
+            }
+        }
         $externs = native_externs($root, $named);
         if ($script) {
             $externs = ($externs === '' ? "namespace App.Stubs;\n\n" : $externs) . "import Entry;\nextern Entry uses none;\n";
