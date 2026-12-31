@@ -51,6 +51,13 @@ enum Command {
         /// The master commit the result builds on.
         #[arg(long, conflicts_with = "against")]
         base: Option<String>,
+        /// The last release's commit, whose counts a master run is compared with too, so rises that each stay under
+        /// the bar can't add up unseen.
+        #[arg(long, requires = "database")]
+        release_base: Option<String>,
+        /// The messages of the commits since the last release, whose `Speed rise:` lines say a rise is wanted.
+        #[arg(long, requires = "release_base")]
+        release_messages: Option<PathBuf>,
         /// One earlier result of the same suite to compare with instead, as a change with its base on one project.
         #[arg(long)]
         against: Option<PathBuf>,
@@ -97,9 +104,15 @@ fn main() -> Result<ExitCode> {
             history::add(&database, &results)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Compare { suite, database, base, against, result, messages } => {
+        Command::Compare { suite, database, base, release_base, release_messages, against, result, messages } => {
             let baseline = match (&database, &base, &against) {
-                (Some(database), Some(base), _) => compare::Baseline::History { database, base },
+                (Some(database), Some(base), _) => compare::Baseline::History {
+                    database,
+                    base,
+                    release: release_base
+                        .as_deref()
+                        .map(|commit| compare::Release { commit, messages: release_messages.as_deref() }),
+                },
                 (_, _, Some(against)) => compare::Baseline::Result(against),
                 _ => anyhow::bail!("compare needs --database or --against"),
             };

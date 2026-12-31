@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use sharp_perf::collector::cli::instruction_metric;
 use sharp_perf::collector::compiler::Compiler;
 use sharp_perf::collector::compiler::add_laws;
 use sharp_perf::collector::compiler::collect;
@@ -11,6 +12,7 @@ use sharp_perf::collector::compiler::edited_code;
 use sharp_perf::collector::compiler::laws_of;
 use sharp_perf::collector::parse;
 use sharp_perf::compare::rises;
+use sharp_perf::compare::rises_since;
 use sharp_perf::diff::lines;
 use sharp_perf::history::Past;
 use sharp_perf::history::add;
@@ -108,6 +110,62 @@ fn a_count_past_its_bar_over_the_base_is_a_rise() {
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].row, "request.instructions_per_request");
+}
+
+/// A command-line program's count of `value` instructions, as the collector writes it.
+fn words(commit: &str, value: f64) -> Counted {
+    let metrics = BTreeMap::from([("words_instructions".to_owned(), instruction_metric(value, 0.0))]);
+    Counted {
+        suite: Suite::Cli,
+        commit: commit.to_owned(),
+        platform: "test".to_owned(),
+        metrics,
+        functions: BTreeMap::new(),
+    }
+}
+
+fn words_base(commit: &str, value: f64) -> Past {
+    Past { commit: commit.to_owned(), metrics: words(commit, value).metrics }
+}
+
+#[test]
+fn a_program_that_retires_9060_more_instructions_than_its_base_is_within_noise() {
+    let mut out = Vec::new();
+
+    let found = rises(&words("n", 4_235_400_786.0), &words_base("b", 4_235_391_726.0), false, &mut out).unwrap();
+
+    assert!(found.is_empty());
+    assert!(String::from_utf8(out).unwrap().contains("within noise"));
+}
+
+#[test]
+fn a_program_that_retires_a_tenth_of_a_percent_more_instructions_than_its_base_is_a_rise() {
+    let mut out = Vec::new();
+
+    let found = rises(&words("n", 4_239_627_118.0), &words_base("b", 4_235_391_726.0), false, &mut out).unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].row, "cli.words_instructions");
+    assert!(found[0].line.contains("the commit it builds on"), "{}", found[0].line);
+}
+
+#[test]
+fn two_rises_of_three_hundredths_of_a_percent_pass_their_bases_and_fail_the_last_release() {
+    let release = 4_235_391_726.0;
+    let first = release * 1.0003;
+    let second = first * 1.0003;
+    let mut out = Vec::new();
+
+    let each = [
+        rises(&words("first", first), &words_base("release", release), false, &mut out).unwrap(),
+        rises(&words("second", second), &words_base("first", first), false, &mut out).unwrap(),
+    ];
+    let together =
+        rises_since(&words("second", second), &words_base("release", release), "the last release", &mut out).unwrap();
+
+    assert!(each.iter().all(Vec::is_empty));
+    assert_eq!(together.len(), 1);
+    assert!(together[0].line.contains("the last release"), "{}", together[0].line);
 }
 
 #[test]

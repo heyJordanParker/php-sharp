@@ -1334,10 +1334,19 @@ jobs:
           sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" \
             --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/messages
           base="$(sharp/bin/perf-base)"
+          # master's run is compared with the last release too, whose commit production holds: rises that each stay
+          # under the bar add up unseen otherwise. The messages are those of the commits since it.
+          release=()
+          if [[ $GITHUB_REF == refs/heads/master ]]; then
+            released="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/production" --jq .object.sha)"
+            sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$released...$GITHUB_SHA" \
+              --jq '[.commits[].commit.message] | join("\n")' > sharp/build/perf/release-messages
+            release=(--release-base "$released" --release-messages /src/sharp/build/perf/release-messages)
+          fi
           status=0
           for suite in request cli; do
             sharp/docker/run sharp/build/linux-x86_64/mago/debug/sharp-perf compare --suite "$suite" \
-              --database /src/sharp/build/perf/sharp-perf.sqlite --base "$base" \
+              --database /src/sharp/build/perf/sharp-perf.sqlite --base "$base" "${release[@]}" \
               --messages /src/sharp/build/perf/messages "/src/sharp/build/perf/$suite.json" || status=1
           done
           exit "$status"
