@@ -50,6 +50,7 @@ use super::sharp_value;
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
+const USING_ENTITY: &str = "Sharp\\Data\\UsingEntity";
 const TAG: &str = "Sharp\\Tag";
 /// The structs a column holds as one value.
 const ONE_COLUMN: [&str; 4] =
@@ -148,14 +149,23 @@ impl<'lowering> Lowering<'lowering, '_> {
 
                             continue;
                         };
-                        if let Some(inverse) =
-                            self.attribute_argument(&property.attributes, INVERSE_PROPERTY, b"property")
-                        {
+                        let inverse = self.attribute_argument(&property.attributes, INVERSE_PROPERTY, b"property");
+                        let through = self
+                            .attribute_of(&property.attributes, USING_ENTITY)
+                            .and_then(|attribute| codebase.attribute_class(attribute, 0, b"entity"));
+                        if inverse.is_some() || through.is_some() {
                             let declaring = self.class_name(line, declaring);
                             let property = self.string(0, line, &name);
                             let target = self.class_name(line, target);
-                            let inverse = self.string(0, line, &inverse);
-                            lists.push(self.list_value(line, &[declaring, property, target, inverse]));
+                            let inverse = match inverse {
+                                Some(inverse) => self.string(0, line, &inverse),
+                                None => self.zval(line, sharp_value::SHARP_NULL, |_| {}),
+                            };
+                            let through = match through {
+                                Some(through) => self.class_name(line, through.original_name.as_bytes()),
+                                None => self.zval(line, sharp_value::SHARP_NULL, |_| {}),
+                            };
+                            lists.push(self.list_value(line, &[declaring, property, target, inverse, through]));
                         }
 
                         continue;
