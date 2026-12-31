@@ -1803,6 +1803,7 @@ impl<'program> Front<'program> {
                 self.use_class(class)?;
             }
         }
+        self.use_constant_holders()?;
         // A check of a `private` or `protected` method follows each class's parent, so the table needs every one.
         let mut place = 0;
         while let Some(used) = self.used.get(place) {
