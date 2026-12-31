@@ -185,7 +185,7 @@ impl Checker<'_> {
             self.found("missing-override-attribute", at);
         }
         let [mine, theirs] = [member, replaced].map(|one| self.declarations.members[one as usize].is_static);
-        if sort != Sort::Constant && mine != theirs {
+        if sort != Sort::Constant && !closed && mine != theirs {
             return self.found("incompatible-static-modifier", at);
         }
         match sort {

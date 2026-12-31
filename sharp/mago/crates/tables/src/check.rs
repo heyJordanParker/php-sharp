@@ -2670,7 +2670,7 @@ impl Checker<'_> {
         let mut elements = Vec::new();
         // Each key the code writes, and the place a value without one takes.
         let mut written_keys: Vec<Vec<u8>> = Vec::new();
-        let mut place = 0_i64;
+        let mut place = 0i64;
         for &one in parts {
             let Some(&element) = self.parts(one).first() else {
                 continue;
