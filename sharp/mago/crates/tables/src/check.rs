@@ -2834,7 +2834,8 @@ impl Checker<'_> {
                 }
                 if self.types.holds(left, NULL) || self.types.holds(right, NULL) {
                     let both = self.types.unite(left, right);
-                    self.nullable(both, at, "possibly-null-operand", "null-operand");
+                    let lone = if left == NULL || right == NULL { NULL } else { both };
+                    self.nullable(lone, at, "possibly-null-operand", "null-operand");
 
                     return ANY;
                 }
@@ -3182,7 +3183,7 @@ impl Checker<'_> {
 
             return;
         }
-        let open = matches!(self.types.shape(held), Shape::Any | Shape::Parameter | Shape::Variable);
+        let open = held != MIXED && matches!(self.types.shape(held), Shape::Any | Shape::Parameter | Shape::Variable);
         if !open && !self.types.holds(held, NULL) {
             self.found("redundant-null-coalesce", at);
         }

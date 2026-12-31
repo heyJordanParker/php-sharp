@@ -463,7 +463,9 @@ impl Checker<'_> {
     fn atom(&mut self, of: &TAtomic, scope: Scope) -> TypeId {
         match of {
             TAtomic::Null => NULL,
-            TAtomic::Mixed(_) => MIXED,
+            // Plain PHP's `mixed` holds `null` too, as `Any?` does.
+            TAtomic::Mixed(mixed) if mixed.is_non_null() => MIXED,
+            TAtomic::Mixed(_) => self.types.unite(NULL, MIXED),
             TAtomic::Void => VOID,
             TAtomic::Never => NEVER,
             TAtomic::Scalar(scalar) => match scalar {
