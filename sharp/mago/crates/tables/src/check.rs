@@ -1040,7 +1040,9 @@ impl Checker<'_> {
     /// takes it.
     fn refused_as(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str) -> &'static str {
         let argument = code == "invalid-argument";
-        if !argument && code != "invalid-return-statement" {
+        // A dropped `readonly` says nothing of how near the class comes.
+        let dropped = self.types.all[value as usize].readonly && !self.types.all[wanted as usize].readonly;
+        if dropped || !argument && code != "invalid-return-statement" {
             return code;
         }
         if argument && self.types.shape(value) == Shape::Union {
