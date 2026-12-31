@@ -12,6 +12,7 @@ use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Unary;
 use crate::walk;
 use crate::walk::Change;
 
@@ -37,10 +38,30 @@ pub(super) fn is_written(element: Element, values: &[Expression]) -> bool {
 }
 
 fn hold(function: &mut Function) {
+    walk::statements(&mut function.body, &mut Numbers);
     let mut changed = Changed(HashSet::default());
     walk::statements(&mut function.body, &mut changed);
     in_statements(&mut function.body, &changed.0);
     walk::statements(&mut function.body, &mut Reads);
+}
+
+/// Has a number below 0 be one the source writes, as `-1` is.
+struct Numbers;
+
+impl Change for Numbers {
+    fn replaces(&mut self, found: &mut Expression) -> bool {
+        let Expression::Unary(operator, value) = found else {
+            return false;
+        };
+        let number = match (operator, without_site(value)) {
+            (Unary::NegateInt, Expression::Int(number)) if *number != i64::MIN => Expression::Int(-number),
+            (Unary::NegateFloat, Expression::Float(number)) => Expression::Float(-number),
+            _ => return false,
+        };
+        *found = number;
+
+        true
+    }
 }
 
 fn fix(value: &mut Expression) {

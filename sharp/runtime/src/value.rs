@@ -1902,42 +1902,67 @@ pub extern "C" fn sharp_text_cut(
     ends: bool,
 ) -> bool {
     let (start, stop) = (start as u64, if ends { stop as u64 } else { of.len() as u64 });
+    let is_inline = std::ptr::eq(of.0.header().table.get(), &raw const INLINE);
     // A place below 0 is one far past the end here.
-    if start > stop || stop > of.len() as u64 {
+    if !is_inline || start >= stop || stop > of.len().min(UNKEPT) as u64 {
+        return cut_longer(room, &of, start, stop);
+    }
+    let bytes = of.bytes().start.cast::<u64>();
+    // SAFETY: an inline text starts where a word does, and its memory goes on to the end of the last one.
+    let first = unsafe { bytes.read() };
+    let last = if of.len() > WORD {
+        // SAFETY: as above, as the text goes on past the first word.
+        let last = unsafe { bytes.add(1) };
+        // SAFETY: as above.
+        unsafe { last.read() }
+    } else {
+        0
+    };
+    if (first | last) & HIGH != 0 {
         return false;
     }
-    let (start, length) = (start as usize, (stop - start) as usize);
-    let room = NonNull::from(room).cast::<Object<Bytes>>();
-    // SAFETY: the room goes on past what every text's object starts with.
-    let rest = unsafe { room.add(1) }.cast::<u64>();
-    let (table, at, words) = if of.len() <= UNKEPT {
-        let (first, last) = of.words();
-        if (first | last) & HIGH != 0 {
-            return false;
-        }
-        let held = (u128::from(first) | (u128::from(last) << 64)).unbounded_shr(8 * start as u32);
-        let held = held & !u128::MAX.unbounded_shl(8 * length as u32);
-
-        (&INLINE, rest.cast(), (held as u64, (held >> 64) as u64))
-    } else {
-        if !of.is_ascii() {
-            return false;
-        }
-        let part = &of[start..start + length];
-        if length <= UNKEPT {
-            (&INLINE, rest.cast(), (word_of(part, 0), word_of(part, WORD)))
-        } else {
-            // Its bytes are ASCII, as the whole text's are.
-            (&CUT, NonNull::from(part).cast(), (ASCII, 0))
-        }
-    };
-    // SAFETY: the room holds these two words after that.
-    unsafe { rest.cast::<(u64, u64)>().write(words) };
-    let header = Header { holders: Cell::new(LASTING), table: TableCell::new(table) };
-    // SAFETY: the room is the caller's own, and nothing else names it.
-    unsafe { room.write(Object { header, body: Bytes { start: at, length } }) };
+    let length = stop - start;
+    let held = (u128::from(first) | (u128::from(last) << 64)) >> (8 * start as u32);
+    let held = held & (u128::MAX >> (u128::BITS - 8 * length as u32));
+    lay_cut(room, &INLINE, None, length as usize, (held as u64, (held >> 64) as u64));
 
     true
+}
+
+/// [`sharp_text_cut`] of any text.
+#[inline(never)]
+fn cut_longer(room: &mut std::mem::MaybeUninit<CutRoom>, of: &Text, start: u64, stop: u64) -> bool {
+    if start > stop || stop > of.len() as u64 || !of.is_ascii() {
+        return false;
+    }
+    let part = &of[start as usize..stop as usize];
+    if part.len() <= UNKEPT {
+        lay_cut(room, &INLINE, None, part.len(), (word_of(part, 0), word_of(part, WORD)));
+    } else {
+        // Its bytes are ASCII, as the whole text's are.
+        lay_cut(room, &CUT, Some(NonNull::from(part).cast()), part.len(), (ASCII, 0));
+    }
+
+    true
+}
+
+/// Writes a text of the length into the room, whose bytes are where `start` says, or else the two words after it.
+#[inline(always)]
+fn lay_cut(
+    room: &mut std::mem::MaybeUninit<CutRoom>,
+    table: &'static Table,
+    start: Option<NonNull<u8>>,
+    length: usize,
+    words: (u64, u64),
+) {
+    let room = NonNull::from(room).cast::<Object<Bytes>>();
+    // SAFETY: the room goes on past what every text's object starts with.
+    let rest = unsafe { room.add(1) }.cast::<(u64, u64)>();
+    // SAFETY: the room holds these two words after that.
+    unsafe { rest.write(words) };
+    let header = Header { holders: Cell::new(LASTING), table: TableCell::new(table) };
+    // SAFETY: the room is the caller's own, and nothing else names it.
+    unsafe { room.write(Object { header, body: Bytes { start: start.unwrap_or(rest.cast()), length } }) };
 }
 
 /// `value` in decimal.

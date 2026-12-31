@@ -108,6 +108,7 @@ mod parted;
 mod patterned;
 mod ready;
 mod rooms;
+mod rows;
 mod scattered;
 mod sources;
 mod spans;
@@ -530,6 +531,7 @@ fn emit<'context>(
         scattered::with_scattered,
         flattened::with_flattened,
         lasting::with_lasting,
+        rows::with_rows,
         turns::with_turns,
         called::with_called,
     ] {

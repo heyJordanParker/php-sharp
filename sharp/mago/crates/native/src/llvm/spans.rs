@@ -203,8 +203,10 @@ struct Finds<'program> {
     locals: Vec<Vec<Cell>>,
     results: Vec<Cell>,
     fields: HashMap<(usize, usize), Cell>,
-    /// What the conditions of the loops around the code say of the locals those only change in their step.
+    /// What the conditions around the code say of locals that no code has written since.
     held: Vec<(Local, Span)>,
+    /// The locals of each function that code outside of it can write.
+    lent: Vec<Vec<Local>>,
     /// The function whose body is read.
     at: usize,
     changed: bool,
@@ -279,6 +281,7 @@ impl<'program> Finds<'program> {
             results: vec![Cell::default(); program.functions.len()],
             fields,
             held: Vec::new(),
+            lent: program.functions.iter().map(lent).collect(),
             at: 0,
             changed: false,
             marks: None,
@@ -342,81 +345,91 @@ impl<'program> Finds<'program> {
 
     fn function(&mut self, id: usize) {
         self.at = id;
+        self.held.clear();
         self.statements(&self.program.functions[id].body);
     }
 
+    /// Reads the statements. What the conditions around them say of a local holds until one of them writes it.
     fn statements(&mut self, statements: &'program [Statement]) {
-        let outside = self.held.len();
-        for (at, statement) in statements.iter().enumerate() {
+        for statement in statements {
+            let written = written_in(|found| each_statement(statement, found));
             match statement {
                 Statement::If { condition, then, otherwise } => {
+                    self.forget(&written_in(|found| each(condition, found)));
                     self.expression(condition);
-                    let around = self.held.len();
+                    let around = self.held.clone();
                     for (body, holds) in [(then, true), (otherwise, false)] {
-                        self.holds(condition, holds, body);
+                        self.says(condition, holds);
                         self.statements(body);
-                        self.held.truncate(around);
+                        self.held.clone_from(&around);
                     }
+                    self.forget(&written);
                     // What runs after a branch that leaves is what the other one leads to.
-                    let rest = &statements[at + 1..];
-                    if then.last().is_some_and(leaves) {
-                        self.holds(condition, false, rest);
-                    } else if otherwise.last().is_some_and(leaves) {
-                        self.holds(condition, true, rest);
+                    if then.last().is_some_and(leaves) && !writes(otherwise, condition) {
+                        self.says(condition, false);
+                    } else if otherwise.last().is_some_and(leaves) && !writes(then, condition) {
+                        self.says(condition, true);
                     }
                 }
                 Statement::Loop { condition, body, step, test_first } => {
+                    self.forget(&written);
+                    let around = self.held.clone();
                     self.expression(condition);
-                    let around = self.held.len();
                     if *test_first {
-                        self.holds(condition, true, body);
+                        self.says(condition, true);
                     }
+                    let first = self.held.clone();
                     self.statements(body);
-                    self.step(step);
-                    self.held.truncate(around);
+                    // A turn goes on to the step from any place in it.
+                    self.held = first;
+                    self.forget(&written_in(|found| each_in(body, found)));
+                    self.statements(step);
+                    self.held = around;
                 }
                 Statement::Try { body, catches, finally } => {
+                    self.forget(&written);
                     self.node(Node::Statement(statement));
-                    self.statements(body);
-                    for catch in catches {
-                        self.statements(&catch.body);
+                    let around = self.held.clone();
+                    let parts = catches.iter().map(|catch| &catch.body);
+                    for part in std::iter::once(body).chain(parts).chain([finally]) {
+                        self.statements(part);
+                        self.held.clone_from(&around);
                     }
-                    self.statements(finally);
                 }
                 statement => {
+                    if !sets_alone(statement) {
+                        self.forget(&written);
+                    }
                     let mut nodes = Vec::new();
                     each_statement(statement, &mut |node| nodes.push(node));
                     for node in nodes {
                         self.node(node);
                     }
+                    self.forget(&written);
                 }
             }
         }
-        self.held.truncate(outside);
     }
 
-    /// Keeps what it says of each local that neither the condition nor the body writes that the condition is true, or
-    /// that it is not.
-    fn holds(&mut self, condition: &'program Expression, is_true: bool, body: &'program [Statement]) {
-        let mut written = Vec::new();
-        let mut found = |node: Node<'_>| each_written(node, &mut |local| written.push(local));
-        each(condition, &mut |node| found(node));
-        each_in(body, &mut |node| found(node));
-        self.says(condition, is_true, &written);
+    /// Drops what the conditions said of the locals.
+    fn forget(&mut self, written: &[Local]) {
+        self.held.retain(|(local, _)| !written.contains(local));
     }
 
-    fn says(&mut self, condition: &Expression, is_true: bool, written: &[Local]) {
+    /// Keeps what it says of each local that the condition is true, or that it is not.
+    fn says(&mut self, condition: &'program Expression, is_true: bool) {
+        let written = written_in(|found| each(condition, found));
         let (operator, left, right) = match without_site(condition) {
             Expression::Binary(operator, Type::Int, left, right) => (*operator, left, right),
             Expression::And(first, second) if is_true => {
-                self.says(first, true, written);
-                return self.says(second, true, written);
+                self.says(first, true);
+                return self.says(second, true);
             }
             Expression::Or(first, second) if !is_true => {
-                self.says(first, false, written);
-                return self.says(second, false, written);
+                self.says(first, false);
+                return self.says(second, false);
             }
-            Expression::Unary(Unary::Not, condition) => return self.says(condition, !is_true, written),
+            Expression::Unary(Unary::Not, condition) => return self.says(condition, !is_true),
             _ => return,
         };
         let operator = match (operator, is_true) {
@@ -450,19 +463,9 @@ impl<'program> Finds<'program> {
                 Binary::Equal => other,
                 _ => Span { low: other.low, high: HIGHEST },
             };
-            if !written.contains(local) {
+            if !written.contains(local) && !self.lent[self.at].contains(local) {
                 self.held.push((*local, held));
             }
-        }
-    }
-
-    /// Reads a loop's step. A local it writes once still holds there what the condition said of it, and nothing after.
-    fn step(&mut self, step: &'program [Statement]) {
-        for statement in step {
-            self.statements(std::slice::from_ref(statement));
-            let mut written = Vec::new();
-            each_statement(statement, &mut |node| each_written(node, &mut |local| written.push(local)));
-            self.held.retain(|(local, _)| !written.contains(local));
         }
     }
 
@@ -736,6 +739,49 @@ impl<'program> Finds<'program> {
             }
         }
     }
+}
+
+/// The locals that what `walk` reads writes.
+fn written_in(walk: impl FnOnce(&mut dyn FnMut(Node<'_>))) -> Vec<Local> {
+    let mut written = Vec::new();
+    walk(&mut |node| each_written(node, &mut |local| written.push(local)));
+
+    written
+}
+
+/// Whether the statements write a local the condition reads.
+fn writes(statements: &[Statement], condition: &Expression) -> bool {
+    let written = written_in(|found| each_in(statements, found));
+    let mut reads = false;
+    each(condition, &mut |node| each_named(node, &mut |local| reads |= written.contains(&local)));
+
+    reads
+}
+
+/// Whether the statement only gives one local a value, and all of it is worked out before.
+fn sets_alone(statement: &Statement) -> bool {
+    let (local, value) = match statement {
+        Statement::Set(local, value) => (local, value),
+        Statement::Evaluate(value) => match without_site(value) {
+            Expression::Assign(local, value) => (local, value.as_ref()),
+            _ => return false,
+        },
+        _ => return false,
+    };
+
+    !written_in(|found| each(value, found)).contains(local)
+}
+
+/// The locals whose place the function gives away, or shares with the program's globals.
+fn lent(function: &Function) -> Vec<Local> {
+    let mut lent = Vec::new();
+    each_in(&function.body, &mut |node| match node {
+        Node::Expression(Expression::Address(local)) => lent.push(*local),
+        Node::Statement(Statement::Global(globals)) => lent.extend(globals.iter().map(|(_, local)| *local)),
+        _ => {}
+    });
+
+    lent
 }
 
 /// Which locals nothing names before the statement that first sets them, nor outside of the block it stands in.
