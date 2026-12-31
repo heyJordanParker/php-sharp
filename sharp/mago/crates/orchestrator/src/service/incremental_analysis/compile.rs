@@ -3587,13 +3587,7 @@ impl IncrementalAnalysisService {
         let tests = self.runtime_tests.get_or_init(|| {
             let all: Vec<Arc<File>> = self.database.files().collect();
 
-            let read = |file: &File| {
-                let (scanned, rows) = self.read_rows.get(&file.id)?;
-
-                (**scanned == *file).then(|| rows.as_ref())
-            };
-
-            runtime_tests(all.iter().map(AsRef::as_ref), read, &self.packages())
+            runtime_tests(all.iter().map(AsRef::as_ref), &self.packages())
         });
         let none = RuntimeTests::default();
         files
