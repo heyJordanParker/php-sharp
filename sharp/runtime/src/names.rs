@@ -1558,8 +1558,6 @@ pub(crate) fn restore(value: &Mixed, data: &Array) {
             shown(&place.name)
         );
         assert!(raise(b"error", &message), "{message}");
-
-        return;
     }
 }
 
