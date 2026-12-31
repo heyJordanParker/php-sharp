@@ -99,13 +99,17 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
 /// Writes `module`, which holds no table of the code, as the archive `object`. The units split off it are written on a
 /// thread each, and one more object holds the table, which says where the code of each is.
 pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
+    let cores = std::env::var("SHARP_UNITS")
+        .ok()
+        .and_then(|held| held.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from).min(64));
+    let least = std::env::var("SHARP_LEAST").ok().and_then(|held| held.parse().ok()).unwrap_or(LEAST);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
         let mut starting = Starting { scope, running: Vec::new(), failed: None };
         // SAFETY: the module is whole and nothing else reads it while it splits.
         let units = unsafe {
-            sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
+            sharp_split(module.as_mut_ptr(), cores, least, outside.as_ptr(), start, (&raw mut starting).cast())
         };
         // Each unit holds its own copy, so the module's memory is free for the units to use.
         drop(module);
