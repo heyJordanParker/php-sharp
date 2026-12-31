@@ -134,8 +134,9 @@ impl Checker<'_> {
                     (found.private, found.sort, found.field, found.is_static, found.at.file);
                 let name = found.name;
                 // A replacement of a parent's member is refused as one, and not as unused.
-                let replaces =
-                    above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name));
+                // A field takes the place of none.
+                let replaces = !field
+                    && above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name));
                 let column = table && sort == Sort::Property && !field && !is_static;
                 if private
                     && matches!(sort, Sort::Method | Sort::Property)

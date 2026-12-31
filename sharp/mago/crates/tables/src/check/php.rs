@@ -175,6 +175,15 @@ impl Checker<'_> {
     /// Whether the plain PHP member `member` is written `protected`.
     pub(super) fn outside_protected(&self, member: u32) -> bool {
         let declared = &self.declarations.members[member as usize];
+        if declared.sort == Sort::Property {
+            let variable = word(&[b"$", self.tables.names.text(declared.name)].concat());
+            let owner = self.outside.get(&declared.class);
+
+            return owner
+                .and_then(|&one| self.prelude.get_declaring_property(one, variable))
+                .is_some_and(|property| property.read_visibility == Visibility::Protected);
+        }
+
         declared.sort == Sort::Method
             && self
                 .outside_method(declared.class, declared.name)
