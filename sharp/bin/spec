@@ -1619,10 +1619,13 @@ function native_entry_elsewhere(array $file, array $claims): ?array
     if (preg_match('~\bpublic ' . $class . '\(~', $file['contents']) === 1) {
         return null;
     }
-    $contents = preg_replace('~^(namespace [^;]+;)~m', '$1 import App.Outcome;', $file['contents'], 1);
+    $contents = $file['contents'];
+    if (!str_contains($contents, 'import App.Outcome;')) {
+        $contents = preg_replace('~^(namespace [^;]+;)~m', '$1 import App.Outcome;', $contents, 1);
+    }
     $contents = native_claims($contents, $claims);
-    $entry = str_replace('\\', '.', $file['entry']);
-    $commands = "namespace App; import Sharp.IO.Console; import $entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
+    $namespace = str_replace('\\', '.', substr($file['entry'], 0, -strlen($class) - 1));
+    $commands = "namespace $namespace; import Sharp.IO.Console;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
 
     return [
         ['contents' => $contents, 'entry' => null] + $file,
