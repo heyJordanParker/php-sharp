@@ -67,11 +67,11 @@ impl Checker<'_> {
 
     /// Keeps what `typeof` of the type at `hint` reads: the type of any but a class alone, `Self`, and a generic class
     /// whose objects carry no type arguments, as a plain PHP one.
-    pub(super) fn typeof_test(&mut self, hint: At) {
+    pub(super) fn typeof_test(&mut self, hint: At) -> TypeId {
         let of = self.hint(hint, self.class, self.member);
         // `Self` is no type of its own here: it is the class the method is called on, which PHP's `static` names.
         if of == ANY {
-            return;
+            return of;
         }
         let generic = self.kind(self.inner_hint(hint)) == NodeKind::GenericHint;
         if self.types.shape(of) == Shape::Class && !self.is_trait(of) {
@@ -80,10 +80,12 @@ impl Checker<'_> {
             let carries = generic && !declared.parameters.is_empty() && self.sharp(class);
             let value = generic && self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Class";
             if !carries && !value {
-                return;
+                return of;
             }
         }
         self.reads(hint, of);
+
+        of
     }
 
     /// The type the hint at `hint` writes, inside the rows that only hold it.

@@ -764,7 +764,7 @@ impl Checker<'_> {
 
     /// The type `typeof(…)` at `at` names.
     fn type_of(&mut self, at: At) -> TypeId {
-        self.child(at, NodeKind::Hint).map_or(ANY, |hint| self.hint(hint, self.class, self.member))
+        self.child(at, NodeKind::Hint).map_or(ANY, |hint| self.typeof_test(hint))
     }
 
     /// The member `called` of the class value `typeof(of)`, which the class itself does not declare.
@@ -3812,9 +3812,6 @@ impl Checker<'_> {
             // `typeof(X)` is the class value of `X`, and its name wherever text is asked for.
             NodeKind::TypeOf => {
                 let written = self.type_of(at);
-                if let Some(hint) = self.child(at, NodeKind::Hint) {
-                    self.typeof_test(hint);
-                }
                 let asked = self.types.without(wanted, NULL);
                 let class = matches!(self.types.shape(asked), Shape::Class | Shape::Parameter)
                     .then(|| self.prelude(b"Sharp\\Class"))
