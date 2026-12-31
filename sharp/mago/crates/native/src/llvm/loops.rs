@@ -1240,15 +1240,19 @@ fn step_of(node: Node<'_>, local: Local) -> Vec<Option<(&Expression, i64)>> {
 }
 
 /// Whether the condition is short enough to be written twice, for the first turn and for the others, and does not leave
-/// the loop itself.
+/// the loop itself. One that multiplies is no short one: the turn mostly goes on with the same product, which LLVM works
+/// out once only where the condition stands right ahead of the turn.
 fn tests_apart(condition: &Expression) -> bool {
-    let (mut size, mut leaves) = (0, false);
+    let (mut size, mut is_whole) = (0, false);
     borrow::each(condition, &mut |node| {
         size += usize::from(!matches!(node, Node::Expression(Expression::At(..))));
-        leaves |= matches!(node, Node::Expression(Expression::Leave(..)));
+        is_whole |= matches!(
+            node,
+            Node::Expression(Expression::Leave(..) | Expression::Binary(Binary::Multiply, Type::Float, ..))
+        );
     });
 
-    !leaves && size <= TESTED_APART
+    !is_whole && size <= TESTED_APART
 }
 
 /// How many turns are written one after another ahead of the loop: all of one that counts a few, as over a list the
