@@ -636,7 +636,7 @@ impl Checker<'_> {
     }
 
     /// Whether a method of `class`, or of a class above it, is marked `[Test]`.
-    fn test_class(&mut self, class: u32) -> bool {
+    pub(super) fn test_class(&mut self, class: u32) -> bool {
         let mut classes = self.parents(class);
         classes.push(class);
         let attributes: Vec<At> = classes

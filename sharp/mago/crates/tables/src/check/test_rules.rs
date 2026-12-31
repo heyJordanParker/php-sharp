@@ -4,7 +4,6 @@ use mago_syntax::cst::NodeKind;
 
 use super::Checker;
 use crate::declarations::At;
-use crate::declarations::Sort;
 
 impl Checker<'_> {
     /// Refuses a test method of `class` that proves nothing or skips what it proves.
@@ -52,20 +51,8 @@ impl Checker<'_> {
     }
 
     /// Refuses a test class that calls a constructor above it: `sharp test` creates it with no argument.
-    pub(super) fn test_class(&mut self, class: u32) {
-        let mut all = self.ancestors(class);
-        all.push(class);
-        let tests = all.into_iter().any(|one| {
-            let members: Vec<u32> = self.declarations.classes[one as usize].members.values().copied().collect();
-
-            members.into_iter().any(|member| {
-                let declared = &self.declarations.members[member as usize];
-                let at = declared.at;
-
-                declared.sort == Sort::Method && (at.file as usize) < self.tables.files.len() && self.is_test(at)
-            })
-        });
-        if !tests {
+    pub(super) fn test_constructor(&mut self, class: u32) {
+        if !self.test_class(class) {
             return;
         }
         let at = self.declarations.classes[class as usize].at;

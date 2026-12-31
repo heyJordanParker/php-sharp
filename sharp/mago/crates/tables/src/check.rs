@@ -1142,7 +1142,7 @@ impl Checker<'_> {
     fn class(&mut self, class: u32) {
         let at = self.declarations.classes[class as usize].at;
         if self.in_tests(at.file) {
-            self.test_class(class);
+            self.test_constructor(class);
         }
         for part in self.parts(at) {
             match self.kind(part) {
