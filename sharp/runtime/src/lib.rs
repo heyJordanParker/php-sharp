@@ -14,6 +14,7 @@ mod class_constants;
 pub mod class_value;
 pub mod classes;
 pub mod clock;
+pub mod compact;
 pub mod compiled;
 pub mod console;
 pub mod constants;

@@ -21,7 +21,7 @@ use crate::walk::each_in;
 use crate::walk::parts;
 
 /// The field of the two classes.
-const TEXT: usize = 0;
+pub(crate) const TEXT: usize = 0;
 
 struct Numbers {
     /// The two classes, where the program has them.
@@ -30,10 +30,13 @@ struct Numbers {
     readers: Vec<FunctionId>,
 }
 
+pub(crate) fn is_number_class(name: &[u8]) -> bool {
+    matches!(name, b"Sharp.Decimal" | b"Sharp.BigInteger")
+}
+
 pub(crate) fn hold(program: &mut Program) {
-    let is_number = |name: &[u8]| matches!(name, b"Sharp.Decimal" | b"Sharp.BigInteger");
     let classes: Vec<usize> =
-        (0..program.classes.len()).filter(|&class| is_number(&program.classes[class].name)).collect();
+        (0..program.classes.len()).filter(|&class| is_number_class(&program.classes[class].name)).collect();
     if classes.is_empty() {
         return;
     }
@@ -57,7 +60,7 @@ pub(crate) fn hold(program: &mut Program) {
 }
 
 /// Whether the function is the `numberOf` of one of the classes, which the front has ask the runtime first.
-fn reads_number(function: &Function) -> bool {
+pub(crate) fn reads_number(function: &Function) -> bool {
     matches!(function.body.first(), Some(Statement::Set(_, Expression::Runtime("sharp_number_of", ..))))
 }
 

@@ -105,7 +105,7 @@ impl Retyper {
         let mut fields = flat.fields.to_vec();
         for (index, kind) in fields.iter_mut().enumerate() {
             let own = self.fields[flat.class].get(index).copied();
-            if let (Type::Int | Type::List(Element::Word), Some(own)) = (&kind, own) {
+            if let (Type::Int | Type::Text | Type::List(Element::Word), Some(own)) = (&kind, own) {
                 *kind = own;
             }
             self.kind(kind);

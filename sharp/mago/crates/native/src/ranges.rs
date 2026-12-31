@@ -9,7 +9,9 @@
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use crate::compact::NUMBER;
 use crate::flat::is_known;
+use crate::kinds::Kinds;
 use crate::llvm::borrow::changed_by;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
@@ -200,10 +202,7 @@ struct Finder<'program> {
     held_locals: Vec<Vec<Option<Held>>>,
     held_returns: Vec<Option<Held>>,
     held_fields: Vec<Vec<Option<Held>>>,
-    types: Vec<Vec<Type>>,
-    results: Vec<Option<Type>>,
-    /// Whether a call of the function gives what its body returns.
-    plain: Vec<bool>,
+    kinds: Kinds,
     /// The collection that an expression makes, by where the expression stands.
     made: HashMap<*const Expression, Held>,
     /// The locals that a loop, or the body of a `try`, writes.
@@ -345,9 +344,7 @@ impl<'program> Finder<'program> {
             held_locals: Vec::new(),
             held_returns: Vec::new(),
             held_fields: Vec::new(),
-            types: functions.iter().map(|function| function.locals.clone()).collect(),
-            results: functions.iter().map(|function| function.returns).collect(),
-            plain: functions.iter().map(|function| !function.asynchronous && function.yields.is_none()).collect(),
+            kinds: Kinds::of(&program.classes, functions),
             made: HashMap::default(),
             written: HashMap::default(),
             foreign: functions.iter().map(foreign).collect(),
@@ -423,9 +420,10 @@ impl<'program> Finder<'program> {
                 let Some(cell) = self.fields[index][field] else {
                     continue;
                 };
-                // A new object holds zeros, and the runtime fills an exception's.
-                let is_known = class.exception.is_none() && class.json.is_none();
-                self.put(cell, if class.exception.is_some() { Range::ALL } else { Range::of(0) });
+                // A new object holds zeros, and the runtime fills an exception and a number.
+                let is_filled = class.exception.is_some() || class.name == NUMBER;
+                let is_known = !is_filled && class.json.is_none();
+                self.put(cell, if is_filled { Range::ALL } else { Range::of(0) });
                 if !is_known || class.fields[field] == Type::MaybeInt {
                     let cell = self.cell_root(cell);
                     self.known[cell].whole = true;
@@ -449,7 +447,7 @@ impl<'program> Finder<'program> {
     }
 
     fn called_from_outside(&mut self, function: usize) {
-        for local in 0..self.types[function].len() {
+        for local in 0..self.kinds.locals[function].len() {
             self.any(function, local);
         }
         if let Some(held) = self.held_returns[function] {
@@ -813,7 +811,7 @@ impl<'program> Finder<'program> {
                         self.put(cell, value.range);
                     }
                     self.moves(value, self.held_returns[self.at]);
-                    if let Some(held) = value.held.filter(|_| !self.plain[self.at]) {
+                    if let Some(held) = value.held.filter(|_| !self.kinds.plain[self.at]) {
                         self.leaves(held);
                     }
                 }
@@ -964,7 +962,7 @@ impl<'program> Finder<'program> {
 
     /// What a call of the function gives.
     fn given(&mut self, called: usize, expression: *const Expression) -> Value {
-        if !self.plain[called] {
+        if !self.kinds.plain[called] {
             // Whoever reads what it gives at last is not followed.
             return self.unknown(expression);
         }
@@ -1136,7 +1134,7 @@ impl<'program> Finder<'program> {
                 Value::ANY
             }
             Expression::Part(value, field) => {
-                let kind = self.kind(value);
+                let kind = self.kinds.kind(self.at, value);
                 self.value(value);
                 let Some(Type::Struct(flat)) = kind else {
                     self.is_blind = true;
@@ -1471,7 +1469,7 @@ impl<'program> Finder<'program> {
     /// The runtime calls the function values among the arguments with anything.
     fn gives_functions(&mut self, arguments: &[Expression]) {
         let is_other = |kind: Option<Type>| kind.is_none_or(|kind| matches!(kind, Type::Function(_)));
-        if !arguments.iter().any(|argument| is_other(self.kind(argument))) {
+        if !arguments.iter().any(|argument| is_other(self.kinds.kind(self.at, argument))) {
             return;
         }
         let methods: HashSet<usize> =
@@ -1479,67 +1477,6 @@ impl<'program> Finder<'program> {
         for method in methods {
             self.called_from_outside(method);
         }
-    }
-
-    /// The type of the expression, where that is easy to say.
-    fn kind(&self, expression: &Expression) -> Option<Type> {
-        Some(match expression {
-            Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
-                self.types[self.at][local.0]
-            }
-            Expression::At(_, value) | Expression::Then(_, value) | Expression::Around(_, value, _) => {
-                self.kind(value)?
-            }
-            Expression::Whole(..) => Type::Int,
-            Expression::Small(width, _) => Type::Small(*width),
-            Expression::Conditional(_, one, other) => self.kind(one).or_else(|| self.kind(other))?,
-            Expression::Call(called, _) if self.plain[called.0] => self.results[called.0]?,
-            Expression::Call(..) => Type::Async,
-            Expression::Invoke(_, Some(kind), _)
-            | Expression::Index(_, _, kind)
-            | Expression::Find(_, _, kind)
-            | Expression::Lookup(_, _, _, kind)
-            | Expression::Take(_, _, _, kind)
-            | Expression::EntryKey(_, _, kind, _)
-            | Expression::EntryValue(_, _, kind, _)
-            | Expression::Runtime(_, kind, _)
-            | Expression::Given(_, kind, _)
-            | Expression::Throw(_, kind)
-            | Expression::Leave(_, kind)
-            | Expression::Null(kind)
-            | Expression::Unboxed(kind, _)
-            | Expression::Mutate(_, _, _, Some(kind)) => *kind,
-            Expression::Field(_, class, field) | Expression::SetField(_, class, field, _) => {
-                self.program.classes[class.0].fields[*field]
-            }
-            Expression::Part(value, field) => match self.kind(value)? {
-                Type::Struct(flat) => flat.fields[*field],
-                _ => return None,
-            },
-            Expression::Value(flat, ..) | Expression::Fields(flat, ..) => Type::Struct(*flat),
-            Expression::SetElement(_, _, value) | Expression::Put(_, _, Some(value), _) => self.kind(value)?,
-            Expression::Int(_)
-            | Expression::Count(_)
-            | Expression::Size(_)
-            | Expression::Places(_)
-            | Expression::TextLength(_)
-            | Expression::FloatToInt(_) => Type::Int,
-            Expression::Float(_) | Expression::IntToFloat(_) => Type::Float,
-            Expression::Bool(_) | Expression::And(..) | Expression::Or(..) | Expression::IsNull(_) => Type::Bool,
-            Expression::Binary(operator, kind, ..) if opposite(*operator).is_none() => *kind,
-            Expression::Binary(..) => Type::Bool,
-            Expression::Text(_) | Expression::Join(_) | Expression::IntToText(_) => Type::Text,
-            Expression::List(element, _) | Expression::ListJoin(element, ..) => Type::List(*element),
-            Expression::Keys(..) | Expression::Values(..) | Expression::Sorted(..) => Type::List(Element::Counted),
-            Expression::New(..)
-            | Expression::Allocate(_)
-            | Expression::Initialize(..)
-            | Expression::Case(..)
-            | Expression::Statics(_)
-            | Expression::Facts => Type::Object,
-            Expression::Table { values, .. } => Type::Table { text: false, values: *values },
-            _ => return None,
-        })
     }
 
     /// What the runtime's function gives, where that is known.

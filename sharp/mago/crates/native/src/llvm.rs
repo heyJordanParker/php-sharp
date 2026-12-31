@@ -52,6 +52,7 @@ use self::entries::Key;
 use crate::asked;
 use crate::characters;
 use crate::choices;
+use crate::compact;
 use crate::extend;
 use crate::fixed;
 use crate::flat;
@@ -295,6 +296,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     spent::spend(&mut program);
     take::take(&mut program);
     flat::flatten(&mut program);
+    compact::hold(&mut program);
     let ranges = Ranges::of(&mut program);
     let traces = emit(&context, &module, &program, &ranges, settings).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
@@ -3162,9 +3164,70 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let [_, tag] = self.words(value)?;
             return Ok(self.builder.build_int_compare(IntPredicate::EQ, tag, tag.get_type().const_zero(), "")?);
         }
+        if value.get_type().into_struct_type().count_fields() == 1 {
+            // The one struct that is asked is a number in two words.
+            let word = self.field_of(value, 0)?.into_int_value();
+            let none = word.get_type().const_int(compact::NONE.cast_unsigned(), false);
+            return Ok(self.builder.build_int_compare(IntPredicate::EQ, word, none, "")?);
+        }
         let there = self.builder.build_extract_value(value.into_struct_value(), 1, "")?.into_int_value();
 
         Ok(self.builder.build_not(there, "")?)
+    }
+
+    /// What the runtime's function on numbers in two words gives, which takes the words one by one.
+    fn of_numbers(
+        &mut self,
+        symbol: &str,
+        returns: Type,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let (mut words, mut held) = (Vec::with_capacity(arguments.len() * 2 + 1), Vec::new());
+        for argument in arguments {
+            let (value, lent) = self.lend(argument)?;
+            if !lent {
+                self.keep(value);
+                held.push(value);
+            }
+            if value.is_struct_value() {
+                words.extend([self.field_of(value, 0)?, self.field_of(value, 1)?]);
+            } else {
+                words.push(value);
+            }
+        }
+        self.kept.truncate(mark);
+        let word = self.context.i64_type();
+        let kind = value_type(self.context, returns);
+        let made = kind.is_struct_type().then(|| self.array(word.into(), &[word.const_zero().into()])).transpose()?;
+        words.extend(made.map(BasicValueEnum::from));
+        let result = if made.is_some() { self.context.ptr_type(AddressSpace::default()).into() } else { kind };
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                words.iter().map(|argument| argument.get_type().into()).collect();
+            self.module.add_function(symbol, result.fn_type(&parameters, false), None)
+        });
+        let passed: Vec<BasicMetadataValueEnum<'context>> = words.into_iter().map(Into::into).collect();
+        let call = self.builder.build_call(function, &passed, "")?;
+        let given = call.try_as_basic_value().basic().ok_or(Failure::new("a function on numbers gives nothing"))?;
+        let value = match made {
+            Some(made) => {
+                let first = self.builder.build_load(word, made, "")?;
+                let kind = kind.into_struct_type();
+                let fields = kind.get_field_type_at_index(0).ok_or(Failure::new("a number has two words"))?;
+                let fields = fields.into_struct_type().get_poison();
+                let fields = self.builder.build_insert_value(fields, first, 0, "")?;
+                let fields = self.builder.build_insert_value(fields, given, 1, "")?.into_struct_value();
+
+                self.builder.build_insert_value(kind.get_poison(), fields, 0, "")?.into_struct_value().into()
+            }
+            None => given,
+        };
+        for argument in held {
+            self.release(argument)?;
+        }
+
+        Ok(value)
     }
 
     /// The object a value holds: a reference itself, and the one a value of any type is when its tag says so, or null.
@@ -4288,6 +4351,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.square_root(operand)?.into()
             }
             Expression::Runtime(symbol, _, taken) if let Some(value) = self.cut_measured(symbol, taken)? => value,
+            Expression::Runtime(symbol, returns, arguments) if symbol.starts_with(compact::COMPACT) => {
+                self.of_numbers(symbol, *returns, arguments)?
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.

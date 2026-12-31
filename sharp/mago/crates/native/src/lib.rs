@@ -11,6 +11,8 @@ mod characters;
 #[cfg(feature = "llvm")]
 mod choices;
 #[cfg(feature = "llvm")]
+mod compact;
+#[cfg(feature = "llvm")]
 mod extend;
 // The list sharp/runtime reads too, which `mago` reads without linking the runtime.
 #[path = "../../../../runtime/src/constants.rs"]
@@ -32,6 +34,8 @@ mod greatest;
 pub mod interpret;
 #[cfg(feature = "llvm")]
 mod joined;
+#[cfg(feature = "llvm")]
+mod kinds;
 #[cfg(feature = "llvm")]
 mod letters;
 mod live;

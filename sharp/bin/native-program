@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6941,6 +6941,160 @@ Division by zero 19
 0
 OUTPUT
 echo "two objects of a list keep what a loop writes to each"
+}
+
+compact_numbers() {
+# Decimals and big integers of few digits and of many, in locals, fields, lists and maps, in a native build.
+cd "$project"
+"$sharp" new console compact-numbers-app
+cd compact-numbers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Decimal read(string text) => Decimal.parse(text).unwrap();
+
+    private Decimal? found(List<Decimal> prices, Decimal wanted) =>
+        prices.firstOrNull((Decimal price) => price == wanted);
+
+    private string thrown(Function<Decimal()> work)
+    {
+        try {
+            return `${work()}`;
+        } catch (Throwable error) {
+            return error.getMessage();
+        }
+    }
+
+    private void words()
+    {
+        const whole = this.read("144115188075855871");
+        const one = Decimal.of(1);
+        this.console.writeLine(`${whole + one} ${whole + one - one} ${whole * whole} ${-3 + 1}`);
+        this.console.writeLine(`${this.read("-144115188075855871") - one} ${Decimal.of(Int.MAX) + one} ${Decimal.of(Int.MIN) - one}`);
+        this.console.writeLine(`${this.read("0.10") + this.read("0.2")} ${this.read("0.10") == this.read("0.1")} ${this.read("0.10") > this.read("0.1")}`);
+        this.console.writeLine(`${this.read("1.005").round(2)} ${this.read("1.015").round(2)} ${this.read("-1.005").round(2, RoundingMode.HalfUp)} ${this.read("7").round(3)}`);
+        this.console.writeLine(`${one.divide(Decimal.of(3), 20)} ${this.read("10").divide(this.read("4"), 0)} ${this.read("0.12345678901234567890123456789").scale}`);
+        this.console.writeLine(this.thrown(() => one.divide(Decimal.of(0), 2)));
+        this.console.writeLine(this.thrown(() => one.round(-1)));
+        this.console.writeLine(`${Decimal.parse("+007.50").unwrap()} ${Decimal.parse("1e3").ok() != null} ${Decimal.parse("").ok() != null}`);
+        this.console.writeLine(`${this.read("12.50").value} ${this.read("12.50").toString()} ${this.read("12.50").hash() == this.read("12.5").hash()}`);
+    }
+
+    private void held()
+    {
+        List<Decimal> prices = [];
+        for (let index = 0; index < 6; index++) {
+            prices.add(this.read(`${index * 7 % 5}.${index}`));
+        }
+        prices.add(this.read("99999999999999999999.5"));
+        this.console.writeLine(prices.map((Decimal price) => `${price}`).join(" "));
+        this.console.writeLine(prices.sortedBy((Decimal price) => price).map((Decimal price) => price.value).join(" "));
+        this.console.writeLine(`${this.found(prices, this.read("2.10"))?.value ?? "none"} ${this.found(prices, this.read("2.1"))?.value ?? "none"}`);
+        let sum = Decimal.of(0);
+        for (const price of prices) {
+            sum = sum + price;
+        }
+        const best = prices.maxBy((Decimal price) => price);
+        this.console.writeLine(`${sum} ${best} ${prices.any((Decimal price) => price == this.read("4.2"))} ${prices.indexOfFirst((Decimal price) => price == this.read("0.0")) ?? -1}`);
+        Map<string, Decimal> sums = [:];
+        for (const letter of ["a", "b", `a`, "c", "a"].map((string letter) => letter + "s")) {
+            sums[letter] = (sums[letter] ?? Decimal.of(0)) + this.read("1.25");
+        }
+        this.console.writeLine(sums.toList().map(([string, Decimal] entry) => `${entry[0]}=${entry[1]}`).join(" "));
+        const price = new Price("chair");
+        this.console.writeLine(`${price.due} ${price.discount?.value ?? "no"}`);
+        price.amount = this.read("80.00");
+        price.discount = this.read("5.5");
+        price.steps.add(price.due);
+        price.steps.add(price.due * Decimal.of(2));
+        this.console.writeLine(`${price.name} ${price.due} ${price.steps.map((Decimal step) => `${step}`).join(",")}`);
+        price.discount = null;
+        this.console.writeLine(`${price.due}`);
+    }
+
+    private void whole()
+    {
+        let product = BigInteger.of(1);
+        for (let factor = 1; factor <= 30; factor++) {
+            product = product * BigInteger.of(factor);
+        }
+        this.console.writeLine(`${product} ${product.toString(16)} ${product / BigInteger.of(7)} ${product % BigInteger.of(97)}`);
+        this.console.writeLine(`${BigInteger.of(-17) % BigInteger.of(5)} ${BigInteger.of(-17) / BigInteger.of(5)} ${BigInteger.of(2).pow(100)} ${BigInteger.of(3).pow(4)}`);
+        this.console.writeLine(`${product.toIntOrNull() ?? -1} ${BigInteger.of(42).toIntOrNull() ?? -1} ${BigInteger.of(255).toString(2)}`);
+        const read = BigInteger.parse("-0012").unwrap();
+        this.console.writeLine(`${read} ${read == BigInteger.of(-12)} ${read < BigInteger.of(0)} ${BigInteger.parse("1.5").ok() != null}`);
+        try {
+            this.console.writeLine(`${product / BigInteger.of(0)}`);
+        } catch (Throwable error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+
+    public void main()
+    {
+        this.words();
+        this.held();
+        this.whole();
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price
+{
+    internal Decimal amount { get; set; } = Decimal.of(0);
+
+    internal Decimal? discount { get; set; } = null;
+
+    internal List<Decimal> steps { get; set; } = [];
+
+    internal Price(internal string name { get; }) {}
+
+    internal Decimal due => this.amount - (this.discount ?? Decimal.of(0));
+}
+SHARP
+"$sharp" debug native "$project/compact-numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/compact-numbers" > compact-numbers.out
+diff - compact-numbers.out <<'OUTPUT'
+144115188075855872 144115188075855871 20769187434139310225891609165168641 -2
+-144115188075855872 9223372036854775808 -9223372036854775809
+0.30 true false
+1.00 1.02 -1.01 7.000
+0.33333333333333333333 2 29
+Decimal.divide: the divisor is 0
+Decimal.round takes a scale of 0 or more, and -1 is not one.
+7.50 false false
+12.50 12.50 true
+0.0 2.1 4.2 1.3 3.4 0.5 99999999999999999999.5
+0.0 0.5 1.3 2.1 3.4 4.2 99999999999999999999.5
+2.1 2.1
+100000000000000000011.0 99999999999999999999.5 true 0
+as=3.75 bs=1.25 cs=1.25
+0 no
+chair 74.50 74.50,149.00
+80.00
+265252859812191058636308480000000 d13f6370f96865df5dd54000000 37893265687455865519472640000000 23
+-2 -3 1267650600228229401496703205376 81
+-1 42 11111111
+-12 true true false
+Division by zero
+OUTPUT
+echo "numbers of any size keep their digits"
 }
 
 cut_texts() {
