@@ -397,6 +397,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut Compile
     for class in 1..declared {
         last.insert(checker.declarations.classes[class as usize].at.file, class);
     }
+    // Before the walk, which goes up each header until it ends.
+    checker.cycles();
     for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
         checker.class(class);
@@ -4343,34 +4345,21 @@ impl Checker<'_> {
             }
             _ => return None,
         }
-        // The class and then each one above it, depth first and each once, since a header may name a cycle.
-        let mut next = vec![of];
-        let mut seen = Vec::new();
-        while let Some(of) = next.pop() {
-            if self.types.shape(of) != Shape::Class {
-                continue;
+        let class = self.types.all[of as usize].key;
+        let member = self.declarations.classes[class as usize].members.get(&called).copied();
+        if let Some(member) = member.or_else(|| self.outside_member(class, called)) {
+            // A call the access rules refuse is no use.
+            let found = &self.declarations.members[member as usize];
+            if found.private && self.shares(found.class) {
+                self.uses.push(access::Use { member, from: self.member, write: false });
             }
-            let class = self.types.all[of as usize].key;
-            if seen.contains(&class) {
-                continue;
-            }
-            seen.push(class);
-            let member = self.declarations.classes[class as usize].members.get(&called).copied();
-            if let Some(member) = member.or_else(|| self.outside_member(class, called)) {
-                // A call the access rules refuse is no use.
-                let found = &self.declarations.members[member as usize];
-                if found.private && self.shares(found.class) {
-                    self.uses.push(access::Use { member, from: self.member, write: false });
-                }
-                let mut given = Given::new();
-                self.own(of, &mut given);
+            let mut given = Given::new();
+            self.own(of, &mut given);
 
-                return Some((member, given));
-            }
-            next.extend(self.above(of).into_iter().rev());
+            return Some((member, given));
         }
 
-        None
+        self.above(of).into_iter().find_map(|above| self.find(above, called))
     }
 
     /// Refuses at `at` each value of the union `of` that has no `called`, with `missing` for a class that lacks it

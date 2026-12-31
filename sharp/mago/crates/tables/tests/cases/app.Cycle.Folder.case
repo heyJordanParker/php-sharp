@@ -1,0 +1,5 @@
+namespace App.Cycle;
+
+internal class Folder : Shortcut // expect: invalid-extend
+{
+}

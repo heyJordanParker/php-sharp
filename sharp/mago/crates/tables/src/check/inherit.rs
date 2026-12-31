@@ -166,19 +166,62 @@ impl Checker<'_> {
         (!set).then_some(bodied)
     }
 
+    /// Refuses each name of a header through which its class inherits from itself, and takes it out of the header, so
+    /// every walk up the classes ends.
+    pub(crate) fn cycles(&mut self) {
+        let mut back = Vec::new();
+        for class in 1..self.declarations.classes.len() as u32 {
+            if self.declarations.classes[class as usize].at.file as usize >= self.tables.files.len() {
+                continue;
+            }
+            for hint in self.declarations.classes[class as usize].above.clone() {
+                if self.named_above(hint, class).is_some_and(|above| self.stands_above(class, above)) {
+                    self.found("invalid-extend", hint);
+                    back.push((class, hint));
+                }
+            }
+        }
+        for (class, hint) in back {
+            self.declarations.classes[class as usize].above.retain(|&one| one != hint);
+        }
+    }
+
+    /// The class the name `hint` of the header of `class` names.
+    fn named_above(&mut self, hint: At, class: u32) -> Option<u32> {
+        let named = self.hint(hint, class, u32::MAX);
+        let made = &self.types.all[named as usize];
+
+        (made.shape == Shape::Class).then_some(made.key)
+    }
+
+    /// Whether `class` is `from` or stands above it.
+    fn stands_above(&mut self, class: u32, from: u32) -> bool {
+        let mut next = vec![from];
+        let mut seen = HashSet::default();
+        while let Some(one) = next.pop() {
+            if one == class {
+                return true;
+            }
+            if seen.insert(one) {
+                for hint in self.declarations.classes[one as usize].above.clone() {
+                    next.extend(self.named_above(hint, one));
+                }
+            }
+        }
+
+        false
+    }
+
     /// Refuses the class `class` when its header reaches one generic class or interface with two sets of types.
     fn reached_twice(&mut self, class: u32, at: At) {
         let own = self.instance(class);
         let mut next = self.above(own);
         let mut reached: HashMap<u32, TypeId> = HashMap::default();
         let mut refused: Vec<u32> = Vec::new();
-        // A header that stands above itself ends here.
-        let mut left = self.declarations.classes.len();
         while let Some(one) = next.pop() {
-            if self.types.shape(one) != Shape::Class || left == 0 {
+            if self.types.shape(one) != Shape::Class {
                 continue;
             }
-            left -= 1;
             let above = self.types.all[one as usize].key;
             if let Some(&other) = reached.get(&above) {
                 if other != one && !refused.contains(&above) {
