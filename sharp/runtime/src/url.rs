@@ -1,5 +1,7 @@
 //! ext/standard/url.c's `parse_url` and encoders, http.c's `http_build_query`, and `parse_str`.
 
+use std::borrow::Cow;
+
 use memchr::memchr;
 
 use crate::Warn;
@@ -532,7 +534,7 @@ pub fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let mut at = opening;
     loop {
         if path.len() == DEEPEST {
-            variables.remove(&key_of(&Text::new(name[..length].to_vec())));
+            variables.remove(&key_of(&Text::copied(&name[..length])));
             return;
         }
         at += 1;
@@ -556,10 +558,11 @@ pub fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
         }
     }
     // A `[` with no `]` is part of the first name, and nothing to a deeper one.
-    let mut first = name[..length].to_vec();
+    let mut first = Cow::Borrowed(&name[..length]);
     if let Some(start) = unclosed
         && path.is_empty()
     {
+        let first = first.to_mut();
         first.push(b'_');
         first.extend(name[start..].iter().map(|&byte| if matches!(byte, b' ' | b'.' | b'[') { b'_' } else { byte }));
     }
@@ -574,7 +577,7 @@ fn put(table: &mut Array, key: Option<&[u8]>, given: &[u8], value: Mixed) {
     match key {
         None => table.push(value),
         Some(key) if forbidden(key, given) => {}
-        Some(key) => table.insert(key_of(&Text::new(key.to_vec())), value),
+        Some(key) => table.insert(key_of(&Text::copied(key)), value),
     }
 }
 
@@ -593,7 +596,7 @@ fn descend(table: &mut Array, key: Option<&[u8]>, path: &[Option<&[u8]>], given:
     if forbidden(key, given) {
         return;
     }
-    let key = key_of(&Text::new(key.to_vec()));
+    let key = key_of(&Text::copied(key));
     let mut child = match table.get(&key) {
         Some(Mixed::Array(child)) => {
             // The table lets go of the array, so it changes in place.
