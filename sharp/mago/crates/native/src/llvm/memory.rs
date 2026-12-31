@@ -47,6 +47,18 @@ pub(super) enum Memory<'context> {
 /// A list has fewer elements than this, as no process holds more bytes.
 pub(super) const LONGEST: u64 = 1 << 47;
 
+/// Says that the `int` a load gives is from 0 on and below `end`.
+pub(super) fn below<'context>(
+    context: &'context Context,
+    load: InstructionValue<'context>,
+    end: u64,
+) -> Result<(), Failure> {
+    let integer = context.i64_type();
+    let range = context.metadata_node(&[integer.const_zero().into(), integer.const_int(end, false).into()]);
+
+    load.set_metadata(range, context.get_kind_id("range")).map_err(|_| Failure::new("a load takes no metadata"))
+}
+
 impl<'context> Memory<'context> {
     fn name(self) -> Option<String> {
         Some(match self {

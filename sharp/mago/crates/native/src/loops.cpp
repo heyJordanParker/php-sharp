@@ -58,6 +58,9 @@ using Found = std::optional<Range>;
 // The most instructions of a loop that is worth a second copy.
 constexpr unsigned Largest = 400;
 
+// How many places a table has at most that a masked number picks from.
+constexpr Wide Few = 1 << 16;
+
 // What has to hold before the loop for its checks to pass, and which those are.
 class Plan {
 public:
@@ -395,7 +398,7 @@ private:
       std::swap(left, right);
       goes = CmpInst::getSwappedPredicate(goes);
     }
-    if (goes == CmpInst::ICMP_ULT && stays(left, right))
+    if (goes == CmpInst::ICMP_ULT && (stays(left, right) || staysFew(left, right)))
       return wanted;
     if (holds(goes, left, right))
       return wanted;
@@ -425,6 +428,17 @@ private:
     default:
       return false;
     }
+  }
+
+  // Whether an index that is always one of the first few, as `hash & 255`, can be said before the loop to be one there is.
+  bool staysFew(Value *index, Value *length) {
+    if (!evolution.isSCEVable(index->getType()) || !loop.isLoopInvariant(length))
+      return false;
+    Found found = of(index);
+    if (!found || found->least < 0 || found->most >= Few)
+      return false;
+    below.push_back({evolution.getConstant(index->getType(), uint64_t(found->most)), evolution.getSCEV(length)});
+    return true;
   }
 
   // Whether an index that each turn moves on by the same step can be said before the loop to stay below the length.

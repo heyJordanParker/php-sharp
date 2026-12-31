@@ -127,6 +127,7 @@ mod sorted;
 mod stacked;
 mod steady;
 mod texts;
+mod tags;
 mod trace;
 mod web;
 
@@ -588,6 +589,7 @@ fn emit<'context>(
     let kills = steady::Kills::of(program, &written_fields);
     let handed = ends::taken(program);
     let reads = !program.classes.iter().any(|class| class.destructs);
+    let tags = tags::Tags::of(program);
     let traces = trace::Traces::new(module);
     for (function, value) in program.functions.iter().zip(&functions) {
         traces.declare(context, *value, function);
@@ -630,6 +632,7 @@ fn emit<'context>(
         kills: &kills,
         lists: &lists,
         alone: mago_hash::HashSet::default(),
+        tags: &tags,
         found: None,
         kinds: Vec::new(),
         scopes: Vec::new(),
@@ -1954,6 +1957,8 @@ struct Writer<'context, 'program, 'body> {
     kills: &'program steady::Kills,
     /// The fields that hold a list alone, and the locals of the function that do.
     lists: &'program alone::Alone,
+    /// How many cases each enum with data has.
+    tags: &'program tags::Tags,
     alone: mago_hash::HashSet<Local>,
     /// The slot of the key that the write being written looks for.
     found: Option<entries::Found<'context, 'body>>,
@@ -5689,6 +5694,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<(), Failure> {
         let classes = self.classes;
         let Some(found) = classes[class.0].late.iter().find(|unset| unset.field == index) else {
+        if let Some(end) = self.tags.end(class, index)
+            && let Some(load) = value.as_instruction_value()
+        {
+            memory::below(self.context, load, end)?;
+        }
             return Ok(());
         };
         let Unset { flag, exception, message, .. } = found;
