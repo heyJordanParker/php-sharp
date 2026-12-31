@@ -4,6 +4,7 @@
 //! enforces, which are the declared ones and those of what is worked out from them. Every other value is one of any type,
 //! which PHP's own check guards where a type is declared.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use mago_allocator::LocalArena;
