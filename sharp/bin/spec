@@ -1711,7 +1711,7 @@ function native_harness(string $root, array $harness, array $files): array
     do {
         $found = false;
         foreach ($harness as $path => $names) {
-            if (isset($named[$path]) || !str_starts_with($path, 'app/') || $path === 'app/Outcome.php') {
+            if (isset($named[$path]) || !preg_match('~^(app|Illuminate)/~', $path) || $path === 'app/Outcome.php') {
                 continue;
             }
             foreach ($names as $name) {
