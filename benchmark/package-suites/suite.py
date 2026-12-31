@@ -8,6 +8,8 @@ import sys
 tests, out = sys.argv[1:3]
 # Each class of the tests folder by its short name: its full name, its parent's short name, and the tests it declares.
 declared_classes = {}
+# The classes a `setUpBeforeClass` runs before.
+prepared = set()
 run_classes = []
 for root, dirs, names in os.walk(tests):
     dirs.sort()
@@ -33,6 +35,8 @@ for root, dirs, names in os.walk(tests):
             read = method.end()
             methods.append((method.group(1), provider and provider[provider.lastindex]))
         parent = declared.group(3) and declared.group(3).rsplit("\\", 1)[-1]
+        if re.search(r"public\s+static\s+function\s+setUpBeforeClass\b", source):
+            prepared.add(declared.group(2))
         declared_classes[declared.group(2)] = (class_name, parent, methods)
         if name.endswith("Test.php") and declared.group(1) != "abstract":
             run_classes.append(declared.group(2))
@@ -40,13 +44,16 @@ for root, dirs, names in os.walk(tests):
 calls = []
 for short in run_classes:
     class_name, parent, methods = declared_classes[short]
+    hooked = short in prepared
     have = {method for method, _ in methods}
     # A test class runs the tests it inherits too.
     while parent in declared_classes:
+        hooked = hooked or parent in prepared
         _, parent, inherited = declared_classes[parent]
         methods = methods + [(method, provider) for method, provider in inherited if method not in have]
         have.update(method for method, _ in inherited)
-    calls.extend((class_name, method, provider) for method, provider in methods)
+    # The hook runs before the class's first test.
+    calls.extend((class_name, method, provider, hooked and at == 0) for at, (method, provider) in enumerate(methods))
 
 lines = [
     "<?php",
@@ -62,13 +69,15 @@ lines = [
     "    public static function run(): void",
     "    {",
 ]
-for number in range(len(calls)):
+for number, (class_name, _, _, hook) in enumerate(calls):
+    if hook:
+        lines.append("        %s::setUpBeforeClass();" % class_name)
     lines.append("        self::test%d();" % number)
 lines += [
     "        echo self::$passed, ' of ', self::$run, ' passed, ', self::$skipped, ' skipped', \"\\n\";",
     "    }",
 ]
-for number, (class_name, method, provider) in enumerate(calls):
+for number, (class_name, method, provider, _) in enumerate(calls):
     label = (class_name[1:] + "::" + method).replace("\\", "\\\\")
     failed = "            echo '%s: ', get_class($error), ' ', $error->getMessage(), \"\\n\";" % label
     row = ""

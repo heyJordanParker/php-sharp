@@ -316,6 +316,10 @@ abstract class TestCase extends Assert
     private ?string $expectedPattern = null;
     private array $mocks = [];
 
+    public static function setUpBeforeClass(): void
+    {
+    }
+
     protected function setUp(): void
     {
     }
