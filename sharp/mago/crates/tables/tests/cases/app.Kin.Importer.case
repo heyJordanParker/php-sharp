@@ -1,0 +1,15 @@
+namespace App.Kin;
+
+import Vendor.Nothing; // expect: non-existent-use-import
+import Vendor.Fn.helper; // expect: function-import
+import Vendor.Fn.LIMIT; // expect: constant-import
+import Vendor.Kit; // expect: class-namespace-import
+import Vendor.Fn;
+import Sharp.Internal; // expect: internal-outside-library
+import Sharp.Internal.EntityType; // expect: internal-outside-library
+import PHPUnit.Framework.TestCase; // expect: phpunit-import
+import App.Nope; // expect: non-existent-use-import
+import strlen; // expect: non-existent-use-import
+import Vendor.Kit.Tool;
+
+public class Importer {} // expect: too-wide-member, unused-class
