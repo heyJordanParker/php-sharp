@@ -119,7 +119,7 @@ impl Checker<'_> {
         let mut bindings = Vec::new();
         for (service, value, lifetime) in given {
             let service = self.union(&service, Scope { class: 0, member: u32::MAX });
-            let mut classed = |name: mago_word::Word, at: &mut Self| {
+            let classed = |name: mago_word::Word, at: &mut Self| {
                 let called = at.tables.names.intern(name.as_bytes());
 
                 at.class_named(called, OUTSIDE)
@@ -261,7 +261,7 @@ impl Checker<'_> {
             Value::Expression => {
                 let space = self.modules.all[number].space.clone();
                 for (taken, _) in self.lambda_takes(at) {
-                    if self.missing(&space, None, taken, &self.overrides(number)) {
+                    if self.missing(&space, None, taken, &self.before_base(number)) {
                         self.found("missing-service", at);
                     }
                 }
@@ -287,7 +287,7 @@ impl Checker<'_> {
                 continue;
             }
             let listed = self.library_class(class, at).then(|| self.modules.all[number].space.clone());
-            self.takes_services(class, listed, &self.overrides(number), value);
+            self.takes_services(class, listed, &self.before_base(number), value);
         }
     }
 
@@ -302,7 +302,7 @@ impl Checker<'_> {
     }
 
     /// The modules that come before the base ones for the module `number`.
-    fn overrides(&self, number: usize) -> Vec<usize> {
+    fn before_base(&self, number: usize) -> Vec<usize> {
         match &self.modules.all[number].kind {
             Kind::Base => Vec::new(),
             kind @ Kind::Environment(_) => {
@@ -474,7 +474,7 @@ impl Checker<'_> {
 
     /// Refuses a service that needs itself, a singleton that holds a scoped one, and an owner of a `Disposable` one.
     fn walk_module(&mut self, number: usize, kind: &Kind) {
-        let overrides = self.overrides(number);
+        let overrides = self.before_base(number);
         let own = (*kind != Kind::Base).then_some(number);
         let mut starts: Vec<Node> = (0..self.modules.all[number].bindings.len()).map(|one| (number, one)).collect();
         if *kind != Kind::Base {
@@ -765,7 +765,7 @@ impl Checker<'_> {
         if self.library(module.file) {
             return;
         }
-        for named in self.listed(module) {
+        for named in self.import_line(module) {
             let written = self.text(self.name(named)).to_vec();
             if !self.namespace_given(&written) {
                 self.found("non-existent-use-import", named);
@@ -776,7 +776,7 @@ impl Checker<'_> {
     }
 
     /// The names on the `imports` line of the module at `module`.
-    fn listed(&self, module: At) -> Vec<At> {
+    fn import_line(&self, module: At) -> Vec<At> {
         self.parts(module)
             .into_iter()
             .filter(|&member| self.kind(member) == NodeKind::ModuleMember)
@@ -822,7 +822,7 @@ impl Checker<'_> {
             .all
             .iter()
             .filter(|module| module.kind == Kind::Base && within(&own, &module.space))
-            .filter_map(|module| module.at.map(|at| (module.space.clone(), self.listed(at))))
+            .filter_map(|module| module.at.map(|at| (module.space.clone(), self.import_line(at))))
             .filter(|(_, listed)| !listed.is_empty())
             .collect();
 

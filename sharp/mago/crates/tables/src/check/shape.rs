@@ -68,7 +68,7 @@ impl Checker<'_> {
         }
     }
 
-    fn binds_migrations(&mut self, binding: At) -> bool {
+    pub(super) fn binds_migrations(&mut self, binding: At) -> bool {
         let Some(hint) = self.child(binding, NodeKind::Hint) else {
             return false;
         };
