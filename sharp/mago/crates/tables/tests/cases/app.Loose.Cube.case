@@ -1,0 +1,7 @@
+namespace App.Loose;
+
+public class Cube : Sided // expect: too-wide-member, unused-class
+{
+    public int sides { get; } = 6; // expect: too-wide-member
+    public string label { get; } = ""; // expect: incompatible-property-access, too-wide-member
+}

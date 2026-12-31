@@ -1,0 +1,7 @@
+namespace App.Loose;
+
+public class Heirs : Holder // expect: too-wide-member, unused-class
+{
+    public override int shown { get; private set; } = 0; // expect: incompatible-property-access, too-wide-member
+    public override int kept { get; set; } = 0; // expect: too-wide-member
+}

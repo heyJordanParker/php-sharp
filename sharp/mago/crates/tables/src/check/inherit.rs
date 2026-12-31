@@ -229,6 +229,43 @@ impl Checker<'_> {
     }
 
     /// How widely `member` is reached, from `private` up to `public`.
+    /// Whether the property `member` is written by `init`, and how far what writes it reaches, or none when nothing
+    /// writes it once its object is created.
+    fn writes(&self, member: u32) -> Option<(bool, u8)> {
+        let declared = &self.declarations.members[member as usize];
+        let at = declared.at;
+        let width = self.width(member);
+        if !self.sharp(declared.class) {
+            return Some((false, width));
+        }
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let Some(list) = (at.row..end)
+            .map(|row| At { file: at.file, row })
+            .find(|&one| self.kind(one) == NodeKind::PropertyHookList)
+        else {
+            return Some((false, width));
+        };
+        self.parts(list).into_iter().find_map(|hook| {
+            let named = self.child(hook, NodeKind::LocalIdentifier)?;
+            let init = match self.text(self.name(named)) {
+                b"set" => false,
+                b"init" => true,
+                _ => return None,
+            };
+            let level = if self.modified(hook, b"private") {
+                0
+            } else if self.modified(hook, b"internal") {
+                1
+            } else if self.modified(hook, b"protected") {
+                2
+            } else {
+                width
+            };
+
+            Some((init, level.min(width)))
+        })
+    }
+
     fn width(&self, member: u32) -> u8 {
         let declared = &self.declarations.members[member as usize];
         if self.of_interface(member) {
@@ -329,7 +366,18 @@ impl Checker<'_> {
                 let interface = self.of_interface(replaced);
                 let unwritable =
                     !interface && theirs.is_none() && (mine == Some(false) || mine.is_some() && !self.sharp(owner));
-                if self.width(member) < self.width(replaced) || unwritable {
+                let [writes, stated] = [member, replaced].map(|one| self.writes(one));
+                // An override keeps or widens what may write, and an interface's `set` or `init` is given as such.
+                let narrowed = match (writes, stated) {
+                    _ if !self.sharp(owner) => false,
+                    (Some((init, level)), Some((as_init, at_least))) if interface => {
+                        init != as_init || level < at_least
+                    }
+                    (None, Some(_)) => interface,
+                    (Some((_, level)), Some((_, at_least))) => level < at_least,
+                    _ => false,
+                };
+                if self.width(member) < self.width(replaced) || unwritable || narrowed {
                     self.found("incompatible-property-access", at);
                 }
                 // An abstract property stores nothing, so it is not readonly.

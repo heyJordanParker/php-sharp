@@ -1,5 +1,7 @@
 namespace App.Loose;
 
-public interface Sided : Holds<Side> // expect: too-wide-member
+public interface Sided // expect: too-wide-member
 {
+    int sides { get; }
+    string label { get; set; }
 }
