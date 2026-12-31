@@ -1622,7 +1622,7 @@ function native_class_file(array $file, array $claims): ?array
         $contents = preg_replace('~^(namespace [^;]+;)~m', '$1 import App.Outcome;', $contents, 1);
     }
 
-    return ['contents' => native_claims($contents, $claims), 'entry' => null] + $file;
+    return ['contents' => native_claims($contents, $claims), 'entry' => null, 'class' => $file['entry']] + $file;
 }
 
 /**
@@ -1646,7 +1646,7 @@ function native_entry_files(?array $class, ?array $script): array
         preg_match_all('~^use [^;]+;\s*$~m', $statements, $imports);
         $statements = preg_replace('~^use [^;]+;\s*$~m', '', $statements);
     }
-    $runs = $class === null ? '' : "        (new \\{$class['entry']}())->run();\n";
+    $runs = $class === null ? '' : "        (new \\{$class['class']}())->run();\n";
     $entry = "<?php\n\n" . implode("\n", $imports[0]) . "\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$runs$statements\n    }\n}\n";
     $commands = "namespace App; import Sharp.IO.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
 
