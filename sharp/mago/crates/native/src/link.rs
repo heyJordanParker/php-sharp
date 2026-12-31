@@ -85,9 +85,6 @@ pub fn link(
     system: &System,
     executable: &Path,
 ) -> Result<(), String> {
-    if let Some(kept) = std::env::var_os("SHARP_OBJECT") {
-        std::fs::copy(object, kept).map_err(|message| message.to_string())?;
-    }
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let shorter = runtime.with_extension("ending.a");
     let archive = if ending && shorter.exists() { &shorter } else { runtime };
@@ -118,7 +115,7 @@ pub fn link(
         }
         // The program names its own functions in a trace, so the executable needs no names beside its code.
         System::Musl { libraries: musl } => {
-            ["ld.lld", "-static", "--gc-sections", if std::env::var_os("SHARP_OBJECT").is_some() { "--discard-none" } else { "--strip-all" }, "--eh-frame-hdr", "-o"]
+            ["ld.lld", "-static", "--gc-sections", "--strip-all", "--eh-frame-hdr", "-o"]
                 .into_iter()
                 .map(str::to_owned)
                 .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])

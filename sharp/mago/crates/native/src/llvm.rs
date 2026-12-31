@@ -297,46 +297,20 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     views::read(&mut program);
     extend::extend(&mut program);
     spent::spend(&mut program);
-    if let Some(shown) = std::env::var_os("SHARP_MIR") {
-        let text: String = program
-            .functions
-            .iter()
-            .map(|function| {
-                format!("== {}\n{:?}\n{:#?}\n", String::from_utf8_lossy(&function.name), function.locals, function.body)
-            })
-            .collect();
-        std::fs::write(shown, text).map_err(|message| message.to_string())?;
-    }
     take::take(&mut program);
     flat::flatten(&mut program);
     compact::hold(&mut program);
     let ranges = Ranges::of(&mut program);
     let presence = Presence::of(&program);
-    if let Some(shown) = std::env::var_os("SHARP_MIR_AFTER") {
-        let text: String = program
-            .functions
-            .iter()
-            .map(|function| {
-                format!("== {}\n{:?}\n{:#?}\n", String::from_utf8_lossy(&function.name), function.locals, function.body)
-            })
-            .collect();
-        std::fs::write(shown, text).map_err(|message| message.to_string())?;
-    }
     let traces = emit(&context, &module, &program, (&ranges, &presence), settings).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
-    if let Some(shown) = std::env::var_os("SHARP_LLVM_BEFORE") {
-        module.print_to_file(Path::new(&shown)).map_err(|message| message.to_string())?;
-    }
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
     bitcode::optimize(&module, &machine, runtime)?;
-    if let Some(shown) = std::env::var_os("SHARP_LLVM_CODE") {
-        module.print_to_file(Path::new(&shown)).map_err(|message| message.to_string())?;
-    }
     let ending = traces.is_none();
     if let Some(traces) = traces {
         // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy
