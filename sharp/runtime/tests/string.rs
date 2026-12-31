@@ -28,6 +28,7 @@ use sharp_runtime::string::strlen;
 use sharp_runtime::string::strncmp;
 use sharp_runtime::string::strpbrk;
 use sharp_runtime::string::strpos;
+use sharp_runtime::string::strripos;
 use sharp_runtime::string::strrpos;
 use sharp_runtime::string::strspn;
 use sharp_runtime::string::strstr;
@@ -66,6 +67,32 @@ fn substr_cuts_a_range_to_the_text() {
     for (from, length, expected) in cases {
         assert_eq!(substr(b"abcdef", from, length), expected.as_bytes(), "substr(\"abcdef\", {from}, {length:?})");
     }
+}
+
+#[test]
+fn strrpos_finds_the_last_needle_within_its_offset() {
+    let text = b"hello mellow";
+    assert_eq!(strrpos(text, b"ello", 0), Ok(Some(7)));
+    assert_eq!(strrpos(text, b"l", 0), Ok(Some(9)));
+    assert_eq!(strrpos(text, b"ello", 8), Ok(None));
+    assert_eq!(strrpos(text, b"l", 8), Ok(Some(9)));
+    assert_eq!(strrpos(text, b"ello", 11), Ok(None));
+    assert_eq!(strrpos(text, b"l", 11), Ok(None));
+    assert_eq!(strrpos(text, b"ello", -1), Ok(Some(7)));
+    assert_eq!(strrpos(text, b"l", -1), Ok(Some(9)));
+    assert_eq!(strrpos(text, b"ello", -5), Ok(Some(7)));
+    assert_eq!(strrpos(text, b"l", -5), Ok(Some(3)));
+    assert_eq!(strrpos(text, b"ello", -6), Ok(Some(1)));
+    assert_eq!(strrpos(text, b"l", -6), Ok(Some(3)));
+    assert_eq!(strrpos(text, b"ello", -12), Ok(None));
+    assert_eq!(strrpos(text, b"l", -12), Ok(None));
+    assert_eq!(strrpos(text, b"", -1), Ok(Some(11)));
+    assert_eq!(strripos(text, b"ELLO", -6), Ok(Some(1)));
+
+    let outside = ValueError("strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
+    assert_eq!(strrpos(text, b"l", 13), Err(outside));
+    let outside = ValueError("strripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
+    assert_eq!(strripos(text, b"l", -13), Err(outside));
 }
 
 #[test]
