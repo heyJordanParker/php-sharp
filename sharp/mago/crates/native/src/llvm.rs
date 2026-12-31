@@ -48,6 +48,7 @@ use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use self::entries::Key;
+use crate::characters;
 use crate::choices;
 use crate::extend;
 use crate::fixed;
@@ -275,6 +276,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     given::give(&mut program);
     paused::unpause(&mut program);
     slices::slice(&mut program);
+    characters::hold(&mut program);
     choices::branch(&mut program);
     splice::splice(&mut program);
     joined::join(&mut program);

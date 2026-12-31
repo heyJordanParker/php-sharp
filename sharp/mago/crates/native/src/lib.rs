@@ -5,6 +5,8 @@
 
 mod builtins;
 #[cfg(feature = "llvm")]
+mod characters;
+#[cfg(feature = "llvm")]
 mod choices;
 #[cfg(feature = "llvm")]
 mod extend;

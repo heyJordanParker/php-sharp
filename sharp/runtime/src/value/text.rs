@@ -479,7 +479,11 @@ impl Text {
 
     #[inline(never)]
     fn wide_letter(&self, index: usize) -> Self {
-        let held = u32::from_le_bytes(self.as_chunks::<WIDE_LETTER>().0[index]);
+        Self::of_character(u32::from_le_bytes(self.as_chunks::<WIDE_LETTER>().0[index]))
+    }
+
+    /// The text of the character whose bytes the number holds, the first one the lowest.
+    fn of_character(held: u32) -> Self {
         // Only the character of one zero byte starts with a zero.
         match (u32::BITS - held.leading_zeros()).div_ceil(u8::BITS) {
             0 | 1 => Self::of_byte(held as u8),
@@ -1541,6 +1545,39 @@ pub extern "C" fn sharp_text_kinds(text: ManuallyDrop<Text>, kinds: i64) -> i64 
     };
 
     if found < 0 { wide_kinds(&text, kinds) } else { found }
+}
+
+/// [`sharp_text_kinds`] of the character whose bytes the number holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_kinds(number: i64, kinds: i64) -> i64 {
+    match KINDS.get(number as usize) {
+        Some(kind) => i64::from(kind & kinds as u8 != 0),
+        None => wide_kinds(character_bytes(&number.to_le_bytes()), kinds),
+    }
+}
+
+/// The bytes of a character that a number holds, the first one the lowest. Only that of one zero byte starts with a zero.
+fn character_bytes(held: &[u8; 8]) -> &[u8] {
+    let zeros = held.iter().rev().take_while(|byte| **byte == 0).count();
+
+    &held[..(held.len() - zeros).max(1)]
+}
+
+/// The bytes of the character at an index the letters have, as a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_at(letters: ManuallyDrop<Text>, index: i64) -> i64 {
+    let index = index as usize;
+    if letters.is_wide() {
+        u32::from_le_bytes(letters.as_chunks::<WIDE_LETTER>().0[index]).into()
+    } else {
+        letters[index].into()
+    }
+}
+
+/// The text of the character whose bytes the number holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_of_character(number: i64) -> Text {
+    Text::of_character(number as u32)
 }
 
 /// The kinds of the characters of 128 places at a time: the block of each such run, then the blocks, of half a byte a

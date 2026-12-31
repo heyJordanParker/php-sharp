@@ -13,6 +13,7 @@ use super::Failure;
 use super::Writer;
 use super::layouts;
 use super::memory::Memory;
+use crate::characters;
 use crate::mir::Expression;
 use crate::mir::Local;
 use crate::walk::Node;
@@ -364,6 +365,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None))
     }
 
+    /// The bytes of the character that the number holds, in memory of their own, and how many there are with what is
+    /// known of them.
+    fn character_bytes(&self, number: IntValue<'context>) -> Result<[BasicValueEnum<'context>; 2], Failure> {
+        let integer = self.context.i64_type();
+        let slot = self.array(integer.into(), &[number.into()])?;
+        let word = |number: u64| integer.const_int(number, false);
+        let is_below = |limit: u64| self.builder.build_int_compare(IntPredicate::ULT, number, word(limit), "");
+        let mut length = word(4 | layouts::TEXT_UTF8);
+        for (limit, bytes) in
+            [(1 << 24, 3 | layouts::TEXT_UTF8), (1 << 16, 2 | layouts::TEXT_UTF8), (1 << 8, 1 | KNOWN)]
+        {
+            length = self.builder.build_select(is_below(limit)?, word(bytes), length, "")?.into_int_value();
+        }
+
+        Ok([slot.into(), length.into()])
+    }
+
     fn parts(&mut self, leaves: &[&'body Expression]) -> Result<Parts<'context>, Failure> {
         let integer = self.context.i64_type();
         let mark = self.kept.len();
@@ -372,6 +390,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             |leaf: &Expression| matches!(leaf, Expression::Text(_) | Expression::Runtime("sharp_text_part", ..));
         let glances = leaves.iter().all(|leaf| match leaf {
             Expression::IntToText(number) => self.is_quiet(number),
+            Expression::Runtime(characters::WRITTEN, _, taken) => self.is_quiet(&taken[0]),
             leaf if let Some((number, _)) = padded(leaf) => self.is_quiet(number),
             leaf => reads(leaf) || self.is_quiet(leaf),
         });
@@ -382,6 +401,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             if let Some((number, width)) = padded(leaf) {
                 values.push(Value::Padded(self.value(number)?, width));
+                continue;
+            }
+            if let Expression::Runtime(characters::WRITTEN, _, taken) = leaf {
+                let number = self.value(&taken[0])?.into_int_value();
+                values.push(Value::Bytes(self.character_bytes(number)?));
                 continue;
             }
             if let Some([start, length]) = self.in_place(leaf)? {
