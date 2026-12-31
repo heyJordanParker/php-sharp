@@ -313,8 +313,8 @@ impl Flows<'_> {
     /// What the classes and the calls of the runtime make flow, beside what the code says.
     fn around(&mut self) {
         let program = self.program;
-        let by_name: HashMap<&[u8], usize> =
-            program.classes.iter().enumerate().map(|(id, class)| (class.name.as_slice(), id)).collect();
+        let by_name: HashMap<Vec<u8>, usize> =
+            program.classes.iter().enumerate().map(|(id, class)| (class.spelled(), id)).collect();
         for (id, function) in program.functions.iter().enumerate() {
             if !function.asynchronous && function.yields.is_none() {
                 continue;

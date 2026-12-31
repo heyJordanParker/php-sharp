@@ -386,8 +386,8 @@ impl<'program> Finder<'program> {
     /// the number that says which case of an enum an object is.
     fn share_fields(&mut self) {
         let classes = &self.program.classes;
-        let by_name: HashMap<&[u8], usize> =
-            classes.iter().enumerate().map(|(index, class)| (class.name.as_slice(), index)).collect();
+        let by_name: HashMap<Vec<u8>, usize> =
+            classes.iter().enumerate().map(|(index, class)| (class.spelled(), index)).collect();
         let mut first_case: HashMap<usize, usize> = HashMap::default();
         for (index, class) in classes.iter().enumerate() {
             for above in class.above.iter().filter_map(|name| by_name.get(name.as_slice())) {

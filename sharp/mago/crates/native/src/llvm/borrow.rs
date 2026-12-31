@@ -607,7 +607,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>, direct:
     }
     let related = |one: usize, other: usize| {
         let (one, other) = (&program.classes[one], &program.classes[other]);
-        one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
+        one.name == other.name || other.is_above(one) || one.is_above(other)
     };
     let every: Written = found.iter().flatten().copied().collect();
     let widened: BTreeMap<(usize, usize), Vec<(usize, usize)>> = every

@@ -225,9 +225,7 @@ pub(super) fn is_known(program: &Program) -> bool {
 
 /// The classes above and below each that has a field `of` a type, itself among them.
 pub(super) fn kin(program: &Program, of: &dyn Fn(Type) -> bool) -> Vec<Vec<usize>> {
-    let related = |one: &Class, other: &Class| {
-        one.name == other.name || one.above.contains(&other.name) || other.above.contains(&one.name)
-    };
+    let related = |one: &Class, other: &Class| one.name == other.name || other.is_above(one) || one.is_above(other);
     let holds = |class: &Class| class.fields.iter().any(|kind| of(*kind));
 
     program

@@ -14,6 +14,7 @@ use super::borrow::changed_by;
 use super::ends::reads_after;
 use super::ends::set_by;
 use crate::mir::Binary;
+use crate::mir::Class;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
@@ -56,8 +57,8 @@ impl Kills {
         let slots = (0..width).map(|slot| methods(slot).any(|method| functions[method.0])).collect();
         let called = (0..width).map(|slot| methods(slot).flat_map(|method| &written[method.0]).copied().collect());
         let called = called.collect();
-        let is_above = |name: &Vec<u8>| program.classes.iter().any(|class| class.above.contains(name));
-        let shares = program.classes.iter().map(|class| !class.above.is_empty() || is_above(&class.name)).collect();
+        let is_above = |above: &Class| program.classes.iter().any(|class| above.is_above(class));
+        let shares = program.classes.iter().map(|class| !class.above.is_empty() || is_above(class)).collect();
 
         let destructs = program.classes.iter().any(|class| class.destructs);
 

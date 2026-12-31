@@ -1460,11 +1460,11 @@ impl Flattens {
                 }
                 // The code knows the object as a class that its own one extends, whose fields come first in it.
                 for class in self.known[object].classes.clone() {
-                    let above = &program.classes[access.class].name;
+                    let above = &program.classes[access.class];
                     if self.sums.are_of_one(class, access.class) {
                         continue;
                     }
-                    if class != access.class && !program.classes[class].above.contains(above) {
+                    if class != access.class && !above.is_above(&program.classes[class]) {
                         // The code asked for the object's class first, so this read never runs on this object.
                         changed |= !std::mem::replace(&mut self.know(object).pinned, true);
                         continue;

@@ -188,7 +188,7 @@ impl Presence {
         }
         let of = &classes[class];
         for (other, fields) in classes.iter().zip(&mut self.fields) {
-            let is_one = other.name == of.name || other.above.contains(&of.name) || of.above.contains(&other.name);
+            let is_one = other.name == of.name || of.is_above(other) || other.is_above(of);
             if is_one && let Some(place) = fields.get_mut(field) {
                 Self::write(&mut self.changed, place, true);
             }

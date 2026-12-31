@@ -270,7 +270,7 @@ impl Found {
         let is_family = |one: usize| {
             let class = &program.classes[one];
 
-            program.classes.iter().any(|other| other.above.contains(&class.name)) || !class.above.is_empty()
+            program.classes.iter().any(|other| class.is_above(other)) || !class.above.is_empty()
         };
         let kind = |slot: &Slot| match *slot {
             Slot::Local(id, local) => program.functions[id].locals[local],
