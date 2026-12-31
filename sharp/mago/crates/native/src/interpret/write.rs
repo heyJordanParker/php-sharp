@@ -592,7 +592,10 @@ impl Writer<'_> {
                 "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
-            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share" | "sharp_offset_unset", ..)
+            | Expression::Mutate(
+                "sharp_array_share" | "sharp_mixed_share" | "sharp_array_unset" | "sharp_offset_unset",
+                ..,
+            )
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -1678,7 +1681,7 @@ impl Writer<'_> {
                 let shared = self.shared_part(passed.first())?;
                 self.in_place(place, |array| Instruction::BindEntry { array, key: None, shared })?;
             }
-            Expression::Mutate("sharp_offset_unset", place, passed, _) => {
+            Expression::Mutate("sharp_array_unset" | "sharp_offset_unset", place, passed, _) => {
                 let key = self.shared_part(passed.first())?;
                 self.in_place(place, |array| Instruction::Remove { array, key })?;
             }
