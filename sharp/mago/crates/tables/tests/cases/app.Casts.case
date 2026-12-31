@@ -16,4 +16,13 @@ public class Casts // expect: too-wide-member, unused-class
     }
 
     public void takes(Shoot shoot) {} // expect: too-wide-member
+
+    public void lists(List<string> words) // expect: too-wide-member
+    {
+        const same = words as List<string>; // expect: redundant-type-comparison
+        const kept = words as List<string> ?? []; // expect: redundant-null-coalesce, redundant-type-comparison
+    }
+
+    public string swaps(string text) => // expect: too-wide-member
+        global.preg_replace("/a/", "b", text) ?? text; // expect: missing-extern
 }
