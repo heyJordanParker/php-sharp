@@ -769,7 +769,7 @@ final class Reads
     functions.insert(0, printing(call));
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
-    assert_eq!(compiled(&program)?, "17\n13\n");
+    assert_eq!(compiled(&program)?, "17\n13\n0\n");
 
     Ok(())
 }
