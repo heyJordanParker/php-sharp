@@ -104,9 +104,6 @@ impl Exception {
             b"getline" => Some(Mixed::Int(self.line)),
             b"getcode" => Some(Mixed::Int(0)),
             b"gettraceasstring" => Some(text(b"#0 {main}".to_vec())),
-            b"gettrace" => Some(Mixed::Array(crate::mixed::Array::new())),
-            b"getprevious" if self.previous.is_null() => Some(Mixed::Null),
-            b"getprevious" => Some(Mixed::of_slot(&[self.previous as u64, crate::mixed::OBJECT])),
             _ => None,
         }
     }

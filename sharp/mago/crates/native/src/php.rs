@@ -2150,8 +2150,7 @@ impl<'program> Front<'program> {
         let full = self.classes[held].full;
         let thrown: [&[u8]; 3] = [b"Throwable", b"Exception", b"Error"];
         let method = name.to_ascii_lowercase();
-        let given: [&[u8]; 7] =
-            [b"getmessage", b"getfile", b"getline", b"getcode", b"gettraceasstring", b"gettrace", b"getprevious"];
+        let given: [&[u8]; 5] = [b"getmessage", b"getfile", b"getline", b"getcode", b"gettraceasstring"];
         if !thrown.iter().any(|class| full.eq_ignore_ascii_case(class)) || !given.contains(&method.as_slice()) {
             return None;
         }
