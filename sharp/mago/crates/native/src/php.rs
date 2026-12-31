@@ -2565,12 +2565,12 @@ impl<'program> Front<'program> {
             .into_iter()
             .enumerate()
             .map(|(index, word)| {
-                let case = boxed(Type::Object, mir::Expression::Case(id, index));
-                let this = boxed(Type::Object, mir::Expression::Local(this));
-                let same = mir::Expression::Mixed(MixedOperator::Identical, Box::new(this), Box::new(case));
+                let case = mir::Expression::Case(id, index);
+                let this = mir::Expression::Local(this);
+                let same = mir::Expression::Binary(mir::Binary::Equal, Type::Object, Box::new(this), Box::new(case));
 
                 mir::Statement::If {
-                    condition: mir::Expression::Cast(Type::Bool, Box::new(same)),
+                    condition: same,
                     then: vec![mir::Statement::Return(Some(word))],
                     otherwise: Vec::new(),
                 }
