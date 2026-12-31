@@ -1414,6 +1414,114 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks what a `yield` gives against the key and element of the method's `Iterable`.
+    fn yields(&mut self, parts: &[At]) {
+        let (element, key) = if self.types.shape(self.returns) == Shape::Iterable {
+            let all = &self.types.all[self.returns as usize].arguments;
+
+            (all.first().copied(), all.get(1).copied())
+        } else {
+            (None, None)
+        };
+        for &one in parts {
+            let inner = self.parts(one);
+            match self.kind(one) {
+                NodeKind::YieldFrom => {
+                    let Some(&over) = inner.first() else {
+                        continue;
+                    };
+                    let over_type = self.value(over, ANY);
+                    let (given, by) = self.iterated(over_type);
+                    if let (Some(element), Some(given)) = (element, given)
+                        && !self.fits(given, element)
+                    {
+                        self.found("yield-from-invalid-value-type", over);
+                    }
+                    if let (Some(key), Some(by)) = (key, by)
+                        && !self.fits(by, key)
+                    {
+                        self.found("yield-from-invalid-key-type", over);
+                    }
+                    if self.scalar(over_type) {
+                        self.found("yield-from-non-iterable", over);
+                    }
+                }
+                _ => {
+                    let pair = inner.len() == 2;
+                    for (number, &part) in inner.iter().enumerate() {
+                        let is_key = pair && number == 0;
+                        let wanted = if is_key { key } else { element };
+                        let got = self.value(part, wanted.unwrap_or(ANY));
+                        if let Some(wanted) = wanted
+                            && !self.fits(got, wanted)
+                        {
+                            let code = if is_key { "invalid-yield-key-type" } else { "invalid-yield-value-type" };
+                            self.found(code, part);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The element and the key that iterating a value of `over` gives, where its type says.
+    fn iterated(&self, over: TypeId) -> (Option<TypeId>, Option<TypeId>) {
+        let all = &self.types.all[over as usize].arguments;
+        match self.types.shape(over) {
+            Shape::List | Shape::Set => (all.first().copied(), None),
+            Shape::Iterable => (all.first().copied(), all.get(1).copied()),
+            Shape::Map => (all.get(1).copied(), all.first().copied()),
+            _ => (None, None),
+        }
+    }
+
+    /// Refuses a `catch` of what nothing throws, or of one type twice.
+    fn catchable(&mut self, at: At) {
+        let end = self.tables.files[at.file as usize][at.row as usize].end;
+        let mut written: Vec<Name> = Vec::new();
+        for row in at.row..end {
+            let one = At { file: at.file, row };
+            if matches!(self.kind(one), NodeKind::Identifier | NodeKind::LocalIdentifier) {
+                let name = self.name(one);
+                if written.contains(&name) {
+                    self.found("duplicate-caught-type", one);
+                }
+                written.push(name);
+            }
+        }
+        let caught = self.hint(at, self.class, self.member);
+        let each = match self.types.shape(caught) {
+            Shape::Union => self.types.all[caught as usize].arguments.to_vec(),
+            _ => vec![caught],
+        };
+        let mut valid = false;
+        for one in each {
+            let held = match self.types.shape(one) {
+                // What a type parameter catches is what its bound says.
+                Shape::Parameter => self.bound_of(one),
+                Shape::Class => Some(one),
+                _ => {
+                    valid = true;
+                    continue;
+                }
+            };
+            let catches = held.is_some_and(|held| self.throwable(held) || self.interface(held));
+            if catches {
+                valid = true;
+            } else {
+                self.found("catch-type-not-throwable", at);
+            }
+        }
+        if !valid {
+            self.found("no-valid-catch-type-found", at);
+        }
+    }
+
+    fn interface(&self, of: TypeId) -> bool {
+        self.types.shape(of) == Shape::Class
+            && self.declarations.classes[self.types.all[of as usize].key as usize].kind == NodeKind::Interface
+    }
+
     /// Refuses PHP#'s `Error` where the `catch` hint at `at` names it.
     fn caught_errors(&mut self, at: At) {
         let caught = self.hint(at, self.class, self.member);
@@ -2017,6 +2125,7 @@ impl Checker<'_> {
                                 self.declare(called, wanted, wanted);
                             }
                             if let Some(hint) = hint {
+                                self.catchable(hint);
                                 self.caught_errors(hint);
                             }
                             if let Some(block) = self.child(one, NodeKind::Block) {
@@ -2056,13 +2165,7 @@ impl Checker<'_> {
                 }
                 self.now.dead = true;
             }
-            NodeKind::Yield => {
-                for one in parts {
-                    for inner in self.parts(one) {
-                        self.value(inner, ANY);
-                    }
-                }
-            }
+            NodeKind::Yield => self.yields(&parts),
             _ => {
                 self.value(at, ANY);
             }
@@ -2699,11 +2802,7 @@ impl Checker<'_> {
             }
             // A `yield` is a statement in PHP#, so it has no value.
             NodeKind::Yield => {
-                for one in parts {
-                    for inner in self.parts(one) {
-                        self.value(inner, ANY);
-                    }
-                }
+                self.yields(&parts);
 
                 VOID
             }
