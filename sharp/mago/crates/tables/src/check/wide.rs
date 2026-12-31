@@ -164,7 +164,7 @@ impl Checker<'_> {
                 || at.file as usize >= self.tables.files.len()
                 || name == own
                 || self.member_modified(at, b"protected")
-                || self.member_modified(at, b"extern")
+                || self.member_modified(at, b"extern") && self.library(at.file)
                 || sort != Sort::Constant
                     && above.iter().any(|&one| self.declarations.classes[one as usize].members.contains_key(&name))
                 || self.called_by_the_library(class, name)
