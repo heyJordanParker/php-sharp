@@ -3692,6 +3692,8 @@ impl Checker<'_> {
         let mut named_before = vec![false; count];
         let mut position = 0;
         let mut unknown = false;
+        // An argument named twice is refused, and what it leaves out goes with it.
+        let mut twice = false;
         let variadic = self.declarations.members[member as usize].parameters.last().is_some_and(|one| one.variadic);
         if written.len() > count && !variadic {
             self.found("too-many-arguments", at);
@@ -3717,6 +3719,7 @@ impl Checker<'_> {
                                 "named-argument-overrides-positional"
                             };
                             self.found(code, argument);
+                            twice = true;
                         }
                         Some(slot) => named_before[slot] = true,
                     }
@@ -3799,7 +3802,7 @@ impl Checker<'_> {
             .zip(&had)
             .any(|(parameter, &had)| !had && !parameter.default && !parameter.variadic);
         // A name no parameter has may be the missing one, misspelled.
-        if missing && !unknown {
+        if missing && !unknown && !twice {
             self.found("too-few-arguments", at);
         }
         self.defaults(member, &had, given);

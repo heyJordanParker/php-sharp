@@ -253,6 +253,12 @@ impl Checker<'_> {
         }
         let first = above.iter().position(|&(one, _)| !self.of_interface(one)).unwrap_or(0);
         if above.is_empty() {
+            // A replaced member keeps its parent's name, and PHP#'s own are written in camel case.
+            let written = self.text(name);
+            if sort == Sort::Method && !written.starts_with(b"__") && !mago_casing::is_camel_case(written) {
+                self.found("method-name-case", at);
+            }
+
             return;
         }
         let (replaced, mut given) = above.swap_remove(first);
@@ -301,7 +307,9 @@ impl Checker<'_> {
                     self.found("incompatible-readonly-modifier", at);
                 }
                 let [mine, theirs] = self.both(member, replaced, &given);
-                if !self.fits(mine, theirs) || changes && !self.fits(theirs, mine) {
+                // A field that replaces a member is refused already, and its type goes with it.
+                let field = self.declarations.members[member as usize].field && !overrides;
+                if !field && (!self.fits(mine, theirs) || changes && !self.fits(theirs, mine)) {
                     self.found("incompatible-property-type", at);
                 }
             }
