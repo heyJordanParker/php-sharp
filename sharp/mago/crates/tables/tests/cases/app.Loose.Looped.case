@@ -1,0 +1,15 @@
+namespace App.Loose;
+
+public class Looped // expect: too-wide-member, unused-class
+{
+    private Rootless kept = new Rootless();
+
+    public void go(List<int> numbers, Object any) // expect: too-wide-member
+    {
+        for (const string one of numbers) { this.keep(one); } // expect: invalid-local-assignment-value
+        this.kept = any; // expect: property-type-coercion
+        this.keep("{this.kept}");
+    }
+
+    private void keep(string held) {}
+}

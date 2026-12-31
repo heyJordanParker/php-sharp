@@ -1156,7 +1156,7 @@ impl Checker<'_> {
         let argument = code == "invalid-argument";
         // A dropped `readonly` says nothing of how near the class comes.
         let dropped = self.types.all[value as usize].readonly && !self.types.all[wanted as usize].readonly;
-        if dropped || !argument && code != "invalid-return-statement" {
+        if dropped || !argument && code != "invalid-return-statement" && code != "invalid-property-assignment-value" {
             return code;
         }
         if argument && self.types.shape(value) == Shape::Union {
@@ -1165,6 +1165,8 @@ impl Checker<'_> {
                 return "possibly-invalid-argument";
             }
         }
+        // A class above the one a property holds comes near it too.
+        let stored = code == "invalid-property-assignment-value";
         // A class above the one asked for, or a map of such classes. A list of them is only refused.
         let [held, asked] = [value, wanted].map(|of| self.types.without(of, NULL));
         // One generic class with other types is another type, and no class above the one asked for.
@@ -1173,6 +1175,9 @@ impl Checker<'_> {
             && self.types.all[held as usize].key == self.types.all[asked as usize].key;
         if reshaped || !matches!(self.types.shape(held), Shape::Class | Shape::Map) || !self.fits(asked, held) {
             return code;
+        }
+        if stored {
+            return "property-type-coercion";
         }
         if !argument {
             return "less-specific-return-statement";
@@ -3107,17 +3112,30 @@ impl Checker<'_> {
         if self.kind(written) == NodeKind::ForOfUnpackTarget {
             for (number, one) in self.parts(written).into_iter().enumerate() {
                 let part = self.types.argument(element, number);
-                if let Some(named) = self.child(one, NodeKind::LocalIdentifier) {
-                    let called = self.name(named);
-                    self.declare(called, part, part);
-                    self.fix(locals::Fixed::Each);
-                }
+                self.target(one, part);
             }
-        } else if let Some(named) = self.child(written, NodeKind::LocalIdentifier) {
-            let called = self.name(named);
-            self.declare(called, element, element);
-            self.fix(locals::Fixed::Each);
+        } else {
+            self.target(written, element);
         }
+    }
+
+    /// Declares the loop's local `written`, which each turn gives a `value`, as the type written for it.
+    fn target(&mut self, written: At, value: TypeId) {
+        let Some(named) = self.child(written, NodeKind::LocalIdentifier) else {
+            return;
+        };
+        let called = self.name(named);
+        let declared = match self.child(written, NodeKind::Hint) {
+            Some(hint) => {
+                let declared = self.hint(hint, self.class, self.member);
+                let code = "invalid-local-assignment-value";
+                self.take(value, declared, named, code, code);
+                declared
+            }
+            None => value,
+        };
+        self.declare(called, declared, declared);
+        self.fix(locals::Fixed::Each);
     }
 
     // ---- expressions
