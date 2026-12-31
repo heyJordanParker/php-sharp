@@ -3,4 +3,9 @@ namespace App.Loose;
 public class Paired // expect: too-wide-member, unused-class
 {
     public int third([int, int] pair) => pair[2]; // expect: undefined-int-array-index, too-wide-member
+
+    public void once() // expect: too-wide-member
+    {
+        do {} while (false);
+    }
 }

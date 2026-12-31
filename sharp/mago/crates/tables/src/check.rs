@@ -2884,7 +2884,12 @@ impl Checker<'_> {
             }
         }
         if let Some(condition) = condition {
-            self.statement_condition(condition, true);
+            // The body of a `do` runs before its condition is asked, so a `false` there leaves nothing out.
+            if self.kind(at) == NodeKind::DoWhile && self.constant(condition) == Some(false) {
+                self.value(condition, BOOL);
+            } else {
+                self.statement_condition(condition, true);
+            }
         }
         let before = self.now.clone();
         if let Some(condition) = condition {
