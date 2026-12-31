@@ -56,6 +56,10 @@ struct Written {
     functions: Vec<trace::Sampled>,
 }
 
+fn stamp() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis())
+}
+
 /// The bitcode of one unit, cut out of the plan.
 fn cut(plan: &Plan, unit: usize) -> Result<Vec<u8>, String> {
     let mut bytes: *mut c_char = std::ptr::null_mut();
@@ -75,7 +79,9 @@ fn cut(plan: &Plan, unit: usize) -> Result<Vec<u8>, String> {
 
 /// Optimizes the unit, and writes its object.
 fn compile(plan: &Plan, unit: usize) -> Result<Written, String> {
+    let at = stamp();
     let bitcode = cut(plan, unit)?;
+    let cut_at = stamp();
     let bitcode = bitcode.as_slice();
     let (_, machine) = machine()?;
     let context = Context::create();
@@ -96,6 +102,8 @@ fn compile(plan: &Plan, unit: usize) -> Result<Written, String> {
     };
     let functions = trace::read(object.as_slice())?.into_iter().filter(held).collect();
 
+    eprintln!("UNIT {unit} bytes={} start={at} cut={} rest={}", bitcode.len(), cut_at - at, stamp() - cut_at);
+
     Ok(Written { object: object.as_slice().to_vec(), functions })
 }
 
@@ -103,9 +111,11 @@ fn compile(plan: &Plan, unit: usize) -> Result<Written, String> {
 /// thread each, and one more object holds the table, which says where the code of each is.
 pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
+    eprintln!("STEP plan-begin {}", stamp());
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     // SAFETY: the module is whole and nothing else reads it while it is planned.
     let plan = unsafe { sharp_plan(module.as_mut_ptr(), cores, LEAST, outside.as_ptr()) };
+    eprintln!("STEP plan-end {}", stamp());
     // Each unit is cut out of the plan's own copy, so the module's memory is free for the units to use.
     drop(module);
     if plan.is_null() {
@@ -123,6 +133,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
     });
     // SAFETY: each thread is joined, so nothing reads the plan.
     unsafe { sharp_plan_free(plan) };
+    eprintln!("STEP units-joined {}", stamp());
     let mut written = written?;
 
     let (triple, machine) = machine()?;
