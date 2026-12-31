@@ -167,7 +167,9 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         written.extend_from_slice(b":\"");
         written.extend_from_slice(&held);
         written.extend_from_slice(b"\";");
-    } else if class.form.serializes {
+        return;
+    }
+    if class.form.serializes {
         let Mixed::Array(held) = call(b"__serialize") else {
             let why = format!("{}::__serialize() must return an array", String::from_utf8_lossy(name));
             let _ = names::raise(b"TypeError", &why);
