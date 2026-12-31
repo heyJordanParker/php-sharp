@@ -2670,7 +2670,7 @@ fn test_watch_an_extension_member_added_or_deleted_rechecks_the_files_that_call_
 /// get-only property against its accessors.
 #[test]
 fn test_watch_a_bound_whose_missing_type_is_declared_later_bounds_again() {
-    let bounded = "namespace App;\n\npublic static class Bounded\n{\n    internal static Any? last { get; set; } = null;\n\n    public static T held<T : Holder<TOther>, TOther>(T value, TOther other)\n    {\n        Bounded.last = other;\n\n        return value;\n    }\n\n    public static int written() => Bounded.held<int, int>(1, 2);\n\n    public static void touch<TBox : Holder<int>>(readonly TBox box)\n    {\n        box.size = 1;\n    }\n}\n";
+    let bounded = "namespace App;\n\npublic static class Bounded\n{\n    internal static int calls { get; set; } = 0;\n\n    public static T held<T : Holder<TOther>, TOther>(T value, TOther other)\n    {\n        Bounded.calls = Bounded.calls + 1;\n\n        return value;\n    }\n\n    public static int written() => Bounded.held<int, int>(1, 2);\n\n    public static void touch<TBox : Holder<int>>(readonly TBox box)\n    {\n        box.size = 1;\n    }\n}\n";
     let holder = "namespace App;\n\npublic interface Holder<TItem>\n{\n    int size { get; }\n}\n";
     let mut db = make_database(vec![
         ("src/Bounded.sharp", bounded),
