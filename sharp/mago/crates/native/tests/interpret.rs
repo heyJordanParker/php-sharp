@@ -739,7 +739,7 @@ final class Reads
 #[cfg(feature = "llvm")]
 #[test]
 fn a_compiled_package_unserializes_an_object_held_twice() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = b"<?php
 
 final class Node
 {
@@ -763,7 +763,7 @@ final class Reads
         return $turns;
     }
 }
-"#;
+";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", source)], b"Reads", b"run", 1)?;
     functions.insert(0, printing(call));
