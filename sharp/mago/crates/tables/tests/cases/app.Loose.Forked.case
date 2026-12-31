@@ -1,16 +1,17 @@
 namespace App.Loose;
 
-public class Forked // expect: unused-class
+public class Forked // expect: too-wide-member, unused-class
 {
-    public void go(bool a, bool b, int n) // expect: too-wide-member
+    public void go(bool a, bool b, string s) // expect: too-wide-member
     {
         if (a || b) {
-            if (!a && !b) { this.keep("x"); } // expect: paradoxical-condition, impossible-condition
+            if (!a && !b) { this.keep("x"); } // expect: paradoxical-condition, impossible-condition, redundant-logical-operation
         }
-        if ((n == 1 || b) && !(n == 1) && !b) { this.keep("y"); } // expect: impossible-condition
-        if (a || n == 2) {
-            a = false;
-            if (!a) { this.keep("z"); }
+        if ((s == "one" || b) && s != "one" && !b) { this.keep("y"); } // expect: impossible-condition
+        let c = b;
+        if (c || a) {
+            c = false;
+            if (!c) { this.keep("z"); }
         }
     }
 
