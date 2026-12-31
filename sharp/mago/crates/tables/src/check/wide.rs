@@ -195,11 +195,7 @@ impl Checker<'_> {
             let internal = namespaces.iter().all(|namespace| self.holds(class, namespace))
                 && from.iter().all(|&one| self.beside(class, one));
             if private || protected || internal {
-                let end = self.tables.files[at.file as usize][at.row as usize].end;
-                let named = (at.row..end)
-                    .map(|row| At { file: at.file, row })
-                    .find(|&one| matches!(self.kind(one), NodeKind::LocalIdentifier | NodeKind::DirectVariable))
-                    .unwrap_or(at);
+                let named = self.named_at(at);
                 self.found("too-wide-member", named);
             }
         }

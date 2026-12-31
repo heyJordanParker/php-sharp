@@ -74,6 +74,22 @@ impl Checker<'_> {
         }
     }
 
+    /// The row of the name the member at `at` declares, which its attributes stand before.
+    pub(super) fn named_at(&self, at: At) -> At {
+        let rows = &self.tables.files[at.file as usize];
+        let after = self
+            .parts(at)
+            .into_iter()
+            .filter(|&part| self.kind(part) == NodeKind::AttributeList)
+            .map(|part| rows[part.row as usize].end)
+            .max();
+
+        (after.unwrap_or(at.row)..rows[at.row as usize].end)
+            .map(|row| At { file: at.file, row })
+            .find(|&one| matches!(self.kind(one), NodeKind::LocalIdentifier | NodeKind::DirectVariable))
+            .unwrap_or(at)
+    }
+
     /// Whether the code or a framework reaches `member` in a way no use shows.
     fn reached_unseen(&mut self, member: u32) -> bool {
         let found = &self.declarations.members[member as usize];
@@ -179,11 +195,7 @@ impl Checker<'_> {
             } else {
                 continue;
             };
-            let end = self.tables.files[at.file as usize][at.row as usize].end;
-            let named = (at.row..end)
-                .map(|row| At { file: at.file, row })
-                .find(|&one| matches!(self.kind(one), NodeKind::LocalIdentifier | NodeKind::DirectVariable))
-                .unwrap_or(at);
+            let named = self.named_at(at);
             self.found(code, named);
         }
     }
