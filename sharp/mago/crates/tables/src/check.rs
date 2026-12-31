@@ -81,13 +81,21 @@ pub struct Report {
     pub types: usize,
     pub found: Vec<Found>,
     pub why: BTreeMap<&'static str, usize>,
+    /// Each is a `duplicate-definition` error, in a file the tables hold no rows of.
+    pub repeats: Vec<Repeat>,
+}
+
+/// A plain PHP class-like that takes the name of a PHP# one.
+pub struct Repeat {
+    pub path: Box<[u8]>,
+    pub offset: u32,
 }
 
 impl Report {
     /// Whether the build is refused: a warning or a help message never refuses it.
     #[must_use]
     pub fn refuses(&self) -> bool {
-        self.found.iter().any(|found| found.level == Level::Error)
+        !self.repeats.is_empty() || self.found.iter().any(|found| found.level == Level::Error)
     }
 }
 
@@ -252,11 +260,20 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         testing: false,
         reached: wide::Reached::default(),
         renamed: Vec::new(),
-        report: Report { bodies: 0, expressions: 0, unknown: 0, types: 0, found: Vec::new(), why: BTreeMap::new() },
+        report: Report {
+            bodies: 0,
+            expressions: 0,
+            unknown: 0,
+            types: 0,
+            found: Vec::new(),
+            why: BTreeMap::new(),
+            repeats: Vec::new(),
+        },
     };
     for at in std::mem::take(&mut checker.declarations.repeated) {
         checker.found("duplicate-definition", at);
     }
+    checker.repeats_outside();
     checker.record_reaches();
     checker.root_namespaces();
     checker.externs();

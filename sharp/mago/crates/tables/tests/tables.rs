@@ -24,8 +24,12 @@ impl Planted {
     }
 
     fn names(&self) -> Vec<String> {
-        let mut names: Vec<_> =
-            fs::read_dir(&self.0).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        // A folder with no plain PHP has none.
+        let mut names: Vec<_> = fs::read_dir(&self.0)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
         names.sort();
 
         names
@@ -59,7 +63,7 @@ impl Plain for Planted {
 /// after `marker`.
 fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let plain = Planted(cases.join("cases/plain"));
+    let plain = Planted(cases.join(folder).join("plain"));
     let mut paths: Vec<_> = fs::read_dir(cases.join(folder))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -85,6 +89,16 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
         sources.push((name, source));
     }
 
+    let outside = plain.project_files();
+    for file in &outside {
+        let name = String::from_utf8_lossy(&file.name);
+        for (number, line) in String::from_utf8_lossy(&file.contents).lines().enumerate() {
+            if let Some((_, codes)) = line.split_once(marker) {
+                expected.extend(codes.split(", ").map(|code| format!("{name}:{} {code}", number + 1)));
+            }
+        }
+    }
+
     let report = mago_tables::check::check(&mut tables, &plain);
     let leveled = marker != "// expect: ";
     let mut reported: Vec<_> = report
@@ -100,6 +114,11 @@ fn check(folder: &str, marker: &str) -> (Vec<String>, Vec<String>, bool) {
         })
         .collect();
 
+    for repeat in &report.repeats {
+        let file = outside.iter().find(|file| file.name.as_ref() as &[u8] == &*repeat.path).unwrap();
+        let line = file.contents[..repeat.offset as usize].split(|&byte| byte == b'\n').count();
+        reported.push(format!("{}:{line} duplicate-definition", String::from_utf8_lossy(&file.name)));
+    }
     reported.sort();
     expected.sort();
 

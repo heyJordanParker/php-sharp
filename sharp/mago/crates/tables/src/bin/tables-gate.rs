@@ -111,6 +111,9 @@ fn main() -> std::io::Result<()> {
     for found in &report.found {
         *codes.entry(found.code).or_insert(0usize) += 1;
     }
+    if !report.repeats.is_empty() {
+        *codes.entry("duplicate-definition").or_insert(0) += report.repeats.len();
+    }
     println!("{codes:?}");
     // Every error as `path:line code`, to set beside today's check.
     if std::env::var_os("TABLES_LINES").is_some() {

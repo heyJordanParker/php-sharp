@@ -3,6 +3,7 @@
 //! That is the file that declares a class, the files of the classes above it, and the files of functions Composer loads
 //! on each request. Nothing is ever reported inside them.
 
+use super::Repeat;
 use mago_allocator::LocalArena;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::decode_part;
@@ -10,6 +11,7 @@ use mago_codex::metadata::encode_part;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_database::file::File;
+use mago_hash::HashSet;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::parser::parse_file;
@@ -65,6 +67,24 @@ impl Checker<'_> {
             read.extend(found);
         }
         self.take_in(read);
+    }
+
+    /// Refuses each class-like of the project's plain PHP that a PHP# one already takes the name of.
+    pub(super) fn repeats_outside(&mut self) {
+        let files = self.plain.project_files();
+        if files.is_empty() {
+            return;
+        }
+        let names = &self.tables.names;
+        let held: HashSet<&[u8]> = self.declarations.by_name.keys().map(|&name| names.text(name)).collect();
+        for file in files {
+            for class in scan(&file).class_likes.values() {
+                if held.contains(class.original_name.as_bytes()) {
+                    let path = file.name.as_ref().into();
+                    self.report.repeats.push(Repeat { path, offset: class.span.start.offset });
+                }
+            }
+        }
     }
 
     /// Takes in the functions Composer loads on each request, once.
