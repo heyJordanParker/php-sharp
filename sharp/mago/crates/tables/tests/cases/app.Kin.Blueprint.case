@@ -1,0 +1,4 @@
+namespace App.Kin;
+
+[Attribute]
+public abstract class Blueprint {} // expect: too-wide-member

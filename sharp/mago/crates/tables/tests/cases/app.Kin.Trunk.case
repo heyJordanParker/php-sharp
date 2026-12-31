@@ -1,0 +1,9 @@
+namespace App.Kin;
+
+public class Trunk // expect: too-wide-member
+{
+    protected int shown = 1;
+    protected static int held = 1;
+    protected int wide = 1;
+    public const int LIMIT = 1; // expect: too-wide-member
+}

@@ -1,0 +1,7 @@
+namespace App.Kin;
+
+[Attribute(Attribute.TARGET_METHOD)]
+public final class Onceonly // expect: too-wide-member
+{
+    public Onceonly(string name = "") : base() {}
+}

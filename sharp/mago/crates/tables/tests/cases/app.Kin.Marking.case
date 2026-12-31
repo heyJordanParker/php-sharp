@@ -1,0 +1,27 @@
+namespace App.Kin;
+
+[Onceonly] // expect: invalid-attribute-target
+public class Marking // expect: too-wide-member, unused-class
+{
+    [Onceonly]
+    [Onceonly] // expect: attribute-not-repeatable
+    public void twice() {} // expect: too-wide-member
+
+    [Unmarked] // expect: class-not-marked-as-attribute
+    public void unmarked() {} // expect: too-wide-member
+
+    [Blueprint] // expect: abstract-class-used-as-attribute
+    public void abstracted() {} // expect: too-wide-member
+
+    [Onceonly(1)] // expect: invalid-argument
+    public void typed() {} // expect: too-wide-member
+
+    [Onceonly("a", "b")] // expect: too-many-arguments
+    public void many() {} // expect: too-wide-member
+
+    [Onceonly(nope: "a")] // expect: invalid-named-argument
+    public void named() {} // expect: too-wide-member
+
+    [Nothing] // expect: non-existent-class-like
+    public void none() {} // expect: too-wide-member
+}

@@ -1,0 +1,14 @@
+namespace App.Kin;
+
+import Vendor.Overhead;
+
+public class Under : Overhead // expect: too-wide-member, unused-class
+{
+    private int shown = 1; // expect: incompatible-property-access, missing-override-attribute, unused-property
+    protected int held = 1; // expect: incompatible-property-access, incompatible-static-modifier, missing-override-attribute
+    protected int fixed = 1; // expect: incompatible-property-access, missing-override-attribute
+    protected string kept = "a"; // expect: incompatible-property-type, missing-override-attribute
+    private const int LIMIT = 2; // expect: incompatible-constant-access
+    public const int LAST = 2; // expect: override-final-constant, too-wide-member
+    public const int WORD = 2; // expect: incompatible-constant-type, too-wide-member
+}

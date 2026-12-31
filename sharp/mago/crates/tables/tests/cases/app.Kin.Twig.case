@@ -1,0 +1,9 @@
+namespace App.Kin;
+
+public class Twig : Trunk // expect: too-wide-member, unused-class
+{
+    private int shown = 1; // expect: incompatible-property-access, missing-override-attribute, unused-property
+    protected int held = 1; // expect: incompatible-static-modifier, missing-override-attribute
+    protected string wide = "a"; // expect: incompatible-property-type, missing-override-attribute
+    private const int LIMIT = 2; // expect: incompatible-constant-access
+}
