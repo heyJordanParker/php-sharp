@@ -2408,9 +2408,10 @@ impl Checker<'_> {
         }
         let got = value.map(|value| {
             let reached = !self.now.dead;
-            let got = self.value(value, wanted.unwrap_or(ANY));
+            let mut got = self.value(value, wanted.unwrap_or(ANY));
             if got == VOID {
                 self.found("no-value", value);
+                got = ANY;
             }
             // What always throws or exits gives the local nothing, and nothing after it runs.
             if reached && got == NEVER {
