@@ -176,11 +176,12 @@ fn each_type_is_written_as_the_engine_reads_it() {
         "Any",
         "Any?",
     ];
-    let mut source = "namespace App;\n\npublic class Sum\n{\n    public void all()\n    {\n".to_owned();
-    for (number, text) in written.iter().enumerate() {
-        source.push_str(&format!("        {} v{number} = make();\n", text.replace("App.", "")));
-    }
-    source.push_str("    }\n}\n");
+    let locals: String = written
+        .iter()
+        .enumerate()
+        .map(|(number, text)| format!("        {} v{number} = make();\n", text.replace("App.", "")))
+        .collect();
+    let source = format!("namespace App;\n\npublic class Sum\n{{\n    public void all()\n    {{\n{locals}    }}\n}}\n");
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
     tables.read(&arena, &File::ephemeral(b"app/Sum.sharp".to_vec().into(), source.clone().into_bytes().into()));
