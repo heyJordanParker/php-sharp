@@ -2301,7 +2301,12 @@ pub(crate) fn method_parameters(class: &[u8], method: &[u8]) -> Option<Parameter
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_signature(class: Text, method: Text, signature: Text) {
     let [class, method, signature] = [class, method, signature].map(std::mem::ManuallyDrop::new);
-    let key = [folded(&class), folded(&method)].join(b"::".as_slice());
+    declare_signature(&class, &method, &signature);
+}
+
+/// Keeps the parameters of the method of a class, or of the function of no class, for calls by name.
+pub fn declare_signature(class: &[u8], method: &[u8], signature: &[u8]) {
+    let key = [folded(class), folded(method)].join(b"::".as_slice());
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.signatures.insert(key, signature.to_vec());
 }
@@ -3480,6 +3485,13 @@ thread_local! {
     static TAKEN_GAPS: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The parameters the call by name that now starts gives nothing, a bit for each place. An interpreted function takes
+/// them as it starts.
+#[must_use]
+pub fn take_gaps() -> u64 {
+    GAPS.take()
+}
+
 /// The parameters the call that runs a wrapper gave nothing, which take their defaults.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_arguments_gaps() -> i64 {
@@ -3532,7 +3544,8 @@ pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
 
 /// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value
 /// is not callable, and `null` where PHP throws for the arguments, which this then has.
-pub(crate) fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
+#[must_use]
+pub fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -> Option<Mixed> {
     let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
         arguments.iter().map(|(_, value)| value).collect()
     } else {
