@@ -14,5 +14,5 @@ public class WiredTest
     public WiredTest(Alarm alarm) {}
 
     [Test]
-    public void rings() {}
+    public void rings() {} // expect: test-without-expect
 }

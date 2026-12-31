@@ -66,9 +66,12 @@ impl Checker<'_> {
     }
 
     fn is_test(&mut self, at: At) -> bool {
-        let lists: Vec<At> =
-            self.parts(at).into_iter().filter(|&one| self.kind(one) == NodeKind::AttributeList).collect();
-        let attributes: Vec<At> = lists.into_iter().flat_map(|list| self.parts(list)).collect();
+        let attributes: Vec<At> = self
+            .parts(at)
+            .into_iter()
+            .filter(|&one| self.kind(one) == NodeKind::AttributeList)
+            .flat_map(|list| self.parts(list))
+            .collect();
 
         self.has_attribute(&attributes, b"Test")
     }
