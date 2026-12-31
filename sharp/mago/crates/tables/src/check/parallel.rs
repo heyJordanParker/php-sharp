@@ -215,7 +215,7 @@ impl Checker<'_> {
         self.parts(value).into_iter().any(|part| self.made_from(part, target, walked))
     }
 
-    fn same(&self, one: At, other: At) -> bool {
+    pub(super) fn same(&self, one: At, other: At) -> bool {
         let (parts, others) = (self.parts(one), self.parts(other));
 
         self.kind(one) == self.kind(other)

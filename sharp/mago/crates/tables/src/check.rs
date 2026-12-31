@@ -18,6 +18,7 @@ mod initialization;
 mod json;
 pub mod load;
 mod locals;
+mod machines;
 mod matches;
 mod mcp;
 mod modules;
@@ -141,6 +142,8 @@ struct Local {
     fixed: Option<locals::Fixed>,
     /// The value that gave it an `Async`, until something reads it.
     unrun: Option<At>,
+    /// The value the pattern that bound it tested.
+    tested: Option<At>,
 }
 
 /// The namespace of the engine's own functions.
@@ -343,6 +346,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.uninitialized_properties();
     checker.variances();
     checker.behaviors();
+    checker.machines();
     checker.written_declarations();
     checker.refuse_effects();
     checker.report.types = checker.types.all.len();
@@ -1914,6 +1918,7 @@ impl Checker<'_> {
             from: None,
             fixed: None,
             unrun: None,
+            tested: None,
         });
         self.now.types.push(now);
         self.now.ran.push(false);
@@ -3166,7 +3171,11 @@ impl Checker<'_> {
                 let tested = self.value(parts[0], ANY);
                 self.quiet = None;
                 let pattern = parts[1];
+                let bound = self.locals.len();
                 self.bind(pattern);
+                for local in &mut self.locals[bound..] {
+                    local.tested = Some(parts[0]);
+                }
                 if self.null_pattern(pattern) {
                     self.never_null(at, tested, "impossible-type-comparison");
                 }
@@ -3344,6 +3353,9 @@ impl Checker<'_> {
             self.coalesced(target, target, held);
         }
         let got = self.value(value, wanted);
+        if local.is_none() && self.kind(target) == NodeKind::PropertyAccess {
+            self.machine_write(target, value, wanted);
+        }
         if into_static && self.holds_effect_object(got) {
             self.found("effect-object-in-static", value);
         }
@@ -4105,6 +4117,11 @@ impl Checker<'_> {
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
+        if !named && self.lacks_case(of, called, false) {
+            self.found("invalid-machine", after);
+
+            return ANY;
+        }
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             let of = match self.types.shape(of) {
                 // A type parameter bound to `Object` has no more members than one.
@@ -4495,6 +4512,14 @@ impl Checker<'_> {
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
         self.search_selects(at, before, of, called, arguments);
+        if named {
+            self.case_built(of, called, at);
+        } else if self.lacks_case(of, called, true) {
+            self.loose(arguments);
+            self.found("invalid-machine", after);
+
+            return ANY;
+        }
         let found = self.find(of, called).or_else(|| self.extension(of, called));
         let Some((member, mut given)) = found.or_else(|| self.class_value(before, of, called)) else {
             self.loose(arguments);
