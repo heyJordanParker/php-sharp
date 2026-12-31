@@ -347,6 +347,8 @@ impl Lives {
         let mut inner = 0;
         let mut reads: Vec<(usize, &Expression)> = Vec::new();
         let mut times: Vec<usize> = Vec::new();
+        // The last of the reads of a local that a function of the runtime is given twice, as the values and their keys.
+        let mut twice: Option<(usize, *const Expression)> = None;
         let set = set_by(statement);
         each_in(std::slice::from_ref(statement), &mut |node| {
             self.node(node, &mut read);
@@ -357,6 +359,12 @@ impl Lives {
             inner += usize::from(matches!(node, Node::Statement(_)));
             if let Node::Expression(value @ Expression::Local(local)) = node {
                 reads.push((local.0, value));
+            }
+            if let Node::Expression(Expression::Given(_, _, values)) = node
+                && let [Expression::Local(one), value @ Expression::Local(other), ..] = values.as_slice()
+                && one == other
+            {
+                twice = Some((one.0, std::ptr::from_ref(value)));
             }
             let mut each = Set::default();
             self.node(node, &mut each);
@@ -379,7 +387,11 @@ impl Lives {
             let written = set.is_some_and(|(set, _)| set.0 == local);
             // What the statement writes it reads no more, but where it throws and a `catch` reads it.
             let ends = if written { !self.held.has(local) } else { !after.has(local) };
-            let alone = times.iter().filter(|&&named| named == local).count() == 1;
+            let alone = match times.iter().filter(|&&named| named == local).count() {
+                1 => true,
+                2 => twice == Some((local, std::ptr::from_ref(value))),
+                _ => false,
+            };
             if inner == 1 && self.owned[local] && ends && alone {
                 self.found.moves.insert(std::ptr::from_ref(value));
             } else {

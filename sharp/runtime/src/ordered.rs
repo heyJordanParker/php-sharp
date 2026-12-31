@@ -385,6 +385,24 @@ where
     }
 }
 
+/// The most `int`s that are sorted where they are, each by itself.
+pub(crate) const SHORT: usize = 16;
+
+/// Sorts a few `int`s in place, each by itself.
+pub(crate) fn sort_short(values: &mut [i64], descending: bool) {
+    // The order of the complements is the other way around.
+    let turned = if descending { -1 } else { 0 };
+    for next in 1..values.len() {
+        let taken = values[next];
+        let mut free = next;
+        while free > 0 && values[free - 1] ^ turned > taken ^ turned {
+            values[free] = values[free - 1];
+            free -= 1;
+        }
+        values[free] = taken;
+    }
+}
+
 /// The `int`s of `values` in the order of `keys`, one each.
 pub(crate) fn words_by_ints(values: &[i64], keys: &[i64], descending: bool) -> Vec<i64> {
     if ptr::eq(values, keys) || values == keys {

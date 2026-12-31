@@ -39,6 +39,18 @@ const LEAST: usize = size_of::<Free>();
 /// The bytes a thread keeps free of one size before it hands them on.
 const KEPT: usize = 256 * 1024;
 
+/// How many pieces of each size those are.
+static MOST_KEPT: [usize; SIZES] = {
+    let mut most = [0; SIZES];
+    let mut bin = 0;
+    while bin < SIZES {
+        most[bin] = KEPT / size_of_bin(bin);
+        bin += 1;
+    }
+
+    most
+};
+
 /// From this size on, memory is mapped by itself.
 const MAPPED: usize = 512 * 1024;
 
@@ -181,7 +193,7 @@ unsafe fn give(piece: *mut u8, size: usize) {
         // SAFETY: a piece has room for a `Free`, and the caller gives it up.
         unsafe { piece.write(Free { next, count }) };
         bin.free.set(piece);
-        if count >= KEPT / size_of_bin(index) {
+        if count >= MOST_KEPT[index] {
             hand_on(bin, index);
         }
     });

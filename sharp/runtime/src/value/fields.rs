@@ -335,7 +335,7 @@ impl FieldList {
         let shape = self.fields().shape;
         shape.hold(&words);
 
-        Self::new(Fields::new(words, shape), self.0.header().table.get().visit.is_some())
+        Self::new(Fields::new(words, shape), self.leads())
     }
 
     fn part(&self, start: usize, length: usize) -> Self {
@@ -350,7 +350,23 @@ impl FieldList {
         let shape = self.fields().shape;
         shape.hold(words);
 
-        Self::copied(words, room, shape, self.0.header().table.get().visit.is_some())
+        Self::copied(words, room, shape, self.leads())
+    }
+
+    fn leads(&self) -> bool {
+        self.0.header().table.get().visit.is_some()
+    }
+
+    /// A list of no elements with room for so many, one or more, in its own object.
+    fn first(shape: Shape, room: usize, leads: bool) -> Self {
+        let behind = room * shape.size();
+        let fields = |start| Fields { start, length: 0, capacity: places(room), around: Around::behind(behind), shape };
+
+        Self(if leads {
+            Reference::with_room(behind, |start| Leading(fields(start)))
+        } else {
+            Reference::with_room(behind, |start| Plain(fields(start)))
+        })
     }
 
     /// The list of the elements the words are, whose references it takes over, with room for as many as `room`.
@@ -362,24 +378,15 @@ impl FieldList {
 
             return Self::new(Fields::new(held, shape), leads);
         }
-        let fields = |start: NonNull<u64>| {
-            // SAFETY: there is room for the words, which are no part of what is new.
-            unsafe { start.copy_from_nonoverlapping(NonNull::from_ref(words).cast(), words.len()) };
+        let list = Self::first(shape, room, leads);
+        // SAFETY: nobody else holds the list yet, and it has room for the words.
+        unsafe {
+            let fields = &mut list.0.0.cast::<Object<Plain>>().as_mut().body.0;
+            fields.start.copy_from_nonoverlapping(NonNull::from_ref(words).cast(), words.len());
+            fields.length = words.len() / shape.size();
+        }
 
-            Fields {
-                start,
-                length: words.len() / shape.size(),
-                capacity: places(room),
-                around: Around::behind(behind),
-                shape,
-            }
-        };
-
-        Self(if leads {
-            Reference::with_room(behind, |start| Leading(fields(start)))
-        } else {
-            Reference::with_room(behind, |start| Plain(fields(start)))
-        })
+        list
     }
 
     /// How many elements a list that starts to grow has room for.
@@ -497,6 +504,9 @@ pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
 pub extern "C" fn sharp_list_grow_fields(mut list: FieldList) -> FieldList {
     if list.0.holders() > 1 {
         let count = list.count();
+        if count == 0 && list.few() * list.size() <= BEHIND {
+            return FieldList::first(list.fields().shape, list.few(), list.leads());
+        }
 
         return list.with_copies(list.fields().words(), count + count.max(list.few()));
     }

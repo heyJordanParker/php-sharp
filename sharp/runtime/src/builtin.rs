@@ -19,7 +19,9 @@ use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
 use crate::ordered::Ranked;
+use crate::ordered::SHORT;
 use crate::ordered::ranked;
+use crate::ordered::sort_short;
 use crate::ordered::words_by_ints;
 use crate::process;
 use crate::string;
@@ -1767,6 +1769,16 @@ list_sorted! {
 /// The `int`s, or the bits of the `float`s, in the order of the `int`s beside them, which move together.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_sorted_words_by_ints(values: List<i64>, keys: List<i64>, descending: bool) -> List<i64> {
+    if values.len() <= SHORT && std::ptr::eq(&raw const *values, &raw const *keys) {
+        drop(keys);
+        let mut values = values;
+        if values.len() > 1 {
+            sort_short(values.written(), descending);
+        }
+
+        return values;
+    }
+
     List::new(words_by_ints(&values, &keys, descending))
 }
 

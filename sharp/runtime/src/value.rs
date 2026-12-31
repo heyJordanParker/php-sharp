@@ -1113,6 +1113,14 @@ impl<T: 'static> List<T> {
         self.own()[index] = element;
     }
 
+    /// The elements, to write in their places.
+    pub(crate) fn written(&mut self) -> &mut [T]
+    where
+        T: Clone,
+    {
+        self.own()
+    }
+
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
     fn own(&mut self) -> &mut Elements<T>
     where
@@ -1123,6 +1131,13 @@ impl<T: 'static> List<T> {
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
+    }
+
+    /// A list of no elements with room for a few in its own object.
+    fn first() -> Self {
+        let words = (Self::FEW * size_of::<T>()).div_ceil(size_of::<u64>());
+
+        Self(Reference::with_room(words, |start| Elements::<T>::behind(start, words)), PhantomData)
     }
 
     /// The list of copies of the elements, with room for as many as `room`: in its own object where that is enough.
@@ -1237,6 +1252,9 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
+            if self.is_empty() {
+                return Self::first();
+            }
             return Self::with_copies(&self, self.len() + self.len().max(Self::FEW));
         }
         self.own().grow();
