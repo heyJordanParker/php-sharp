@@ -6534,6 +6534,17 @@ impl<'program, 'check> Front<'program, 'check> {
                             let class = self.checked.names().get(&name.name).to_ascii_lowercase();
                             case_constants.push((item.name.value.to_vec(), class, case.value.to_vec()));
                         }
+                        // A value that is no literal is worked out once, on the first use of the class's statics, and
+                        // a read of the constant then reads the static that holds it.
+                        let held = constant.hint.as_ref().map(|hint| self.written(hint, &type_parameters));
+                        if let Some(Ok(written)) = held
+                            && !matches!(item.value, Expression::Literal(_))
+                            && !self.checked.file().is_standard_library
+                            && !constants.iter().any(|(name, _)| name == item.name.value)
+                            && !case_constants.iter().any(|(name, ..)| name == item.name.value)
+                        {
+                            statics.push((item.name.value.to_vec(), written));
+                        }
                     }
                 }
                 ClassLikeMember::Operator(operator) => {
@@ -7719,6 +7730,15 @@ impl<'program, 'check> Front<'program, 'check> {
                         code.push(written);
                     } else {
                         initial.push(written);
+                    }
+                }
+                ClassLikeMember::Constant(constant) => {
+                    for item in &constant.items {
+                        let Some((index, kind)) = statics.fields.get(item.name.value).copied() else {
+                            continue;
+                        };
+                        let value = self.expression_as(&mut body, item.value, Some(kind))?;
+                        initial.push(write(index, value));
                     }
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
