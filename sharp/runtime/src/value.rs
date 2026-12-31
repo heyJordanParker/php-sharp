@@ -730,6 +730,40 @@ impl<T> Elements<T> {
         if index == 0 { self.put_first(element) } else { self.change(|held| held.insert(index, element)) }
     }
 
+    /// Drops each element but the `length` from `start` on, which stay where they are.
+    fn keep(&mut self, start: usize, length: usize) {
+        let elements = self.start;
+        // SAFETY: the list has so many elements before the ones that stay.
+        self.start = unsafe { elements.add(start) };
+        let end = start + length;
+        let behind = self.length - end;
+        self.length = length;
+        self.capacity -= places(start);
+        self.skipped += places(start);
+        for (from, count) in [(0, start), (end, behind)] {
+            // SAFETY: these are elements the list had.
+            let first = unsafe { elements.add(from) };
+            // SAFETY: the list has them no more.
+            unsafe { Self::let_go(first, count) };
+        }
+    }
+
+    /// Drops the `count` elements from `first` on.
+    ///
+    /// # Safety
+    ///
+    /// The caller gives them up.
+    unsafe fn let_go(first: NonNull<T>, count: usize) {
+        // A loop that takes each element out leaves null, which an `Option` of a reference is where it is none.
+        if needs_drop::<T>() && size_of::<Option<T>>() == size_of::<T>() {
+            // SAFETY: an element that takes no more room as an `Option` is one that holds something.
+            unsafe { NonNull::slice_from_raw_parts(first.cast::<Option<T>>(), count).drop_in_place() };
+        } else if needs_drop::<T>() {
+            // SAFETY: the caller's contract above.
+            unsafe { NonNull::slice_from_raw_parts(first, count).drop_in_place() };
+        }
+    }
+
     /// Where the room of the list starts, and how many elements there is room for from there on.
     fn room(&self) -> (*mut T, usize) {
         let skipped = self.skipped as usize;
@@ -840,15 +874,8 @@ where
 
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
-        // A loop that takes each element out leaves null, which an `Option` of a reference is where it is none.
-        if needs_drop::<T>() && size_of::<Option<T>>() == size_of::<T>() {
-            let elements = NonNull::slice_from_raw_parts(self.start.cast::<Option<T>>(), self.length);
-            // SAFETY: an element that takes no more room as an `Option` is one that holds something.
-            unsafe { elements.drop_in_place() };
-        } else if needs_drop::<T>() {
-            // SAFETY: the list holds each of its elements.
-            unsafe { NonNull::slice_from_raw_parts(self.start, self.length).drop_in_place() };
-        }
+        // SAFETY: the list holds each of its elements.
+        unsafe { Self::let_go(self.start, self.length) };
         let (room, capacity) = self.room();
         // SAFETY: the parts are those `new` took from a `Vec`, whose elements were dropped.
         drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
@@ -915,6 +942,19 @@ impl<T: 'static> List<T> {
         }
 
         elements.capacity() - elements.length >= more
+    }
+
+    /// The `length` elements from `start` on: the list itself where nobody else holds it and they are most of it.
+    pub(crate) fn run(mut self, start: usize, length: usize) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 || length < self.own().capacity() / 2 {
+            return Self::new(self[start..start + length].to_vec());
+        }
+        self.own().keep(start, length);
+
+        self
     }
 
     /// The list with the elements of `more` after its own: a new one where another holds this one.
@@ -2806,7 +2846,12 @@ mod tests {
                         list.insert(at, Rc::clone(one));
                         deque.insert(at, one);
                     }
-                    6 => list.change(|elements| elements.shrink_to_fit()),
+                    6 if seed.is_multiple_of(3) => list.change(|elements| elements.shrink_to_fit()),
+                    6 if seed.is_multiple_of(101) => {
+                        let count = (deque.len() - at) / 2;
+                        list.keep(at, count);
+                        deque = deque.range(at..at + count).copied().collect();
+                    }
                     _ if !deque.is_empty() => assert_eq!(Some(&list.take(0)), deque.pop_front()),
                     _ => {}
                 }

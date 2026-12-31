@@ -535,7 +535,7 @@ impl Chains {
                         Effect::None
                     }
                     Expression::Field(_, class, _) if self.classes[class.0].late.is_empty() => Effect::None,
-                    Expression::Runtime(symbol, ..)
+                    Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..)
                         if only_reads(symbol) || symbol.starts_with("sharp_hash_") && *symbol != "sharp_hash_any" =>
                     {
                         Effect::None

@@ -129,6 +129,18 @@ impl Fields {
         unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length * self.shape.size()) }
     }
 
+    /// Lets go of each element but the `length` from `start` on, which stay where they are.
+    fn keep(&mut self, start: usize, length: usize) {
+        let (size, end) = (self.shape.size(), start + length);
+        self.shape.let_go(&self.words()[..start * size]);
+        self.shape.let_go(&self.words()[end * size..]);
+        // SAFETY: the list has so many elements before the ones that stay.
+        self.start = unsafe { self.start.add(start * size) };
+        self.length = length;
+        self.capacity -= places(start);
+        self.skipped += places(start);
+    }
+
     /// Puts an element, which the words are, before the one at the index, or at the end.
     fn put_in(&mut self, index: usize, element: &[u64]) {
         let size = self.shape.size();
@@ -396,8 +408,13 @@ pub extern "C" fn sharp_list_reversed_fields(list: ManuallyDrop<FieldList>) -> F
 
 /// The compiled code checks the range.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_slice_fields(list: ManuallyDrop<FieldList>, start: usize, length: usize) -> FieldList {
-    list.part(start, length)
+pub extern "C" fn sharp_list_slice_fields(mut list: FieldList, start: usize, length: usize) -> FieldList {
+    if list.0.holders() > 1 || length < list.fields().capacity as usize / 2 {
+        return list.part(start, length);
+    }
+    list.own().keep(start, length);
+
+    list
 }
 
 #[unsafe(no_mangle)]
@@ -480,6 +497,11 @@ mod tests {
                 4 if at < deque.len() => {
                     list.take_out(at);
                     deque.remove(at);
+                }
+                5 if seed.is_multiple_of(101) => {
+                    let count = (deque.len() - at) / 2;
+                    list.keep(at, count);
+                    deque = deque.range(at..at + count).copied().collect();
                 }
                 5 => list.reserve(seed % 9, true),
                 _ if !deque.is_empty() => {

@@ -1786,12 +1786,12 @@ list_changes! {
         sharp_list_extend_references,
 }
 
-/// The functions that take a run of a `List`'s values in a new `List`. The compiled code checks the range.
+/// The functions that give a run of a `List`'s values. The compiled code checks the range.
 macro_rules! list_runs {
     ($($element:ty: $slice:ident,)*) => { $(
         #[unsafe(no_mangle)]
-        pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
-            List::new(values[start..start + length].to_vec())
+        pub extern "C" fn $slice(values: List<$element>, start: usize, length: usize) -> List<$element> {
+            values.run(start, length)
         }
     )* };
 }

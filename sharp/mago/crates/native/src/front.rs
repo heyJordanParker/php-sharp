@@ -13587,7 +13587,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 let start = self.expression_as(body, start, Some(Type::Int))?;
                 let length = self.expression_as(body, length, Some(Type::Int))?;
 
-                mir::Expression::Runtime(symbols[references], whole, vec![list, start, length])
+                mir::Expression::Given(symbols[references], whole, vec![list, start, length])
             }
             (b"array_reduce", Some(operation), Some(initial)) => {
                 let kind = self.type_of(body, operation)?;
