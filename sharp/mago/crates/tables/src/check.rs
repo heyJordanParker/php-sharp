@@ -4188,6 +4188,34 @@ impl Checker<'_> {
     }
 
     /// The arguments of a call of `member`, checked against its parameters.
+    /// Whether `member`, a method that isn't `async`, calls the parameter in `slot` inside a `try` that has a
+    /// `finally`, and `got`, the function passed to it, gives an `Async`: the `finally` runs before anything awaits it,
+    /// spec section 34.
+    fn escapes_finally(&mut self, member: u32, slot: usize, got: TypeId) -> bool {
+        let declared = &self.declarations.members[member as usize];
+        let (at, asynchronous, name) = (declared.at, declared.is_async, declared.parameters[slot].name);
+        if asynchronous || at.file as usize >= self.tables.files.len() || self.types.shape(got) != Shape::Function {
+            return false;
+        }
+        let result = self.types.argument(got, 0);
+        if self.run(result) == result {
+            return false;
+        }
+        let rows = &self.tables.files[at.file as usize];
+        let of = |row: u32| At { file: at.file, row };
+        (at.row + 1..rows[at.row as usize].end)
+            .filter(|&row| {
+                self.kind(of(row)) == NodeKind::Try && self.child(of(row), NodeKind::TryFinallyClause).is_some()
+            })
+            .filter_map(|row| self.child(of(row), NodeKind::Block))
+            .any(|block| {
+                (block.row + 1..rows[block.row as usize].end).any(|row| {
+                    self.kind(of(row)) == NodeKind::FunctionCall
+                        && self.parts(of(row)).first().is_some_and(|&called| self.name(called) == name)
+                })
+            })
+    }
+
     /// Refuses a lambda that only awaits one call, where the call it awaits is what is wanted.
     fn only_awaits(&mut self, value: At, wanted: TypeId) {
         if !matches!(self.kind(value), NodeKind::ArrowFunction | NodeKind::Closure)
@@ -4326,6 +4354,9 @@ impl Checker<'_> {
             let wanted = self.apply(parameter, given);
             self.take(got, wanted, value, "invalid-argument", "possibly-null-argument");
             self.only_awaits(value, wanted);
+            if self.escapes_finally(member, slot, got) {
+                self.found("async-escapes-finally", value);
+            }
             if self.encodes(member, slot) && self.unwritable_key(got, &mut Vec::new()) {
                 self.found("invalid-json-key", argument);
             }
