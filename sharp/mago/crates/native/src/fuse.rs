@@ -8,6 +8,7 @@
 //! A function of the chain can throw. Then the chain is run again as it is written, so the throw is the one that comes
 //! first there.
 
+mod groups;
 mod pieces;
 
 use mago_hash::HashMap;
@@ -240,9 +241,31 @@ impl Chains {
         Some(Expression::Call(walk, arguments.clone()))
     }
 
+    /// The call that counts the elements of each group, in place of the one that maps the groups to their counts.
+    fn counted_groups(&mut self, expression: &Expression) -> Option<Expression> {
+        let Expression::Call(maps, arguments) = expression else {
+            return None;
+        };
+        let [list, lambda] = arguments.as_slice() else {
+            return None;
+        };
+        let (groups, taken) = groups::grouped(list)?;
+        let lambda = self.lambda(lambda)?;
+        if !groups::maps(&self.functions[maps.0]) || !groups::is_count(&self.functions[lambda.0]) {
+            return None;
+        }
+        let counts = groups::counted(&self.functions[groups.0])?;
+
+        Some(Expression::Call(self.add(counts), taken.to_vec()))
+    }
+
     /// Runs the call and the one that gives its list as one, where it is such a call.
     fn chain(&mut self, expression: &mut Expression) {
         self.direct(expression);
+        if let Some(counts) = self.counted_groups(expression) {
+            *expression = counts;
+            return self.chain(expression);
+        }
         let list = match expression {
             Expression::Count(list) => list,
             Expression::Call(_, arguments) => match arguments.first_mut() {

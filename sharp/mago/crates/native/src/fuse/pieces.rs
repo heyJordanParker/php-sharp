@@ -131,7 +131,7 @@ pub(super) fn cuts(end: &End, function: &Function) -> Function {
     }
 }
 
-fn bare(mut expression: &Expression) -> &Expression {
+pub(super) fn bare(mut expression: &Expression) -> &Expression {
     while let Expression::At(_, inner) = expression {
         expression = inner;
     }
