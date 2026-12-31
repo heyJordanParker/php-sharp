@@ -2333,7 +2333,9 @@ impl Checker<'_> {
                             self.found("await-outside-async", at);
                         }
                         let done = self.run(value);
-                        if done == value && !self.types.is_any(value) {
+                        // An `Async` behind `?.` may be no `Async` at all.
+                        if done == value && !self.types.is_any(value) || done != value && self.types.holds(value, NULL)
+                        {
                             self.found("await-of-value", at);
                         }
                         if let Some(local) = self.read(parts[1]) {
@@ -3872,7 +3874,18 @@ impl Checker<'_> {
         }
         self.parallel_own(asynchronous);
         let outer_waits = std::mem::replace(&mut self.waits, asynchronous);
-        let returns = if typed { self.types.argument(wanted, 0) } else { ANY };
+        let mut returns = if typed { self.types.argument(wanted, 0) } else { ANY };
+        if asynchronous && typed {
+            let done = self.run(returns);
+            let open = matches!(self.types.shape(returns), Shape::Parameter | Shape::Variable | Shape::Conditional);
+            // What takes a plain value at once can't wait for one.
+            if done == returns && !self.types.is_any(returns) && !open {
+                if let Some(&one) = parts.last() {
+                    self.found("await-outside-async", one);
+                }
+            }
+            returns = done;
+        }
         if let Some(body) = body {
             if self.kind(body) == NodeKind::Block {
                 let outer = self.lambda.replace(NEVER);
