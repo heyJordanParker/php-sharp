@@ -4,6 +4,7 @@ use mago_syntax::cst::NodeKind;
 
 use crate::declarations::At;
 use crate::types::NULL;
+use crate::types::Shape;
 
 use super::Checker;
 
