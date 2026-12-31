@@ -271,6 +271,7 @@ struct Declaration {
     takes: Vec<u8>,
     state: State,
     writers: Writers,
+    strict: bool,
 }
 
 /// A method as it was declared, and who may call it.
@@ -811,6 +812,7 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
         takes: field.takes.to_vec(),
         state: field.state,
         writers: field.writers,
+        strict: field.strict,
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
