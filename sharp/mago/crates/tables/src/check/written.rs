@@ -159,7 +159,7 @@ impl Checker<'_> {
     }
 
     /// Whether some row below `at` is the name `wanted`.
-    fn writes(&self, at: At, wanted: Name) -> bool {
+    fn writes(&mut self, at: At, wanted: Name) -> bool {
         let end = self.tables.files[at.file as usize][at.row as usize].end;
 
         (at.row + 1..end).map(|row| At { file: at.file, row }).any(|one| {
