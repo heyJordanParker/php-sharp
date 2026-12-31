@@ -1,0 +1,6 @@
+namespace Sharp;
+
+public final class Async<T>
+{
+    private Async(T result) {}
+}
