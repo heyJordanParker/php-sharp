@@ -3758,17 +3758,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Has the table a slot holds take the key and the value at `held`, null for a `Set`, and gives whether the key is
-    /// new.
+    /// new. `is_any` says whether the value is of any type.
     fn added(
         &self,
         table: PointerValue<'context>,
         (word, text): (IntValue<'context>, IntValue<'context>),
-        held: PointerValue<'context>,
+        (held, is_any): (PointerValue<'context>, bool),
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let tables = &self.runtime.tables;
         match text.get_zero_extended_constant() {
             Some(WORD_KEY) if held.is_null() => self.called(tables.put_element, &[table.into(), word.into()]),
-            Some(WORD_KEY) => self.called(tables.put_word, &[table.into(), word.into(), held.into()]),
+            Some(WORD_KEY) if !is_any => self.called(tables.put_word, &[table.into(), word.into(), held.into()]),
             Some(TEXT_KEY) => self.called(tables.put_text, &[table.into(), word.into(), held.into()]),
             _ => self.called(tables.put, &[table.into(), word.into(), text.into(), held.into()]),
         }
@@ -3813,7 +3813,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         };
         let (word, text) = self.word(key, kind)?;
         let moved = self.give_slot(slot)?;
-        let new = self.added(moved, (word, text), held)?;
+        let is_any = value.is_some_and(|value| value.get_type() == layouts::any(self.context).into());
+        let new = self.added(moved, (word, text), (held, is_any))?;
         self.take_slot(slot, moved)?;
         let held: Vec<_> = object.into_iter().chain(value.filter(|_| gives)).collect();
         self.key_threw(kind, &held)?;
@@ -3861,7 +3862,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_store(held, value)?;
         let (word, text) = self.word(key, kind)?;
         let moved = self.give_slot(held_in)?;
-        self.added(moved, (word, text), held)?;
+        let is_any = value.get_type() == layouts::any(self.context).into();
+        self.added(moved, (word, text), (held, is_any))?;
         self.take_slot(held_in, moved)?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);

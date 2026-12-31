@@ -3623,6 +3623,11 @@ const fn chains(room: usize) -> usize {
     if 4 <= room && room <= 1024 { room * 2 } else { room }
 }
 
+/// Who looks for a text.
+const FIND: u8 = 0;
+const PUT: u8 = 1;
+const GROUP: u8 = 2;
+
 /// The steps along one chain from which a table mixes its keys' hashes.
 const LONGEST: usize = 16;
 
@@ -3752,15 +3757,15 @@ impl Entries {
         {
             return self.put_at((Some(recent), 0), 0, Key::Text(text), value);
         }
-        let (hash, found) = self.look_for_text::<true>(&text);
+        let (hash, found) = self.look_for_text::<PUT>(&text);
 
         self.put_at(found, hash, Key::Text(text), value)
     }
 
-    /// The hash of the text, and as [`Self::look`], its place. What `PUTS` and what only finds each have code of their
-    /// own, with no call for each entry.
+    /// The hash of the text, and as [`Self::look`], its place. What puts, what finds and what groups each have code
+    /// of their own, with no call for each entry, and `FOR` tells them apart.
     #[inline(always)]
-    fn look_for_text<const PUTS: bool>(&self, text: &Text) -> (u64, (Option<usize>, usize)) {
+    fn look_for_text<const FOR: u8>(&self, text: &Text) -> (u64, (Option<usize>, usize)) {
         let length = text.len();
         if let [byte] = **text {
             let hash = Self::hash_of_byte(byte);
@@ -3817,16 +3822,16 @@ impl Entries {
             if word.cast_signed() >= self.next {
                 self.next = word.cast_signed().saturating_add(1);
             }
-            let chain = self.chain(word);
-            let place = self.listed.length;
+            let (chain, place) = (self.chain(word), self.listed.length);
+            let head = &mut self.heads[chain];
             if HAVE {
                 // SAFETY: there is room for one more entry.
                 unsafe { slot(place).write(value) };
             }
             // SAFETY: as above.
-            unsafe { at(place).write(Entry { word, mark: 0, next: self.heads[chain] }) };
+            unsafe { at(place).write(Entry { word, mark: 0, next: *head }) };
+            *head = place as u32;
             self.listed.length = place + 1;
-            self.heads[chain] = place as u32;
             self.length += 1;
 
             return true;
@@ -4676,7 +4681,10 @@ impl Keyed {
     /// The value of the key, when the table has it. A table with other holders becomes a copy first.
     pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
         let entries = self.own();
-        let place = entries.place(Entries::hash(key), key)?;
+        let place = match key {
+            Key::Text(text) => entries.look_for_text::<GROUP>(text).1.0?,
+            Key::Word(_) | Key::Object(_) => entries.place(Entries::hash(key), key)?,
+        };
 
         Some(entries.listed.value_mut(place))
     }
@@ -4923,7 +4931,7 @@ pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: Manuall
 #[inline(never)]
 extern "C" fn find_longer(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
     let entries = table.entries();
-    let (_, (found, _)) = entries.look_for_text::<false>(&key);
+    let (_, (found, _)) = entries.look_for_text::<FIND>(&key);
 
     entries.found(found)
 }
@@ -5075,12 +5083,13 @@ pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, 
     if is_element { table.put_element(key) } else { table.put(key, value) }
 }
 
-/// As [`sharp_table_put`], of a key that is a number.
+/// As [`sharp_table_put`], of a key that is a number and a value that is not of any type.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_put_word(table: &mut Keyed, key: i64, value: &Slot) -> bool {
     let entries = table.own();
-    if entries.mixed || !entries.listed.has_slots() {
-        return table.put(Key::Word(key), *value);
+    debug_assert!(!entries.mixed, "compiled code puts a value of any type as one that may lead to others");
+    if !entries.listed.has_slots() {
+        return entries.put(Key::Word(key), *value);
     }
 
     entries.put_word::<true>(key.cast_unsigned(), *value)
