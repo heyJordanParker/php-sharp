@@ -261,6 +261,7 @@ impl Checker<'_> {
     /// The condition and the claim of the law at `at`, of the class `class`.
     pub(super) fn law(&mut self, class: u32, at: At) {
         self.start(class, u32::MAX);
+        self.no_this = true;
         self.hold(Held::Law);
         let named = self.child(at, NodeKind::LocalIdentifier).map_or(0, |one| self.name(one));
         if OWED_LAW_NAMES.iter().any(|owed| owed.as_bytes() == self.text(named)) {
@@ -282,7 +283,10 @@ impl Checker<'_> {
         };
         // What comes before the claim is the condition after `when`.
         for condition in stated {
-            self.value(condition, BOOL);
+            let held = self.value(condition, BOOL);
+            if !self.fits(held, BOOL) {
+                self.found("invalid-law", condition);
+            }
             self.assume(condition, true);
         }
         self.value(claim, BOOL);

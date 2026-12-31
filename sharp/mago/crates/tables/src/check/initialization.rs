@@ -110,12 +110,15 @@ impl Checker<'_> {
             if self.parts(written).last() != Some(&hooks) {
                 return false;
             }
+            // A property whose every accessor has a body stores nothing.
+            let stored = self.parts(hooks).into_iter().any(|hook| {
+                self.child(hook, NodeKind::PropertyHookBody)
+                    .is_none_or(|body| self.child(body, NodeKind::PropertyHookAbstractBody).is_some())
+            });
+            if !stored {
+                return false;
+            }
             for hook in self.parts(hooks) {
-                if let Some(body) = self.child(hook, NodeKind::PropertyHookBody)
-                    && self.child(body, NodeKind::PropertyHookAbstractBody).is_none()
-                {
-                    return false;
-                }
                 let called = self.child(hook, NodeKind::LocalIdentifier).map(|one| self.text(self.name(one)));
                 init |= called == Some(b"init");
                 set |= called == Some(b"set");

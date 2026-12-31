@@ -157,6 +157,8 @@ struct Checker<'tables> {
     written_arguments: Vec<TypeId>,
     /// The plain PHP functions and methods whose result a caller must use.
     must_use: Vec<u32>,
+    /// Whether the body is one that runs on no object: a static method's or a law's.
+    no_this: bool,
     /// Whether a written type argument's bound is being read.
     bounding: bool,
     /// The built-ins, and each plain PHP class and function taken in so far.
@@ -269,6 +271,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         condition_at: None,
         written_arguments: Vec::new(),
         must_use: Vec::new(),
+        no_this: false,
         bounding: false,
         declared_read: false,
         alone: None,
@@ -1181,6 +1184,7 @@ impl Checker<'_> {
         self.effects.building = false;
         self.effects.owed = None;
         self.this = self.instance(class);
+        self.no_this = false;
     }
 
     /// A property's default and the bodies of its hooks.
@@ -1433,6 +1437,8 @@ impl Checker<'_> {
             return;
         }
         self.start(class, member);
+        self.no_this = self.declarations.members[member as usize].is_static
+            && self.declarations.members[member as usize].extends().is_none();
         self.waits = self.modified(at, b"async");
         self.report.bodies += usize::from(!abstracted);
         if self.builds_data(class, member, at) {
@@ -2674,6 +2680,12 @@ impl Checker<'_> {
                     return self.now.types[local];
                 }
                 if self.text(short) == b"this" {
+                    if self.no_this {
+                        self.found("undefined-variable", at);
+
+                        return ANY;
+                    }
+
                     return self.this;
                 }
                 if self.class_named(full, at).is_some() {
