@@ -95,7 +95,7 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
         .collect();
     biggest.sort_by(|left, right| right.cmp(left));
     let total: usize = biggest.iter().map(|(count, _)| count).sum();
-    eprintln!("BIG total={total} functions={} top={:?}", biggest.len(), &biggest[..biggest.len().min(3)]);
+    let shape = format!("total={total} functions={} top={:?}", biggest.len(), &biggest[..biggest.len().min(1)]);
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
@@ -111,7 +111,7 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
     let functions = trace::read(object.as_slice())?.into_iter().filter(held).collect();
     let done = stamp();
     eprintln!(
-        "UNIT bytes={} start={at} parse={} passes={} codegen={} end={done}",
+        "UNIT bytes={} start={at} parse={} passes={} codegen={} end={done} {shape}",
         bitcode.len(),
         parsed - at,
         optimized - parsed,
