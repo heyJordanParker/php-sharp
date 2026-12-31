@@ -1953,13 +1953,10 @@ impl IncrementalAnalysisService {
                 ("autoloaded", encode_part(&state.autoloaded)?.len()),
             ];
             tracing::debug!("STATESIZES {sizes:?}");
-            if let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(&state.codebase) {
-                let mut lengths: Vec<(String, usize)> =
-                    fields.iter().map(|(name, value)| (name.clone(), value.to_string().len())).collect();
-                lengths.sort_by_key(|(_, length)| std::cmp::Reverse(*length));
-                lengths.truncate(12);
-                tracing::debug!("RESTSIZES {lengths:?}");
-            }
+            let mut sizes = state.codebase.field_sizes();
+            sizes.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+            sizes.truncate(10);
+            tracing::debug!("RESTSIZES {sizes:?}");
         }
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
