@@ -1367,7 +1367,8 @@ impl Checker<'_> {
                 self.constant(parts[1]).map(|inner| !inner)
             }
             NodeKind::ConstantAccess => {
-                let local = &self.locals[self.read(at)?];
+                let read = self.read(at)?;
+                let local = &self.locals[read];
                 match (local.fixed, local.from) {
                     (Some(locals::Fixed::Const), Some(from)) => self.constant(from),
                     _ => None,
@@ -2318,7 +2319,7 @@ impl Checker<'_> {
         let into_static = local.is_none() && self.wrote_static;
         if operator.as_slice() == b"??=" {
             let held = local.map_or(wanted, |local| self.now.types[local]);
-            self.coalesced(at, target, held);
+            self.coalesced(target, target, held);
         }
         let got = self.value(value, wanted);
         if into_static && self.holds_effect_object(got) {
