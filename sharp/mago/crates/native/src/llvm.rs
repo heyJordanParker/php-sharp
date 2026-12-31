@@ -1085,12 +1085,15 @@ fn emit<'context>(
         placeholder.replace_all_uses_with(global.as_pointer_value());
     }
 
+    // A paused body holds its locals, which can lead back to it.
+    let pauses = program.functions.iter().any(|function| function.asynchronous || function.yields.is_some());
+    let collects = !program.acyclic || pauses;
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
         let thread = program.worker.as_ref().map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
 
-        web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
+        web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends, collects)?;
 
         return Ok(Some(traces));
     }
@@ -1108,11 +1111,8 @@ fn emit<'context>(
     if let Some(declare) = names_declared {
         declared::names(context, module, &builder, declare)?;
     }
-    // A paused body holds its locals, which can lead back to it.
-    let pauses = program.functions.iter().any(|function| function.asynchronous || function.yields.is_some());
-    if !program.acyclic || pauses {
-        let nothing = context.void_type().fn_type(&[], false);
-        builder.build_call(module.add_function("sharp_cycles", nothing, None), &[], "")?;
+    if collects {
+        turn_cycles_on(context, module, &builder)?;
     }
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
@@ -1156,6 +1156,14 @@ fn emit<'context>(
     traces.finish();
 
     Ok((!plain).then_some(traces))
+}
+
+/// Has the program's objects that only hold each other be freed.
+fn turn_cycles_on(context: &Context, module: &Module<'_>, builder: &Builder<'_>) -> Result<(), Failure> {
+    let nothing = context.void_type().fn_type(&[], false);
+    builder.build_call(module.add_function("sharp_cycles", nothing, None), &[], "")?;
+
+    Ok(())
 }
 
 /// Hands `main`'s arguments to the runtime.
