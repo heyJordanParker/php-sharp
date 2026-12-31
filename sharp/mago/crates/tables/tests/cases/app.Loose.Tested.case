@@ -13,5 +13,12 @@ public class Tested // expect: too-wide-member, unused-class
         this.keep("{a}");
     }
 
+    public void made(Class<Tested> kind) // expect: too-wide-member
+    {
+        kind.build(); // expect: invalid-class-string-expression
+    }
+
+    public static void build() {} // expect: too-wide-member
+
     private void keep(string held) {}
 }

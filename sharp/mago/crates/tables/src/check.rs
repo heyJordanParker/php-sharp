@@ -4927,6 +4927,16 @@ impl Checker<'_> {
                 if self.open(class) {
                     return self.unknown("a member of a class above");
                 }
+                // A class value reflects, and calls no static.
+                if Some(class) == self.prelude(b"Sharp\\Class")
+                    && let Some(&of) = self.types.all[of as usize].arguments.first()
+                    && let Some((member, _)) = self.find(of, called)
+                    && self.declarations.members[member as usize].is_static
+                {
+                    self.found("invalid-class-string-expression", at);
+
+                    return ANY;
+                }
                 let renamed = self.renamed_member(of, called);
                 self.found(if renamed { "renamed-sdk-name" } else { "non-existent-method" }, at);
 
