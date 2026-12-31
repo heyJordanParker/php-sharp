@@ -12,6 +12,7 @@ mod entity;
 mod externs;
 mod fixed;
 mod generics;
+mod hosts;
 mod imported;
 mod inherit;
 mod initialization;
@@ -41,6 +42,7 @@ mod wide;
 mod written;
 
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::BARE_ROOT_CLASSES;
 use mago_names::HOST_EXCEPTIONS;
 use std::collections::BTreeMap;
@@ -154,6 +156,8 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    /// The plain PHP classes of the app, by their names in lower case.
+    app_plain: HashSet<Vec<u8>>,
     /// Whether the statements checked are those of a law's body.
     in_law: bool,
     /// The row of each name a pattern compares with, which it reads as a type.
@@ -311,6 +315,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         renamed: Vec::new(),
         compared_names: Vec::new(),
         in_law: false,
+        app_plain: HashSet::default(),
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -354,6 +359,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
     checker.variances();
     checker.behaviors();
     checker.machines();
+    checker.check_runs_app();
     checker.written_declarations();
     checker.refuse_effects();
     // A name a pattern compares with is no type it fails to find.

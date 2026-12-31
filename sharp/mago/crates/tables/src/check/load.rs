@@ -59,7 +59,14 @@ impl Checker<'_> {
                 continue;
             };
             let found = scan(&file);
+            let path = file.name.as_ref() as &[u8];
+            let package = path.starts_with(b"vendor/")
+                || path.windows(8).any(|part| part == b"/vendor/")
+                || self.tables.own_packages.iter().any(|folder| path.starts_with(folder));
             for class in found.class_likes.values() {
+                if !package {
+                    self.app_plain.insert(class.original_name.as_bytes().to_ascii_lowercase());
+                }
                 let above = class.direct_parent_class.iter().chain(&class.direct_parent_interfaces);
                 next.extend(above.chain(&class.used_traits).map(|name| name.as_bytes().to_vec()));
             }

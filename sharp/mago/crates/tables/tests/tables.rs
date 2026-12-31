@@ -71,6 +71,7 @@ fn check() -> (Vec<String>, Vec<String>, bool) {
     paths.sort();
 
     let mut tables = Tables::default();
+    tables.hosts = vec![Box::from(&b"app/Hosted/PriceRule.sharp"[..])];
     let mut arena = LocalArena::new();
     let mut sources = Vec::new();
     let mut expected = Vec::new();

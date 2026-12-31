@@ -22,6 +22,13 @@ impl Checker<'_> {
             if let Some(&class) = self.declarations.by_name.get(&full) {
                 self.uses_test_code(class, at);
             }
+            // The analysis SDK serves extension hosts alone, since only a host loads its code.
+            let written = self.tables.names.text(full);
+            let analysis = written.eq_ignore_ascii_case(b"Sharp\\Analysis")
+                || written.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Sharp\\Analysis\\"));
+            if analysis && !self.library(at.file) && !self.hosted(at.file) {
+                self.found("analysis-outside-host", at);
+            }
             if !self.library(at.file) {
                 self.imported(at, full, &held);
             }

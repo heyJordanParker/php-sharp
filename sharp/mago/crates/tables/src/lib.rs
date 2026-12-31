@@ -125,6 +125,12 @@ pub struct Tables {
     /// The environment each file holds a module for by its name: empty for `Module.sharp`, and none for a file no
     /// module is named.
     pub module_files: Vec<Option<Box<[u8]>>>,
+    /// The path of each file in its project.
+    pub paths: Vec<Box<[u8]>>,
+    /// The files of the project's extension hosts, by their paths.
+    pub hosts: Vec<Box<[u8]>>,
+    /// The folder of each package of the project's own that sits in its folder, ending in `/`.
+    pub own_packages: Vec<Box<[u8]>>,
     /// Whether the project is a library, whose uses are in the projects that install it.
     pub library: bool,
     pub declarations: Vec<Declaration>,
@@ -154,6 +160,7 @@ impl Tables {
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
         self.places.push(Place::of(&file.name));
+        self.paths.push(file.name.as_ref().into());
         self.module_files.push(module_file(&file.name));
         self.reading.clear();
     }

@@ -1,0 +1,8 @@
+namespace App.Hosted;
+
+public class Prices // expect: unused-class
+{
+    public static int round(int price) => price; // expect: too-wide-member
+
+    public int total { get; set; } = 0; // expect: too-wide-member
+}

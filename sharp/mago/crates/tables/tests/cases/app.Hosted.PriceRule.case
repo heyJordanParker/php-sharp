@@ -1,0 +1,11 @@
+namespace App.Hosted;
+
+import Sharp.Analysis.Check;
+
+public class PriceRule : Prices // expect: unused-class, check-runs-the-app
+{
+    public string named() => nameof(Prices.total) + typeof(Prices).name(); // expect: too-wide-member
+    public int rounded() => Prices.round(1); // expect: too-wide-member, check-runs-the-app
+    public Prices made() => new Prices(); // expect: too-wide-member, check-runs-the-app
+    public Any? listed() => typeof(Prices).fields(); // expect: too-wide-member, check-runs-the-app
+}
