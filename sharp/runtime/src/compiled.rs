@@ -287,16 +287,17 @@ fn object_text(object: &Mixed) -> Text {
 ///
 /// # Panics
 ///
-/// Panics for a text that is no number, an array and an object, as PHP's `TypeError` does.
+/// Panics for a text that starts with no number, an array and an object, as PHP's `TypeError` does.
 fn number(value: &Mixed) -> Number {
     match value {
         Mixed::Null => Number::Int(0),
         Mixed::Bool(value) => Number::Int(i64::from(*value)),
         Mixed::Int(value) => Number::Int(*value),
         Mixed::Float(value) => Number::Float(*value),
-        Mixed::String(text) => {
-            number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
-        }
+        Mixed::String(text) => number_of(text)
+            // A text that only starts with a number is that number.
+            .or_else(|| number_of(crate::number::numeric_prefix(text)?.0.as_bytes()))
+            .unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string")),
         Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
             panic!("Unsupported operand types")
         }
@@ -313,7 +314,7 @@ fn float(number: &Number) -> f64 {
 /// PHP's `+`, `-`, `*`, `/` and `%`, in the order compiled code numbers them.
 /// PHP's `**`, which gives an `int` where both are and the result fits one.
 fn power(one: &Mixed, two: &Mixed) -> Mixed {
-    if refuses(one) || refuses(two) {
+    if no_number(one) || no_number(two) {
         let why = format!("Unsupported operand types: {} ** {}", names::type_name(one), names::type_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
@@ -353,7 +354,7 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         }
         _ => {}
     }
-    if refuses(one) || refuses(two) {
+    if no_number(one) || no_number(two) {
         let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
         let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
@@ -400,7 +401,7 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Array(union);
     }
-    if refuses(one) || refuses(two) {
+    if no_number(one) || no_number(two) {
         let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
         let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
@@ -500,9 +501,20 @@ pub fn refuses(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_))
 }
 
+/// Whether an operator that reads numbers reads none from the value: one PHP's arithmetic refuses, or a text that
+/// starts with no number.
+#[must_use]
+pub fn no_number(value: &Mixed) -> bool {
+    refuses(value) || matches!(value, Mixed::String(text) if crate::number::numeric_prefix(text).is_none())
+}
+
 /// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
 #[must_use]
 pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
+    // The operator throws for a value it reads no number from.
+    if no_number(two) {
+        return None;
+    }
     let zero = match operator {
         3 => float(&number(two)) == 0.0,
         4 => match number(two) {

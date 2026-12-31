@@ -23,7 +23,12 @@ pub(super) fn operate(operator: Binary, one: &Mixed, two: &Mixed) -> Result<Mixe
 
         return Ok(Mixed::Int(i64::from(holds(GREATER)) - i64::from(holds(LESS))));
     }
-    if compiled::refuses(one) || compiled::refuses(two) {
+    // `&`, `|` and `^` read two `string`s byte by byte, and every other operator here reads numbers.
+    let bytewise = matches!(
+        (operator, one, two),
+        (Binary::BitwiseAnd | Binary::BitwiseOr | Binary::BitwiseXor, Mixed::String(_), Mixed::String(_))
+    );
+    if !bytewise && (compiled::no_number(one) || compiled::no_number(two)) {
         let sign = match operator {
             Binary::Power => "**",
             Binary::BitwiseAnd => "&",

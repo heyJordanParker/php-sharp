@@ -1842,16 +1842,25 @@ impl Number {
         Self { handle: Cell::new(0), flags: Cell::new(0) }
     }
 
+    /// Has the maps and the weak references that name the object let go of it, which PHP does before the object drops
+    /// what it holds, so no `__destruct` that drop runs can reach it.
+    fn forget(&self) {
+        let (handle, flags) = (self.handle.get(), self.flags.get());
+        if handle != 0 && flags & WATCHED != 0 {
+            self.flags.set(flags & !WATCHED);
+            crate::classes::weak_map::sharp_weak_freed(handle);
+        }
+    }
+
     /// Gives the number back, once the object dropped what it held, so an object it alone held gives its own first, as
     /// PHP frees one.
     fn give(&self) {
+        self.forget();
         let handle = self.handle.replace(0);
         if handle == 0 {
             return;
         }
-        if self.flags.replace(0) & WATCHED != 0 {
-            crate::classes::weak_map::sharp_weak_freed(handle);
-        }
+        self.flags.set(0);
         give_handle(handle);
     }
 }
@@ -1912,6 +1921,7 @@ impl Body for Fields {
 
 impl Drop for Fields {
     fn drop(&mut self) {
+        self.number.forget();
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
         }

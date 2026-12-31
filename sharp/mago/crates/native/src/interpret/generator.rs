@@ -377,6 +377,9 @@ impl Generator {
                 self.current.clone()
             }
             b"throw" => {
+                if !names::is_a(&argument, b"Throwable") {
+                    return Err(refused(b"Error", "Cannot throw objects that do not implement Throwable"));
+                }
                 self.advance(Mixed::Null, Some(argument))?;
                 self.current.clone()
             }

@@ -302,6 +302,79 @@ echo implode(',', array_slice([4, 5, 6], 1, preserve_keys: true)), ';';
     Ok(())
 }
 
+/// What PHP 8.5 prints: a text that is no number is no operand, only a `Throwable` is thrown into a generator, and a
+/// `WeakReference` lets go of an object before the object drops what it holds.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_refuses_operands_and_throws_and_frees_weakly_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        return (int) require $view;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(
+        &view,
+        r#"<?php
+
+foreach (['null', '2', '"a"'] as $value) {
+    try {
+        eval("return $value + 'foo';");
+    } catch (TypeError $error) {
+        echo $error->getMessage(), ';';
+    }
+}
+try {
+    eval("return 'foo' ** 2;");
+} catch (TypeError $error) {
+    echo $error->getMessage(), ';';
+}
+function waits() { yield; }
+try {
+    waits()->throw(new stdClass);
+} catch (Error $error) {
+    echo $error->getMessage(), ';';
+}
+class Held {
+    public array $first = [];
+    public array $handlers = [];
+    public function __construct() {
+        $this->first[] = 1;
+        $this->handlers[] = new class($this) {
+            private WeakReference $owner;
+            public function __construct(Held $owner) {
+                $this->owner = WeakReference::create($owner);
+            }
+            public function __destruct() {
+                var_dump($this->owner->get());
+            }
+        };
+    }
+}
+new Held();
+echo 'done';
+return 0;
+"#,
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let said = "Unsupported operand types: null + string;Unsupported operand types: int + string;Unsupported operand \
+                types: string + string;Unsupported operand types: string ** int;Cannot throw objects that do not implement Throwable;NULL\ndone0\n";
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
