@@ -65,6 +65,8 @@ pub use crate::resolver::extension::collection_member;
 /// The engine's bridge lowers a collection's members as the analyzer resolves them, so both know them by this rule.
 pub use crate::resolver::extension::collection_member_kind;
 pub use crate::resolver::extension::is_collection_member;
+/// The orchestrator reports each import cycle of the project from its whole import graph, which no file's analysis holds.
+pub use crate::statement::module::import_cycle_issues;
 
 mod analyzable;
 mod assertion;
