@@ -353,6 +353,9 @@ impl Checker<'_> {
                 }
             })
             .collect();
+        if found.flags.must_use() || found.attributes.iter().any(|one| one.name.as_bytes() == b"NoDiscard") {
+            self.must_use.push(number);
+        }
         self.declarations.members.push(Member {
             rare: (!type_parameters.is_empty()).then(|| Box::new(Rare { type_parameters, ..Rare::default() })),
             internal: false,

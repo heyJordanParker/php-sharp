@@ -151,6 +151,8 @@ struct Checker<'tables> {
     condition_at: Option<At>,
     /// The type parameters that calls still open have written arguments for.
     written_arguments: Vec<TypeId>,
+    /// The plain PHP functions and methods whose result a caller must use.
+    must_use: Vec<u32>,
     /// Whether a written type argument's bound is being read.
     bounding: bool,
     /// The built-ins, and each plain PHP class and function taken in so far.
@@ -262,6 +264,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         lambdas: 0,
         condition_at: None,
         written_arguments: Vec::new(),
+        must_use: Vec::new(),
         bounding: false,
         declared_read: false,
         alone: None,
@@ -445,6 +448,11 @@ impl Checker<'_> {
         };
         let mut hid = false;
         for one in order.into_iter().flatten() {
+            // A file of a namespace reaches no root class by its short name without importing it.
+            if one == short && imported.is_none() && near.is_some_and(|near| near != short) && !self.library(at.file) {
+                hid |= self.outside_class(one).is_some() || self.declarations.by_name.contains_key(&one);
+                continue;
+            }
             if !self.renamed.is_empty() && !self.library(at.file) {
                 let written = self.tables.names.text(one).to_vec();
                 if let Some(root) = self.root_name(&written) {
@@ -460,13 +468,6 @@ impl Checker<'_> {
                 return Some(class);
             }
             if let Some(class) = self.outside_class(one) {
-                // A name reached with no import is written in the case its class declares.
-                let declared = self.declarations.classes[class as usize].name;
-                if one == short && imported.is_none() && !self.library(at.file) && self.text(declared) != self.text(one)
-                {
-                    continue;
-                }
-
                 return Some(class);
             }
         }
@@ -2058,6 +2059,9 @@ impl Checker<'_> {
                     if self.does_nothing(one) {
                         self.found("unused-statement", one);
                     }
+                    if self.is_result(held) {
+                        self.found("discarded-result", one);
+                    }
                     if self.run(held) != held {
                         self.found("async-not-awaited", one);
                     }
@@ -3325,6 +3329,38 @@ impl Checker<'_> {
     }
 
     /// Whether a value of `of` can be thrown.
+    /// Whether a caller of `member` must use what it gives.
+    fn must_use(&mut self, member: u32) -> bool {
+        if self.must_use.contains(&member) {
+            return true;
+        }
+        self.declarations.members[member as usize].attributes().to_vec().into_iter().any(|at| {
+            let Some(&written) = self.parts(at).first() else {
+                return false;
+            };
+            let full = self.name(written);
+            let short = self.short_name(full);
+            let full = self.declarations.imports.get(&(at.file, short)).copied().unwrap_or(full);
+
+            self.text(full) == b"NoDiscard"
+        })
+    }
+
+    /// Whether every value of `of` is a `Result`, whose failure a caller handles.
+    fn is_result(&mut self, of: TypeId) -> bool {
+        match self.types.shape(of) {
+            Shape::Union => self.types.all[of as usize].arguments.clone().into_iter().all(|one| self.is_result(one)),
+            Shape::Class => {
+                let class = self.types.all[of as usize].key;
+                let mut all = self.ancestors(class);
+                all.push(class);
+
+                all.into_iter().any(|one| self.text(self.declarations.classes[one as usize].name) == b"Sharp\\Result")
+            }
+            _ => false,
+        }
+    }
+
     fn throwable(&mut self, of: TypeId) -> bool {
         match self.types.shape(of) {
             Shape::Any | Shape::Never | Shape::Parameter => true,
@@ -3900,6 +3936,9 @@ impl Checker<'_> {
 
             return self.unknown("a method of another type");
         };
+        if alone && self.must_use(member) {
+            self.found("unused-method-call", at);
+        }
         if alone && self.declarations.members[member as usize].mutates {
             self.frozen_write(before);
             self.change(before);
@@ -4109,6 +4148,9 @@ impl Checker<'_> {
             if namespace.is_empty() { (short, 0) } else { (self.tables.names.intern(namespace), short) };
         let method = self.text(method).to_vec();
         self.needs_line(member, at);
+        if self.alone == Some(at) && self.must_use(member) {
+            self.found("unused-function-call", at);
+        }
         let reached = self.externed(class, &method).unwrap_or(member);
         self.ran(at, false, reached, start);
         let value = self.value_of(member);
