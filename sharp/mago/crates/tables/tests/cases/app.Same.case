@@ -1,0 +1,32 @@
+namespace App;
+
+public class Same // expect: too-wide-member, unused-class
+{
+    public void run(string text, int number, bool flag, Tone tone) // expect: too-wide-member
+    {
+        const a = number == number;
+        const b = text == text;
+        const c = flag == true;
+        const d = flag != false;
+        const e = tone == Tone.Dark;
+        const f = Tone.Dark == Tone.Dark; // expect: redundant-comparison
+        const g = Tone.Dark == Tone.Light; // expect: redundant-comparison
+        const h = Same.PAID == Same.DUE; // expect: invalid-operand, redundant-comparison
+        const i = Same.ONE == 1; // expect: redundant-comparison
+        const j = Same.ONE < Same.TWO; // expect: redundant-comparison
+        const k = "a";
+        const l = k == "b"; // expect: impossible-type-comparison, invalid-operand, redundant-comparison
+        const m = 1.5 == 2.5; // expect: redundant-comparison
+        const n = true == false; // expect: redundant-comparison
+        const p = null == null; // expect: redundant-comparison
+        const q = 1;
+        const r = q > 0; // expect: redundant-comparison
+        let w = 2;
+        const x = w == 2; // expect: redundant-comparison, redundant-type-comparison
+    }
+
+    public const string PAID = "paid"; // expect: too-wide-member
+    public const string DUE = "due"; // expect: too-wide-member
+    public const int ONE = 1; // expect: too-wide-member
+    public const int TWO = 2; // expect: too-wide-member
+}

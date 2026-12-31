@@ -3,4 +3,5 @@ namespace App;
 public enum Tone: string // expect: too-wide-member
 {
     case Dark = "dark";
+    case Light = "light";
 }
