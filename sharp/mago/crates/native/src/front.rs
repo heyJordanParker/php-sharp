@@ -1123,6 +1123,8 @@ struct ClassInfo {
     statics: Option<Statics>,
     /// The function that reads each constant for plain PHP, by the name of the constant.
     constants: Vec<(Vec<u8>, mir::FunctionId)>,
+    /// What plain PHP walks an `Iterable` class by: the array its `elements` gives.
+    iterator: Option<mir::FunctionId>,
 }
 
 /// The statics of a class, the fields of one object the program holds.
@@ -1232,7 +1234,16 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
     }
     let cases = template.cases.iter().enumerate().map(|(index, (name, _))| (name.clone(), index)).collect();
 
-    Some(ClassInfo { id, kind: template.kind, cases, fields, arguments, statics: None, constants: Vec::new() })
+    Some(ClassInfo {
+        id,
+        kind: template.kind,
+        cases,
+        fields,
+        arguments,
+        statics: None,
+        constants: Vec::new(),
+        iterator: None,
+    })
 }
 
 /// What `method` takes and gives with `arguments` for the type parameters it reads.
@@ -2193,6 +2204,12 @@ impl Tables {
                     info.constants.push((name.clone(), function));
                 }
             }
+            if template.iterates.is_some() {
+                let function = mir::FunctionId(next);
+                next += 1;
+                layout.inherited.push((b"getIterator".to_vec(), function));
+                info.iterator = Some(function);
+            }
             if !shared.is_empty() {
                 // The ready flag, `STARTED` and `FAILURE`.
                 let mut kinds = vec![Type::Bool, Type::Bool, Type::Text];
@@ -2341,26 +2358,9 @@ impl Tables {
             } else {
                 None
             };
-            // Plain PHP walks an `Iterable` class of the program by the array its `elements` gives.
-            let iterator = template.iterates.as_ref().and_then(|_| {
-                let method = inheritance::implementation(&templates, &signatures, instance, b"elements")?;
-                let declared = template.methods.iter().find(|held| held.name == b"elements")?;
-                let gives = declared.returns.as_ref()?.with(&info.arguments)?;
-
-                json_read(&template.name, b"getIterator", method.id, &gives)
-            });
-            let iterator = iterator.map(|mut written| {
-                let function = mir::FunctionId(next);
-                next += 1;
-                written.name = [template.name.as_slice(), b"::getIterator"].concat();
-                equality_functions.push((function, written));
-
-                function
-            });
             let layout = &mut layouts[info.id.0];
             layout.json = json;
             layout.writes = writes;
-            layout.inherited.extend(iterator.map(|function| (b"getIterator".to_vec(), function)));
             // A call by name finds each method under the class's full name, which its function's name leaves out.
             let named = template.methods.iter().filter(|method| !method.computed && method.name != CONSTRUCTOR);
             for method in named.filter(|method| !method.name.contains(&b'#')) {
@@ -4507,6 +4507,9 @@ pub fn lower(
             }
             for (name, read) in &info.constants {
                 functions.push(front.constant_read(tables, class, info, name, *read)?);
+            }
+            if let Some(function) = info.iterator {
+                functions.push(front.iterator_read(tables, class, instance, info, function));
             }
             functions.extend(front.initials(tables, class, instance, info)?);
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
@@ -8024,6 +8027,80 @@ impl<'program, 'check> Front<'program, 'check> {
                 body: vec![given],
             },
         ))
+    }
+
+    /// What plain PHP walks an object of an `Iterable` class by: the array its `elements` gives, which holds the two
+    /// halves of each `[key, value]` element as an entry.
+    fn iterator_read(
+        &self,
+        tables: &Tables,
+        class: Item<'program>,
+        instance: &Instance,
+        info: &ClassInfo,
+        id: mir::FunctionId,
+    ) -> (mir::FunctionId, mir::Function) {
+        let mut body = Body {
+            awaits: false,
+            tables,
+            this: None,
+            arguments: &info.arguments,
+            locals: vec![Type::Object],
+            scopes: vec![HashMap::default()],
+            loops: Vec::new(),
+            cells: HashMap::default(),
+            captured: Vec::new(),
+            returns: None,
+            yields: None,
+            any_items: false,
+            copies: Vec::new(),
+            field: None,
+        };
+        let walked = Self::elements_of(tables, instance).zip(self.accessor(tables, instance, ELEMENTS)).and_then(
+            |(kind, (elements, ..))| {
+                let held = body.temporary(Type::Async);
+                let out = body.temporary(Type::Array);
+                let element = mir::Expression::Current(held, kind);
+                let place = mir::Place::Local(out);
+                let turn = match tuple_of(kind).as_deref() {
+                    Some(&[key, value]) => {
+                        let pair = body.temporary(kind);
+                        let first = boxed_as_any(key, self.element(&body, pair, &[key, value], 0))?;
+                        let second = boxed_as_any(value, self.element(&body, pair, &[key, value], 1))?;
+
+                        vec![mir::Statement::Set(pair, element), mir::Statement::ArraySet(place, first, second)]
+                    }
+                    _ => vec![mir::Statement::ArrayPush(place, boxed_as_any(kind, element)?)],
+                };
+                let source = elements.call(vec![mir::Expression::Local(mir::Local(0))]);
+                let mut written = vec![mir::Statement::Set(out, mir::Expression::ArrayOf(Vec::new()))];
+                written.append(&mut read_all(held, source, turn));
+                let result = mir::Expression::Boxed(Type::Array, Box::new(mir::Expression::Local(out)));
+                written.push(mir::Statement::Return(Some(result)));
+
+                Some(written)
+            },
+        );
+        let written = walked.unwrap_or_else(|| {
+            let message = format!("{} is no Iterable plain PHP can walk.", String::from_utf8_lossy(class.name.value));
+
+            vec![mir::Statement::Throw(mir::Expression::Exception(
+                mir::Exception::Error,
+                Box::new(mir::Expression::Text(message.into_bytes())),
+            ))]
+        });
+
+        (
+            id,
+            mir::Function {
+                name: [class.name.value, b"::getIterator"].concat(),
+                parameters: 1,
+                locals: body.locals,
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                yields: None,
+                body: written,
+            },
+        )
     }
 
     /// The object, class, index and type of the static `access` names, when it names one.
