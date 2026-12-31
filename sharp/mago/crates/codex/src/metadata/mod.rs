@@ -660,7 +660,10 @@ impl CodebaseMetadata {
     #[must_use]
     pub fn field_hashes(&self) -> Vec<(&'static str, u64)> {
         use std::hash::Hasher;
-        fn hash<T: serde::Serialize>(part: &T) -> u64 {
+        fn hash<T>(part: &T) -> u64
+        where
+            T: serde::Serialize,
+        {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             hasher.write(&encode_part(part).unwrap_or_default());
             hasher.finish()
