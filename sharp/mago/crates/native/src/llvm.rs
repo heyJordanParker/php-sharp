@@ -103,6 +103,7 @@ mod loops;
 mod made;
 mod measured;
 mod moves;
+mod numbers;
 mod parse;
 mod parted;
 mod patterned;
@@ -5243,7 +5244,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                     Unary::NegateFloat => self.builder.build_float_neg(operand.into_float_value(), "")?.into(),
                     Unary::Not | Unary::BitwiseNot => self.builder.build_not(operand.into_int_value(), "")?.into(),
-                    Unary::SquareRoot => self.square_root(operand.into_float_value())?.into(),
+                    Unary::SquareRoot => self.intrinsic("llvm.sqrt", &[operand.into()])?,
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
@@ -5401,9 +5402,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
-            Expression::Runtime("sharp_sqrt", _, arguments) if arguments.len() == 1 => {
-                let operand = self.value(&arguments[0])?.into_float_value();
-                self.square_root(operand)?.into()
+            Expression::Runtime(symbol, _, arguments) if numbers::is_in_place(symbol) => {
+                self.in_place(symbol, arguments)?
             }
             Expression::Runtime(symbol @ ("sharp_call_value" | "sharp_new_of"), _, arguments) => {
                 self.value_called(symbol, arguments)?
@@ -7014,16 +7014,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         phi.add_incoming(&[(&left, left_end), (&second, right_end)]);
 
         Ok(phi.as_basic_value())
-    }
-
-    fn square_root(&self, operand: FloatValue<'context>) -> Result<FloatValue<'context>, Failure> {
-        let missing = || Failure::new("LLVM lacks the square root intrinsic");
-        let declared = Intrinsic::find("llvm.sqrt")
-            .and_then(|found| found.get_declaration(self.module, &[operand.get_type().into()]))
-            .ok_or_else(missing)?;
-        let call = self.builder.build_call(declared, &[operand.into()], "")?;
-
-        Ok(call.try_as_basic_value().basic().ok_or_else(missing)?.into_float_value())
     }
 
     /// The result of an overflow intrinsic such as `llvm.sadd.with.overflow`, and whether it overflowed.

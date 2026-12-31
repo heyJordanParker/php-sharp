@@ -27,10 +27,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         then: &'body Expression,
         otherwise: &'body Expression,
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
-        let (Some(first), Some(second)) = (self.cost(then), self.cost(otherwise)) else {
-            return Ok(None);
-        };
-        if !first.checked && !second.checked {
+        if self.cost(then).is_none() || self.cost(otherwise).is_none() {
             return Ok(None);
         }
         let holds = self.condition(condition)?;
@@ -64,7 +61,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let costs = (self.cost(first), second.map(|value| self.cost(value)));
         let checked = match costs {
             (Some(first), None) => first.checked,
-            (Some(first), Some(Some(second))) => first.checked || second.checked,
+            (Some(_), Some(Some(_))) => true,
             _ => return Ok(false),
         };
         if !checked {

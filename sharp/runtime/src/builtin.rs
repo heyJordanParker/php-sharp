@@ -174,11 +174,6 @@ pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
-    first.max(second)
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> i64 {
     if let Some((one, two)) = Few::read(&first).zip(Few::read(&second))
         && one.fits(scale)
@@ -1733,36 +1728,6 @@ pub extern "C" fn sharp_processor_count() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
     math::max(&values).unwrap_or_default()
-}
-
-/// PHP's `abs` of an `int` other than the smallest one.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_abs_int(value: i64) -> i64 {
-    value.wrapping_abs()
-}
-
-/// PHP's `max` of two `int`s.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_greater_int(first: i64, second: i64) -> i64 {
-    first.max(second)
-}
-
-/// PHP's `min` of two `int`s.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_lesser_int(first: i64, second: i64) -> i64 {
-    first.min(second)
-}
-
-/// PHP's `max` of two `float`s, which keeps the first where neither is greater.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_greater_float(first: f64, second: f64) -> f64 {
-    if second > first { second } else { first }
-}
-
-/// PHP's `min` of two `float`s, which keeps the first where neither is less.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_lesser_float(first: f64, second: f64) -> f64 {
-    if second < first { second } else { first }
 }
 
 /// PHP's `min`, as `sharp_max` is its `max`.

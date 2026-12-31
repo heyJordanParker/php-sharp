@@ -611,6 +611,11 @@ pub(super) fn grow_little(program: &Program) -> Vec<bool> {
 
 /// Whether the function has so little code that a call of it costs more than the code.
 pub(super) fn is_small(function: &Function) -> bool {
+    size(function) <= 40
+}
+
+/// How much code the function has, as the statements and the expressions of it.
+pub(super) fn size(function: &Function) -> usize {
     let mut size = 0;
     each_in(&function.body, &mut |node| {
         size += match node {
@@ -620,7 +625,7 @@ pub(super) fn is_small(function: &Function) -> bool {
         };
     });
 
-    size <= 40
+    size
 }
 
 /// Whether the expression reads what is at the place, which is a local or a field of what a local holds.

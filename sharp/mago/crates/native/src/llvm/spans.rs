@@ -19,6 +19,7 @@ use super::borrow::each_written;
 use super::borrow::without_site;
 use super::families;
 use super::letters;
+use super::numbers;
 use super::turns::leaves;
 use super::unused::finds_by_name;
 use crate::mir::Binary;
@@ -665,6 +666,18 @@ impl<'program> Finds<'program> {
             }
             Expression::Count(_) | Expression::Size(_) | Expression::ArrayCount(_) | Expression::TextLength(_) => {
                 LENGTH
+            }
+            Expression::Runtime(numbers::ABSOLUTE, _, values) => {
+                let value = self.span(values.first()?)?;
+                let low = if value.low > 0 { value.low } else { value.high.min(0).abs() };
+
+                if value.low == LOWEST { WHOLE } else { Span { low, high: value.reach() } }
+            }
+            Expression::Runtime(symbol @ (numbers::GREATER | numbers::LESSER), _, values) => {
+                let (first, second) = (self.span(values.first()?)?, self.span(values.get(1)?)?);
+                let chosen = if *symbol == numbers::GREATER { i128::max } else { i128::min };
+
+                Span { low: chosen(first.low, second.low), high: chosen(first.high, second.high) }
             }
             Expression::Runtime("sharp_strlen" | "sharp_mb_strlen", ..) => LENGTH,
             Expression::Runtime(letters::BYTE | letters::FIRST_POINT | letters::POINT, ..) => POINT,

@@ -17,6 +17,7 @@ use super::Writer;
 use super::borrow;
 use super::borrow::Node;
 use super::borrow::each_in;
+use super::numbers;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -28,16 +29,30 @@ use crate::mir::Unary;
 /// The processors of the second copies: each one since 2013, and AMD's since 2015.
 const PROCESSOR: &str = "x86-64-v3";
 
+/// The most code of a function that LLVM mostly writes in its caller, where it gains from the registers of that one.
+const WRITTEN_IN: usize = 120;
+
 /// Which functions have a loop that wide registers run in fewer steps.
 pub(super) fn gain(program: &Program) -> Vec<bool> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return vec![false; program.functions.len()];
     }
-    let plain: Vec<bool> = program
-        .functions
-        .iter()
-        .map(|function| !stops(function) && borrow::is_small(function) && computes(&function.body, &[]).is_some())
-        .collect();
+    let small: Vec<bool> =
+        program.functions.iter().map(|function| !stops(function) && borrow::size(function) <= WRITTEN_IN).collect();
+    // A small function may call others that only compute.
+    let mut plain = vec![false; small.len()];
+    loop {
+        let found: Vec<bool> = program
+            .functions
+            .iter()
+            .zip(&small)
+            .map(|(function, small)| *small && computes(&function.body, &plain).is_some())
+            .collect();
+        if found == plain {
+            break;
+        }
+        plain = found;
+    }
 
     program
         .functions
@@ -108,6 +123,10 @@ fn computes(body: &[Statement], plain: &[bool]) -> Option<bool> {
         Node::Expression(Expression::SetElement(..)) => reads = true,
         Node::Expression(Expression::Call(called, _)) => {
             only &= plain.get(called.0).copied().unwrap_or(false);
+        }
+        Node::Expression(Expression::Runtime(symbol, kind, _)) => {
+            gains |= *kind == Type::Float;
+            only &= numbers::is_in_place(symbol);
         }
         _ => only = false,
     });

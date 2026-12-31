@@ -84,8 +84,6 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"min" if arguments == 2 => ("sharp_lesser_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
-        // Of two `int`s, and the standard library gives them.
-        b"max" if arguments == 2 => ("sharp_max_of", &[Type::Int, Type::Int], Type::Int),
         // `Decimal` and `BigInteger` check that both texts are numbers first, and give a scale of 0 or more.
         b"bccomp" if arguments == 3 => ("sharp_bccomp", &[Type::Text, Type::Text, Type::Int], Type::Int),
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
