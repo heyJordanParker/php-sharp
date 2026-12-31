@@ -1,0 +1,82 @@
+namespace App;
+
+public class Nulls // expect: too-wide-member, unused-class
+{
+    private int sold = 0;
+    private int? spare = null;
+
+    public void coalesces(Leaf surely, Leaf? maybe, string text, Map<string, int> map, List<int> list) // expect: too-wide-member
+    {
+        const a = surely ?? null; // expect: redundant-null-coalesce
+        const b = text ?? "x"; // expect: redundant-null-coalesce
+        this.sold ??= 3; // expect: redundant-null-coalesce
+        this.spare ??= 3;
+        let n = 1;
+        n ??= 2; // expect: redundant-null-coalesce
+        const c = map["a"] ?? 0; // expect: invalid-array-index
+        const d = list[0] ?? 0; // expect: invalid-array-access
+        const e = surely.itself() ?? surely; // expect: redundant-null-coalesce
+        const f = surely.next ?? surely;
+        if (maybe != null) {
+            const g = maybe ?? surely; // expect: redundant-null-coalesce
+            const h = maybe?.size; // expect: redundant-nullsafe-operator
+        }
+        const i = surely.next?.size ?? 0;
+        const j = null ?? "x";
+        const k = surely.size ?? 0; // expect: redundant-null-coalesce
+        const l = this.sold ?? 0; // expect: redundant-null-coalesce
+    }
+
+    public void nullsafe(Leaf surely, Leaf? maybe) // expect: too-wide-member
+    {
+        const a = surely?.size; // expect: redundant-nullsafe-operator
+        const b = surely?.itself(); // expect: redundant-nullsafe-operator
+        const c = maybe?.itself()?.size; // expect: redundant-nullsafe-operator
+        const d = maybe?.next?.size;
+        const e = surely.next?.next?.size;
+    }
+
+    public void conditions(Leaf surely, Leaf? maybe, string text, bool flag, int number) // expect: too-wide-member
+    {
+        if (1 == 1) {} // expect: redundant-condition
+        if (1 > 2) {} // expect: impossible-condition
+        if (text is int) {} // expect: impossible-condition, impossible-type-comparison
+        if (text is string) {} // expect: redundant-condition
+        if (surely is Leaf) {} // expect: redundant-condition
+        if (maybe is Leaf) {}
+        if (text == null) {} // expect: impossible-condition, redundant-comparison
+        if (text != null) {} // expect: redundant-comparison, redundant-condition
+        if (surely == null) {} // expect: impossible-condition, redundant-comparison
+        if (null == surely) {} // expect: impossible-condition, redundant-comparison
+        if (true) {} // expect: redundant-condition
+        if (false) { this.again(flag, maybe, number); } // expect: impossible-condition
+        if (!false) {} // expect: redundant-condition
+        if (flag && true) {}
+        if (flag || false) {}
+        const yes = true;
+        if (yes) {} // expect: redundant-condition
+        if (number == number) {}
+        const t = true ? 1 : 2;
+        const u = flag ? 1 : 2;
+        let count = 3;
+        if (count > 1) {} // expect: redundant-condition
+        if (count == 3) {} // expect: redundant-condition
+        while (false) {} // expect: impossible-condition
+    }
+
+    public void again(bool flag, Leaf? maybe, int number) // expect: too-wide-member
+    {
+        if (flag) {
+            if (flag) {} // expect: redundant-condition
+            if (!flag) {} // expect: impossible-condition
+        }
+        if (maybe == null) {
+            return;
+        }
+        if (maybe != null) {} // expect: redundant-comparison, redundant-condition
+        if (number > 5) {
+            if (number > 3) {} // expect: redundant-condition
+            if (number < 2) {} // expect: impossible-condition
+        }
+    }
+}

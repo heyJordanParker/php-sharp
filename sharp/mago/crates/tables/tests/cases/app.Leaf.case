@@ -1,0 +1,8 @@
+namespace App;
+
+public class Leaf // expect: too-wide-member
+{
+    public int size { get; set; } = 0; // expect: too-wide-member
+    public Leaf? next { get; set; } = null; // expect: too-wide-member
+    public Leaf itself() => this; // expect: too-wide-member
+}
