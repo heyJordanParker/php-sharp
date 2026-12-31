@@ -17,9 +17,9 @@ public class Tested // expect: too-wide-member, unused-class
     {
         kind.build(); // expect: invalid-class-string-expression
         const read = kind.total; // expect: invalid-class-string-expression
-        this.keep("{read}");
-        this.keep("{this.nothing}"); // expect: non-existent-property
-        this.keep("{kind.total}"); // expect: invalid-class-string-expression
+        this.keep(`{read}`);
+        this.keep(`{this.nothing}`); // expect: non-existent-property
+        this.keep(`{kind.total}`); // expect: invalid-class-string-expression
     }
 
     public static void build() {} // expect: too-wide-member
@@ -30,7 +30,7 @@ public class Tested // expect: too-wide-member, unused-class
     {
         this.name() = "x"; // expect: invalid-assignment
         const made = new (any)(); // expect: invalid-class-string-expression
-        this.keep("{made}");
+        this.keep(`{made}`);
     }
 
     private string name() => "n";
