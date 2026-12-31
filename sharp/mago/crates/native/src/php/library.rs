@@ -98,7 +98,7 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        if !named || self.script {
+        if !named {
             return Ok(None);
         }
         let mut placed = vec![None; parameters.len()];

@@ -541,8 +541,6 @@ const FLOAT: u64 = 8;
 const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
-/// The mask of `mixed`.
-const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
 pub(crate) const STRICT: u64 = 128;
 /// An object of `stdClass`, where `OBJECT` takes one of any class.
 const STD_CLASS: u64 = 256;

@@ -3255,6 +3255,7 @@ impl<'program> Front<'program> {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             Self::referenced_parameter(&mut body, parameter, local);
             taken.push(local);
+            self.left_out(&mut body, parameter, local, position, *kind, &mut statements)?;
             if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -4218,7 +4219,7 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        if parameters::spreads(list.arguments.as_slice()) {
+        if self.ordered_by_name(list.arguments.as_slice()) {
             let name = match selector {
                 ClassLikeMemberSelector::Identifier(name) => {
                     self.named.insert(name.value.to_ascii_lowercase());
@@ -6154,7 +6155,15 @@ impl<'program> Front<'program> {
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
         let written = call.argument_list.arguments.as_slice();
-        if parameters::spreads(written) {
+        // A text's own function, or one a value names, takes named arguments by name. PHP's own take them by their row.
+        let declared = |name: &[u8]| self.functions.iter().any(|one| one.name.value.eq_ignore_ascii_case(name));
+        let named = self.script
+            && parameters::names_one(written)
+            && match call.function {
+                Expression::Identifier(name) => declared(name.value().strip_prefix(b"\\").unwrap_or(name.value())),
+                _ => true,
+            };
+        if parameters::spreads(written) || named {
             let callee = match call.function {
                 Expression::Identifier(name) => {
                     let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_vec();
@@ -6176,8 +6185,7 @@ impl<'program> Front<'program> {
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         // `call_user_func` hands names and spreads on, as the call of the value itself does.
-        if !self.script
-            && name == b"call_user_func"
+        if name == b"call_user_func"
             && let Some((Argument::Positional(callee), rest)) = written.split_first()
             && rest.iter().any(|argument| !classes::is_plain(argument))
         {

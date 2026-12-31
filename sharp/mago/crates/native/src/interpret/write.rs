@@ -141,6 +141,11 @@ fn advance(register: Register, by: usize) -> Result<Register, String> {
         .ok_or_else(|| "A function with more registers than the interpreter has".to_owned())
 }
 
+/// The place of a parameter, as an instruction holds it.
+fn place(at: i64) -> Result<u16, String> {
+    u16::try_from(at).map_err(|_| "A function with more parameters than the interpreter has".to_owned())
+}
+
 type Within = Vec<(u32, bool)>;
 /// A label's name, its place, the `try`s open around it and what else is.
 type Label = (Vec<u8>, u32, usize, Within);
@@ -572,11 +577,13 @@ impl Writer<'_> {
                 | "sharp_call_value"
                 | "sharp_call_spread"
                 | "sharp_property_share"
+                | "sharp_spread"
                 | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
                 | "sharp_trace"
                 | "sharp_trace_text"
+                | "sharp_spread_get"
                 | operators::NOT,
                 ..,
             )
@@ -1376,6 +1383,24 @@ impl Writer<'_> {
             Expression::Given(symbol @ ("sharp_eval" | "sharp_include" | "sharp_require"), _, arguments) => {
                 self.run_text(symbol, arguments, to)?;
             }
+            Expression::Runtime("sharp_left_out", _, held) => {
+                let [Expression::Int(local), Expression::Int(position)] = held.as_slice() else {
+                    return Err("A parameter with no place".to_owned());
+                };
+                let (local, position) = (place(*local)?, place(*position)?);
+                self.instructions.push(Instruction::LeftOut { to, local, position });
+            }
+            Expression::Runtime(symbol @ ("sharp_spread_get" | "sharp_spread_has"), _, held) => {
+                let [ordered, Expression::Int(at)] = held.as_slice() else {
+                    return Err("An argument with no place".to_owned());
+                };
+                let (array, at) = (self.shared_part(Some(ordered))?, place(*at)?);
+                self.instructions.push(if *symbol == "sharp_spread_has" {
+                    Instruction::SpreadHas { to, array, at }
+                } else {
+                    Instruction::SpreadGet { to, array, at }
+                });
+            }
             Expression::Given("sharp_variables", _, held) => {
                 let scope = self.scope(held)?;
                 self.instructions.push(Instruction::Variables { to, scope });
@@ -1561,6 +1586,8 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
+                | "sharp_call_spread"
+                | "sharp_spread"
                 | "sharp_new_of"
                 | "sharp_callable"
                 | "sharp_exit"
@@ -1599,6 +1626,8 @@ impl Writer<'_> {
                     "sharp_arm" => By::Arm,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
+                    "sharp_call_spread" => By::Spread,
+                    "sharp_spread" => By::Ordered,
                     "sharp_new_of" => By::NewOf,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
@@ -1619,6 +1648,7 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::Spread
                     | By::NewOf
                     | By::Silence
                     | By::Exit

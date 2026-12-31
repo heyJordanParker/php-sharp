@@ -236,6 +236,73 @@ greet('you');
 }
 
 #[test]
+fn a_text_names_its_arguments_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    // What a function called by name prints goes to the console, so each gives back its text.
+    let text = b"
+function pair($a, $b = 'b', $c = 'c')
+{
+    return $a . $b . $c . ';';
+}
+function said($word)
+{
+    echo $word;
+
+    return $word;
+}
+function numbers($a, $b = 2 * 3)
+{
+    yield $a;
+    yield $b;
+}
+class Held
+{
+    public function __construct($left = 'l', $right = 'r')
+    {
+        echo $left, $right, ';';
+    }
+
+    public function both($one = 1, $two = 2)
+    {
+        return $one . $two . ';';
+    }
+
+    public static function last($first = 'f', $second = 's')
+    {
+        return $first . $second . ';';
+    }
+}
+
+echo pair(a: 'A');
+echo pair(c: 'C', a: 'A');
+echo pair('A', c: 'C');
+echo pair(b: said('2'), a: said('1'));
+$held = new Held(right: 'R');
+echo $held->both(two: 'T');
+echo Held::last(second: 'S');
+echo pair(...['a' => 'x'], c: 'z');
+$value = function ($one = 'o', $two = 't') {
+    return $one . $two . ';';
+};
+echo $value();
+echo $value(two: 'W');
+echo (new Held(...['L']))->both(...[9]);
+echo call_user_func('pair', 'd');
+echo call_user_func('pair', c: 'u', a: 'a');
+foreach (call_user_func('numbers', 1) as $number) {
+    echo $number;
+}
+echo ';';
+echo implode(',', array_slice([4, 5, 6], 1, preserve_keys: true)), ';';
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "Abc;AbC;AbC;2112c;lR;1T;fS;xbz;ot;oW;Lr;92;dbc;abu;16;5,6;");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 $list[] = 'a';

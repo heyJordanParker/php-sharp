@@ -202,6 +202,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         traits,
         listed,
         methods,
+        signatures,
         variables,
         shared,
         caught,
@@ -233,6 +234,9 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     prepared.declared_as(identities);
     for name in &traits {
         names::declare_trait(name);
+    }
+    for (class, method, signature) in &signatures {
+        names::declare_signature(class, method, signature);
     }
     // A class declared as its statement runs has no members before then, which would make its name declared.
     let named_later =
