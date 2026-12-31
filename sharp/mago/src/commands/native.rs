@@ -25,7 +25,6 @@ use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
-use mago_server::Server;
 use mago_sharp_bridge::CheckedProgram;
 use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::ClassLikeMember;
@@ -103,13 +102,15 @@ impl NativeCommand {
                 .files()
                 .filter(|file| is_compiled(file, self.tests))
                 .fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
-            let (all, total) = database.files().fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
+            let (all, total) = database
+                .files()
+                .fold((0usize, 0usize), |(count, bytes), file| (count + 1, bytes + file.contents().len()));
             eprintln!("STEP files compiled {count} bytes {bytes} all {all} bytes {total}");
         }
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(&database, library.functions()))
+            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
             .collect();
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
