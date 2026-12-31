@@ -422,13 +422,34 @@ impl Checker<'_> {
                     one.sort == Sort::Property
                         && !one.is_static
                         && (at.row + 1..end).contains(&one.at.row)
-                        && self.member_rows(one.at, NodeKind::PropertyConcreteItem).next().is_some()
+                        && self.member_rows(one.at, NodeKind::PropertyConcreteItem).any(|item| self.runs_as_code(item))
                 });
                 if runs && !self.declarations.members[base as usize].parameters.is_empty() && taken {
                     self.found("missing-super-call", at);
                 }
             }
         }
+    }
+
+    /// Whether the initial value of the field at `item` runs as code, so the constructor sets it.
+    fn runs_as_code(&self, item: At) -> bool {
+        let end = self.tables.files[item.file as usize][item.row as usize].end;
+
+        (item.row..end).any(|row| {
+            matches!(
+                self.kind(At { file: item.file, row }),
+                NodeKind::Instantiation
+                    | NodeKind::FunctionCall
+                    | NodeKind::MethodCall
+                    | NodeKind::NullSafeMethodCall
+                    | NodeKind::StaticMethodCall
+                    | NodeKind::Call
+                    | NodeKind::ArrowFunction
+                    | NodeKind::Closure
+                    | NodeKind::CompositeString
+                    | NodeKind::PropertyAccess
+            )
+        })
     }
 
     /// The constructor of the nearest class above `own`.
