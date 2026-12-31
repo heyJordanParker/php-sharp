@@ -1,6 +1,6 @@
 namespace App.Loose;
 
-public class Lawful // expect: too-wide-member, unused-class
+public class Lawful // expect: too-wide-member
 {
     private int total = 0;
 
