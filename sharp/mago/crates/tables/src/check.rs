@@ -2689,10 +2689,15 @@ impl Checker<'_> {
     /// Whether every value of `of`, which holds no null, is a `wanted`, where a running program can tell: a type
     /// parameter or a collection's element type is not one.
     fn always_is(&mut self, of: TypeId, wanted: TypeId) -> bool {
-        let told = matches!(wanted, BOOL | INT | FLOAT | TEXT)
-            || self.types.shape(wanted) == Shape::Class && self.types.all[wanted as usize].arguments.is_empty();
+        self.told(wanted) && of != NEVER && !self.types.is_any(of) && self.fits(of, wanted)
+    }
 
-        told && of != NEVER && !self.types.is_any(of) && self.fits(of, wanted)
+    fn told(&mut self, wanted: TypeId) -> bool {
+        match self.types.shape(wanted) {
+            Shape::Union => self.types.all[wanted as usize].arguments.clone().iter().all(|&one| self.told(one)),
+            Shape::Class => self.types.all[wanted as usize].arguments.is_empty(),
+            _ => matches!(wanted, BOOL | INT | FLOAT | TEXT),
+        }
     }
 
     /// Refuses a `??` or `??=` at `at` whose left side `left` is never null. A `Map` key may be missing, and a `List`
