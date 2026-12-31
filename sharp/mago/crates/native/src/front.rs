@@ -8452,6 +8452,68 @@ impl<'program, 'check> Front<'program, 'check> {
                 ))]
             }
         };
+        // A number that is written as bcmath writes it is its own text. The method's own body reads any other.
+        if matches!(owner, b"Decimal" | b"BigInteger")
+            && method.name == b"numberOf"
+            && self.checked.file().is_standard_library
+        {
+            let found = body.temporary(Type::Text);
+            let local = || mir::Expression::Local(found);
+            let text = mir::Expression::Local(mir::Local(0));
+            let is_none = Box::new(mir::Expression::IsNull(Box::new(local())));
+            let ahead = [
+                mir::Statement::Set(found, mir::Expression::Runtime("sharp_number_of", Type::Text, vec![text])),
+                mir::Statement::If {
+                    condition: mir::Expression::Unary(mir::Unary::Not, is_none),
+                    then: vec![mir::Statement::Return(Some(local()))],
+                    otherwise: Vec::new(),
+                },
+            ];
+            statements.splice(..0, ahead);
+        }
+        if matches!(owner, b"Decimal" | b"BigInteger")
+            && method.name == b"isWritten"
+            && self.checked.file().is_standard_library
+        {
+            let text = mir::Expression::Local(mir::Local(0));
+            let ahead = mir::Statement::If {
+                condition: mir::Expression::Runtime(
+                    "sharp_number_is",
+                    Type::Bool,
+                    vec![text, mir::Expression::Bool(owner == b"BigInteger")],
+                ),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Bool(true)))],
+                otherwise: Vec::new(),
+            };
+            statements.insert(0, ahead);
+        }
+<<<<<<< ours
+=======
+        if owner == b"Url" && method.name == b"places" && self.checked.file().is_standard_library {
+            let places =
+                mir::Expression::Runtime("sharp_url_places", Type::Int, vec![mir::Expression::Local(mir::Local(0))]);
+            statements = vec![mir::Statement::Return(Some(places))];
+        }
+        if let Some(kinds) = kinds {
+            let found = body.temporary(Type::Int);
+            let number = |value| Box::new(mir::Expression::Int(value));
+            let compare = |operator, value| {
+                let found = Box::new(mir::Expression::Local(found));
+
+                mir::Expression::Binary(operator, Type::Int, found, number(value))
+            };
+            let text = mir::Expression::Local(mir::Local(0));
+            let asked =
+                mir::Expression::Runtime("sharp_text_kinds", Type::Int, vec![text, mir::Expression::Int(kinds)]);
+            let known = mir::Statement::Return(Some(compare(mir::Binary::Equal, 1)));
+            let is_known = compare(mir::Binary::GreaterOrEqual, 0);
+            let ahead = [
+                mir::Statement::Set(found, asked),
+                mir::Statement::If { condition: is_known, then: vec![known], otherwise: Vec::new() },
+            ];
+            statements.splice(..0, ahead);
+        }
+>>>>>>> theirs
         let name = [owner, b"::", method.name, method.suffix].concat();
         if method.watched {
             let watcher = self.accessor(tables, instance, &will_setter(method.name));
@@ -14584,6 +14646,17 @@ impl<'program, 'check> Front<'program, 'check> {
         element: Type,
         argument: Option<&Expression<'_>>,
     ) -> Result<mir::Expression, Unsupported> {
+        if let (b"indexOf", Type::Int, Some(argument)) = (name, element, argument) {
+            let wanted = self.expression_as(body, argument, Some(Type::Int))?;
+            let found = body.temporary(Type::Int);
+            let place = mir::Expression::Runtime("sharp_list_place_of_int", Type::Int, vec![source, wanted]);
+            let place = Box::new(mir::Expression::Assign(found, Box::new(place)));
+            let none = mir::Expression::Binary(mir::Binary::Less, Type::Int, place, Box::new(mir::Expression::Int(0)));
+            let some = mir::Expression::Some(Box::new(mir::Expression::Local(found)));
+            let null = mir::Expression::Null(Type::MaybeInt);
+
+            return Ok(mir::Expression::Conditional(Box::new(none), Box::new(null), Box::new(some)));
+        }
         let mut values = vec![source];
         let argument = match argument {
             Some(argument) if name == b"indexOf" => {

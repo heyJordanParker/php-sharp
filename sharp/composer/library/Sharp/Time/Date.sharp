@@ -4,11 +4,11 @@ public struct Date : string
 {
     public string value => this.toString();
 
-    public Date(
-        public int year { get; },
-        public int month { get; },
-        public int day { get; },
-    ) {
+    // The year, the month and the day in one number, which orders as the dates do.
+    private int packed { get; }
+
+    public Date(int year, int month, int day)
+    {
         if (year < 0 || year > 9999) {
             throw new ArgumentException(
                 `\`Date\` takes a year from 0 to 9999, which its text holds, and ${year} is not one.`,
@@ -19,7 +19,14 @@ public struct Date : string
                 `\`Date\` takes a day of the calendar, and ${year}-${month}-${day} is not one.`,
             );
         }
+        this.packed = year << 9 | month << 5 | day;
     }
+
+    public int year => this.packed >> 9;
+
+    public int month => this.packed >> 5 & 15;
+
+    public int day => this.packed & 31;
 
     public static Date ofEpochDay(int days)
     {
@@ -46,7 +53,15 @@ public struct Date : string
 
     public int lengthOfMonth => Date.daysInMonth(this.year, this.month);
 
-    public Date plusDays(int days) => Date.ofEpochDay(this.epochDay + days);
+    public Date plusDays(int days)
+    {
+        // Most moves stay inside the month.
+        const day = days > -31 && days < 31 ? this.day + days : 0;
+
+        return day >= 1 && day <= this.lengthOfMonth
+            ? new Date(this.year, this.month, day)
+            : Date.ofEpochDay(this.epochDay + days);
+    }
 
     public Date plusMonths(int months)
     {
@@ -59,18 +74,13 @@ public struct Date : string
 
     public int daysUntil(Date later) => later.epochDay - this.epochDay;
 
-    public static int operator <=>(Date a, Date b) => a.epochDay <=> b.epochDay;
+    public static int operator <=>(Date a, Date b) => a.packed <=> b.packed;
 
     public DateTime atStartOfDay(TimeZone zone) => zone.instantAt(this.epochDay * 86400).inZone(zone);
 
     public string toString()
     {
-        const year =
-            this.year < 0
-                ? "-" + Date.padded(-this.year, 4)
-                : this.year > 9999 ? "+" + (string) this.year : Date.padded(this.year, 4);
-
-        return year + "-" + Date.padded(this.month, 2) + "-" + Date.padded(this.day, 2);
+        return Date.padded(this.year, 4) + "-" + Date.padded(this.month, 2) + "-" + Date.padded(this.day, 2);
     }
 
     internal static string padded(int value, int width) =>

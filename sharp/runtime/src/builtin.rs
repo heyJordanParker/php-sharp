@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 use crate::base64;
 use crate::bcmath;
+use crate::decimal;
+use crate::decimal::Decimal;
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
@@ -141,8 +143,20 @@ pub extern "C" fn sharp_max_of(first: i64, second: i64) -> i64 {
     first.max(second)
 }
 
+/// What `few` gives for two numbers of few digits, where both are and it answers.
+#[inline]
+fn of_few<T>(first: &Text, second: &Text, few: impl Fn(Decimal, Decimal) -> Option<T>) -> Option<T> {
+    few(Decimal::read(first)?, Decimal::read(second)?)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_bccomp(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> i64 {
+    if scale >= scale_of(&first).max(scale_of(&second))
+        && let Some(order) = of_few(&first, &second, Decimal::order)
+    {
+        return order as i64;
+    }
+
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
 }
 
@@ -154,7 +168,23 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
+    if decimal::is_canonical(&text) {
+        return Some(Text::clone(&text));
+    }
+
     number(bcmath::number(&text))
+}
+
+/// The number of a text that is written as bcmath writes one, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_of(text: ManuallyDrop<Text>) -> Option<Text> {
+    decimal::is_canonical(&text).then(|| Text::clone(&text))
+}
+
+/// Whether the text is written as bcmath writes a number, and an integer where only one will do.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_number_is(text: ManuallyDrop<Text>, whole: bool) -> bool {
+    decimal::is_canonical(&text) && !(whole && text.contains(&b'.'))
 }
 
 #[unsafe(no_mangle)]
@@ -164,22 +194,40 @@ pub extern "C" fn sharp_number_scale(value: ManuallyDrop<Text>) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_add(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::plus) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcadd(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_sub(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::minus) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcsub(&first, &second, scale_of(&first).max(scale_of(&second))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_mul(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> Option<Text> {
+    if let Some(found) = of_few(&first, &second, Decimal::times) {
+        return Some(found.text());
+    }
+
     number(bcmath::bcmul(&first, &second, scale_of(&first).saturating_add(scale_of(&second))))
 }
 
 /// Null on a divisor of zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_div(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>, scale: i64) -> Option<Text> {
+    if let Ok(scale) = u32::try_from(scale)
+        && let Some(found) = of_few(&first, &second, |first, second| first.over(second, scale))
+    {
+        return Some(found.text());
+    }
+
     number(bcmath::bcdiv(&first, &second, scale))
 }
 
@@ -202,24 +250,21 @@ pub extern "C" fn sharp_number_pow(base: ManuallyDrop<Text>, exponent: i64, scal
 /// `mode` is the case of PHP's `RoundingMode` in the order [`math::RoundingMode`] lists them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_round(value: ManuallyDrop<Text>, precision: i64, mode: i64) -> Option<Text> {
-    use math::RoundingMode;
-
-    let mode = match mode {
-        0 => RoundingMode::HalfAwayFromZero,
-        1 => RoundingMode::HalfTowardsZero,
-        2 => RoundingMode::HalfEven,
-        3 => RoundingMode::HalfOdd,
-        4 => RoundingMode::TowardsZero,
-        5 => RoundingMode::AwayFromZero,
-        6 => RoundingMode::NegativeInfinity,
-        _ => RoundingMode::PositiveInfinity,
-    };
+    let mode = math::RoundingMode::of(mode);
+    if let Ok(scale) = u32::try_from(precision)
+        && let Some(found) = Decimal::read(&value).and_then(|value| value.round(scale, mode))
+    {
+        return Some(found.text());
+    }
 
     number(bcmath::bcround_by(&value, precision, mode))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    if let Some(order) = of_few(&first, &second, Decimal::order) {
+        return order as i64;
+    }
     let scale = scale_of(&first).max(scale_of(&second));
 
     bcmath::bccomp(&first, &second, scale).unwrap_or_default()
@@ -227,7 +272,7 @@ pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: Manual
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_numeric(text: ManuallyDrop<Text>) -> bool {
-    number::is_numeric(&text)
+    decimal::is_canonical(&text) || number::is_numeric(&text)
 }
 
 /// The questions one `string` answers of another.
@@ -306,6 +351,15 @@ pub(crate) mod text {
         first.compare(&second) as i64
     }
 
+<<<<<<< ours
+=======
+    /// The same of two `string`s, of which two that are numbers compare as those.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_order(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+        numeric_order(&first, &second).unwrap_or_else(|| string::ordered(&first, &second)) as i64
+    }
+
+>>>>>>> theirs
     /// # Safety
     ///
     /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
@@ -1298,6 +1352,44 @@ pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {
     math::min(&values).unwrap_or_default()
 }
 
+/// Where the first value that equals the one given stands.
+fn place_of(values: &[i64], wanted: i64) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if values.len() > 64 && is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has what the function is built for.
+        return unsafe { place_with_avx2(values, wanted) };
+    }
+
+    place_in_runs(values, wanted)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn place_with_avx2(values: &[i64], wanted: i64) -> Option<usize> {
+    place_in_runs(values, wanted)
+}
+
+#[inline(always)]
+fn place_in_runs(values: &[i64], wanted: i64) -> Option<usize> {
+    let mut runs = values.chunks_exact(16);
+    // Each of a run is compared with no jump, so the processor does so at once.
+    let at = runs.by_ref().position(|run| run.iter().filter(|value| **value == wanted).count() > 0);
+    let start = at.map_or(values.len() - runs.remainder().len(), |at| at * 16);
+
+    values[start..].iter().position(|value| *value == wanted).map(|at| start + at)
+}
+
+/// Where the first value of the `List` that equals the one given stands, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_place_of_int(values: ManuallyDrop<List<i64>>, wanted: i64) -> i64 {
+    place_of(&values, wanted).map_or(-1, |at| at as i64)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_has_int(values: ManuallyDrop<List<i64>>, wanted: i64) -> bool {
+    place_of(&values, wanted).is_some()
+}
+
 /// The functions of a `List` and a value that say whether it holds one that equals it, as `==` does.
 macro_rules! list_has {
     ($($symbol:ident $element:ty,)*) => { $(
@@ -1365,7 +1457,7 @@ fn floats(left: &f64, right: &f64) -> Ordering {
 }
 
 fn texts(left: &Text, right: &Text) -> Ordering {
-    (**left).cmp(&**right)
+    crate::string::ordered(left, right)
 }
 
 /// The order of two keys that may be null, which a value of any type holds: null is before every other key.
@@ -1491,3 +1583,150 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
     Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
 }
+
+/// An `int?` as compiled code holds it.
+#[repr(C)]
+pub struct MaybeInt {
+    pub int: i64,
+    pub there: bool,
+}
+
+/// The number of the digits, 18 at most, or none where a byte is no digit.
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+fn few_digits(digits: &[u8]) -> Option<i64> {
+    if let Some((before, last)) = digits.split_last_chunk::<8>() {
+        return Some(few_digits(before)? * 100_000_000 + eight_digits(u64::from_le_bytes(*last))?);
+    }
+
+    digits.iter().try_fold(0, |number, byte| {
+        let digit = byte.wrapping_sub(b'0');
+
+        (digit <= 9).then(|| number * 10 + i64::from(digit))
+    })
+}
+
+/// The number of the eight digits, of which the first is in the lowest byte, or none where a byte is no digit.
+#[inline(always)]
+fn eight_digits(word: u64) -> Option<i64> {
+    const EACH: u64 = 0x0101_0101_0101_0101;
+    let digits = word.wrapping_sub(EACH * 0x30);
+    if (word.wrapping_add(EACH * 0x46) | digits) & (EACH * 0x80) != 0 {
+        return None;
+    }
+    let pairs = (digits * 10 + (digits >> 8)) & 0x00ff_00ff_00ff_00ff;
+    let fours = (pairs * 100 + (pairs >> 16)) & 0x0000_ffff_0000_ffff;
+
+    Some(((fours * 10_000 + (fours >> 32)) & 0xffff_ffff) as i64)
+}
+
+/// The `int` that `text` writes in `radix`, from 2 to 36, after a sign or none, or null where it writes none or one that
+/// is out of range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_int_read(text: ManuallyDrop<Text>, radix: i64) -> MaybeInt {
+    let none = MaybeInt { int: 0, there: false };
+    let (below, digits) = match &**text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() {
+        return none;
+    }
+    // Any so few digits in base ten fit.
+    if radix == 10 && digits.len() <= 18 {
+        return match few_digits(digits) {
+            Some(int) => MaybeInt { int: if below { -int } else { int }, there: true },
+            None => none,
+        };
+    }
+    // It counts down, since the smallest `int` has no counterpart above zero.
+    let mut int = 0i64;
+    for &byte in digits {
+        let digit = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'z' => byte - b'a' + 10,
+            b'A'..=b'Z' => byte - b'A' + 10,
+            _ => return none,
+        };
+        let digit = i64::from(digit);
+        if digit >= radix {
+            return none;
+        }
+        let Some(next) = int.checked_mul(radix).and_then(|int| int.checked_sub(digit)) else {
+            return none;
+        };
+        int = next;
+    }
+    if below {
+        return MaybeInt { int, there: true };
+    }
+
+    int.checked_neg().map_or(none, |int| MaybeInt { int, there: true })
+}
+
+/// The `float` the text writes with no exponent, where the number of its digits and the power of ten under it are both
+/// `float`s, so their quotient is rounded once (Clinger 1990).
+#[expect(clippy::float_arithmetic, reason = "the quotient is the float the text writes")]
+fn plain_float(text: &[u8]) -> Option<f64> {
+    const TENS: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+        1e20, 1e21, 1e22,
+    ];
+    let (below, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    // As many digits fit an `int` in any case.
+    if digits.is_empty() || digits.len() > 19 {
+        return None;
+    }
+    let (mut number, mut point) = (0u64, None);
+    for (at, &byte) in digits.iter().enumerate() {
+        match byte {
+            b'0'..=b'9' => number = number * 10 + u64::from(byte - b'0'),
+            b'.' if point.is_none() => point = Some(at),
+            _ => return None,
+        }
+    }
+    let places = point.map_or(0, |at| digits.len() - 1 - at);
+    if number > 1 << f64::MANTISSA_DIGITS || point.is_some() && places == 0 {
+        return None;
+    }
+    let float = number as f64 / TENS[places];
+
+    Some(if below { -float } else { float })
+}
+
+/// The `float` that `text` writes in decimal, or `NaN` where it writes none or one that is out of range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
+    if let Some(float) = plain_float(&text) {
+        return float;
+    }
+    let digits = |bytes: &[u8]| bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let bytes: &[u8] = &text;
+    let unsigned = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
+    let whole = digits(unsigned);
+    let mut rest = &unsigned[whole..];
+    let mut written = whole > 0;
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let places = digits(fraction);
+        written = places > 0;
+        rest = &fraction[places..];
+    }
+    if let Some(exponent) = rest.strip_prefix(b"e").or_else(|| rest.strip_prefix(b"E")) {
+        let exponent = exponent.strip_prefix(b"-").or_else(|| exponent.strip_prefix(b"+")).unwrap_or(exponent);
+        let places = digits(exponent);
+        written &= places > 0;
+        rest = &exponent[places..];
+    }
+    if !written || !rest.is_empty() {
+        return f64::NAN;
+    }
+
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|float| float.is_finite())
+        .unwrap_or(f64::NAN)
+}
+

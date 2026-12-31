@@ -28,6 +28,7 @@ mod curl;
 pub mod cycles;
 pub mod database;
 pub mod date;
+mod decimal;
 pub mod defined;
 pub mod destructors;
 pub mod document;

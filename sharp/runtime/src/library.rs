@@ -2254,9 +2254,11 @@ fn parse_url(arguments: &[Mixed]) -> Given {
 
         return Err((b"ValueError", format!("{why}{component} given")));
     }
-    let Some(found) = url::parse_url(&bytes(at(arguments, 0))) else {
+    let url = bytes(at(arguments, 0));
+    let Some(found) = url::parse_url(&url) else {
         return Ok(Mixed::Bool(false));
     };
+    let written = |part: Cow<'_, [u8]>| written(part.into_owned());
     let parts = [
         found.scheme.map(written),
         found.host.map(written),
@@ -2273,7 +2275,7 @@ fn parse_url(arguments: &[Mixed]) -> Given {
     let mut held = Array::default();
     for (name, part) in PARTS.iter().zip(parts) {
         if let Some(part) = part {
-            held.insert(key(&written(name.to_vec())), part);
+            held.insert(key(&written(Cow::Borrowed(*name))), part);
         }
     }
 
