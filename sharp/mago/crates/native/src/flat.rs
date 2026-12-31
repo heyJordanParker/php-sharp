@@ -15,6 +15,7 @@
 
 use mago_hash::HashMap;
 
+use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Class;
 use crate::mir::Element;
@@ -255,7 +256,8 @@ fn values(classes: &[Class], sums: &Sums) -> HashMap<(usize, usize), Vec<(usize,
 
                 (sums.place(index, field), value)
             });
-            values.insert((index, case), held.collect());
+            let number = || vec![(0, Expression::Int(case as i64 + 1))];
+            values.insert((index, case), if sums.is_numbered(index) { number() } else { held.collect() });
         }
     }
 
@@ -361,7 +363,12 @@ fn drop_copies(program: &mut Program, originals: usize, copied: &[usize], change
 pub(crate) fn is_followed(kind: Type) -> bool {
     matches!(
         kind,
-        Type::Object | Type::Tuple(_) | Type::Function(_) | Type::List(Element::Counted) | Type::Table { .. }
+        Type::Object
+            | Type::Tuple(_)
+            | Type::Function(_)
+            | Type::List(Element::Counted | Element::Mixed)
+            | Type::Table { .. }
+            | Type::Mixed
     )
 }
 
@@ -399,6 +406,8 @@ struct Flattens {
     plain_keys: Vec<bool>,
     accesses: Vec<Access>,
     invoked: Vec<Invoked>,
+    /// The two sides of each `==` on objects.
+    compared: Vec<[Node; 2]>,
     /// The nodes made for expressions, in the order the walk makes them, which the second walk takes them in.
     fresh: Vec<Node>,
     decided: HashMap<Node, Type>,
@@ -424,6 +433,7 @@ impl Flattens {
             plain_keys,
             accesses: Vec::new(),
             invoked: Vec::new(),
+            compared: Vec::new(),
             fresh: Vec::new(),
             decided: HashMap::default(),
             writes: false,
@@ -671,6 +681,10 @@ impl Flattens {
     }
 
     fn access(&mut self, object: Option<Node>, class: usize, field: usize) {
+        // The number of a case is no value of its fields.
+        if self.sums.is_numbered(class) {
+            self.pin(object);
+        }
         if let Some(object) = object.filter(|_| !self.writes) {
             self.accesses.push(Access { object, class, field });
         }
@@ -716,13 +730,7 @@ impl Flattens {
                 let table = self.place(place);
                 *pack = self.pack(table);
             }
-            Statement::If { .. }
-            | Statement::Loop { .. }
-            | Statement::Write(_)
-            | Statement::WriteLine(_)
-            | Statement::Respond(_) => {
-                parts(statement, &mut |child| self.child(child));
-            }
+            Statement::If { .. } | Statement::Loop { .. } => parts(statement, &mut |child| self.child(child)),
             Statement::Try { body, catches, finally } => {
                 self.statements(body);
                 for catch in catches {
@@ -1008,15 +1016,16 @@ impl Flattens {
             Expression::List(element, values) => {
                 let list = self.made();
                 let held = self.element(Some(list));
+                let is_held = matches!(*element, Element::Counted | Element::Mixed);
                 for value in values {
                     let value = self.expression(value);
-                    if *element == Element::Counted {
+                    if is_held {
                         self.moves(value, held);
                     } else {
                         self.leaves(value);
                     }
                 }
-                if *element != Element::Counted {
+                if !is_held {
                     return None;
                 }
                 let mut kind = Type::List(*element);
@@ -1062,6 +1071,15 @@ impl Flattens {
                 self.moves(value, element);
 
                 element
+            }
+            // An object that some place holds as a value of any type is as it is held there, if its fields are.
+            Expression::Boxed(Type::Object, value) | Expression::Unboxed(Type::Object, value) => {
+                let node = self.expression(value);
+                if self.held(node).is_some() {
+                    *expression = std::mem::replace(&mut **value, Expression::Int(0));
+                }
+
+                node.or_else(|| self.unknown())
             }
             Expression::Count(list) => {
                 self.expression(list);
@@ -1210,13 +1228,39 @@ impl Flattens {
                 let node = self.expression(value);
                 if let Some(flat) = self.held(node) {
                     let value = std::mem::replace(value, Box::new(Expression::Int(0)));
-                    *expression = if flat.nullable {
+                    *expression = if self.sums.is_number(flat.class) {
+                        let zero = Box::new(Expression::Int(0));
+
+                        Expression::Binary(Binary::Equal, Type::Int, Box::new(Expression::Part(value, 0)), zero)
+                    } else if flat.nullable {
                         let is_there = Expression::Part(value, flat.fields.len() - 1);
 
                         Expression::Unary(Unary::Not, Box::new(is_there))
                     } else {
                         Expression::Then(value, Box::new(Expression::Bool(false)))
                     };
+                }
+
+                None
+            }
+            Expression::Binary(Binary::Equal | Binary::NotEqual, kind @ Type::Object, one, two) => {
+                let sides = [self.expression(one), self.expression(two)];
+                if let [Some(first), Some(second)] = sides {
+                    if !self.writes {
+                        self.compared.push([first, second]);
+                    }
+                    if sides.iter().all(|side| self.held(*side).is_some()) {
+                        self.changes += 1;
+                        *kind = Type::Int;
+                        for side in [one, two] {
+                            let number = std::mem::replace(&mut **side, Expression::Int(0));
+                            **side = Expression::Part(Box::new(number), 0);
+                        }
+                    }
+                } else {
+                    for side in sides {
+                        self.pin(side);
+                    }
                 }
 
                 None
@@ -1298,7 +1342,7 @@ impl Flattens {
 
                 element
             }
-            Expression::ListJoin(element, one, two) if *element == Element::Counted => {
+            Expression::ListJoin(element, one, two) if matches!(*element, Element::Counted | Element::Mixed) => {
                 let one = self.expression(one);
                 let two = self.expression(two);
                 self.moves(one, two);
@@ -1435,6 +1479,21 @@ impl Flattens {
                 }
                 self.accesses.push(access);
             }
+            for sides in self.compared.clone() {
+                let sides = sides.map(|side| self.root(side));
+                let is_number = |side: Node| {
+                    let known = &self.known[side];
+
+                    !known.arrives && known.classes.iter().all(|class| self.sums.is_numbered(*class))
+                };
+                if sides.into_iter().all(is_number) {
+                    changed |= self.joins(Some(sides[0]), Some(sides[1]));
+                } else {
+                    for side in sides {
+                        changed |= !std::mem::replace(&mut self.know(side).pinned, true);
+                    }
+                }
+            }
             for call in std::mem::take(&mut self.invoked) {
                 let object = call.arguments.first().copied().flatten().map(|node| self.root(node));
                 let known = object.map(|object| self.known[object].clone()).unwrap_or_default();
@@ -1569,6 +1628,11 @@ impl Flattens {
         self.known[self.root(node)].nullable
     }
 
+    /// How the fields are held where there may be no object. The number of a case is never 0, so 0 says that by itself.
+    fn or_null(&self, flat: Flat) -> Flat {
+        if self.sums.is_number(flat.class) { flat } else { flat.or_null() }
+    }
+
     fn class_of(&self, node: Node) -> Option<usize> {
         let known = &self.known[self.root(node)];
         let kept = known.pinned || known.leaves || known.arrives || known.element.is_some();
@@ -1594,7 +1658,7 @@ impl Flattens {
                 && let Some(held) = self.class_of(*node)
             {
                 let flat = self.flat(classes, held, within)?;
-                *kind = Type::Struct(if self.is_nullable(*node) { flat.or_null() } else { flat });
+                *kind = Type::Struct(if self.is_nullable(*node) { self.or_null(flat) } else { flat });
             }
         }
         within.pop();
@@ -1651,7 +1715,7 @@ impl Flattens {
         let flat = table.value.filter(|_| table.values == Element::Counted).and_then(|value| {
             let flat = flats[self.class_of(value)?]?;
 
-            Some(if self.is_nullable(value) { flat.or_null() } else { flat })
+            Some(if self.is_nullable(value) { self.or_null(flat) } else { flat })
         });
         let value = table.is_map.then(|| flat.map_or(table.values, Element::Flat));
         let leads = leads
@@ -1693,7 +1757,7 @@ impl Flattens {
             if self.parents[node] == node
                 && let Some(flat) = self.class_of(node).and_then(|class| flats[class])
             {
-                let flat = if self.is_nullable(node) { flat.or_null() } else { flat };
+                let flat = if self.is_nullable(node) { self.or_null(flat) } else { flat };
                 self.decided.insert(node, Type::Struct(flat));
             }
         }

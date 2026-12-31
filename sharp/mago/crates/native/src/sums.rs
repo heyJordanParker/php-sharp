@@ -4,6 +4,8 @@
 //! the number of the case and one for each field of each case, where two cases share a place that no object can stand
 //! in. It is what Rust's and Swift's enums are. No code makes an object of it: `flat.rs` writes it in the place of the
 //! cases where a value stays in the program's own code, and leaves the cases as they are anywhere else.
+//!
+//! A value of an enum with no data is the number of its case there, where nothing reads what the case holds.
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -34,6 +36,10 @@ pub(crate) struct Sums {
     of: HashMap<usize, usize>,
     /// The place of each field of each case in that class.
     places: HashMap<(usize, usize), usize>,
+    /// The enums with no data.
+    numbered: HashSet<usize>,
+    /// The classes of the numbers of their cases.
+    numbers: HashSet<usize>,
     /// The constructor of each case, as one of that class.
     pub(crate) constructors: HashMap<usize, FunctionId>,
 }
@@ -51,6 +57,16 @@ impl Sums {
 
     pub(crate) fn is_case(&self, class: usize) -> bool {
         self.of.contains_key(&class)
+    }
+
+    /// Whether the class is an enum with no data.
+    pub(crate) fn is_numbered(&self, class: usize) -> bool {
+        self.numbered.contains(&class)
+    }
+
+    /// Whether the class is of the number of an enum's case, which is 1 for the first and never 0.
+    pub(crate) fn is_number(&self, class: usize) -> bool {
+        self.numbers.contains(&class)
     }
 
     /// Where the field of the class stands in the class of the enum, or in the class itself.
@@ -91,6 +107,17 @@ pub(crate) fn sums(program: &mut Program) -> Sums {
             sums.of.extend(cases.into_iter().map(|case| (case, whole)));
         }
     }
+    for index in 0..program.classes.len() {
+        let class = &program.classes[index];
+        if !class.cases.is_empty() && class.case_of.is_none() && class.exception.is_none() && class.late.is_empty() {
+            let whole =
+                Class { fields: vec![Type::Int], ..whole_of(&program.classes, &[index], &mut HashMap::default()) };
+            sums.of.insert(index, program.classes.len());
+            sums.numbered.insert(index);
+            sums.numbers.insert(program.classes.len());
+            program.classes.push(whole);
+        }
+    }
     if sums.of.is_empty() {
         return sums;
     }
@@ -118,8 +145,14 @@ pub(crate) fn sums(program: &mut Program) -> Sums {
     sums
 }
 
-/// The class with a place for the number of the case and for each field of each case.
+/// The most cases with an object that each have a place of their own for it.
+const APART: usize = 3;
+
+/// The class with a place for the number of the case and for each field of each case. Two cases share the place of an
+/// object only where there are many with one each, because what one of them needs an object for keeps the others too.
 fn whole_of(classes: &[Class], cases: &[usize], places: &mut HashMap<(usize, usize), usize>) -> Class {
+    let held = |case: usize| classes[case].fields.iter().skip(1).filter(|kind| is_followed(**kind)).count();
+    let is_shared = cases.len() > APART && cases.iter().all(|&case| held(case) == 1);
     let mut fields = vec![Type::Int];
     for &case in cases {
         let mut taken = vec![0];
@@ -128,7 +161,8 @@ fn whole_of(classes: &[Class], cases: &[usize], places: &mut HashMap<(usize, usi
                 places.insert((case, 0), 0);
                 continue;
             }
-            let shared = (1..fields.len()).find(|at| !taken.contains(at) && fields[*at] == kind && !is_followed(kind));
+            let shared = (1..fields.len())
+                .find(|at| !taken.contains(at) && fields[*at] == kind && (is_shared || !is_followed(kind)));
             let place = shared.unwrap_or_else(|| {
                 fields.push(kind);
 

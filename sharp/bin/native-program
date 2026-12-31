@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7622,6 +7622,195 @@ kept: 3=38 4=39 (2)
 556623010
 OUTPUT
 echo "small maps grow, share and lose their entries"
+}
+
+enum_numbers() {
+# An enum with no data is the number of its case, and a list of a T? holds the fields of its objects
+cd "$project"
+"$sharp" new console enum-numbers-app
+cd enum-numbers-app
+cat > app/Car.sharp <<'SHARP'
+namespace App;
+
+internal class Car
+{
+    public Car(
+        internal Colour colour { get; set; },
+        internal Size? size { get; set; },
+    ) {}
+}
+SHARP
+cat > app/Colour.sharp <<'SHARP'
+namespace App;
+
+internal enum Colour
+{
+    case Red;
+    case Green;
+    case Blue;
+
+    internal Colour next() => match (this) {
+        Colour.Red => Colour.Green,
+        Colour.Green => Colour.Blue,
+        Colour.Blue => Colour.Red,
+    };
+
+    internal string label => match (this) {
+        Colour.Red => "red",
+        Colour.Green => "green",
+        Colour.Blue => "blue",
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<Piece?> squares = [];
+
+    private Colour turn = Colour.Red;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Colour? pick(int index) => index % 4 == 0 ? null : index % 4 == 1 ? Colour.Red : index % 4 == 2 ? Colour.Green : Colour.Blue;
+
+    private string shown(Colour? colour) => colour?.label ?? "none";
+
+    private Colour later(Colour colour) => colour.next();
+
+    public void main()
+    {
+        for (let index = 0; index < 8; index++) {
+            const one = this.pick(index);
+            const other = this.pick(index / 2);
+            this.console.writeLine(`${this.shown(one)} ${this.shown(other)} ${one == other} ${one != other} ${one == null} ${one == Colour.Red}`);
+        }
+        for (let index = 0; index < 12; index++) {
+            this.squares.add(index % 3 == 0 ? null : index % 3 == 1 ? Piece.Pawn(this.turn) : Piece.King(this.turn.next()));
+            this.turn = this.turn.next();
+        }
+        this.squares[4] = null;
+        this.squares[3] = Piece.Queen(Colour.Blue);
+        this.squares.add(this.squares[3]);
+        let kings = 0;
+        let same = 0;
+        for (let index = 0; index < this.squares.count(); index++) {
+            const piece = this.squares[index];
+            if (piece is Piece.King(Colour colour)) {
+                kings++;
+            }
+            if (piece != null && piece.owner() == this.turn) {
+                same++;
+            }
+        }
+        const last = this.squares.last();
+        this.console.writeLine(`${kings} ${same} ${this.squares.count()} ${last == null ? "gone" : last.owner().label}`);
+        const there = this.squares.filter((Piece? piece) => piece != null);
+        this.console.writeLine(`${there.count()} ${there.map((Piece? piece) => piece?.owner().label ?? "-").join(",")}`);
+        List<Colour?> colours = [null, Colour.Green, null, Colour.Blue];
+        colours.add(Colour.Red);
+        colours[0] = colours[1];
+        this.console.writeLine(colours.map((Colour? colour) => this.shown(colour)).join(" "));
+        List<Colour> plain = [Colour.Blue, Colour.Red, Colour.Green, Colour.Red];
+        this.console.writeLine(`${plain.contains(Colour.Green)} ${plain.map((Colour colour) => colour.next().label).join(" ")}`);
+        Map<string, Colour> named = [:];
+        for (const colour of plain) {
+            named[colour.label] = colour.next();
+        }
+        for (const [name, colour] of named) {
+            this.console.writeLine(`${name} ${colour.label} ${named.get(colour.label) == colour}`);
+        }
+        const car = new Car(Colour.Red, null);
+        this.console.writeLine(`${car.size == null} ${car.colour == Colour.Red} ${car.size == Size.Small}`);
+        car.size = Size.tryFrom("l");
+        car.colour = this.later(car.colour);
+        this.console.writeLine(`${car.size?.value ?? "none"} ${car.colour.label} ${Size.tryFrom("x") == null} ${Level.High.value + Level.Low.value}`);
+        const spots = [new Spot(1, null), new Spot(2, Colour.Green), new Spot(3, Colour.Red)];
+        this.console.writeLine(`${spots.sumOf((Spot spot) => spot.colour == null ? 100 : spot.colour == Colour.Red ? spot.x : 10)}`);
+        this.console.writeLine(`${Colour.Red == Colour.Blue.next()} ${plain.sortedBy((Colour colour) => colour.label).map((Colour colour) => colour.label).join(",")}`);
+        [Colour, int] pair = [Colour.Red, 5];
+        const [first, second] = pair;
+        this.console.writeLine(`${first.label} ${second} ${plain.last() == plain[1]}`);
+    }
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : int
+{
+    case Low = 1;
+    case High = 9;
+}
+SHARP
+cat > app/Piece.sharp <<'SHARP'
+namespace App;
+
+internal enum Piece
+{
+    case Pawn(Colour colour);
+    case Rook(Colour colour);
+    case King(Colour colour);
+    case Queen(Colour colour);
+
+    internal Colour owner() => match (this) {
+        Piece.Pawn(Colour colour) => colour,
+        Piece.Rook(Colour colour) => colour,
+        Piece.King(Colour colour) => colour,
+        Piece.Queen(Colour colour) => colour,
+    };
+}
+SHARP
+cat > app/Size.sharp <<'SHARP'
+namespace App;
+
+internal enum Size : string
+{
+    case Small = "s";
+    case Large = "l";
+}
+SHARP
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    public Spot(
+        internal int x { get; },
+        internal Colour? colour { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/enum-numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/enum-numbers" > enum-numbers.out
+diff - enum-numbers.out <<'OUTPUT'
+none none true false true false
+red none false true false true
+green red false true false false
+blue red false true false false
+none green false true true false
+red green false true false true
+green blue false true false false
+blue blue true false false false
+4 4 13 blue
+9 green,red,blue,red,green,red,green,red,blue
+green green none blue red
+true red green blue green
+blue red false
+red green false
+green blue false
+true true false
+l green true 10
+113
+true blue,green,red,red
+red 5 true
+OUTPUT
+echo "enums as numbers compare, print and are missing as their objects do"
 }
 
 cut_texts() {
