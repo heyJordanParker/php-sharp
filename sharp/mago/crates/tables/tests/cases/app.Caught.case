@@ -13,6 +13,7 @@ public class Caught // expect: too-wide-member, unused-class
         } catch (TypeError wrong) { // expect: avoid-catching-error
         } catch (Broke torn) { // expect: avoid-catching-error
         } catch (Exception failed) { // expect: php-exception-name
+        } catch (Error broken) { // expect: invalid-catch-type
         }
     }
 }
