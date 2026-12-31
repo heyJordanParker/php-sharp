@@ -45,7 +45,7 @@ impl Checker<'_> {
             if last.first().is_some_and(u8::is_ascii_lowercase) && self.prelude.get_function(word(&written)).is_some() {
                 return self.found("function-import", at);
             }
-            if self.outside_constant(full).is_some() {
+            if self.prelude.get_constant(word(&written)).is_some() || self.outside_constant(full).is_some() {
                 return self.found("constant-import", at);
             }
         }
