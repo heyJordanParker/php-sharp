@@ -371,11 +371,15 @@ fn handles() {
 }
 
 /// What libunwind writes with in a program that links musl, and what stands in for it where src/walk.rs walks the stack.
+/// And what gives C code memory there.
 fn messages() {
     println!("cargo::rerun-if-changed=src/messages.c");
     println!("cargo::rerun-if-changed=src/unwinder.c");
+    println!("cargo::rerun-if-changed=src/heap.c");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
         cc::Build::new().file("src/messages.c").compile("sharp_messages");
+        // The compiler would write a `malloc` that sets its memory to 0 as a call of `calloc`, which is this one.
+        cc::Build::new().file("src/heap.c").flag("-fno-builtin").compile("sharp_heap");
         if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
             cc::Build::new().file("src/unwinder.c").compile("sharp_unwinder");
         }

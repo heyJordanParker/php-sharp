@@ -110,7 +110,12 @@ typedef struct mi_option_desc_s {
 #endif
 
 // Static options
+#ifdef MI_NO_GETENV
+// PHP#: with no environment to read, each option is what this says, so the compiler leaves out what none asks for.
+static const mi_option_desc_t options[_mi_option_last] =
+#else
 static mi_option_desc_t options[_mi_option_last] =
+#endif
 {
   // stable options
   #if MI_DEBUG || defined(MI_SHOW_ERRORS)
@@ -174,7 +179,9 @@ static mi_option_desc_t options[_mi_option_last] =
          UNINIT, MI_OPTION(allow_thp) }                 // allow transparent huge pages?
 };
 
+#ifndef MI_NO_GETENV
 static void mi_option_init(mi_option_desc_t* desc);
+#endif
 
 static bool mi_option_has_size_in_kib(mi_option_t option) {
   return (option == mi_option_reserve_os_memory || option == mi_option_arena_reserve);
@@ -183,10 +190,12 @@ static bool mi_option_has_size_in_kib(mi_option_t option) {
 void _mi_options_init(void) {
   // called on process load
   mi_add_stderr_output(); // now it safe to use stderr for output
+  #ifndef MI_NO_GETENV
   for(int i = 0; i < _mi_option_last; i++ ) {
     mi_option_t option = (mi_option_t)i;
     long l = mi_option_get(option); MI_UNUSED(l); // initialize
   }
+  #endif
   #ifndef MI_QUIET
   mi_max_error_count = mi_option_get(mi_option_max_errors);
   mi_max_warning_count = mi_option_get(mi_option_max_warnings);
@@ -252,7 +261,7 @@ void mi_options_print(void) mi_attr_noexcept
 
 long _mi_option_get_fast(mi_option_t option) {
   mi_assert(option >= 0 && option < _mi_option_last);
-  mi_option_desc_t* desc = &options[option];
+  const mi_option_desc_t* desc = &options[option];
   mi_assert(desc->option == option);  // index should match the option
   //mi_assert(desc->init != UNINIT);
   return desc->value;
@@ -262,12 +271,16 @@ long _mi_option_get_fast(mi_option_t option) {
 mi_decl_nodiscard long mi_option_get(mi_option_t option) {
   mi_assert(option >= 0 && option < _mi_option_last);
   if (option < 0 || option >= _mi_option_last) return 0;
+  #ifdef MI_NO_GETENV
+  return options[option].value;
+  #else
   mi_option_desc_t* desc = &options[option];
   mi_assert(desc->option == option);  // index should match the option
   if mi_unlikely(desc->init == UNINIT) {
     mi_option_init(desc);
   }
   return desc->value;
+  #endif
 }
 
 mi_decl_nodiscard long mi_option_get_clamp(mi_option_t option, long min, long max) {
@@ -286,6 +299,7 @@ mi_decl_nodiscard size_t mi_option_get_size(mi_option_t option) {
   return size;
 }
 
+#ifndef MI_NO_GETENV
 void mi_option_set(mi_option_t option, long value) {
   mi_assert(option >= 0 && option < _mi_option_last);
   if (option < 0 || option >= _mi_option_last) return;
@@ -311,9 +325,13 @@ void mi_option_set_default(mi_option_t option, long value) {
   }
 }
 
+#endif
+
 mi_decl_nodiscard bool mi_option_is_enabled(mi_option_t option) {
   return (mi_option_get(option) != 0);
 }
+
+#ifndef MI_NO_GETENV
 
 void mi_option_set_enabled(mi_option_t option, bool enable) {
   mi_option_set(option, (enable ? 1 : 0));
@@ -330,6 +348,7 @@ void mi_option_enable(mi_option_t option) {
 void mi_option_disable(mi_option_t option) {
   mi_option_set_enabled(option,false);
 }
+#endif
 
 #ifdef MI_QUIET
 // PHP#: no option makes the allocator say anything, and a program reads none from its environment.
@@ -632,12 +651,8 @@ void _mi_error_message(int err, const char* fmt, ...) {
 #include <string.h> // strstr
 
 
+#ifndef MI_NO_GETENV
 static void mi_option_init(mi_option_desc_t* desc) {
-  #ifdef MI_NO_GETENV
-  // PHP#: with no environment to read, each option stays what the source says.
-  if (!_mi_preloading()) { desc->init = DEFAULTED; }
-  return;
-  #endif
   // Read option value from the environment
   char s[64 + 1];
   char buf[64+1];
@@ -709,3 +724,4 @@ static void mi_option_init(mi_option_desc_t* desc) {
     desc->init = DEFAULTED;
   }
 }
+#endif

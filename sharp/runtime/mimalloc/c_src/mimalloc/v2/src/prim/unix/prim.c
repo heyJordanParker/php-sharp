@@ -598,11 +598,17 @@ size_t _mi_prim_numa_node(void) {
 }
 
 size_t _mi_prim_numa_node_count(void) {
-  char buf[128];
+  // PHP#: the three digits are written here, so a program links no printer for them.
+  char buf[] = "/sys/devices/system/node/node\0\0\0";
+  char* const digits = buf + sizeof(buf) - 4;
   unsigned node = 0;
   for(node = 0; node < 256; node++) {
     // enumerate node entries -- todo: it there a more efficient way to do this? (but ensure there is no allocation)
-    _mi_snprintf(buf, 127, "/sys/devices/system/node/node%u", node + 1);
+    const unsigned next = node + 1;
+    char* digit = digits;
+    if (next >= 100) { *digit++ = (char)('0' + next / 100); }
+    if (next >= 10) { *digit++ = (char)('0' + next / 10 % 10); }
+    *digit = (char)('0' + next % 10);
     if (mi_prim_access(buf,R_OK) != 0) break;
   }
   return (node+1);

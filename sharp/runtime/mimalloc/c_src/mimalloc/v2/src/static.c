@@ -23,19 +23,33 @@ terms of the MIT license. A copy of the license can be found in the file
 #include "alloc.c"          // includes alloc-override.c
 #include "alloc-aligned.c"
 #include "alloc-posix.c"
+// PHP#: what runs once for many blocks, or once for a program, is compiled to be small.
+#if defined(__GNUC__) && !defined(__clang__) && !MI_DEBUG
+#define MI_SMALL_CODE   _Pragma("GCC push_options") _Pragma("GCC optimize (\"Os\")")
+#define MI_FAST_CODE    _Pragma("GCC pop_options")
+#else
+#define MI_SMALL_CODE
+#define MI_FAST_CODE
+#endif
+MI_SMALL_CODE
 #include "arena.c"
 #include "bitmap.c"
 #include "heap.c"
 #include "init.c"
 #include "libc.c"
+MI_FAST_CODE
 #include "options.c"
+MI_SMALL_CODE
 #include "os.c"
+MI_FAST_CODE
 #include "page.c"           // includes page-queue.c
+MI_SMALL_CODE
 #include "random.c"
 #include "segment.c"
 #include "segment-map.c"
 #include "stats.c"
 #include "prim/prim.c"
+MI_FAST_CODE
 #if MI_OSX_ZONE
 #include "prim/osx/alloc-override-zone.c"
 #endif

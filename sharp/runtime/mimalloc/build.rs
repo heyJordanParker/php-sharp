@@ -124,6 +124,13 @@ fn main() {
     build.define("MI_NO_GETENV", None);
     // PHP#: the system takes back the memory of a program that ends, so no program frees it block by block first.
     build.define("MI_SKIP_COLLECT_ON_EXIT", None);
+    // PHP#: an arena takes its memory as it is used. Linux backs one that is taken whole with a page of 2 MiB at the
+    // first write, more than a small program holds.
+    build.define("MI_DEFAULT_ARENA_EAGER_COMMIT", "0");
+    // PHP#: nothing walks the stack from inside the allocator, which calls no code of a program.
+    if target_env == "musl" {
+        build.flag("-fno-asynchronous-unwind-tables").flag("-fno-unwind-tables");
+    }
 
     build.compile("mimalloc");
 

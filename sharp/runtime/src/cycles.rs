@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BinaryHeap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -359,9 +360,12 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     };
     clean();
     // SAFETY: no object is freed yet.
-    let mut generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
-    // PHP runs them in the order it numbered them.
-    generators.sort_by_key(Reference::number);
+    let generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    // PHP runs them in the order it numbered them. A heap sorts these few with little code.
+    let order: BinaryHeap<_> = generators.iter().enumerate().map(|(at, held)| (held.number(), at)).collect();
+    let mut held: Vec<_> = generators.into_iter().map(Some).collect();
+    let taken = order.into_sorted_vec().into_iter().filter_map(|(_, at)| held.get_mut(at)?.take());
+    let generators: Vec<_> = taken.collect();
     if !generators.is_empty() {
         for &object in &garbage {
             // SAFETY: as above.
