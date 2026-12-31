@@ -364,6 +364,70 @@ impl Declarations {
             }
         }
         self.classes[number as usize] = class;
+        if what == NodeKind::Enum && child(tables, at, NodeKind::Keyword).is_some() {
+            self.case_classes(tables, number);
+        }
+    }
+
+    /// Declares each case of the machine `machine` as the class it runs as, spec section 20.2: a class of the machine,
+    /// which holds the case's data and the members of its block.
+    fn case_classes(&mut self, tables: &mut Tables, machine: u32) {
+        let (at, full, internal) = {
+            let class = &self.classes[machine as usize];
+
+            (class.at, class.name, class.internal)
+        };
+        let Some(named) = child(tables, at, NodeKind::LocalIdentifier) else {
+            return;
+        };
+        let cases: Vec<At> = children(tables, at).filter(|&one| kind(tables, one) == NodeKind::EnumCase).collect();
+        for case in cases {
+            let parts: Vec<At> = children(tables, case).collect();
+            let Some(item) = parts.iter().find_map(|&one| {
+                child(tables, one, NodeKind::EnumCaseDataItem).or_else(|| {
+                    child(tables, one, NodeKind::EnumCaseUnitItem)
+                        .or_else(|| child(tables, one, NodeKind::EnumCaseBackedItem))
+                })
+            }) else {
+                continue;
+            };
+            let Some(short) = child(tables, item, NodeKind::LocalIdentifier).map(|one| name(tables, one)) else {
+                continue;
+            };
+            let full = [tables.names.text(full), b"\\", tables.names.text(short)].concat();
+            let full = tables.names.intern(&full);
+            let number = self.classes.len() as u32;
+            let mut members = HashMap::default();
+            if let Some(list) = child(tables, item, NodeKind::FunctionLikeParameterList) {
+                for one in children(tables, list).collect::<Vec<_>>() {
+                    let called = variable(tables, one);
+                    let mut member = Self::blank(number, called, Sort::Property, one);
+                    member.hint = child(tables, one, NodeKind::Hint);
+                    member.set = Access::Private;
+                    members.insert(called, self.add(member));
+                }
+            }
+            self.classes.push(Class {
+                name: full,
+                at: case,
+                kind: NodeKind::EnumCase,
+                parameters: Vec::new(),
+                above: vec![named],
+                members: HashMap::default(),
+                receiver: 0,
+                outer: number,
+                attributes: Vec::new(),
+                internal,
+            });
+            for part in parts {
+                if kind(tables, part) == NodeKind::Method {
+                    let member = self.method(tables, part, number);
+                    members.insert(self.members[member as usize].name, member);
+                }
+            }
+            self.classes[number as usize].members = members;
+            self.by_name.entry(full).or_insert(number);
+        }
     }
 
     fn add(&mut self, member: Member) -> u32 {
@@ -488,6 +552,8 @@ impl Declarations {
             let one = At { file: at.file, row };
             row += 1;
             match kind(tables, one) {
+                // What follows is the members of a machine's case.
+                NodeKind::Method => break,
                 NodeKind::Modifier => modifier(tables, one, &mut shared),
                 NodeKind::PlainProperty => shared.field = true,
                 NodeKind::Attribute => {

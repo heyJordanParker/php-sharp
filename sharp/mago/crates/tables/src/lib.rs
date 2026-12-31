@@ -270,6 +270,15 @@ impl<'arena> Reader<'_, 'arena> {
         let row = self.tables.reading.len();
         self.tables.reading.push(Row { kind, name, end: 0 });
         self.tables.offsets.push(span.start.offset);
+        // A machine is an enum but for its keyword, which alone says so.
+        if let Node::Enum(declaration) = node
+            && declaration.is_machine()
+        {
+            let at = self.tables.reading.len();
+            let name = self.source(&declaration.r#enum);
+            self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: at as u32 + 1 });
+            self.tables.offsets.push(declaration.r#enum.span.start.offset);
+        }
         // A name's row holds its whole text, so the parts it is written in add nothing.
         if kind != NodeKind::Identifier {
             node.visit_children(&mut |child| self.node(child));

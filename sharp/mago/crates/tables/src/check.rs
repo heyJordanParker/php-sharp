@@ -758,7 +758,11 @@ impl Checker<'_> {
         let value = match (hint, sort) {
             (Some(hint), _) => self.hint(hint, class, member),
             (None, Sort::Method) => VOID,
-            (None, Sort::Case) => self.instance(class),
+            (None, Sort::Case) => {
+                let held = self.case_class(class, member).unwrap_or(class);
+
+                self.instance(held)
+            }
             (None, _) => ANY,
         };
         self.declarations.members[member as usize].value = Some(value);
@@ -2168,7 +2172,24 @@ impl Checker<'_> {
         let case = self.tables.names.intern(&case);
         let member = *self.declarations.classes[class as usize].members.get(&case)?;
 
-        (self.declarations.members[member as usize].sort == Sort::Case).then_some(called)
+        // A machine's case is a class, which a pattern tests as a type.
+        let tests =
+            self.declarations.members[member as usize].sort == Sort::Case && self.case_class(class, member).is_none();
+
+        tests.then_some(called)
+    }
+
+    /// The class the case `member` of the machine `machine` runs as, spec section 20.2.
+    fn case_class(&mut self, machine: u32, member: u32) -> Option<u32> {
+        let full = [
+            self.text(self.declarations.classes[machine as usize].name),
+            b"\\",
+            self.text(self.declarations.members[member as usize].name),
+        ]
+        .concat();
+        let full = self.tables.names.intern(&full);
+
+        self.declarations.by_name.get(&full).copied()
     }
 
     /// The values a pattern compares with, as `Kind.Case`.
