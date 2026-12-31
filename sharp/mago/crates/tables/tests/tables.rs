@@ -294,6 +294,20 @@ fn a_typeof_reads_the_type_the_engine_tests() {
 }
 
 #[test]
+fn a_typeof_that_is_compared_or_passed_reads_its_type() {
+    let read = tested(
+        "public int m(Class<Any?> named)\n{\n    const kind = named == typeof(int) ? 1 : named == typeof(float) ? 2 : 3;\n    \
+         const held = named == typeof(bool) || named == typeof(string);\n    this.take(typeof(int?));\n    \
+         return kind;\n}\n\n    public void take(Class<Any?> of) {}",
+    );
+
+    assert_eq!(
+        read,
+        pairs(&[("int", "int"), ("float", "float"), ("bool", "bool"), ("string", "string"), ("int?", "int?")])
+    );
+}
+
+#[test]
 fn a_case_of_a_generic_enum_reads_the_type_arguments_of_the_value() {
     let read = tested(
         "public bool m(Choice<int> v)\n{\n    return v is Choice.Done d;\n}\n}\n\n\
