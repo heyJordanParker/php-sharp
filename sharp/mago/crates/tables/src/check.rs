@@ -369,6 +369,8 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.root_namespaces();
     checker.externs();
     checker.stated_signatures();
+    // The walk takes the classes the project declares: a pass may load more of the prelude's.
+    let declared = checker.declarations.classes.len() as u32;
     // These type expressions of their own, so they run before the walk hands any file over.
     checker.field_attributes();
     checker.project_shape();
@@ -379,7 +381,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut dyn FnM
     checker.late_after("walk");
     // A file's answers are held until its last class is checked.
     let mut open = None;
-    for class in 1..checker.declarations.classes.len() as u32 {
+    for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
         if let Some(done) = open.replace(file)
             && done != file
