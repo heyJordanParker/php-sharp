@@ -4,6 +4,7 @@
 
 mod access;
 mod comparisons;
+mod decided;
 mod declared;
 mod effects;
 mod entity;
@@ -12,7 +13,6 @@ mod fixed;
 mod generics;
 mod inherit;
 mod initialization;
-mod level;
 pub mod load;
 mod locals;
 mod matches;
@@ -24,7 +24,6 @@ mod plain_uses;
 mod query;
 mod ranges;
 mod readonly;
-mod rejected;
 mod routes;
 mod shape;
 mod stored;
@@ -66,13 +65,10 @@ use crate::types::TypeId;
 use crate::types::Types;
 use crate::types::VOID;
 
-pub use level::Level;
-
 pub struct Found {
     pub file: u32,
     pub row: u32,
     pub code: &'static str,
-    pub level: Level,
     /// The two types that did not fit, or the member that was called.
     pub note: Box<str>,
 }
@@ -95,10 +91,10 @@ pub struct Repeat {
 }
 
 impl Report {
-    /// Whether the build is refused: a warning or a help message never refuses it.
+    /// Whether the build is refused.
     #[must_use]
     pub fn refuses(&self) -> bool {
-        !self.repeats.is_empty() || self.found.iter().any(|found| found.level == Level::Error)
+        !self.repeats.is_empty() || !self.found.is_empty()
     }
 }
 
@@ -140,7 +136,8 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
-    watched: Vec<rejected::Watched>,
+    /// Whether each local is read by its declared type alone, see [`decided`].
+    declared_read: bool,
     /// The condition of the `if` or loop being read.
     condition_at: Option<At>,
     /// The built-ins, and each plain PHP class and function taken in so far.
@@ -248,7 +245,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         uses: Vec::new(),
         lambdas: 0,
         condition_at: None,
-        watched: Vec::new(),
+        declared_read: false,
         alone: None,
         compound: false,
         either: Vec::new(),
@@ -375,12 +372,17 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        let level = self.level(code, at);
-        self.found_at(code, at, level);
+        self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
     }
 
-    fn found_at(&mut self, code: &'static str, at: At, level: Level) {
-        self.report.found.push(Found { file: at.file, row: at.row, code, level, note: Box::default() });
+    fn unwrapped(&self, mut at: At) -> At {
+        while self.kind(at) == NodeKind::Parenthesized
+            && let Some(&inner) = self.parts(at).first()
+        {
+            at = inner;
+        }
+
+        at
     }
 
     fn parts(&self, at: At) -> Vec<At> {
@@ -952,10 +954,14 @@ impl Checker<'_> {
         let at = self.declarations.classes[class as usize].at;
         for part in self.parts(at) {
             match self.kind(part) {
-                NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => self.method(class, part),
-                NodeKind::Property | NodeKind::ClassLikeConstant => self.initial(class, part),
-                NodeKind::Indexer => self.indexer(class, part),
-                NodeKind::Law => self.law(class, part),
+                NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
+                    self.judged(false, |checker| checker.method(class, part));
+                }
+                NodeKind::Property | NodeKind::ClassLikeConstant => {
+                    self.judged(false, |checker| checker.initial(class, part));
+                }
+                NodeKind::Indexer => self.judged(false, |checker| checker.indexer(class, part)),
+                NodeKind::Law => self.judged(true, |checker| checker.law(class, part)),
                 _ => {}
             }
         }
@@ -1132,7 +1138,6 @@ impl Checker<'_> {
             .ancestors(class)
             .into_iter()
             .any(|above| self.declarations.classes[above as usize].members.contains_key(&named));
-        self.watched.clear();
         for number in 0..self.declarations.members[member as usize].parameters.len() {
             let called = self.declarations.members[member as usize].parameters[number].name;
             let mut taken = self.parameter_of(member, number);
@@ -1143,9 +1148,7 @@ impl Checker<'_> {
             self.declare(called, taken, taken);
             self.given_to_the_method();
             self.fix(locals::Fixed::Parameter);
-            if !overrides && let Some(&parameter) = written.get(number) {
-                self.watch(parameter);
-            }
+            if !overrides && let Some(&parameter) = written.get(number) {}
         }
         self.when(at);
         if abstracted {
@@ -1162,7 +1165,6 @@ impl Checker<'_> {
         self.returns = returns;
         self.routes.clear();
         self.body(inner, at);
-        self.rejected_parameters(inner);
         self.route_chains(at);
         self.keep_calls(member);
     }
@@ -1240,7 +1242,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Warns at each class of the plain PHP's `Error` that the `catch` hint at `at` names.
+    /// Refuses PHP#'s `Error` where the `catch` hint at `at` names it.
     fn caught_errors(&mut self, at: At) {
         let caught = self.hint(at, self.class, self.member);
         let each = match self.types.shape(caught) {
@@ -1252,9 +1254,7 @@ impl Checker<'_> {
                 continue;
             }
             let class = self.types.all[one as usize].key;
-            if self.outside_error(class) {
-                self.found("avoid-catching-error", at);
-            } else if self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Error" {
+            if self.text(self.declarations.classes[class as usize].name) == b"Sharp\\Error" {
                 self.found("invalid-catch-type", at);
             }
         }
@@ -1874,7 +1874,8 @@ impl Checker<'_> {
             }
         } else {
             let called = self.name(named);
-            self.declare(called, declared, if value.is_some() { got } else { declared });
+            let now = if value.is_some() && !self.declared_read { got } else { declared };
+            self.declare(called, declared, now);
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
                 local.from = from;
@@ -1882,7 +1883,8 @@ impl Checker<'_> {
             if let Some(last) = self.now.fixed.last_mut() {
                 *last = held;
             }
-            if let Some(number) = from.and_then(|from| self.integer(from))
+            if !self.declared_read
+                && let Some(number) = from.and_then(|from| self.integer(from))
                 && let Some(range) = self.now.ranges.last_mut()
             {
                 *range = (number, number);
@@ -2125,7 +2127,6 @@ impl Checker<'_> {
                 let full = parts.first().map_or(0, |&one| self.name(one));
                 let short = self.short_name(full);
                 if let Some(local) = self.local(short) {
-                    self.watched_read(local, at);
                     self.set_read(local, true);
                     self.parallel_read(Some(local), self.now.types[local]);
 
@@ -2494,7 +2495,7 @@ impl Checker<'_> {
         }
         if let Some(local) = local {
             if operator == b"=" {
-                self.now.types[local] = if self.fits(got, wanted) { got } else { wanted };
+                self.now.types[local] = if !self.declared_read && self.fits(got, wanted) { got } else { wanted };
                 self.now.fixed[local] = self.fixed_kind(value);
             }
             self.assigned(local);

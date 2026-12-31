@@ -23,10 +23,8 @@ impl Checker<'_> {
                 continue;
             }
             if kind == NodeKind::Extension {
-                self.unused_extension_parameters(at);
                 continue;
             }
-            self.unused_type_parameters(at);
             if !internal {
                 for part in self.parts(at) {
                     self.imprecise_types(part);
@@ -102,69 +100,6 @@ impl Checker<'_> {
         (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
             matches!(self.kind(one), NodeKind::Identifier | NodeKind::LocalIdentifier)
                 && wanted.contains(&self.text(self.name(one)))
-        })
-    }
-
-    /// Refuses a type parameter of the class at `at`, or of one of its methods, that no type it writes names.
-    fn unused_type_parameters(&mut self, at: At) {
-        let mut declarers = vec![at];
-        declarers.extend(self.parts(at).into_iter().filter(|&part| self.kind(part) == NodeKind::Method));
-        for declarer in declarers {
-            let Some(list) = self.child(declarer, NodeKind::TypeParameterList) else {
-                continue;
-            };
-            for parameter in self.parts(list) {
-                let Some(named) = self.child(parameter, NodeKind::LocalIdentifier) else {
-                    continue;
-                };
-                let wanted = self.name(named);
-                if self.text(wanted).starts_with(b"_") {
-                    continue;
-                }
-                let end = self.tables.files[declarer.file as usize][declarer.row as usize].end;
-                let skipped = self.tables.files[list.file as usize][list.row as usize].end;
-                let used = (declarer.row + 1..end)
-                    .filter(|row| !(list.row..skipped).contains(row))
-                    .map(|row| At { file: declarer.file, row })
-                    .any(|one| {
-                        self.kind(one) == NodeKind::Identifier && self.short_name(self.name(one)) == wanted
-                            || self.kind(one) == NodeKind::LocalIdentifier && self.name(one) == wanted
-                    });
-                if !used {
-                    self.found("unused-template-parameter", named);
-                }
-            }
-        }
-    }
-
-    /// Refuses a static member of the extension at `at` that writes no type naming one of the extension's parameters.
-    fn unused_extension_parameters(&mut self, at: At) {
-        let Some(list) = self.child(at, NodeKind::TypeParameterList) else {
-            return;
-        };
-        for parameter in self.parts(list) {
-            let Some(wanted) = self.child(parameter, NodeKind::LocalIdentifier).map(|one| self.name(one)) else {
-                continue;
-            };
-            for method in self.parts(at) {
-                if self.kind(method) == NodeKind::Method
-                    && self.modified(method, b"static")
-                    && !self.writes(method, wanted)
-                    && let Some(named) = self.child(method, NodeKind::LocalIdentifier)
-                {
-                    self.found("unused-template-parameter", named);
-                }
-            }
-        }
-    }
-
-    /// Whether some row below `at` is the name `wanted`.
-    fn writes(&mut self, at: At, wanted: Name) -> bool {
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
-
-        (at.row + 1..end).map(|row| At { file: at.file, row }).any(|one| {
-            self.kind(one) == NodeKind::Identifier && self.short_name(self.name(one)) == wanted
-                || self.kind(one) == NodeKind::LocalIdentifier && self.name(one) == wanted
         })
     }
 }

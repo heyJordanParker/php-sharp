@@ -78,7 +78,10 @@ impl Checker<'_> {
         match fallback {
             Some(fallback) if missed > 0 && set == Set::Closed => self.found("match-not-exhaustive", fallback),
             Some(_) if missed == 0 => {
-                if let Some(covering) = covering {
+                // Where the values can't be listed, `default` is required, so the arm before it may take all that is left.
+                if let Some(covering) = covering
+                    && set == Set::Closed
+                {
                     self.found("match-arm-always-true", covering);
                 }
             }

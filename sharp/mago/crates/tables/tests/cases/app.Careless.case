@@ -1,6 +1,6 @@
 namespace App;
 
-internal class Loose
+internal class Careless // expect: unused-class
 {
     private int hidden = 1; // expect: unused-property
     private int stored = 1; // expect: write-only-property
@@ -15,7 +15,7 @@ internal class Loose
         if (1 == 1) {} // expect: redundant-condition, redundant-comparison
         if (1 > 2) {} // expect: impossible-condition, redundant-comparison
         if (text == null) {} // expect: impossible-condition, redundant-comparison
-        const made = new Loose();
+        const made = new Careless();
         const c = made?.matches(Tone.Dark); // expect: redundant-nullsafe-operator
     }
 
@@ -56,7 +56,7 @@ internal class Loose
         return held ?? 0;
     }
 
-    law int kept(int number) => (number ?? 0) == number;
+    law kept(int number) => (number ?? 0) == number;
 
     internal void pure() uses none {} // expect: invalid-effect
 }

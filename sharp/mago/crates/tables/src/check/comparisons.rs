@@ -3,12 +3,10 @@
 use mago_syntax::cst::NodeKind;
 
 use super::Checker;
-use super::Level;
-use crate::Name;
 use crate::declarations::At;
 use crate::declarations::Sort;
 
-/// A value the code writes out, directly or through a name that can hold no other.
+/// A value the code writes out, or an enum's case.
 #[derive(PartialEq)]
 enum Known {
     Int(i64),
@@ -30,7 +28,7 @@ impl Checker<'_> {
             return;
         }
         if !self.report.found.iter().any(|one| one.file == at.file && one.row == at.row) {
-            self.found_at("redundant-comparison", at, Level::Help);
+            self.found("redundant-comparison", at);
         }
         // A condition that is always the same is refused as that.
         if operator == b"=="
@@ -38,7 +36,7 @@ impl Checker<'_> {
             && (self.read(first).is_some() || self.read(second).is_some())
         {
             if left == right {
-                self.found_at("redundant-type-comparison", at, Level::Help);
+                self.found("redundant-type-comparison", at);
             } else {
                 self.found("impossible-type-comparison", at);
             }
@@ -77,15 +75,6 @@ impl Checker<'_> {
                 b"null" => Some(Known::Null),
                 _ => None,
             },
-            NodeKind::ConstantAccess => {
-                let local = self.read(at)?;
-                let value = self.locals[local].from?;
-                let known = self.known_value(value)?;
-                let kept = matches!(self.locals[local].fixed, Some(super::locals::Fixed::Const))
-                    || !self.written_again(self.locals[local].name, value.file);
-
-                kept.then_some(known)
-            }
             NodeKind::PropertyAccess => {
                 let &[on, named] = self.parts(at).as_slice() else {
                     return None;
@@ -93,48 +82,10 @@ impl Checker<'_> {
                 let class = self.class_row(on)?;
                 let called = self.name(named);
                 let member = self.declarations.classes[class as usize].members.get(&called).copied()?;
-                let declared = &self.declarations.members[member as usize];
-                let (sort, row) = (declared.sort, declared.at);
-                match sort {
-                    Sort::Case => Some(Known::Case(class, called)),
-                    Sort::Constant if (row.file as usize) < self.tables.files.len() => {
-                        let end = self.tables.files[row.file as usize][row.row as usize].end;
-                        let item = (row.row..end).map(|one| At { file: row.file, row: one }).find(|&one| {
-                            self.kind(one) == NodeKind::ClassLikeConstantItem
-                                && self.parts(one).first().is_some_and(|&first| self.name(first) == called)
-                        })?;
-                        let &[_, value] = self.parts(item).as_slice() else {
-                            return None;
-                        };
 
-                        self.known_value(value)
-                    }
-                    _ => None,
-                }
+                (self.declarations.members[member as usize].sort == Sort::Case).then_some(Known::Case(class, called))
             }
             _ => None,
         }
-    }
-
-    /// Whether a row of `file` writes a local called `called` after declaring it, as a loop's step does, or passes it
-    /// to a call, which may take it by reference.
-    fn written_again(&mut self, called: Name, file: u32) -> bool {
-        (0..self.tables.files[file as usize].len() as u32).map(|row| At { file, row }).any(|one| {
-            matches!(
-                self.kind(one),
-                NodeKind::Assignment
-                    | NodeKind::UnaryPostfix
-                    | NodeKind::UnaryPrefix
-                    | NodeKind::PositionalArgument
-                    | NodeKind::NamedArgument
-            ) && self.parts(one).into_iter().any(|part| {
-                self.kind(part) == NodeKind::ConstantAccess
-                    && self.parts(part).first().is_some_and(|&named| {
-                        let full = self.name(named);
-
-                        self.short_name(full) == called
-                    })
-            })
-        })
     }
 }

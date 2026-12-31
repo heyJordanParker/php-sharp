@@ -103,17 +103,6 @@ impl Checker<'_> {
         found.all_parent_classes.contains(&wanted) || found.all_parent_interfaces.contains(&wanted)
     }
 
-    /// Whether the prelude's class `class` is `Error` or has it above.
-    pub(super) fn outside_error(&self, class: u32) -> bool {
-        self.outside.get(&class).is_some_and(|&written| {
-            written.as_bytes().eq_ignore_ascii_case(b"error")
-                || self
-                    .prelude
-                    .get_class_like(written)
-                    .is_some_and(|one| one.all_parent_classes.contains(&word("error")))
-        })
-    }
-
     /// Whether the prelude's class `class` can be thrown.
     pub(super) fn outside_throws(&self, class: u32) -> bool {
         self.outside
