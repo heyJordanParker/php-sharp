@@ -16,6 +16,7 @@ mod imported;
 mod inherit;
 mod initialization;
 mod json;
+mod laws;
 pub mod load;
 mod locals;
 mod machines;
@@ -153,6 +154,8 @@ const ENGINE: &[u8] = b"Sharp\\Internal";
 type Given = Vec<(TypeId, TypeId)>;
 
 struct Checker<'tables> {
+    /// Whether the statements checked are those of a law's body.
+    in_law: bool,
     /// The row of each name a pattern compares with, which it reads as a type.
     compared_names: Vec<(u32, u32)>,
     /// Whether the body being checked is `async`, so it may `await`.
@@ -307,6 +310,7 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain) -> Report {
         reached: wide::Reached::default(),
         renamed: Vec::new(),
         compared_names: Vec::new(),
+        in_law: false,
         report: Report {
             bodies: 0,
             expressions: 0,
@@ -4579,6 +4583,16 @@ impl Checker<'_> {
             self.plain_call(at, value);
 
             return value;
+        }
+        if self.in_law
+            && self.alone == Some(at)
+            && let Some(class) = self.called_law(at)
+        {
+            let member = self.declarations.laws[&(class, self.name(after))];
+            let mut given = Given::new();
+            self.given(member, self.child(at, NodeKind::ArgumentList), &mut given, at);
+
+            return VOID;
         }
         self.bare_new(before);
         let start = self.effects.made.len();

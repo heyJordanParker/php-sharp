@@ -1,0 +1,53 @@
+namespace App.Loose;
+
+public class Sums // expect: unused-class
+{
+    public static int total(int n) => n; // expect: too-wide-member
+
+    law counts(int n, int low) when n >= 0 => Sums.total(n) == n
+    {
+        if (n <= 0) {
+            return;
+        }
+        Sums.counts(n - 1, low);
+    }
+
+    law climbs(int n, int high) => Sums.total(n) == n
+    {
+        if (n < high) {
+            Sums.climbs(n + 1, high);
+        }
+    }
+
+    law listed(List<int> items) => Sums.total(0) == 0
+    {
+        match (items) {
+            [int first, ...List<int> rest] => { Sums.listed(rest); },
+            default => { return; },
+        }
+    }
+
+    law bad(int n) => Sums.total(n) == n
+    {
+        Sums.bad(n); // expect: law-recursion
+        Sums.bad(n - 1); // expect: law-recursion
+    }
+
+    law mixed(int n, int m) => Sums.total(n) == n
+    {
+        if (n > 0 && m > 0) {
+            Sums.mixed(n - 1, m);
+            Sums.mixed(n, m - 1); // expect: law-recursion
+        }
+        for (const i of [1]) { // expect: invalid-law
+            Sums.counts(i, i);
+        }
+        Sums.total(1); // expect: invalid-law
+        Sums.counts(low: 0, n: 1); // expect: invalid-law
+    }
+
+    public static void call() // expect: too-wide-member
+    {
+        Sums.counts(1, 0); // expect: non-existent-method
+    }
+}

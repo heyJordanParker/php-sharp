@@ -328,7 +328,10 @@ impl Checker<'_> {
         self.value(claim, BOOL);
         if let Some(proof) = self.child(at, NodeKind::Block) {
             self.returns = VOID;
+            self.law_body(class, named, proof);
+            self.in_law = true;
             self.statement(proof);
+            self.in_law = false;
         }
     }
 

@@ -131,6 +131,8 @@ pub struct Declarations {
     pub by_name: HashMap<Name, u32>,
     /// PHP's functions, as the prelude declares them.
     pub functions: HashMap<Name, u32>,
+    /// The laws of each class, which only a law's body calls.
+    pub laws: HashMap<(u32, Name), u32>,
     /// The first member each row declares.
     pub by_row: HashMap<(u32, u32), u32>,
     /// The namespace each file declares.
@@ -305,6 +307,11 @@ impl Declarations {
                 }
                 NodeKind::Inheritance | NodeKind::Extends | NodeKind::Implements => {
                     class.above.extend(children(tables, part));
+                }
+                NodeKind::Law => {
+                    let member = self.method(tables, part, number);
+                    let called = self.members[member as usize].name;
+                    self.laws.insert((number, called), member);
                 }
                 NodeKind::Method | NodeKind::Operator | NodeKind::NamedConstructor => {
                     let member = self.method(tables, part, number);
