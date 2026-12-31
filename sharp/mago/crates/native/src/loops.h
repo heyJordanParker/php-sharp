@@ -11,6 +11,19 @@ struct CheckedLoops : llvm::PassInfoMixin<CheckedLoops> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Whether each object of the access's kind has the place, so it is there to read wherever the object is.
+bool isOfEach(const llvm::Instruction &access);
+
+// Has a read of a field take the value that the code before it wrote or read there.
+struct ForwardedReads : llvm::PassInfoMixin<ForwardedReads> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
+// Merges the phis that always hold the same value.
+struct MergedPhis : llvm::PassInfoMixin<MergedPhis> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Keeps each field that a loop writes in a register while the loop runs.
 struct KeptFields : llvm::PassInfoMixin<KeptFields> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

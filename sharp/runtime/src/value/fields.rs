@@ -547,6 +547,7 @@ pub extern "C" fn sharp_list_own_fields(mut list: FieldList) -> FieldList {
     list
 }
 
+#[cold]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_grow_fields(list: FieldList) -> FieldList {
     if list.0.holders() > 1 {

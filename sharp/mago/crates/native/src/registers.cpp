@@ -28,12 +28,6 @@ StringRef kindOf(const Instruction &access) {
   return name ? name->getString() : StringRef();
 }
 
-// Whether each object of the access's kind has the place, so it is there to read wherever the object is.
-bool isOfEach(const Instruction &access) {
-  StringRef kind = kindOf(access);
-  return kind.starts_with("field ") || is_contained({"start", "length", "capacity", "word"}, kind);
-}
-
 const Value *pointerOf(const Instruction &access) {
   return isa<LoadInst, StoreInst>(access) ? getLoadStorePointerOperand(&access) : nullptr;
 }
@@ -165,6 +159,11 @@ bool keep(Loop &loop, DominatorTree &dominators, AAResults &aliases) {
 }
 
 } // namespace
+
+bool isOfEach(const Instruction &access) {
+  StringRef kind = kindOf(access);
+  return kind.starts_with("field ") || is_contained({"start", "length", "capacity", "word"}, kind);
+}
 
 PreservedAnalyses KeptFields::run(Function &function, FunctionAnalysisManager &analyses) {
   auto &loops = analyses.getResult<LoopAnalysis>(function);

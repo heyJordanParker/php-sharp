@@ -30,6 +30,7 @@
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/JumpThreading.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -337,14 +338,18 @@ extern "C" char *sharp_split_runtime(LLVMTargetMachineRef machine, const char *p
   for (const char *list : {"llvm.used", "llvm.compiler.used", "llvm.global_ctors", "llvm.global_dtors"})
     if (GlobalVariable *held = module.getGlobalVariable(list))
       held->eraseFromParent();
-  // A program calls what an alias names under the alias's own name, whose definition only the object holds.
+  // A program calls what an alias names under the alias's own name, so that one is a function of its own here.
   for (GlobalAlias &alias : make_early_inc_range(module.aliases())) {
     auto *named = dyn_cast<Function>(alias.getAliaseeObject());
     std::string name = alias.getName().str();
     alias.replaceAllUsesWith(alias.getAliasee());
     alias.eraseFromParent();
-    if (named)
-      Function::Create(named->getFunctionType(), GlobalValue::ExternalLinkage, name, module)->copyAttributesFrom(named);
+    if (named) {
+      ValueToValueMapTy values;
+      Function *copy = CloneFunction(named, values);
+      copy->setName(name);
+      copy->setLinkage(GlobalValue::ExternalLinkage);
+    }
   }
   // What a function does with the memory it is given is worked out again now, for the calls of those whose code stays here.
   describeMemory(module);
@@ -489,9 +494,14 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(InstCombinePass());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(GVNPass());
+      cleans.addPass(JumpThreadingPass());
+      cleans.addPass(SimplifyCFGPass());
+      cleans.addPass(InstCombinePass());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
     });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
+      passes.addPass(MergedPhis());
+      passes.addPass(ForwardedReads());
       passes.addPass(KeptFields());
       passes.addPass(CheckedLoops());
       passes.addPass(SimplifyCFGPass());

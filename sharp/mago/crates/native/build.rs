@@ -7,6 +7,8 @@ fn main() {
     println!("cargo::rerun-if-changed=src/bitcode.cpp");
     println!("cargo::rerun-if-changed=src/divisions.cpp");
     println!("cargo::rerun-if-changed=src/loops.cpp");
+    println!("cargo::rerun-if-changed=src/forwards.cpp");
+    println!("cargo::rerun-if-changed=src/merges.cpp");
     println!("cargo::rerun-if-changed=src/registers.cpp");
     println!("cargo::rerun-if-changed=src/loops.h");
     println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
@@ -31,6 +33,8 @@ fn lld() {
         .file("src/lld.cpp")
         .file("src/bitcode.cpp")
         .file("src/loops.cpp")
+        .file("src/forwards.cpp")
+        .file("src/merges.cpp")
         .file("src/registers.cpp")
         .file("src/divisions.cpp")
         .compile("sharp-lld");

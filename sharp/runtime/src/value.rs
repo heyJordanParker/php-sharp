@@ -1597,6 +1597,7 @@ macro_rules! changes {
                 list
             }
 
+            #[cold]
             #[unsafe(no_mangle)]
             pub extern "C" fn $grow(list: List<$element>) -> List<$element> {
                 list.with_room()
