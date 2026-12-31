@@ -46,6 +46,7 @@ use inkwell::values::PointerValue;
 use mago_hash::HashMap;
 
 use crate::link::MACOS;
+use crate::mir;
 use crate::mir::Binary;
 use crate::mir::CaseValue;
 use crate::mir::Catch;

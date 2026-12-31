@@ -13,6 +13,7 @@ use super::Front;
 use super::Value;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::Type;
 
 /// Whether the class before a `::` is what a value holds, as in `$class::make()`.
 pub(super) fn held_by_value(class: &Expression<'_>) -> bool {
