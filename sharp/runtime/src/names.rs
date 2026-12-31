@@ -2904,9 +2904,13 @@ impl Names {
 
     /// Whether the object is one of a compiled class that PHP throws.
     fn throws(&self, object: &Reference) -> bool {
-        let class = object.declared().is_none().then(|| self.tables.get(&table(object.object()))).flatten();
-
-        class.is_some_and(|class| self.descends(class, b"exception") || self.descends(class, b"error"))
+        if object.declared().is_some() {
+            return false;
+        }
+        // An object of no class is an exception `Sharp` throws.
+        self.tables
+            .get(&table(object.object()))
+            .is_none_or(|class| self.descends(class, b"exception") || self.descends(class, b"error"))
     }
 }
 
