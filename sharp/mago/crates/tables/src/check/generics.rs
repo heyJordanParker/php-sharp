@@ -103,17 +103,6 @@ impl Checker<'_> {
             self.learn(made, wanted, &mut fixed);
         }
 
-        if std::env::var_os("TABLES_TRACE").is_some() {
-            let shown: Vec<_> = fixed
-                .iter()
-                .map(|&(p, t)| (self.types.shape(p), self.types.all[p as usize].key, self.types.shape(t)))
-                .collect();
-            eprintln!(
-                "unfixed owner {owner} made {:?} wanted {:?} {shown:?}",
-                self.types.shape(made),
-                self.types.shape(wanted)
-            );
-        }
         // A plain value that fixes one as a type PHP# can't write leaves it unfixed.
         (written as u32..count as u32).any(|number| {
             let key = owner | number;
