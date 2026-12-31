@@ -480,6 +480,11 @@ impl Declared<'_> {
     fn is_class(&self) -> bool {
         self.class.is_some() || self.anonymous.is_some()
     }
+
+    /// Whether it is a class or an enum, whose objects a program may hold, as no interface's or trait's are.
+    fn has_objects(&self) -> bool {
+        self.is_class() || self.enumeration.is_some()
+    }
 }
 
 /// A file being read for its classes.
@@ -1764,7 +1769,7 @@ impl<'program> Front<'program> {
             let called = self.called.iter().map(|(class, ..)| *class);
             // A function outside a class is written in no class, and an interface has no objects to hold its constant.
             let called = called.filter(|class| !self.classes[*class].name.is_empty());
-            let called: Vec<usize> = called.filter(|class| self.classes[*class].is_class()).collect();
+            let called: Vec<usize> = called.filter(|class| self.classes[*class].has_objects()).collect();
             for class in called {
                 self.use_class(class)?;
             }
