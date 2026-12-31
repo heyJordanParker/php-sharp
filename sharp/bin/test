@@ -1835,8 +1835,32 @@ check_extract_reads_its_whole_input() {
   fi
 }
 
+# The prune at the end of sharp/bin/build-mago lists the processes that run from the target, and goes on without
+# pruning that profile. A pool of test programs runs from the same target, so one of them can end between the look and
+# the listing, and no listing of it may end the build. The block runs under the script's own options, with a pgrep that
+# finds a process and a ps that no longer finds it.
+check_prune_lists_a_process_that_ended() {
+  local scratch="$TMPDIR/prune" block output
+  rm -rf "$scratch"
+  mkdir -p "$scratch/bin"
+  printf '#!/bin/sh\necho "4242 $0 ended"\n' > "$scratch/bin/pgrep"
+  printf '#!/bin/sh\nexit 1\n' > "$scratch/bin/ps"
+  chmod +x "$scratch/bin/pgrep" "$scratch/bin/ps"
+  block=$(sed -n '/^  running=\$(pgrep /,/^  fi$/p' "$root/sharp/bin/build-mago")
+  output=$(PATH="$scratch/bin:$PATH" bash -c 'set -euo pipefail; target=/target profile=/target/debug
+for lock in one; do
+'"$block"'
+done
+echo went on' 2>&1) || true
+  if [[ -z $block || $output != *"4242"* || $output != *"went on"* ]]; then
+    failed+=("build-mago's prune lists a process that ended and goes on: it printed: $output")
+  fi
+}
+
 if $projects; then
   add_unit 1 "build-mago's extract reads its whole input" '' "$root" check_extract_reads_its_whole_input
+  ready_unit "$unit"
+  add_unit 1 "build-mago's prune lists a process that ended and goes on" '' "$root" check_prune_lists_a_process_that_ended
   ready_unit "$unit"
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
