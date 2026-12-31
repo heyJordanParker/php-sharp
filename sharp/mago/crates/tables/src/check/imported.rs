@@ -66,6 +66,9 @@ impl Checker<'_> {
         if held.iter().any(|&namespace| self.text(namespace) == written) || !self.plain.holders(&written).is_empty() {
             return self.found("class-namespace-import", at);
         }
-        self.found("non-existent-use-import", at);
+        // A PHP# type is named in the case its declaration writes.
+        let miscased =
+            self.declarations.classes.iter().any(|class| self.text(class.name).eq_ignore_ascii_case(&written));
+        self.found(if miscased { "non-existent-class-like" } else { "non-existent-use-import" }, at);
     }
 }
