@@ -4994,7 +4994,9 @@ fn compile_names_the_real_effect_to_bind_and_refuses_a_replaced_class_that_is_no
 
     let (unbound, replaced) = (printed(&unbound), printed(&replaced));
     assert!(
-        unbound.contains("Write `scoped Stamps = Stamps;` in the test module to test against the real one."),
+        unbound.contains(
+            "Write `scoped Stamps = Stamps;` in this file's `module : App.Access { ... }` to test against the real one."
+        ),
         "{unbound}"
     );
     assert!(replaced.contains("test-replaces-non-effect"), "{replaced}");
@@ -5009,7 +5011,10 @@ fn compile_writes_the_line_that_binds_a_real_effect_under_the_name_the_app_binds
         compile_tests(stamps_project("Marks", "module : App.Access\n{\n    scoped Marks = Stamps;\n}\n").path());
 
     let unbound = printed(&unbound);
-    assert!(unbound.contains("Write `scoped Marks = Stamps;` in the test module"), "{unbound}");
+    assert!(
+        unbound.contains("Write `scoped Marks = Stamps;` in this file's `module : App.Access { ... }`"),
+        "{unbound}"
+    );
     assert!(bound.status.success(), "{}", printed(&bound));
 
     let by_hand = stamps_project("Marks", "module : App.Access\n{\n    scoped Marks = Stamps;\n}\n");
@@ -5019,7 +5024,7 @@ fn compile_writes_the_line_that_binds_a_real_effect_under_the_name_the_app_binds
     )
     .unwrap();
     let by_hand = printed(&compile_tests(by_hand.path()));
-    assert!(by_hand.contains("as `scoped Marks = Stamps;`"), "{by_hand}");
+    assert!(by_hand.contains("this file's `module : App.Access { ... }`, as `scoped Marks = Stamps;`"), "{by_hand}");
 }
 
 #[test]
