@@ -49,6 +49,16 @@ struct Divisions : llvm::PassInfoMixin<Divisions> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a loop that ends for one of two reasons say which it was by where it ends.
+struct SplitExits : llvm::PassInfoMixin<SplitExits> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
+// Takes out the check of a negation that can't fail, since the number is a difference.
+struct SureSigns : llvm::PassInfoMixin<SureSigns> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has LLVM inline each function that is short but for what its failed checks do.
 struct ShortFunctions : llvm::PassInfoMixin<ShortFunctions> {
   llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC &component, llvm::CGSCCAnalysisManager &analyses,

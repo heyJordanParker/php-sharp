@@ -76,6 +76,8 @@ public:
   // The numbers from outside the loop that have to be small.
   SmallSetVector<Value *, 8> small;
   bool countIsSmall = false;
+  // Whether an index is held within a list.
+  bool walksNear = false;
 
   unsigned limitBits() const { return bits; }
   bool isNegative() const { return negative; }
@@ -398,7 +400,7 @@ private:
       std::swap(left, right);
       goes = CmpInst::getSwappedPredicate(goes);
     }
-    if (goes == CmpInst::ICMP_ULT && (stays(left, right) || staysFew(left, right)))
+    if (goes == CmpInst::ICMP_ULT && (stays(left, right) || staysWithin(left, right) || staysFew(left, right)))
       return wanted;
     if (holds(goes, left, right))
       return wanted;
@@ -428,6 +430,27 @@ private:
     default:
       return false;
     }
+  }
+
+  // Whether an index held between 0 and a number from outside the loop, as `Math.max(0, Math.min(last, at))`, can be said
+  // before the loop to be one there is.
+  bool staysWithin(Value *index, Value *length) {
+    if (!evolution.isSCEVable(index->getType()) || !loop.isLoopInvariant(length))
+      return false;
+    Value *one, *other;
+    const SCEV *zero = evolution.getZero(index->getType());
+    bool isSigned = match(index, m_c_SMax(m_c_SMin(m_Value(one), m_Value(other)), m_Zero()));
+    if (!isSigned && !match(index, m_UMin(m_Value(one), m_Value(other))) &&
+        !match(index, m_c_SMin(m_Value(one), m_CombineAnd(m_Value(other), m_c_SMax(m_Value(), m_Zero())))))
+      return false;
+    for (Value *last : {one, other})
+      if (loop.isLoopInvariant(last)) {
+        const SCEV *most = evolution.getSCEV(last);
+        walksNear = true;
+        below.push_back({isSigned ? evolution.getSMaxExpr(most, zero) : most, evolution.getSCEV(length)});
+        return true;
+      }
+    return false;
   }
 
   // Whether an index that is always one of the first few, as `hash & 255`, can be said before the loop to be one there is.
@@ -741,6 +764,9 @@ void split(Loop &loop, Function &function, bool &touched, DominatorTree &dominat
   for (auto [branch, stays] : best->passed)
     cast<CondBrInst>(in(branch))->setCondition(ConstantInt::getBool(branch->getContext(), stays));
   simplify(loop, *best, in);
+  // One that holds its index within a list walks the few places around another, so it turns too few times to be unrolled.
+  if (best->walksNear)
+    addStringMetadataToLoop(copy, "llvm.loop.unroll.runtime.disable");
   // The loop as written runs seldom, so it stays short.
   addStringMetadataToLoop(&loop, "llvm.loop.vectorize.enable", 0);
   addStringMetadataToLoop(&loop, "llvm.loop.unroll.disable");

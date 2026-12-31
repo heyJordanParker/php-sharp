@@ -501,6 +501,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       FunctionPassManager cleans;
       cleans.addPass(SROAPass(SROAOptions::ModifyCFG));
       cleans.addPass(SplitValues());
+      cleans.addPass(SureSigns());
       cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
       cleans.addPass(InstCombinePass());
       cleans.addPass(SimplifyCFGPass());
@@ -524,6 +525,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       FunctionPassManager last;
       last.addPass(Divisions());
       last.addPass(EarlyCSEPass());
+      last.addPass(SplitExits());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(last)));
     });
     return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
