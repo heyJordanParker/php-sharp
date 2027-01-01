@@ -26,7 +26,6 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
-use crate::heap::free_object;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::json::Described;
@@ -349,7 +348,7 @@ impl<T: Body> Object<T> {
         let words = body.behind();
         if T::VISIT.is_none() && words <= BEHIND && body.is_all() {
             // SAFETY: the object takes as much memory, and the caller gives it up.
-            return unsafe { free_object(object.as_ptr().cast(), size_of::<Self>() + words * size_of::<u64>()) };
+            return unsafe { sharp_free(object.as_ptr().cast(), size_of::<Self>() + words * size_of::<u64>()) };
         }
         // SAFETY: the caller's contract, which is this function's.
         unsafe { Self::free_all(object) };
@@ -1977,17 +1976,17 @@ fn chain_of(hash: u64, chains: usize) -> usize {
     hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
 }
 
-/// How many chains a table with room for as many entries has. In a large one each chain start is read from far away, so
-/// it has two for each entry, and few chains are longer than one.
+/// How many chains a table with room for as many entries has. One of more than a few has two for each entry, so few chains
+/// are longer than one.
 #[inline]
 const fn heads_of(room: usize) -> usize {
-    if room < 64 { room } else { room * 2 }
+    if room < 16 { room } else { room * 2 }
 }
 
 /// How many entries a table with as many chains has room for.
 #[inline]
 const fn room_of(heads: usize) -> usize {
-    if heads < 128 { heads } else { heads / 2 }
+    if heads < 32 { heads } else { heads / 2 }
 }
 
 impl Entries {

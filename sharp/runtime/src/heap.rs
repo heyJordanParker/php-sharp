@@ -814,7 +814,7 @@ unsafe impl GlobalAlloc for Heap {
 #[expect(clippy::cast_ptr_alignment, reason = "what is given within more starts at a multiple of 16")]
 fn larger(layout: Layout) -> *mut u8 {
     match source(layout) {
-        Source::Piece(size) => take(size),
+        Source::Piece(size) => sharp_allocate(size),
         Source::Pages(pages) => {
             chunks::give_empty(layout.size());
             give_spares_beyond(layout.size());
@@ -853,7 +853,7 @@ fn larger(layout: Layout) -> *mut u8 {
 unsafe fn give_larger(memory: *mut u8, layout: Layout) {
     match source(layout) {
         // SAFETY: the caller's contract above.
-        Source::Piece(size) => unsafe { give(memory, size) },
+        Source::Piece(size) => unsafe { sharp_free(memory, size) },
         Source::Pages(pages) => {
             count(-signed(layout.size()));
             // SAFETY: the caller's contract above.
@@ -874,7 +874,8 @@ unsafe fn give_larger(memory: *mut u8, layout: Layout) {
 /// The memory of one of compiled code's objects, which holds anything. It gives no null.
 ///
 /// It stays a call until a program and the runtime are optimized, so LLVM knows that the memory is new, and leaves out an
-/// object that nothing reads.
+/// object that nothing reads. It takes the call to change nothing that other code reads, so only this function and
+/// [`sharp_free`] may use the thread's lists, each in a call of its own until then.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
@@ -883,21 +884,6 @@ pub extern "C" fn sharp_allocate(size: usize) -> *mut u8 {
     }
 
     if is_piece(size) { take(size) } else { large(size) }
-}
-
-/// [`sharp_free`], with no call for an object of few bytes.
-///
-/// # Safety
-///
-/// As for that one.
-#[inline(always)]
-pub(crate) unsafe fn free_object(object: *mut u8, size: usize) {
-    if size > FEW {
-        // SAFETY: the caller's contract above.
-        return unsafe { sharp_free(object, size) };
-    }
-    // SAFETY: as above.
-    unsafe { give(object, size) };
 }
 
 /// Takes back the memory of an object of `size` bytes.

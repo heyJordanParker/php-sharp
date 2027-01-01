@@ -32,7 +32,6 @@ use super::Table;
 use crate::decimal::Decimal;
 use crate::decimal::Number;
 use crate::heap::Passing;
-use crate::heap::free_object;
 use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
@@ -311,7 +310,7 @@ unsafe extern "C" fn free_whole(object: NonNull<Header>) {
     // SAFETY: only a text that ends in its bytes has this table, and its last holder is gone.
     unsafe {
         let length = object.cast::<Object<Bytes>>().as_ref().body.length();
-        free_object(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
+        sharp_free(object.as_ptr().cast(), size_of::<Object<Bytes>>() + length);
     }
 }
 
