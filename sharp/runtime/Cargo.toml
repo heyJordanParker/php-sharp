@@ -76,6 +76,7 @@ chrono = { workspace = true }
 csv = "1"
 crc32fast = "1.5"
 email_address = "0.2"
+flate2 = { workspace = true }
 getrandom = "0.4"
 hex = "0.4"
 indexmap = { workspace = true }

@@ -66,6 +66,9 @@ $numbers = array_map(static fn (int $n): int => ($n * 7919) % 10_007, range(0, 9
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $given = ['data' => $data, 'encoded' => base64_encode($data), 'raw' => rawurlencode($data),
         'length' => strlen($data) - 8];
+    // Two compressors write other bytes, so a row answers with what its bytes uncompress to.
+    run('gzcompress', $size, 'gzcompress($data)', $given, static fn (string $packed): string => gzuncompress($packed));
+    run('gzuncompress', $size, 'gzuncompress($packed)', ['packed' => gzcompress($data)], $same);
     run('base64_encode', $size, 'base64_encode($data)', $given, $same);
     run('base64_decode', $size, 'base64_decode($encoded)', $given, $same);
     run('hash', $size, "hash('sha256', \$data)", $given, $same);

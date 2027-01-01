@@ -55,6 +55,7 @@ use sharp_runtime::value;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Text;
 use sharp_runtime::version;
+use sharp_runtime::zlib;
 
 mod measure;
 
@@ -262,6 +263,15 @@ fn main() {
         let encoded = base64::base64_encode(data);
         let raw = url::rawurlencode(data);
         let length = Some(data.len() as i64 - 8);
+        let deflate = zlib::ENCODING_DEFLATE as i32;
+        let packed = zlib::encode(data, -1, deflate).unwrap_or_default();
+        answered!(
+            "gzcompress",
+            size,
+            |v| zlib::decode(&v, deflate, 0).unwrap_or_default(),
+            zlib::encode(black_box(data), -1, deflate).unwrap_or_default()
+        );
+        answered!("gzuncompress", size, |v| v, zlib::decode(black_box(&packed), deflate, 0).unwrap_or_default());
         answered!("base64_encode", size, |v| v, base64::base64_encode(black_box(data)));
         answered!("base64_decode", size, |v| v.unwrap(), base64::base64_decode(black_box(&encoded)));
         answered!("hash", size, |v| v.unwrap(), hash::hash(b"sha256", black_box(data)));

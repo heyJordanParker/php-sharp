@@ -1,5 +1,6 @@
 use std::mem::ManuallyDrop;
 
+use sharp_runtime::json::json_decode;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::parse::parse;
@@ -59,6 +60,19 @@ fn a_map_of_int_keys_reads_a_list_under_its_places() {
 
     assert_eq!(problems(&value, b"Mis"), []);
     assert_eq!(problems(&value, b"Mib"), [("[0]".to_owned(), "expected bool, got string 'a'".to_owned())]);
+}
+
+#[test]
+fn each_key_that_is_no_int_is_a_problem_at_its_entry() {
+    let value = json_decode(br#"{"x": 3, "01": "a"}"#, 512).unwrap_or(Mixed::Null);
+
+    assert_eq!(
+        problems(&value, b"Mii"),
+        [
+            (r#"["x"]"#.to_owned(), "key expected int, got string 'x'".to_owned()),
+            (r#"["01"]"#.to_owned(), "expected int, got string 'a'".to_owned()),
+        ]
+    );
 }
 
 #[test]

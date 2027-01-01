@@ -18,12 +18,17 @@ use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::XNonce;
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::aead::Payload;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::hint::black_box;
+use std::io::Read;
+use std::io::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
 use std::rc::Rc;
@@ -528,6 +533,19 @@ fn compiled_cases() {
     }
 }
 
+fn deflated(data: &[u8]) -> Vec<u8> {
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::default());
+
+    packed.write_all(data).and_then(|()| packed.finish()).unwrap_or_default()
+}
+
+fn inflated(packed: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    let read = ZlibDecoder::new(packed).read_to_end(&mut data);
+
+    read.map(|_| data).unwrap_or_default()
+}
+
 fn main() {
     compiled_cases();
     stream_cases();
@@ -567,6 +585,9 @@ fn main() {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
         let encoded = STANDARD.encode(data);
         let raw = percent_encode(data, RAW).to_string();
+        let packed = deflated(data);
+        answered!("gzcompress", size, |v| inflated(&v), deflated(black_box(data)));
+        answered!("gzuncompress", size, |v| v, inflated(black_box(&packed)));
         answered!("base64_encode", size, |v| v.into_bytes(), STANDARD.encode(black_box(data)));
         answered!("base64_decode", size, |v| v.unwrap(), STANDARD.decode(black_box(encoded.as_bytes())));
         answered!("hash", size, |v| v.into_bytes(), hex::encode(Sha256::digest(black_box(data))));

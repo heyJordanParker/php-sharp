@@ -2,3 +2,9 @@
 # built once for the web library and once without them would compile twice.
 [build]
 rustflags = ["--cfg", "tokio_unstable"]
+
+# zlib's gz files name glibc's lseek64 under its headers, which compile the runtime's C for musl, and musl's libc has
+# lseek alone, which takes the same 64-bit offset.
+[env]
+CFLAGS_aarch64_unknown_linux_musl = "-Dlseek64=lseek"
+CFLAGS_x86_64_unknown_linux_musl = "-Dlseek64=lseek"

@@ -179,13 +179,21 @@ impl Reader {
                     }
                     _ => Vec::new(),
                 };
-                if entries.iter().any(|(key, _)| matches!(key, Key::Text(_))) {
-                    return self.refuse(value, named, path);
-                }
                 let mut table = if element == b"a" { Keyed::of_mixed() } else { Keyed::new(is_counted(element)) };
                 for (key, each) in entries {
-                    let at = format!("{path}[{}]", word(&key));
-                    if let Some(held) = self.read(&each, element, &at) {
+                    let at = match &key {
+                        Key::Word(word) => format!("{path}[{word}]"),
+                        Key::Text(name) => {
+                            let at = format!("{path}[\"{}\"]", String::from_utf8_lossy(name));
+                            // The value's own problem at the same path replaces the key's, as in PHP's engine.
+                            self.refuse_key(&Mixed::String(name.clone()), &at);
+                            at
+                        }
+                        Key::Object(_) => no_object_key(),
+                    };
+                    if let Some(held) = self.read(&each, element, &at)
+                        && matches!(key, Key::Word(_))
+                    {
                         table.put(key, held);
                     }
                 }
@@ -210,6 +218,15 @@ impl Reader {
         self.problems.put(Key::Text(path), [pointer(Text::new(problem)), 0]);
 
         None
+    }
+
+    /// Records that the key of the entry at `path` is no `int`.
+    fn refuse_key(&mut self, key: &Mixed, path: &str) {
+        self.failed = true;
+        let mut problem = b"key expected int, got ".to_vec();
+        describe(key, &mut problem);
+        let path = Text::new(path.as_bytes().to_vec());
+        self.problems.put(Key::Text(path), [pointer(Text::new(problem)), 0]);
     }
 }
 
