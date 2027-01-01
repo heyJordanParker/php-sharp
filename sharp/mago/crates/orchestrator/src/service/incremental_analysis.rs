@@ -485,6 +485,9 @@ const CHECKED_LAWS: &[u8] = b"checked-laws";
 /// The tree of the [`compile::KeptRows`] of each PHP# file, by the file's name.
 const FILE_ROWS: &[u8] = b"file-rows";
 
+/// The blob of each PHP# file's runtime test answers the [`compile::KeptRows`] hold.
+const FILE_ANSWERS: &[u8] = b"file-answers";
+
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
 const SHARED: &[u8] = b"shared";
@@ -1931,13 +1934,17 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let checked_laws = self.checked_laws.store(batch, objects)?;
         #[cfg(not(target_arch = "wasm32"))]
-        let file_rows = self.file_rows.store(batch, objects, |name| self.database.get(&FileId::new(name)).is_ok())?;
+        let file_rows = self.file_rows.store(batch, objects)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_answers = self.file_rows.store_answers(batch)?;
         #[cfg(target_arch = "wasm32")]
         let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
         #[cfg(target_arch = "wasm32")]
         let checked_laws: Option<(Option<ObjectId>, ObjectId)> = None;
         #[cfg(target_arch = "wasm32")]
         let file_rows: Option<ObjectId> = None;
+        #[cfg(target_arch = "wasm32")]
+        let file_answers: Option<ObjectId> = None;
         let use_findings = self.stored_answer(
             declarations,
             self.use_findings.as_ref(),
@@ -2058,6 +2065,9 @@ impl IncrementalAnalysisService {
         }
         if let Some(rows) = file_rows {
             tree.insert(FILE_ROWS, Kind::Tree, rows);
+        }
+        if let Some(answers) = file_answers {
+            tree.insert(FILE_ANSWERS, Kind::Blob, answers);
         }
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
@@ -2212,6 +2222,7 @@ impl IncrementalAnalysisService {
                     REACHED_FILES,
                     CHECKED_LAWS,
                     FILE_ROWS,
+                    FILE_ANSWERS,
                 ]
                 .contains(name)
             })
@@ -2327,6 +2338,9 @@ impl IncrementalAnalysisService {
             self.file_rows = tree
                 .get(FILE_ROWS)
                 .map_or_else(compile::KeptRows::default, |(_, rows)| compile::KeptRows::stored(objects, rows));
+            if let Some((_, answers)) = tree.get(FILE_ANSWERS) {
+                self.file_rows.restore_answers(objects, answers);
+            }
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
@@ -3529,6 +3543,8 @@ impl IncrementalAnalysisService {
         self.last_change = None;
         #[cfg(not(target_arch = "wasm32"))]
         self.checked_laws.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.file_rows.forget_answers(&self.analyzed_files);
         self.take_pass_reads(pass_reads, true);
         self.class_logs.extend(class_logs);
         self.external_symbol_references =

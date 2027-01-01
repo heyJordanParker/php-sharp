@@ -94,6 +94,7 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
 use mago_syntax::error::SYNTAX_ERROR_CODE;
 use mago_syntax::parser::parse_file_with_settings;
+use mago_tables::Encoded;
 use mago_tables::Tables;
 use mago_tables::project::Packages;
 use mago_word::Word;
@@ -613,7 +614,12 @@ pub(super) struct KeptRows {
     /// The store the [`Rows::Stored`] blobs are in.
     objects: Option<Objects>,
     files: Mutex<HashMap<Vec<u8>, Rows>>,
+    /// What the runtime tests of each file read, by the file and its contents' hash, while no analysis ran the file
+    /// again.
+    answers: Mutex<Answers>,
 }
+
+type Answers = HashMap<FileId, ([u8; 16], RuntimeTests)>;
 
 #[derive(Debug)]
 enum Rows {
@@ -629,43 +635,102 @@ impl KeptRows {
             |tree| tree.iter().map(|(name, _, blob)| (name.to_vec(), Rows::Stored(blob))).collect(),
         );
 
-        Self { objects: Some(Objects::at(objects.folder())), files: Mutex::new(files) }
+        Self { objects: Some(Objects::at(objects.folder())), files: Mutex::new(files), answers: Mutex::default() }
     }
 
-    /// The rows of `file`, kept from the last time its contents were read, else read now and kept.
-    fn of(&self, file: &File) -> Option<Vec<u8>> {
-        let mut blob = self.blob(&file.name);
-        if blob.as_ref().is_none_or(|blob| !blob.starts_with(&file.source_hash())) {
-            let rows = Tables::encode(&LocalArena::new(), file).ok()?;
-            let made = [file.source_hash().as_slice(), &rows].concat();
-            let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
-            files.insert(file.name.to_vec(), Rows::Made(made.clone()));
-            blob = Some(made);
+    /// Takes the answers the blob `blob` of `objects` holds. A blob that doesn't read gives none.
+    pub(super) fn restore_answers(&mut self, objects: &Objects, blob: ObjectId) {
+        let answers = objects.read_blob(blob).ok().and_then(|bytes| mago_codex::metadata::decode_part(&bytes).ok());
+        *self.answers.get_mut().unwrap_or_else(PoisonError::into_inner) = answers.unwrap_or_default();
+    }
+
+    /// The blob of the answers, written into `batch`. None when there are none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the answers don't encode or the blob can't be written.
+    pub(super) fn store_answers(&self, batch: &Batch) -> Result<Option<ObjectId>, OrchestratorError> {
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if answers.is_empty() {
+            return Ok(None);
         }
 
-        blob.map(|mut blob| blob.split_off(file.source_hash().len()))
+        batch.write_blob(&super::encode_part(&*answers)?).map(Some).map_err(super::not_stored)
+    }
+
+    /// Forgets the answers of each file `analyzed`, a pass's, holds: what the file reads may have changed.
+    pub(super) fn forget_answers(&mut self, analyzed: &HashSet<FileId>) {
+        let answers = self.answers.get_mut().unwrap_or_else(PoisonError::into_inner);
+        answers.retain(|file, _| !analyzed.contains(file));
+    }
+
+    /// The answers kept of `file`, which hold while its contents do.
+    fn answers(&self, file: &File) -> Option<RuntimeTests> {
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let (hash, tests) = answers.get(&file.id)?;
+
+        (*hash == file.source_hash()).then(|| tests.clone())
+    }
+
+    fn keep_answers(&self, files: &[Arc<File>], tests: &HashMap<FileId, RuntimeTests>) {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.clear();
+        answers.extend(
+            files.iter().filter_map(|file| Some((file.id, (file.source_hash(), tests.get(&file.id)?.clone())))),
+        );
+    }
+
+    /// The rows of `file`, kept from the last time its contents were read, else read now and kept. Every file's
+    /// answers are forgotten when what it declares changed, since a test in any file may read it.
+    fn of(&self, file: &File) -> Option<Encoded> {
+        let kept = self.blob(&file.name);
+        let kept = kept.as_deref().and_then(Self::parts);
+        if let Some((hash, whole, declared)) = kept
+            && hash == file.source_hash()
+        {
+            return Some(Encoded { whole: whole.to_vec(), declared: declared.to_vec() });
+        }
+        let rows = Tables::encode(&LocalArena::new(), file).ok()?;
+        if kept.is_none_or(|(_, _, declared)| declared != rows.declared) {
+            self.answers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        }
+        let parts = (file.source_hash(), rows.whole.as_slice(), rows.declared.as_slice());
+        let blob = bincode::encode_to_vec(parts, bincode::config::standard()).ok()?;
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(file.name.to_vec(), Rows::Made(blob));
+
+        Some(rows)
+    }
+
+    /// The contents' hash, whole rows and declared rows a file's blob holds.
+    fn parts(blob: &[u8]) -> Option<([u8; 16], &[u8], &[u8])> {
+        Some(bincode::borrow_decode_from_slice(blob, bincode::config::standard()).ok()?.0)
     }
 
     fn blob(&self, name: &[u8]) -> Option<Vec<u8>> {
         self.blob_of(self.files.lock().unwrap_or_else(PoisonError::into_inner).get(name)?)
     }
 
-    /// The tree of the rows of each file `holds` names, in `objects`, writing into `batch` each blob the store doesn't
+    /// Forgets the rows of each file `holds` doesn't name, and every file's answers when there is one.
+    fn retain(&self, holds: impl Fn(&[u8]) -> bool) {
+        let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = files.len();
+        files.retain(|name, _| holds(name));
+        if files.len() != before {
+            self.answers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        }
+    }
+
+    /// The tree of the rows of each file, in `objects`, writing into `batch` each blob the store doesn't
     /// hold. None when there are no rows.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when a blob or the tree can't be written.
-    pub(super) fn store(
-        &self,
-        batch: &Batch,
-        objects: &Objects,
-        holds: impl Fn(&[u8]) -> bool,
-    ) -> Result<Option<ObjectId>, OrchestratorError> {
+    pub(super) fn store(&self, batch: &Batch, objects: &Objects) -> Result<Option<ObjectId>, OrchestratorError> {
         let held = self.objects.as_ref().filter(|held| held.folder() == objects.folder());
         let files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tree = Tree::new();
-        for (name, rows) in files.iter().filter(|(name, _)| holds(name)) {
+        for (name, rows) in files.iter() {
             let id = match rows {
                 Rows::Made(blob) => batch.write_blob(blob).map_err(super::not_stored)?,
                 Rows::Stored(id) if held.is_some() => *id,
@@ -3507,6 +3572,7 @@ impl IncrementalAnalysisService {
     /// analyzed again.
     pub(super) fn forget_checked_laws(&mut self) {
         self.checked_laws.forget(&self.analyzed_files, &HashSet::default());
+        self.file_rows.forget_answers(&self.analyzed_files);
     }
 
     /// The workspace's own files that state a law, whose laws [`Self::law_refusals`] refuses, and each file those laws
@@ -3676,7 +3742,16 @@ impl IncrementalAnalysisService {
         let tests = self.runtime_tests.get_or_init(|| {
             let all: Vec<Arc<File>> = self.database.files().collect();
 
-            runtime_tests(all.iter().map(AsRef::as_ref), |file| self.file_rows.of(file), &self.packages())
+            self.file_rows.retain(|name| self.database.get(&FileId::new(name)).is_ok());
+            let tests = runtime_tests(
+                all.iter().map(AsRef::as_ref),
+                |file| self.file_rows.of(file),
+                |file| self.file_rows.answers(file),
+                &self.packages(),
+            );
+            self.file_rows.keep_answers(&all, &tests);
+
+            tests
         });
         let none = RuntimeTests::default();
         files

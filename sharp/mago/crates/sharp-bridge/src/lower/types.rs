@@ -122,7 +122,7 @@ pub struct Types<'analysis> {
 }
 
 /// What the runtime tests of one file read, each by where the test writes its type.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeTests {
     /// The type each test reads, as compiling writes it.
     pub texts: HashMap<(u32, u32), String>,

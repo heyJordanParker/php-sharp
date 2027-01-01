@@ -495,7 +495,7 @@ fn checked_file_with_effects<R>(
         .collect();
     let project = library_files.iter().chain(given.iter().map(|(given, _)| *given)).chain([file]);
     let plain = given.iter().map(|(given, _)| *given).filter(|given| !Dialect::of(given).is_sharp()).collect();
-    let tests = runtime_tests(project, |file| Tables::encode(&LocalArena::new(), file).ok(), &Given(plain))
+    let tests = runtime_tests(project, |file| Tables::encode(&LocalArena::new(), file).ok(), |_| None, &Given(plain))
         .remove(&file.id)
         .unwrap_or_default();
     match check(file, program, names, &input, &metadata, &effects, forms, &tests, &issues) {

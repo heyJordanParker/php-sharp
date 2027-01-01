@@ -304,8 +304,19 @@ struct Checker<'tables> {
 /// # Panics
 ///
 /// Panics when the prelude this binary embeds does not decode.
-#[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
 pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut Compile<'_>) -> Report {
+    run(tables, plain, None, compile)
+}
+
+/// Hands `compile` the answers of the files `wanted` marks, by their numbers, as [`check`] does, and checks no other
+/// file's bodies and reports nothing.
+pub fn answers(tables: &mut Tables, plain: &dyn load::Plain, wanted: &[bool], compile: &mut Compile<'_>) {
+    run(tables, plain, Some(wanted), compile);
+}
+
+#[expect(clippy::expect_used, reason = "the build encodes the bytes this reads")]
+fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, compile: &mut Compile<'_>) -> Report {
+    let skipped = |file: u32| wanted.is_some_and(|wanted| !wanted[file as usize]);
     let declarations = Declarations::collect(tables);
     // The class-likes and the functions alone: nothing here reads the rest of the prelude.
     let prelude: CodebaseMetadata =
@@ -401,11 +412,25 @@ pub fn check(tables: &mut Tables, plain: &dyn load::Plain, compile: &mut Compile
     checker.cycles();
     for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
+        if skipped(file) {
+            continue;
+        }
         checker.class(class);
         if last.get(&file) == Some(&class) {
             checker.declared_values(file);
             checker.hand(file, compile);
         }
+    }
+    // What follows only reports, but for the files with no class.
+    if wanted.is_some() {
+        for file in 0..checker.tables.files.len() as u32 {
+            if !skipped(file) && !checker.handed.contains(&file) {
+                checker.declared_values(file);
+                checker.hand(file, compile);
+            }
+        }
+
+        return checker.report;
     }
     // These come after the walk, which takes the classes that are declared and none of the prelude's.
     checker.reserved_namespaces();

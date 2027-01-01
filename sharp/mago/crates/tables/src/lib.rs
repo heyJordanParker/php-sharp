@@ -78,6 +78,65 @@ struct Unit {
     declarations: Vec<(u16, Name, u32)>,
 }
 
+/// The rows of one file as [`Tables::encode`] gives them.
+pub struct Encoded {
+    /// Every row.
+    pub whole: Vec<u8>,
+    /// The rows but those inside method bodies, which are all another file's check reads of it. They stay the same while
+    /// only its bodies and its text's places change.
+    pub declared: Vec<u8>,
+}
+
+impl Unit {
+    /// The unit without the rows inside method bodies, and without offsets, its names numbered again.
+    fn declared(&self) -> Self {
+        let mut declared = Self { names: Vec::new(), rows: Vec::new(), offsets: Vec::new(), declarations: Vec::new() };
+        let mut names = vec![0; self.names.len() + 1];
+        let mut name = |old: Name, kept: &mut Vec<Box<[u8]>>| {
+            let Some(new) = names.get_mut(old as usize) else {
+                return 0;
+            };
+            if *new == 0 && old != 0 {
+                kept.extend(self.names.get(old as usize - 1).cloned());
+                *new = kept.len() as Name;
+            }
+
+            *new
+        };
+        // The number each row takes, or that of the first kept row after it.
+        let mut numbers = Vec::with_capacity(self.rows.len() + 1);
+        let mut inside = 0;
+        // The row of the block or expression a method's body is.
+        let mut body = usize::MAX;
+        for (row, &(kind, old, end)) in self.rows.iter().enumerate() {
+            numbers.push(declared.rows.len() as u32);
+            if row < inside {
+                continue;
+            }
+            if kind == NodeKind::MethodBody as u16 {
+                body = row + 1;
+            } else if row == body {
+                inside = end as usize;
+            }
+            let new = name(old, &mut declared.names);
+            declared.rows.push((kind, new, end));
+        }
+        numbers.push(declared.rows.len() as u32);
+        for row in &mut declared.rows {
+            row.2 = numbers.get(row.2 as usize).copied().unwrap_or_default();
+        }
+        for &(kind, old, row) in &self.declarations {
+            let number = numbers.get(row as usize).copied().unwrap_or_default();
+            if numbers.get(row as usize + 1) != Some(&number) {
+                let new = name(old, &mut declared.names);
+                declared.declarations.push((kind, new, number));
+            }
+        }
+
+        declared
+    }
+}
+
 /// One node of a file, in pre-order: its children are the rows of its file from the next one up to `end`.
 ///
 /// A project holds millions of rows, so a row takes no padding: a field is read by value.
@@ -208,7 +267,7 @@ impl Tables {
     /// # Errors
     ///
     /// Returns the error of encoding them.
-    pub fn encode(arena: &LocalArena, file: &File) -> Result<Vec<u8>, bincode::error::EncodeError> {
+    pub fn encode(arena: &LocalArena, file: &File) -> Result<Encoded, bincode::error::EncodeError> {
         let mut one = Self::default();
         one.read(arena, file);
         let rows = one.files.first().into_iter().flatten();
@@ -222,8 +281,12 @@ impl Tables {
                 .map(|declaration| (declaration.kind as u16, declaration.name, declaration.row))
                 .collect(),
         };
+        let config = bincode::config::standard();
 
-        bincode::encode_to_vec(&unit, bincode::config::standard())
+        Ok(Encoded {
+            whole: bincode::encode_to_vec(&unit, config)?,
+            declared: bincode::encode_to_vec(unit.declared(), config)?,
+        })
     }
 
     /// Reads into rows what [`Tables::encode`] gave of the file `name`, as [`Tables::read`] reads the file. False, with
