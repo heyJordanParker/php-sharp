@@ -14,6 +14,10 @@ function sharp_rules_plain(): int {}
 
 function sharp_rules_declared(int $row): int {}
 
+function sharp_rules_library(): int {}
+
+function sharp_rules_imported_byte(int $row, int $place): int {}
+
 function sharp_rules_code(int $byte): int {}
 
 function sharp_rules_report(int $row): int {}

@@ -15,7 +15,8 @@ use crate::Tables;
 use super::Checker;
 
 /// The codes the rules report.
-const CODES: [&str; 2] = ["imprecise-type", "php-exception-name"];
+const CODES: [&str; 5] =
+    ["constant-expectation", "imprecise-type", "php-exception-name", "test-early-return", "test-without-expect"];
 
 #[cfg(sharp_rules)]
 unsafe extern "C" {
@@ -35,6 +36,10 @@ struct Checked {
     tables: Tables,
     /// The classes the project declares, by their full names.
     classes: HashMap<Name, u32>,
+    /// The full name each file imports under a short one.
+    imports: HashMap<(u32, Name), Name>,
+    /// Whether the file is one of the standard library's.
+    library: bool,
     file: usize,
     /// The bytes of the code being reported.
     code: Vec<u8>,
@@ -48,10 +53,10 @@ thread_local! {
 impl Checker<'_> {
     pub(super) fn written_rules(&mut self) {
         for file in 0..self.tables.files.len() as u32 {
-            if self.library(file) {
-                continue;
-            }
+            let library = self.library(file);
             CHECKED.with_borrow_mut(|checked| {
+                checked.library = library;
+                checked.imports = std::mem::take(&mut self.declarations.imports);
                 checked.tables = std::mem::take(self.tables);
                 checked.classes = std::mem::take(&mut self.declarations.by_name);
                 checked.file = file as usize;
@@ -60,6 +65,7 @@ impl Checker<'_> {
             let found = CHECKED.with_borrow_mut(|checked| {
                 *self.tables = std::mem::take(&mut checked.tables);
                 self.declarations.by_name = std::mem::take(&mut checked.classes);
+                self.declarations.imports = std::mem::take(&mut checked.imports);
                 std::mem::take(&mut checked.found)
             });
             assert!(code == 0, "the rules of sharp/mago/rules ended with {code}");
@@ -125,6 +131,30 @@ pub extern "C" fn sharp_rules_declared(at: i64) -> i64 {
         let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[checked.file].get(at));
 
         found.map_or(0, |row| i64::from(checked.classes.contains_key(&{ row.name })))
+    })
+}
+
+/// 1 when the file is one of the standard library's, and 0 when it is not.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_library() -> i64 {
+    CHECKED.with_borrow(|checked| i64::from(checked.library))
+}
+
+/// The byte `place` of the name the row `at` holds as its file imports it, or -1 past its end.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_imported_byte(at: i64, place: i64) -> i64 {
+    CHECKED.with_borrow_mut(|checked| {
+        let file = checked.file;
+        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[file].get(at));
+        let Some(full) = found.map(|row| row.name) else {
+            return -1;
+        };
+        let text = checked.tables.names.text(full);
+        let short = text.rsplit(|&byte| byte == b'\\').next().unwrap_or(text).to_vec();
+        let short = checked.tables.names.intern(&short);
+        let full = checked.imports.get(&(file as u32, short)).copied().unwrap_or(full);
+
+        byte(checked.tables.names.text(full), place)
     })
 }
 
