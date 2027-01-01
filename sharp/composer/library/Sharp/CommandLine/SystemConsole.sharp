@@ -5,7 +5,7 @@ import SplFileObject;
 
 public effect class SystemConsole : Console
 {
-    private SplFileObject? input = null;
+    private SplFileObject? standardInput = null;
     private SplFileObject? output = null;
     private SplFileObject? error = null;
 
@@ -26,7 +26,7 @@ public effect class SystemConsole : Console
 
     public override async string? readLine()
     {
-        const input = this.input ??= new SplFileObject("php://stdin", "r");
+        const input = this.standardInput ??= new SplFileObject("php://stdin", "r");
         const line = input.fgets();
 
         return line == "" ? null : global.rtrim(line, "\r\n");
