@@ -1,9 +1,0 @@
-namespace Sharp.System;
-
-public enum PosixSignal
-{
-    case SIGINT;
-    case SIGTERM;
-    case SIGHUP;
-    case SIGQUIT;
-}
