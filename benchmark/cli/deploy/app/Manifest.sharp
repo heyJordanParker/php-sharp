@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct Manifest
+{
+    internal Manifest(
+        internal string version { get; },
+        internal List<Entry> entries { get; },
+    ) {}
+}

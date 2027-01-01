@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Entry
+{
+    internal Entry(
+        internal string name { get; },
+        internal string extension { get; },
+        internal string sha256 { get; },
+    ) {}
+}

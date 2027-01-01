@@ -1,0 +1,143 @@
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.Toml;
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+import Sharp.IO.Path;
+import Sharp.Security.Hash;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+import Sharp.Text.Regex;
+import Sharp.Time.Clock;
+
+/// A command line tool as people write them: subcommands, a config file, a manifest of hashed files, a process.
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Files files,
+        private Clock clock,
+        private Process process,
+        private Environment environment,
+    ) {}
+
+    public async ExitCode main()
+    {
+        const words = this.environment.arguments();
+        string? command = words.getOrNull(1);
+        return command is null ? await this.all() : await this.one(command, words);
+    }
+
+    /// Each command in turn, on files of its own.
+    private async ExitCode all()
+    {
+        const folder = `${await this.files.temporaryDirectory()}/deploy-sample`;
+        await this.files.createDirectory(folder);
+        const config = `${folder}/deploy.toml`;
+        const log = `${folder}/deploy.log`;
+        await this.files.write(config, "name = \"shop\"\nhosts = [\"a.example\", \"b.example\"]\nretries = 5\n");
+        await this.files.write(log, "[info] start\n[warn] slow\n[info] done\nno line of the log\n");
+        await this.one("check", ["deploy", "check", config]);
+        await this.one("manifest", ["deploy", "manifest", folder]);
+        await this.one("log", ["deploy", "log", log]);
+        await this.one("run", ["deploy", "run", "echo", "deployed"]);
+        await this.files.delete(config);
+        await this.files.delete(log);
+        await this.files.deleteDirectory(folder);
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode one(string command, List<string> words)
+    {
+        return match (this.place(command)) {
+            0 => await this.check(words.getOrNull(2) ?? "deploy.toml"),
+            1 => await this.manifest(words.getOrNull(2) ?? "."),
+            2 => await this.log(words.getOrNull(2) ?? "deploy.log"),
+            3 => await this.run(words.slice(2)),
+            default => this.help(),
+        };
+    }
+
+    private int place(string command)
+    {
+        List<string> names = "check manifest log run".split(" ");
+        return names.indexOf(command) ?? -1;
+    }
+
+    private ExitCode help()
+    {
+        this.console.writeLine("deploy check|manifest|log|run");
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode check(string path)
+    {
+        const text = await this.files.read(path);
+        if (text is null) {
+            this.console.writeLine(`${path} is missing`);
+
+            return ExitCode.failure;
+        }
+        const config = Toml.parse<Config>(text);
+        if (config is Result.Err(ParseError error)) {
+            for (const [field, problem] of error.fields) {
+                this.console.writeLine(`${field}: ${problem}`);
+            }
+
+            return ExitCode.failure;
+        }
+        if (config is Result.Ok(Config read)) {
+            this.console.writeLine(`${read.name} goes to ${read.hosts.join(", ")} with ${read.retries} retries`);
+        }
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode manifest(string folder)
+    {
+        List<Entry> entries = [];
+        for (const name of (await this.files.list(folder) ?? [])) {
+            const path = `${folder}/${name}`;
+            const bytes = await this.files.isDirectory(path) ? null : await this.files.readBytes(path);
+            if (bytes is null) {
+                continue;
+            }
+            entries.add(new Entry(name, Path.extension(name), Hash.sha256(bytes)));
+        }
+        this.console.writeLine(Json.encode(new Manifest("v1", entries), indent: 2));
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode log(string path)
+    {
+        const pattern = Regex.parse("/^\\[(\\w+)\\] (.*)$/") is Result.Ok(Regex read) ? read : null;
+        Map<string, int> levels = [:];
+        for (const line of await this.files.readLines(path) ?? []) {
+            const level = pattern?.match(line)?.get(1);
+            if (level is string) {
+                levels[level] = (levels.get(level) ?? 0) + 1;
+            }
+        }
+        for (const [level, count] of levels) {
+            this.console.writeLine(`${level.padEnd(8)} ${count}`);
+        }
+
+        return ExitCode.success;
+    }
+
+    private async ExitCode run(List<string> command)
+    {
+        const start = this.clock.timestamp();
+        const result = await this.process.run(command.getOrNull(0) ?? "true", command.slice(1));
+        this.console.write(result.output);
+        const spent = this.clock.elapsedSince(start);
+        this.console.writeLine(`${result.exitCode}, took time: ${spent.nanoseconds > 0}`);
+
+        return result.successful ? ExitCode.success : ExitCode.failure;
+    }
+}

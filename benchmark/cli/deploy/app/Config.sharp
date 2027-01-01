@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Config
+{
+    internal Config(
+        internal string name { get; },
+        internal List<string> hosts { get; },
+        internal int retries { get; } = 3,
+    ) {}
+}
