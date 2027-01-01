@@ -1,9 +1,0 @@
-namespace App;
-
-internal enum Event
-{
-    case Opened(string account, int limit);
-    case Paid(string from, string to, int amount);
-    case Raised(string account, int limit);
-    case Closed(string account);
-}
