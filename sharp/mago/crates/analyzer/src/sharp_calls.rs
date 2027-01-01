@@ -320,6 +320,7 @@ impl IssueCode {
             | Self::ParameterChange
             | Self::ParentOutsideClassScope
             | Self::PhpExceptionName
+            | Self::MovedLibraryName
             | Self::PhpunitImport
             | Self::PossibleMethodAccessOnNull
             | Self::PossiblyFalseArgument
