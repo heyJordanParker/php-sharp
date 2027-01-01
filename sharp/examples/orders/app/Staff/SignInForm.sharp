@@ -1,0 +1,8 @@
+namespace App.Staff;
+
+internal struct SignInForm
+{
+    public SignInForm(
+        internal string name { get; },
+    ) {}
+}

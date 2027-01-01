@@ -1,0 +1,17 @@
+namespace App.Packing;
+
+// The orders picked to pack, which every page of the tab shares.
+public class Picked
+{
+    public Picked() {}
+
+    public List<int> ids {
+        get;
+        private set;
+    } = [];
+
+    public void toggle(int id)
+    {
+        this.ids = this.ids.contains(id) ? this.ids.filter(one => one != id) : [...this.ids, id];
+    }
+}

@@ -1,4 +1,5 @@
 .sharp/
 vendor/
+node_modules
 bin/
 .env

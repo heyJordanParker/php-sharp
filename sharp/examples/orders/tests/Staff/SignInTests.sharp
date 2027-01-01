@@ -1,0 +1,30 @@
+namespace Tests.Staff;
+
+import App.Web;
+import Sharp.Data.Database;
+import Sharp.System.Environment;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.FakeEnvironment;
+import Sharp.Testing.FakePostgresDatabase;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestServer;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+module : App
+{
+    singleton Clock() = new FakeClock(Instant.ofEpochMilliseconds(0));
+    singleton Database() = new FakePostgresDatabase();
+    singleton Environment() = new FakeEnvironment();
+}
+
+public class SignInTests
+{
+    [Test]
+    public void aVisitorGoesToTheSignInPage()
+    {
+        Expect.that(new TestServer<Web>().get("/help").status == 302);
+        Expect.that(new TestServer<Web>().get("/").status == 302);
+    }
+}

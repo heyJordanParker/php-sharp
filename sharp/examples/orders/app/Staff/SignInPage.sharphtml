@@ -1,0 +1,17 @@
+@import Sharp.Net.AntiforgeryTokens;
+<!doctype html>
+<html lang="en">
+<head><title>Sign in</title></head>
+<body class="mx-auto max-w-sm p-6">
+  <form method="post" action="/sign-in" class="grid gap-3">
+    <input type="hidden" name=@this.tokens.formFieldName value=@this.tokens.requestToken />
+    <label for="name">Your name</label>
+    <input id="name" name="name" class="rounded-md border px-3 py-1" required />
+    <button type="submit">Sign in</button>
+  </form>
+</body>
+</html>
+
+@code {
+    [Parameter] internal AntiforgeryTokens tokens { get; init; }
+}

@@ -48,6 +48,8 @@ $cart->add($line);
 echo $cart->total();
 ```
 
+[The order desk](sharp/examples/orders/) is a whole app in PHP#: its server, its database and its pages in the browser.
+
 ## Install
 
 On macOS on Apple silicon, and on glibc Linux on arm64 and x86_64:

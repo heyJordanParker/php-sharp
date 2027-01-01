@@ -1,0 +1,6 @@
+namespace App.Report;
+
+public struct ReportRoute
+{
+    public ReportRoute() {}
+}

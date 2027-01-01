@@ -1,0 +1,57 @@
+namespace App;
+
+import App.Help.HelpPage;
+import App.Help.HelpRoute;
+import App.Orders.OrderDesk;
+import App.Orders.OrderPage;
+import App.Orders.OrderRoute;
+import App.Orders.OrdersPage;
+import App.Orders.OrdersRoute;
+import App.Report.ReportPage;
+import App.Report.ReportRoute;
+import App.Staff.SignIn;
+import App.Staff.SignInRoute;
+import Sharp.Net.Authentication;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(
+        private OrderDesk desk,
+        private SignIn signIn,
+        private Authentication authentication,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(new RoutePath<SignInRoute>("/sign-in"), this.signIn.show)
+            .post(new RoutePath<SignInRoute>("/sign-in"), this.signIn.save)
+            .group("/", this.staffOnly, this.pages);
+    }
+
+    private void pages(Routes routes)
+    {
+        routes
+            .remote(this.desk)
+            .get(new RoutePath<OrdersRoute>("/"), this.orders)
+            .get(new RoutePath<OrderRoute>("/orders/{id}"), this.order)
+            .get(new RoutePath<ReportRoute>("/report"), this.report)
+            .get(new RoutePath<HelpRoute>("/help"), this.help);
+    }
+
+    private HttpResponse orders(HttpContext context, OrdersRoute route) => HttpResponse.html(new OrdersPage());
+
+    private HttpResponse order(HttpContext context, OrderRoute route) => HttpResponse.html(new OrderPage(id: route.id));
+
+    private HttpResponse report(HttpContext context, ReportRoute route) => HttpResponse.html(new ReportPage());
+
+    private HttpResponse help(HttpContext context, HelpRoute route) => HttpResponse.html(new HelpPage());
+
+    // A visitor who isn't signed in goes to the sign-in page.
+    private async HttpResponse staffOnly(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.authentication.user(context) is string ? await next(context) : HttpResponse.redirect("/sign-in");
+}

@@ -1,0 +1,15 @@
+namespace App.Staff;
+
+import Sharp.Net.Authentication;
+import Sharp.Net.HttpContext;
+
+public class CurrentStaff
+{
+    public CurrentStaff(
+        private HttpContext context,
+        private Authentication authentication,
+    ) {}
+
+    public async string name() =>
+        await this.authentication.user(this.context) ?? throw new ArgumentException("Nobody is signed in.");
+}

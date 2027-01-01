@@ -1,0 +1,17 @@
+namespace App.Migrations;
+
+import Sharp.Data.Migration;
+import Sharp.Data.MigrationBuilder;
+
+public class M20270101120000_CreateOrders : Migration
+{
+    public override string id => "20270101120000_CreateOrders";
+
+    public override void up(MigrationBuilder schema) =>
+        schema.sql(
+            "CREATE TABLE orders (id serial PRIMARY KEY, staff text NOT NULL, customer text NOT NULL, amount int NOT NULL,"
+            + " paid boolean NOT NULL, created_at timestamptz NOT NULL DEFAULT now())",
+        );
+
+    public override void down(MigrationBuilder schema) => schema.sql("DROP TABLE orders");
+}

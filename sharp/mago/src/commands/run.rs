@@ -79,14 +79,14 @@ impl App {
         Ok(Self { install, root: root.to_path_buf(), directory: root.to_path_buf(), program, listen, environment })
     }
 
-    fn script(install: Install, root: &Path, file: &str) -> Self {
+    fn script(install: Install, root: &Path, file: &str, environment: Vec<(String, String)>) -> Self {
         Self {
             install,
             root: root.to_path_buf(),
             directory: root.to_path_buf(),
             program: Program::Script(file.to_owned()),
             listen: None,
-            environment: Vec::new(),
+            environment,
         }
     }
 
@@ -453,8 +453,11 @@ pub fn run_generated(
     source: &str,
 ) -> Result<ExitCode, Error> {
     let root = configuration.source.workspace.clone();
-    let app = match Install::find() {
-        Ok(install) => App::script(install, &root, file),
+    // The program reads what the app itself reads, as where its database is.
+    let found = Install::find()
+        .and_then(|install| Ok(App::script(install, &root, file, read_environment_file(&root.join(".env"))?)));
+    let app = match found {
+        Ok(app) => app,
         Err(message) => {
             eprintln!("{message}");
 
@@ -478,7 +481,7 @@ pub fn run_generated(
     if native::has_pages(&root) {
         let started = |program: PathBuf| {
             let mut command = Command::new(program);
-            command.current_dir(&root);
+            command.current_dir(&root).envs(app.environment.iter().map(|(name, value)| (name, value)));
 
             run_to_the_end(command)
         };

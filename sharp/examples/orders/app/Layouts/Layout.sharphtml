@@ -1,0 +1,19 @@
+@import App.Components.Ui.Badge;
+@import App.Packing.Picked;
+@inject Picked picked
+<!doctype html>
+<html lang="en">
+<head><title>@this.title</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body class="mx-auto max-w-3xl p-6">
+  <header class="mb-6 flex items-center gap-4">
+    <a href="/">Orders</a> <a href="/report">Report</a> <a href="/help">Help</a>
+    <Badge variant="secondary"><span id="picked">@this.picked.ids.count() picked</span></Badge>
+  </header>
+  @this.content
+</body>
+</html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public Html content { get; init; }
+}

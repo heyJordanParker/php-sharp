@@ -1,0 +1,19 @@
+[workspace]
+name = "app/orders"
+version = "0.1.0"
+namespace = "App"
+
+[dependencies]
+recharts = { npm = "^3" }
+"@astrojs/react-renderer" = { npm = "^0.1.8" }
+"@tailwindcss/vite" = { npm = "^4" }
+class-variance-authority = { npm = "^0.7.1" }
+cn = { npm = "^0.5.2" }
+lucide-react = { npm = "^1" }
+radix-ui = { npm = "^1" }
+shadcn = { npm = "^4" }
+tailwindcss = { npm = "^4" }
+tw-animate-css = { npm = "^1" }
+svelte = { npm = "^5" }
+"@sveltejs/vite-plugin-svelte" = { npm = "^7" }
+"@astrojs/svelte-renderer" = { npm = "^0.1.3" }

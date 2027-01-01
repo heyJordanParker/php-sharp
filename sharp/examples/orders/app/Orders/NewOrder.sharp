@@ -1,0 +1,9 @@
+namespace App.Orders;
+
+internal struct NewOrder
+{
+    public NewOrder(
+        internal CustomerName customer { get; },
+        internal int amount { get; },
+    ) {}
+}

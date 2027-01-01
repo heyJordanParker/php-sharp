@@ -1,0 +1,23 @@
+namespace App;
+
+import App.Orders.OrderDesk;
+import App.Staff.CurrentStaff;
+import App.Staff.SignIn;
+import Sharp.Data.Database;
+import Sharp.Data.Migrations;
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.Net.Authentication;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+
+module
+{
+    singleton Database(Environment environment) = new SystemPostgresDatabase(
+        environment.variable("DATABASE") ?? "host=localhost;dbname=orders;user=postgres;password=postgres",
+    );
+    transient Migrations = Migrations;
+    singleton Authentication(Clock clock) = new Authentication(clock);
+    scoped CurrentStaff = CurrentStaff;
+    scoped SignIn = SignIn;
+    scoped OrderDesk = OrderDesk;
+}

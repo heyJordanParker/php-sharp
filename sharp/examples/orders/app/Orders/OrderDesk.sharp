@@ -1,0 +1,58 @@
+namespace App.Orders;
+
+import App.Staff.CurrentStaff;
+import Sharp.Data.Database;
+import Sharp.Web.Remote;
+
+// What the pages ask the server for. Each member of staff sees their own orders.
+public class OrderDesk : Remote
+{
+    public OrderDesk(private Database database, private CurrentStaff staff) {}
+
+    internal async List<Order> search(string text)
+    {
+        const rows = await this.database.query(
+            "SELECT id, customer, amount, paid FROM orders WHERE staff = ? AND customer ILIKE ? ORDER BY id DESC LIMIT 50",
+            [await this.staff.name(), `%${text}%`],
+        );
+
+        return rows.map(row => Order.parse(row).unwrap());
+    }
+
+    internal async Order? find(int id)
+    {
+        const row = await this.database.queryFirst(
+            "SELECT id, customer, amount, paid FROM orders WHERE staff = ? AND id = ?",
+            [await this.staff.name(), id],
+        );
+
+        return row is null ? null : Order.parse(row).unwrap();
+    }
+
+    public async List<Day> days()
+    {
+        const rows = await this.database.query(
+            "SELECT to_char(created_at::date, 'Dy') AS name, CAST(sum(amount) / 100 AS int) AS total FROM orders"
+                + " WHERE staff = ? GROUP BY created_at::date ORDER BY created_at::date LIMIT 7",
+            [await this.staff.name()],
+        );
+
+        return rows.map(row => Day.parse(row).unwrap());
+    }
+
+    internal async void add(NewOrder order)
+    {
+        await this.database.execute(
+            "INSERT INTO orders (staff, customer, amount, paid) VALUES (?, ?, ?, false)",
+            [await this.staff.name(), order.customer.value, order.amount],
+        );
+    }
+
+    internal async void pay(int id)
+    {
+        await this.database.execute(
+            "UPDATE orders SET paid = true WHERE staff = ? AND id = ?",
+            [await this.staff.name(), id],
+        );
+    }
+}

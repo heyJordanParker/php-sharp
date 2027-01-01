@@ -1,0 +1,30 @@
+@import App.Components.Ui.Button;
+@import App.Components.Ui.Dialog.Dialog;
+@import App.Components.Ui.Dialog.DialogContent;
+@import App.Components.Ui.Dialog.DialogHeader;
+@import App.Components.Ui.Dialog.DialogTitle;
+@inject OrderDesk desk
+
+<Dialog open=@this.open onOpenChange=@this.onOpenChange>
+  <DialogContent>
+    <DialogHeader><DialogTitle>Add an order</DialogTitle></DialogHeader>
+    <form class="grid gap-3" @onsubmit=@this.add>
+      <label for="customer">Customer</label>
+      <input id="customer" name="customer" class="rounded-md border px-3 py-1" />
+      <label for="amount">Amount in cents</label>
+      <input id="amount" name="amount" type="number" min="1" class="rounded-md border px-3 py-1" required />
+      <Button type="submit">Add</Button>
+    </form>
+  </DialogContent>
+</Dialog>
+
+@code {
+    [Parameter] public bool open { get; init; }
+    [Parameter] public Function<void(bool)> onOpenChange { get; init; }
+
+    private async void add(NewOrder order)
+    {
+        await this.desk.add(order);
+        this.onOpenChange(false);
+    }
+}

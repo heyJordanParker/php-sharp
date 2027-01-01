@@ -1,0 +1,30 @@
+@rendermode InteractiveWebAssembly
+@import App.Layouts.Layout;
+@import App.Orders.OrderDesk;
+@import Recharts.Bar;
+@import Recharts.BarChart;
+@import Recharts.Tooltip;
+@import Recharts.XAxis;
+@import Recharts.YAxis;
+@inject OrderDesk desk
+
+<Layout title="Report">
+  <h1 class="mb-4 text-xl">Sold this week</h1>
+  @await (const days = this.desk.days()) {
+    <BarChart width=@(640) height=@(280) data=@days>
+      <XAxis dataKey="name" />
+      <YAxis tickFormatter=@((int total) => `${total} €`) />
+      <Tooltip />
+      <Bar dataKey="total" fill="var(--primary)" />
+    </BarChart>
+  } loading {
+    <p>Loading the report.</p>
+  }
+  <Note title="What counts" open=@this.open onToggle=@(() => { this.open = !this.open; })>
+    <p id="counts">Every order you added, paid or not.</p>
+  </Note>
+</Layout>
+
+@code {
+    private bool open = false;
+}

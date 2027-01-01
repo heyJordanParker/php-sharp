@@ -1,0 +1,13 @@
+namespace App.Orders;
+
+internal struct Order
+{
+    public Order(
+        internal int id { get; },
+        internal string customer { get; },
+        internal int amount { get; },
+        internal bool paid { get; },
+    ) {}
+
+    internal string price => `${this.amount / 100}.${this.amount % 100 < 10 ? "0" : ""}${this.amount % 100} €`;
+}

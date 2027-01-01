@@ -1,0 +1,24 @@
+namespace App.Staff;
+
+import Sharp.Net.Antiforgery;
+import Sharp.Net.Authentication;
+import Sharp.Net.Form;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+
+public class SignIn
+{
+    public SignIn(
+        private Authentication authentication,
+    ) {}
+
+    public HttpResponse show(HttpContext context, SignInRoute route) =>
+        HttpResponse.html(new SignInPage(tokens: Antiforgery.tokens(context)));
+
+    public HttpResponse save(HttpContext context, SignInRoute route)
+    {
+        this.authentication.signIn(context, Form.parse<SignInForm>(context.request).unwrap().name);
+
+        return HttpResponse.redirect("/");
+    }
+}

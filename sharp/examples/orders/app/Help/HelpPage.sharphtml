@@ -1,0 +1,5 @@
+@import App.Layouts.Layout;
+
+<Layout title="Help">
+  <p>Pick the orders you pack today. The count stays until you close this tab.</p>
+</Layout>

@@ -1,0 +1,53 @@
+@rendermode InteractiveWebAssembly
+@import App.Components.Ui.Button;
+@import App.Components.Ui.Checkbox;
+@import App.Layouts.Layout;
+@import App.Packing.Picked;
+@inject OrderDesk desk
+@inject Picked picked
+
+<Layout title="Orders">
+  <div class="mb-4 flex gap-2">
+    <input id="search" class="flex-1 rounded-md border px-3" placeholder="Search" @bind=@this.text />
+    <Button onClick=@(() => { this.adding = true; })>Add an order</Button>
+  </div>
+  @await (const orders = this.desk.search(this.text)) {
+    <table class="w-full">
+      <tbody>
+      @for (const order of orders) {
+        <tr @key=@order.id class="border-b">
+          <td class="py-2">
+            <Checkbox
+              aria-label=@`Pick order ${order.id}`
+              checked=@this.picked.ids.contains(order.id)
+              onCheckedChange=@(() => this.picked.toggle(order.id))
+            />
+          </td>
+          <td><a href=@`/orders/${order.id}`>@order.customer</a></td>
+          <td>@order.price</td>
+          <td>
+          @if (order.paid) {
+            Paid
+          } else {
+            <Button variant="outline" size="sm" onClick=@(async () => { await this.desk.pay(order.id); })>Mark as paid</Button>
+          }
+          </td>
+        </tr>
+      }
+      </tbody>
+    </table>
+    @if (orders.isEmpty()) {
+      <p id="none">No orders yet.</p>
+    }
+  } loading {
+    <p>Loading the orders.</p>
+  } catch {
+    <p>The orders did not load.</p>
+  }
+  <AddOrder open=@this.adding onOpenChange=@((bool open) => { this.adding = open; }) />
+</Layout>
+
+@code {
+    private string text = "";
+    private bool adding = false;
+}

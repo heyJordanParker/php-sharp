@@ -1,0 +1,8 @@
+namespace App.Orders;
+
+public struct OrderRoute
+{
+    public OrderRoute(
+        public int id { get; },
+    ) {}
+}

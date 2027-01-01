@@ -1,0 +1,10 @@
+namespace App.Orders;
+
+// What a member of staff sold on a day.
+internal struct Day
+{
+    public Day(
+        internal string name { get; },
+        internal int total { get; },
+    ) {}
+}

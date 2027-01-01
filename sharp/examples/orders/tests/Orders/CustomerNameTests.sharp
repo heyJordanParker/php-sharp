@@ -1,0 +1,13 @@
+namespace App.Orders;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class CustomerNameTests
+{
+    [Test]
+    public void aNameHasLetters()
+    {
+        Expect.that(CustomerName.parse(" ").ok() == null);
+    }
+}

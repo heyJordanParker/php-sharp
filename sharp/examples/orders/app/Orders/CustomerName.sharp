@@ -1,0 +1,11 @@
+namespace App.Orders;
+
+internal struct CustomerName : string
+{
+    public CustomerName(string value)
+    {
+        if (value.trim().isEmpty()) {
+            throw new ArgumentException("Write the customer's name.");
+        }
+    }
+}

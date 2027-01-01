@@ -1,0 +1,22 @@
+@rendermode InteractiveWebAssembly
+@import App.Layouts.Layout;
+@inject OrderDesk desk
+
+<Layout title="Order">
+  @await (const order = this.desk.find(this.id)) {
+    @if (order is Order found) {
+      <h1 class="text-xl">@found.customer</h1>
+      <p id="state">@found.price, @(found.paid ? "paid" : "not paid yet")</p>
+    } else {
+      <p>You have no order with this number.</p>
+    }
+  } loading {
+    <p>Loading the order.</p>
+  } catch {
+    <p>The order did not load.</p>
+  }
+</Layout>
+
+@code {
+    [Parameter] public int id { get; init; }
+}
