@@ -1,0 +1,6 @@
+namespace Sharp.Interop;
+
+// A C floating-point number of this width, which a `float` passes to where a declaration of `extern "C"` takes it.
+public struct Float32 : float
+{
+}

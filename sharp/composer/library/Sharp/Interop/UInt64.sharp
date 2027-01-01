@@ -1,0 +1,12 @@
+namespace Sharp.Interop;
+
+// A C integer of this width, which an `int` passes to where a declaration of `extern "C"` takes it.
+public struct UInt64 : int
+{
+    public UInt64(int value)
+    {
+        if (value < 0) {
+            throw new ArgumentOutOfRangeException("value", "`UInt64` holds a number from 0 to the largest `int`, and the number is outside it.");
+        }
+    }
+}

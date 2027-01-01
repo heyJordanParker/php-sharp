@@ -1,0 +1,12 @@
+namespace Sharp.Interop;
+
+// A C integer of this width, which an `int` passes to where a declaration of `extern "C"` takes it.
+public struct Int8 : int
+{
+    public Int8(int value)
+    {
+        if (value < -128 || value > 127) {
+            throw new ArgumentOutOfRangeException("value", "`Int8` holds a number from -128 to 127, and the number is outside it.");
+        }
+    }
+}

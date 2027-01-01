@@ -1,0 +1,6 @@
+namespace Sharp.Interop;
+
+// A C integer of this width, which an `int` passes to where a declaration of `extern "C"` takes it.
+public struct Int64 : int
+{
+}
