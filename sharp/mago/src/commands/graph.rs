@@ -20,6 +20,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
+use mago_codex::metadata::module::ModuleMetadata;
 use mago_database::DatabaseReader;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -199,7 +200,7 @@ impl Graph {
                     reached.push(format!("{} ({})", short(&written), String::from_utf8_lossy(&file.name)));
                 }
                 files.push_back((class.span.file_id, steps + 1));
-                next.extend(bound(server, class.name, |_| true));
+                next.extend(bindings(server, class.name, |_| true).flat_map(|binding| built(server, binding)));
 
                 let mut heard = Vec::new();
                 for (event, listener, method) in &heard_by {
@@ -247,11 +248,11 @@ pub(crate) fn names(server: &Server, file: FileId) -> Vec<Word> {
 pub(crate) fn bindings<'s>(
     server: &'s Server,
     service: Word,
-    read: impl Fn(ModuleKind) -> bool + 's,
+    read: impl Fn(&ModuleMetadata) -> bool + 's,
 ) -> impl Iterator<Item = &'s BindingMetadata> + 's {
     let codebase = server.codebase();
 
-    codebase.modules.iter().filter(move |module| read(module.kind)).flat_map(|module| &module.bindings).filter(
+    codebase.modules.iter().filter(move |module| read(module)).flat_map(|module| &module.bindings).filter(
         move |binding| {
             binding
                 .service
@@ -263,28 +264,25 @@ pub(crate) fn bindings<'s>(
     )
 }
 
-/// The classes the modules `read` build the service `service` from.
-pub(crate) fn bound(server: &Server, service: Word, read: impl Fn(ModuleKind) -> bool) -> Vec<Word> {
-    let mut bound = Vec::new();
-    for binding in bindings(server, service, read) {
-        match &binding.value {
-            BindingValueMetadata::Class(class, _) => bound.push(*class),
-            BindingValueMetadata::Classes(classes) => bound.extend(classes.iter().map(|(class, _)| *class)),
-            // The classes the expression names, which are the names written inside the binding.
-            BindingValueMetadata::Expression(_) => {
-                let file = binding.span.file_id;
-                let written = server.resolved_names(file).into_iter().filter(|name| {
-                    server
-                        .name_references(file, name)
-                        .iter()
-                        .any(|(start, end)| *start >= binding.span.start.offset && *end <= binding.span.end.offset)
-                });
-                bound.extend(written.map(|name| word(name.as_slice())));
-            }
+/// The classes `binding` builds its service from.
+pub(crate) fn built(server: &Server, binding: &BindingMetadata) -> Vec<Word> {
+    match &binding.value {
+        BindingValueMetadata::Class(class, _) => vec![*class],
+        BindingValueMetadata::Classes(classes) => classes.iter().map(|(class, _)| *class).collect(),
+        // The classes the expression names, which are the names written inside the binding.
+        BindingValueMetadata::Expression(_) => {
+            let file = binding.span.file_id;
+            let inside =
+                |(start, end): &(u32, u32)| *start >= binding.span.start.offset && *end <= binding.span.end.offset;
+
+            server
+                .resolved_names(file)
+                .into_iter()
+                .filter(|name| server.name_references(file, name).iter().any(inside))
+                .map(|name| word(name.as_slice()))
+                .collect()
         }
     }
-
-    bound
 }
 
 /// Each event with a method of the project that hears it: one an `on` clause names, and one marked `[Listen]`, whose

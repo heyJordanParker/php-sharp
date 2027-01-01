@@ -1019,3 +1019,47 @@ public class {name} : Shape
     }
     assert!(!shown.contains("=== app/Shop/Disc.sharp"), "{shown}");
 }
+
+#[test]
+fn trace_of_a_test_runs_the_classes_its_own_module_binds() {
+    let project = shop();
+    write(
+        project.path(),
+        "tests/Shop/FakeTests.sharp",
+        "namespace App.Tests.Shop;
+
+import App.Shop.Checkout;
+import App.Shop.Payments;
+import Sharp.Testing.Test;
+
+module : App.Shop
+{
+    singleton Payments = FakePayments;
+}
+
+public class FakePayments : Payments
+{
+    public void charge(int amount) {}
+}
+
+public class FakeTests
+{
+    [Test]
+    public async void pays(Checkout checkout)
+    {
+        await checkout.pay();
+    }
+}
+",
+    );
+    compile(project.path());
+
+    let test = stdout(&sharp(project.path(), &["trace", "FakeTests.pays"]));
+    let app = stdout(&sharp(project.path(), &["trace", "Commands.main"]));
+
+    assert!(test.contains(" bound at tests/Shop/FakeTests.sharp:9: singleton Payments = FakePayments;\n"), "{test}");
+    assert!(test.contains("14 public void charge(int amount) {}\n"), "{test}");
+    assert!(!test.contains("=== app/Shop/StripePayments.sharp"), "{test}");
+    assert!(app.contains("=== app/Shop/StripePayments.sharp"), "{app}");
+    assert!(!app.contains("FakeTests.sharp"), "{app}");
+}

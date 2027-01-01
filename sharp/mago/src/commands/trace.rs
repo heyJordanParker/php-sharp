@@ -13,6 +13,7 @@ use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::Lifetime;
 use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
@@ -31,7 +32,7 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::commands::graph::bindings;
-use crate::commands::graph::bound;
+use crate::commands::graph::built;
 use crate::commands::graph::heard_by;
 use crate::commands::graph::is_own;
 use crate::commands::graph::is_test;
@@ -106,6 +107,7 @@ impl TraceCommand {
                 continue;
             }
             trace.package = !own;
+            trace.test = is_test(&String::from_utf8_lossy(&file.name)).then_some(file.id);
             let (callers, tests) = callers(&server, &declaration);
             if !callers.is_empty() {
                 println!("{} is called by {callers}", declaration.name);
@@ -225,8 +227,12 @@ struct Trace<'s> {
     entry: Option<&'s ClassLikeMetadata>,
     /// Whether that symbol is a package's or the standard library's, whose code is printed for it alone.
     package: bool,
+    /// The file of that symbol when it is a test's, whose modules serve it.
+    test: Option<FileId>,
     /// The signatures of what they run in others, by class and place.
     outside: BTreeMap<String, (Word, BTreeMap<u32, String>)>,
+    /// The bindings of each printed class.
+    services: HashMap<Word, Vec<&'s BindingMetadata>>,
     /// Each class with a printed member, in the order it was reached.
     classes: Vec<Word>,
     /// The printed members of each class, by where they start, with where they end.
@@ -259,6 +265,8 @@ impl<'s> Trace<'s> {
             namespace: String::new(),
             entry: None,
             package: false,
+            test: None,
+            services: HashMap::default(),
             outside: BTreeMap::new(),
             classes: Vec::new(),
             members: HashMap::default(),
@@ -342,16 +350,18 @@ impl<'s> Trace<'s> {
         if !self.members.contains_key(&class) {
             self.classes.push(class);
             self.members.insert(class, BTreeMap::new());
-            for binding in bindings(self.server, class, |kind| kind != ModuleKind::Test) {
+            let serving = self.serving(class);
+            for binding in &serving {
                 let (file, start, end) = (binding.span.file_id, binding.span.start.offset, binding.span.end.offset);
                 self.next.push_back(Piece { file, start, end });
                 if binding.lifetime != Lifetime::Transient {
-                    self.end(class);
+                    self.end(binding);
+                }
+                for built in built(self.server, binding) {
+                    self.make(built);
                 }
             }
-            for built in bound(self.server, class, |kind| kind != ModuleKind::Test) {
-                self.make(built);
-            }
+            self.services.insert(class, serving);
             self.reach(class, word("#statics"));
             if let Some(class) = self.class(class).filter(|class| class.kind.is_enum()) {
                 self.values(class);
@@ -453,11 +463,29 @@ impl<'s> Trace<'s> {
         self.chosen.contains(&class) || !self.chosen.iter().any(|chosen| self.is_under(*chosen, over))
     }
 
-    /// Reaches the `dispose` of each class a module builds the service `service` from.
-    fn end(&mut self, service: Word) {
+    /// The bindings that serve `service`: of the modules in the test's own file, or else of the project's base modules,
+    /// and outside a test of each module that is no test's.
+    fn serving(&self, service: Word) -> Vec<&'s BindingMetadata> {
+        if let Some(test) = self.test {
+            let own: Vec<&BindingMetadata> = bindings(self.server, service, move |module| {
+                module.kind == ModuleKind::Test && module.span.file_id == test
+            })
+            .collect();
+            if !own.is_empty() {
+                return own;
+            }
+
+            return bindings(self.server, service, |module| module.kind == ModuleKind::Base).collect();
+        }
+
+        bindings(self.server, service, |module| module.kind != ModuleKind::Test).collect()
+    }
+
+    /// Reaches the `dispose` of each class `binding` builds its service from.
+    fn end(&mut self, binding: &BindingMetadata) {
         let codebase = self.server.codebase();
         let dispose = word("dispose");
-        for class in bound(self.server, service, |kind| kind != ModuleKind::Test) {
+        for class in built(self.server, binding) {
             if codebase.class_implements(class, word(DISPOSABLE))
                 && let Some(owner) = codebase.get_declaring_method_class(class, dispose)
             {
@@ -623,7 +651,7 @@ impl<'s> Trace<'s> {
         };
         let mut run = given(self.chosen.iter().copied().filter(|chosen| self.is_under(*chosen, class)).collect());
         if run.is_empty() {
-            run = given(bound(self.server, class, |kind| kind != ModuleKind::Test));
+            run = given(self.serving(class).into_iter().flat_map(|binding| built(self.server, binding)).collect());
         }
         let has_body = self
             .method(class, method)
@@ -808,7 +836,7 @@ impl<'s> Trace<'s> {
             }
             let held = held_lines(&file, source.as_bytes());
             let _ = writeln!(shown, "\n=== {}\n{head}", String::from_utf8_lossy(&file.name));
-            for binding in bindings(self.server, class.name, |kind| kind != ModuleKind::Test) {
+            for binding in self.services.get(name).into_iter().flatten() {
                 let module = file_of(self.server, binding.span)?;
                 let (start, end) = (binding.span.start.offset, binding.span.end.offset);
                 let written = String::from_utf8_lossy(&module.sharp_source()[start as usize..end as usize]);
