@@ -1,6 +1,0 @@
-namespace App;
-
-internal struct HomeRoute
-{
-    public HomeRoute() {}
-}

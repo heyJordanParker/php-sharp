@@ -1,9 +1,0 @@
-namespace App;
-
-internal enum Piece
-{
-    case Letter(string letter);
-    case Every;
-    case OneOf(string letters, bool negated);
-    case Repeated(Piece piece, int least);
-}
