@@ -5,10 +5,19 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use crate::clock::hrtime;
+use crate::hook::Hook;
 use crate::value::Text;
 
 /// A wait of at most the time it is given.
 type Pause = fn(Option<Duration>);
+
+/// What runs the database calls until one ends, in a program that started one. No other program links their event loop.
+static CALLS: Hook<fn(Option<Duration>) -> bool> = Hook::new();
+
+/// Makes [`sharp_wait`] run the database calls by `wait`, which says whether there was one to run.
+pub(crate) fn run_calls_with(wait: fn(Option<Duration>) -> bool) {
+    CALLS.set(wait);
+}
 
 thread_local! {
     /// The soonest time a paused call asked for since the last sleep.
@@ -55,7 +64,7 @@ pub extern "C" fn sharp_wait() {
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
-    if !crate::database::wait(longest)
+    if !CALLS.get().is_some_and(|wait| wait(longest))
         && let Some(longest) = longest
     {
         std::thread::sleep(longest);

@@ -30,6 +30,7 @@ use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
+use crate::hook::Hook;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
@@ -511,6 +512,7 @@ impl Reference {
             panic!("a WeakMap holds no key without an object number yet");
         };
         number.flags.set(number.flags.get() | WATCHED);
+        FREED.set(crate::classes::weak_map::freed);
 
         number.handle.get()
     }
@@ -2228,6 +2230,17 @@ pub extern "C" fn give_handle(handle: u32) {
     });
 }
 
+/// What lets go of an object that is freed, by its number, in a program that made a weak map or reference of one.
+static FREED: Hook<fn(u32)> = Hook::new();
+
+/// Has each map and weak reference that names an object let go of it as it is freed, by its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_weak_freed(number: u32) {
+    if let Some(freed) = FREED.get() {
+        freed(number);
+    }
+}
+
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
@@ -2256,7 +2269,7 @@ impl Number {
         let (handle, flags) = (self.handle.get(), self.flags.get());
         if handle != 0 && flags & WATCHED != 0 {
             self.flags.set(flags & !WATCHED);
-            crate::classes::weak_map::sharp_weak_freed(handle);
+            sharp_weak_freed(handle);
         }
     }
 

@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 
 use crate::compiled;
 use crate::cycles::Each;
+use crate::hook::Hook;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
@@ -53,6 +54,22 @@ impl Drop for Held {
     }
 }
 
+/// How a reference to a property reads and writes it, by the names of its class. Only a program that makes one links it.
+#[derive(Clone, Copy)]
+struct Properties {
+    read: fn(&Reference, &[u8]) -> Option<Mixed>,
+    /// Takes the object, the name of the property, the new value, and the class that declares the property.
+    write: fn(&Reference, &[u8], Mixed, &[u8]),
+}
+
+static PROPERTIES: Hook<Properties> = Hook::new();
+
+fn write_property(object: &Reference, name: &[u8], value: Mixed, declared_by: &[u8]) {
+    if let Some(value) = crate::names::write_field_by(object, name, value, declared_by, true) {
+        drop(crate::names::set_field(object, name, value));
+    }
+}
+
 impl Shared {
     #[must_use]
     pub fn new(value: Mixed) -> Self {
@@ -66,6 +83,7 @@ impl Shared {
     /// A reference to the property of the name of an object, which reads and writes the property as it is.
     #[must_use]
     pub fn of_property(object: Reference, name: Vec<u8>, declared_by: Vec<u8>) -> Self {
+        PROPERTIES.set(Properties { read: crate::names::property_value, write: write_property });
         let held = Held(Cell::new(Mixed::Null.into_slot()), Some((object, name, declared_by)));
 
         Self(Reference::new(held))
@@ -75,7 +93,7 @@ impl Shared {
     #[must_use]
     pub fn get(&self) -> Mixed {
         if let Some((object, name, _)) = self.property() {
-            return crate::names::property_value(object, name).unwrap_or(Mixed::Null);
+            return PROPERTIES.get().and_then(|held| (held.read)(object, name)).unwrap_or(Mixed::Null);
         }
 
         Mixed::of_slot(&self.held().get())
@@ -83,8 +101,8 @@ impl Shared {
 
     pub fn set(&self, value: Mixed) {
         if let Some((object, name, declared_by)) = self.property() {
-            if let Some(value) = crate::names::write_field_by(object, name, value, declared_by, true) {
-                drop(crate::names::set_field(object, name, value));
+            if let Some(held) = PROPERTIES.get() {
+                (held.write)(object, name, value, declared_by);
             }
 
             return;

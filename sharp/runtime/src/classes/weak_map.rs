@@ -1,5 +1,5 @@
 //! Zend/zend_weakrefs.c's `WeakMap`, which maps objects to values without holding them: an entry goes when its key is
-//! freed. A key's flags say a map holds it, so what frees it tells [`sharp_weak_freed`].
+//! freed. A key's flags say a map holds it, so what frees it runs [`freed`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -69,8 +69,7 @@ fn number(key: &Key) -> Option<u32> {
 }
 
 /// Drops the entries of an object that is freed, by its number, from every map that holds it.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_weak_freed(number: u32) {
+pub(crate) fn freed(number: u32) {
     weak_reference::freed(number);
     let maps = HELD.try_with(|held| held.borrow_mut().remove(&number)).ok().flatten().unwrap_or_default();
     let key = Key::Word(i64::from(number));

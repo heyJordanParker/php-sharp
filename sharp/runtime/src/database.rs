@@ -114,6 +114,7 @@ fn event_loop() -> Handle {
 
 /// Starts `work`, and gives the number its answer is kept under.
 fn start(work: impl Future<Output = Result<Answer, Failure>> + Send + 'static) -> i64 {
+    crate::waits::run_calls_with(wait);
     let here = here();
     let number = {
         let mut calls = lock(&here.calls);
@@ -150,7 +151,7 @@ pub async fn waited(longest: Option<Duration>) {
 
 /// Runs the thread's own loop until a call ends or `longest` passes. Gives false, having waited for nothing, when no
 /// call runs.
-pub(crate) fn wait(longest: Option<Duration>) -> bool {
+fn wait(longest: Option<Duration>) -> bool {
     if lock(&here().calls).running == 0 {
         return false;
     }
