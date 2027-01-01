@@ -1209,7 +1209,25 @@ impl<T: 'static> List<T> {
 
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
-        Self(Reference::new(Elements::new(elements)), PhantomData)
+        let mut elements = ManuallyDrop::new(elements);
+        let (start, length) = (elements.as_mut_ptr(), elements.len());
+        let capacity = places(elements.capacity());
+        let mut object = Box::<Object<Elements<T>>>::new_uninit();
+        let place = object.as_mut_ptr();
+        // Each field is written in its place. A body written elsewhere first is read again in other pieces than it was
+        // written in, which a processor waits for.
+        // SAFETY: there is room for the object, a `Vec`'s pointer is never null, and every field is written.
+        let object = unsafe {
+            (&raw mut (*place).header).write(Header::of(Object::<Elements<T>>::TABLE));
+            (&raw mut (*place).body.start).write(NonNull::new_unchecked(start));
+            (&raw mut (*place).body.length).write(length);
+            (&raw mut (*place).body.capacity).write(capacity);
+            (&raw mut (*place).body.around).write(Around::NOTHING);
+
+            object.assume_init()
+        };
+
+        Self(Reference(NonNull::from(Box::leak(object)).cast()), PhantomData)
     }
 
     /// How many hold the list.
