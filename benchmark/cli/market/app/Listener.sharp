@@ -1,6 +1,0 @@
-namespace App;
-
-internal interface Listener
-{
-    void traded(Trade trade);
-}
