@@ -145,6 +145,7 @@ pub fn find(name: &[u8]) -> Option<Mixed> {
         .with_borrow(|defined| defined.get(&key).cloned())
         .or_else(|| constants::constant(&key).map(value))
         .or_else(|| standard_stream(&key))
+        .or_else(|| (key == b"PHP_BINARY").then(|| Mixed::String(Text::new(crate::builtin::binary()))))
 }
 
 /// The class and the constant `Class::NAME` says.
