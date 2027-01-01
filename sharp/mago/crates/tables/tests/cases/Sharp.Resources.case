@@ -1,0 +1,24 @@
+namespace Sharp;
+
+extern global.is_resource uses none;
+
+public class Resources
+{
+    public void checked(Any handle)
+    {
+        if (!global.is_resource(handle)) {
+            return;
+        }
+        global.fclose(handle);
+    }
+
+    public void unchecked(Any handle) => global.fclose(handle); // expect: mixed-argument
+
+    public void broken(Any handle)
+    {
+        if (!global.is_resource([1.5])) { // expect: redundant-condition
+            return;
+        }
+        global.fclose(handle); // expect: mixed-argument
+    }
+}

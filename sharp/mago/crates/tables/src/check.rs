@@ -1243,7 +1243,8 @@ impl Checker<'_> {
 
     fn take(&mut self, value: TypeId, wanted: TypeId, at: At, code: &'static str, nullable: &'static str) {
         // What is written `Any` says nothing of the value, so it goes only where `Any` does.
-        if self.untyped(value) && !self.types.is_any(wanted) && !self.untyped(wanted) {
+        let resource = self.types.is_resource(wanted);
+        if self.untyped(value) && (resource || !self.types.is_any(wanted)) && !self.untyped(wanted) {
             let code = match code {
                 "invalid-argument" => Some("mixed-argument"),
                 "invalid-return-statement" => Some("mixed-return-statement"),
@@ -2351,6 +2352,13 @@ impl Checker<'_> {
                     }
                 }
             }
+            NodeKind::MethodCall => {
+                let tested = self.resource_tested(condition);
+                if let Some(local) = tested.and_then(|tested| self.read(tested)) {
+                    let test = (1 << 32) | u64::from(self.types.resource());
+                    out.push(Atom { local: local as u32, test, holds: yes });
+                }
+            }
             NodeKind::ConstantAccess => {
                 if let Some(local) = self.read(condition) {
                     out.push(Atom { local: local as u32, test: u64::MAX, holds: yes });
@@ -2358,6 +2366,22 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    /// The value `global.is_resource(…)` tests, when `at` is that call.
+    fn resource_tested(&mut self, at: At) -> Option<At> {
+        let parts = self.parts(at);
+        let (&before, &after) = (parts.first()?, parts.get(1)?);
+        if self.kind(at) != NodeKind::MethodCall || !self.global(before) {
+            return None;
+        }
+        let called = self.name(after);
+        if self.text(called) != b"is_resource" {
+            return None;
+        }
+        let argument = *self.parts(self.child(at, NodeKind::ArgumentList)?).first()?;
+
+        self.parts(argument).last().copied()
     }
 
     /// Whether `at` is true or false from what is written alone.
@@ -2370,6 +2394,12 @@ impl Checker<'_> {
                 _ => None,
             },
             NodeKind::Parenthesized => self.constant(*parts.first()?),
+            // A list is no resource.
+            NodeKind::MethodCall => {
+                let tested = self.resource_tested(at)?;
+
+                (self.kind(tested) == NodeKind::Array).then_some(false)
+            }
             NodeKind::UnaryPrefix if parts.len() == 2 && self.text(self.name(parts[0])) == b"!" => {
                 self.constant(parts[1]).map(|inner| !inner)
             }
