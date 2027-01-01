@@ -1,8 +1,0 @@
-namespace Sharp;
-
-import DivisionByZeroError;
-
-public class DivideByZeroException : DivisionByZeroError
-{
-    public DivideByZeroException(string message, Throwable? previous = null) : super(message, 0, previous) {}
-}

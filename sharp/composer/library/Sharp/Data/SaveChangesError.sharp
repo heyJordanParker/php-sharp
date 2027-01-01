@@ -1,6 +1,0 @@
-namespace Sharp.Data;
-
-public class SaveChangesError : IOException
-{
-    public SaveChangesError(string message, Throwable? previous = null) : super(message, previous) {}
-}
