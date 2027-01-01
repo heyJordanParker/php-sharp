@@ -1,0 +1,23 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let one = Grid.made(48, 3);
+        const two = Grid.made(48, 7);
+        for (let turn = 0; turn < 8; turn++) {
+            one = one.times(two).turned().scaled(0.02).plus(two);
+        }
+        this.console.writeLine(`${(int) (one.trace() * 1000.0)} ${(int) (one.at(3, 5) * 1000.0)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,44 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, Function<int(int, int)>> actions = [
+            "add": (one, two) => one + two,
+            "subtract": (one, two) => one - two,
+            "scale": (one, two) => one * two % 10007,
+            "least": (one, two) => one < two ? one : two,
+            "mix": (one, two) => (one * 31 + two) % 65521,
+        ];
+        const names = actions.keys().toList();
+        List<[string, int]> steps = [];
+        let x = 83;
+        for (let i = 0; i < 1000; i++) {
+            x = x * 48271 % 2147483647;
+            steps.add([names[x % 5], x % 97]);
+        }
+        let held = 1;
+        let missed = 0;
+        for (let turn = 0; turn < 300; turn++) {
+            for (const [name, by] of steps) {
+                const action = actions[name] ?? null;
+                if (action == null) {
+                    missed++;
+                    continue;
+                }
+                held = action(held, by);
+            }
+        }
+        this.console.writeLine(`${held} ${missed}`);
+
+        return ExitCode.success;
+    }
+}

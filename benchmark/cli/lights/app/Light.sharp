@@ -1,0 +1,32 @@
+namespace App;
+
+internal class Light
+{
+    private Phase phase = Phase.Red;
+    private int left = 1;
+
+    internal Light(
+        private int long,
+        private int short,
+    ) {}
+
+    internal Phase tick()
+    {
+        this.left--;
+        if (this.left <= 0) {
+            const before = this.phase;
+            this.phase = match (before) {
+                Phase.Red => Phase.Green,
+                Phase.Green => Phase.Yellow,
+                Phase.Yellow => Phase.Red,
+            };
+            this.left = match (before) {
+                Phase.Red => this.long,
+                Phase.Green => this.short,
+                Phase.Yellow => this.long + this.short,
+            };
+        }
+
+        return this.phase;
+    }
+}

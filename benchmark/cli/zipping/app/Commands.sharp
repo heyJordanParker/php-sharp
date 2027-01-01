@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> prices = [];
+        List<int> counts = [];
+        let x = 29;
+        for (let i = 0; i < 5000; i++) {
+            x = x * 48271 % 2147483647;
+            prices.add(x % 500 + 1);
+            counts.add(x / 500 % 9);
+        }
+        let sum = 0;
+        for (let turn = 0; turn < 60; turn++) {
+            const sold = prices.zip(counts)
+                .filter((pair) => pair[1] > turn % 4)
+                .map((pair) => pair[0] * pair[1]);
+            const weeks = sold.chunked(7).map((week) => week.sumOf((one) => one));
+            const rises = weeks.windowed(2).filter((pair) => pair[1] > pair[0]).count();
+            const [high, low] = weeks.partition((week) => week > 9000);
+            sum = (sum * 31 + rises * 7 + high.count() * 3 + low.count()) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

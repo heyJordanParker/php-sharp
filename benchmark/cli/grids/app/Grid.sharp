@@ -1,0 +1,73 @@
+namespace App;
+
+internal class Grid
+{
+    private Grid(
+        private int size,
+        private List<float> cells,
+    ) {}
+
+    internal static Grid made(int size, int seed)
+    {
+        List<float> cells = [];
+        let x = seed;
+        for (let i = 0; i < size * size; i++) {
+            x = x * 48271 % 2147483647;
+            cells.add((x % 100) / 50.0);
+        }
+
+        return new Grid(size, cells);
+    }
+
+    internal float at(int row, int column) => this.cells[row * this.size + column];
+
+    internal Grid times(Grid other)
+    {
+        List<float> cells = [];
+        for (let row = 0; row < this.size; row++) {
+            for (let column = 0; column < this.size; column++) {
+                let sum = 0.0;
+                for (let k = 0; k < this.size; k++) {
+                    sum += this.at(row, k) * other.at(k, column);
+                }
+                cells.add(sum);
+            }
+        }
+
+        return new Grid(this.size, cells);
+    }
+
+    internal Grid turned()
+    {
+        List<float> cells = [];
+        for (let row = 0; row < this.size; row++) {
+            for (let column = 0; column < this.size; column++) {
+                cells.add(this.at(column, row));
+            }
+        }
+
+        return new Grid(this.size, cells);
+    }
+
+    internal Grid scaled(float by) => new Grid(this.size, this.cells.map((cell) => cell * by));
+
+    internal Grid plus(Grid other)
+    {
+        List<float> cells = [];
+        for (let i = 0; i < this.cells.count(); i++) {
+            cells.add(this.cells[i] + other.cells[i]);
+        }
+
+        return new Grid(this.size, cells);
+    }
+
+    internal float trace()
+    {
+        let sum = 0.0;
+        for (let i = 0; i < this.size; i++) {
+            sum += this.at(i, i);
+        }
+
+        return sum;
+    }
+}

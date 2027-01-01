@@ -1,0 +1,8 @@
+namespace App;
+
+internal enum Phase
+{
+    case Red;
+    case Green;
+    case Yellow;
+}

@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const words = ["stone", "river", "lantern", "no", "émigré", "windmill", "a"];
+        let x = 57;
+        let length = 0;
+        let same = 0;
+        let last = "";
+        for (let turn = 0; turn < 3000; turn++) {
+            List<string> line = [];
+            for (let i = 0; i < 12; i++) {
+                x = x * 48271 % 2147483647;
+                line.add(words[x % 7]);
+            }
+            const text = line.join(" ");
+            const turned = text.split(" ").reversed().map((word) => word.characters().reversed().join("")).join(" ");
+            const back = turned.characters().reversed().join("");
+            same += back == text ? 1 : 0;
+            length += turned.length();
+            last = turned;
+        }
+        this.console.writeLine(`${length} ${same} ${last}`);
+
+        return ExitCode.success;
+    }
+}

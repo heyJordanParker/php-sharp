@@ -1,0 +1,54 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int hashed(string text)
+    {
+        let hash = 2166136261;
+        for (const point of text.codePoints()) {
+            hash = (hash ^ point) * 16777619 & 0xFFFFFFFF;
+        }
+
+        return hash;
+    }
+
+    private static int mixed(int value)
+    {
+        let held = value & 0xFFFFFFFF;
+        held = held ^ held >> 16;
+        held = held * 0x45D9F3B & 0xFFFFFFFF;
+        held = held ^ held >> 13;
+        held = held * 0x119DE1F3 & 0xFFFFFFFF;
+
+        return held ^ held >> 16;
+    }
+
+    public ExitCode main()
+    {
+        List<int> buckets = [];
+        for (let i = 0; i < 64; i++) {
+            buckets.add(0);
+        }
+        let sum = 0;
+        for (let i = 0; i < 60000; i++) {
+            const hash = Commands.hashed(`user-${i}@example.com`);
+            const place = Commands.mixed(hash) % 64;
+            buckets[place] = buckets[place] + 1;
+            sum = (sum + hash) % 1000000007;
+        }
+        let most = 0;
+        for (const count of buckets) {
+            most = count > most ? count : most;
+        }
+        this.console.writeLine(`${sum} ${most}`);
+
+        return ExitCode.success;
+    }
+}

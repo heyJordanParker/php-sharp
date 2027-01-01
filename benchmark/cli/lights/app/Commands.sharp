@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Light> lights = [];
+        for (let i = 0; i < 200; i++) {
+            lights.add(new Light(i % 7 + 3, i % 3 + 1));
+        }
+        Map<Phase, int> seen = [:];
+        let passed = 0;
+        for (let tick = 0; tick < 3000; tick++) {
+            for (const light of lights) {
+                const phase = light.tick();
+                passed += match (phase) {
+                    Phase.Red => 0,
+                    Phase.Green => 2,
+                    Phase.Yellow => 1,
+                };
+                if (tick % 100 == 0) {
+                    seen[phase] = (seen[phase] ?? 0) + 1;
+                }
+            }
+        }
+        this.console.writeLine(`${passed} ${seen[Phase.Red] ?? 0} ${seen[Phase.Green] ?? 0} ${seen[Phase.Yellow] ?? 0}`);
+
+        return ExitCode.success;
+    }
+}
