@@ -1232,6 +1232,18 @@ network_retries() {
     return 1
   fi
 }
+# `sharp` is the only command PHP# ships, and `mago analyze`, `mago lint`, `mago compile` and `mago guard` no longer run, yet
+# the source of sharp/mago still names them in the text it prints and writes, and an agent that reads that text is sent to a
+# command that does not exist. No file of sharp/mago/src names a `mago` command.
+source_names_no_mago_command() {
+  local found
+  found="$(git -C "$root" grep -nE 'mago (analyze|lint|compile|guard)' -- sharp/mago/src || true)"
+  if [[ -n $found ]]; then
+    echo "$(wc -l <<< "$found" | tr -d ' ') lines of sharp/mago/src name a mago command, as these do:" >&2
+    head -n 6 <<< "$found" >&2
+    return 1
+  fi
+}
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
@@ -2227,6 +2239,7 @@ gate_workflows() {
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
+  step source_names_no_mago_command
   step artifact_uploads_retry
   step publish_package_makes_no_draft
   step network_reads
