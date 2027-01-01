@@ -51,6 +51,49 @@ pub use sharp_classes::STANDARD_ROOT_CLASSES;
 /// as `[Import("levenshtein")]`.
 pub const IMPORT: &str = "Sharp\\Interop\\Import";
 
+/// What a C number or string type of `Sharp.Interop` holds.
+///
+/// It is a library struct over an `int`, a `float` or a `string`, which a PHP# value of that kind passes to where a
+/// declaration of `extern "C"` takes it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CBacking {
+    Int,
+    Float,
+    String,
+}
+
+/// The backing of the `Sharp.Interop` type named `name`, or `None` for any other class.
+#[must_use]
+pub fn c_backing(name: &[u8]) -> Option<CBacking> {
+    let short = name.strip_prefix(b"\\").unwrap_or(name).strip_prefix(b"Sharp\\Interop\\")?;
+
+    match short {
+        b"Int8" | b"Int16" | b"Int32" | b"Int64" | b"UInt8" | b"UInt16" | b"UInt32" | b"UInt64" | b"ISize"
+        | b"USize" => Some(CBacking::Int),
+        b"Float32" | b"Float64" => Some(CBacking::Float),
+        b"CString" => Some(CBacking::String),
+        _ => None,
+    }
+}
+
+/// The bytes and the sign of the integer type of `Sharp.Interop` that `name` is, as `(4, true)` for `Int32`.
+#[must_use]
+pub fn c_integer(name: &[u8]) -> Option<(u8, bool)> {
+    let short = name.strip_prefix(b"\\").unwrap_or(name).strip_prefix(b"Sharp\\Interop\\")?;
+
+    Some(match short {
+        b"Int8" => (1, true),
+        b"Int16" => (2, true),
+        b"Int32" => (4, true),
+        b"Int64" | b"ISize" => (8, true),
+        b"UInt8" => (1, false),
+        b"UInt16" => (2, false),
+        b"UInt32" => (4, false),
+        b"UInt64" | b"USize" => (8, false),
+        _ => return None,
+    })
+}
+
 /// The attribute that declares a global function of the name its argument gives, which calls the static method it marks,
 /// spec section 23, as `[Export("auth_redirect")]`.
 pub const EXPORT: &str = "Sharp\\Interop\\Export";

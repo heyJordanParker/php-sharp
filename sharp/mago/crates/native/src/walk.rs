@@ -164,6 +164,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
+        | Expression::Foreign(_, _, _, values)
         | Expression::List(_, values) => {
             for value in values {
                 each(value, found);
@@ -399,6 +400,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
+        | Expression::Foreign(_, _, _, values)
         | Expression::List(_, values) => {
             for value in values {
                 found(Child::Expression(value));

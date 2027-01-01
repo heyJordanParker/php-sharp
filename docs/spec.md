@@ -7375,6 +7375,22 @@ public class Layout
 
 **An import never carries `uses`,** because a library's effect lives in its one `extern` declaration (section 29).
 
+### Functions of C
+
+Write `extern "C"` on a body-less `public`, `internal` or `private` `static` method of a class to call the C function of its name, with no wrapper:
+
+<!-- example c-function: ignore a call of C needs the native build, which plain PHP's engine lacks -->
+```csharp
+import Sharp.Interop.Int32;
+
+internal static class Libc
+{
+    internal static extern "C" Int32 abs(Int32 value);   // compiles: calls C's abs
+}
+```
+
+**The method's signature states the C ABI.** Each parameter and the result is a number type of `Sharp.Interop` (`Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `ISize`, `USize`, `Float32` or `Float64`), or `void` for a result. These are library structs that wrap `value`, and no checker primitives. An `int` or a `float` passes to one with no cast, and an `int` that its width doesn't hold throws `ArgumentOutOfRangeException`, as `Libc.abs(3000000000)` does. A C result arrives as its struct, and `.value` gives the `int` or `float`. This differs from the `extern` modifier without a string, which declares a plain PHP member (section 29), and from `extern Class.method uses …;`, which states the effects of a method.
+
 ### Standard library namespaces
 
 Import a standard library class from its domain under `Sharp`, as `import Sharp.Encoding.Json;`.

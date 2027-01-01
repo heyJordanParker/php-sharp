@@ -24,9 +24,12 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_names::CBacking;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
+use mago_names::c_backing;
+use mago_names::c_integer;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::Types;
 use mago_span::HasSpan;
@@ -5305,6 +5308,104 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// The body of a method that is `extern "C"`: it checks that each `int` it takes fits the width its C type has, and
+    /// calls the C function of its name with them.
+    fn foreign(
+        &self,
+        body: &Body<'_>,
+        name: Span,
+        at: &MethodBody<'_>,
+    ) -> Result<Option<Vec<mir::Statement>>, Unsupported> {
+        let mut methods = Node::Program(self.checked.program()).filter_map(|node| match node {
+            Node::Method(method) if method.name.span == name => Some(*method),
+            _ => None,
+        });
+        let Some(method) = methods.pop() else { return Ok(None) };
+        if !method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::ExternC(..))) {
+            return Ok(None);
+        }
+        let names = self.checked.names();
+        let c_type = |hint: &Hint<'_>| -> Option<mir::CType> {
+            let Hint::Identifier(name) = hint else { return matches!(hint, Hint::Void(_)).then_some(mir::CType::Void) };
+            let name = names.get(name);
+            if let Some((bytes, signed)) = c_integer(name) {
+                return Some(mir::CType::Integer { bytes, signed });
+            }
+            match c_backing(name) {
+                Some(CBacking::Float) => Some(mir::CType::Float { bytes: if name.ends_with(b"32") { 4 } else { 8 } }),
+                _ => None,
+            }
+        };
+        let parameters = &method.parameter_list;
+        let mut checks = Vec::new();
+        let (mut types, mut values) = (Vec::new(), Vec::new());
+        for parameter in &parameters.parameters {
+            let Some(kind) = parameter.hint.as_ref().and_then(c_type) else {
+                return self.refuse(parameter, "A type of an `extern \"C\"` method that the native build can pass");
+            };
+            let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
+            let Some((value, _)) = body.read(name) else {
+                return self.refuse(parameter, "A parameter of an `extern \"C\"` method");
+            };
+            if let mir::CType::Integer { bytes, signed } = kind
+                && bytes < 8
+            {
+                let bits = u32::from(bytes) * 8;
+                let (low, high) =
+                    if signed { (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1) } else { (0, (1i64 << bits) - 1) };
+                let beyond = |binary, limit| {
+                    mir::Expression::Binary(
+                        binary,
+                        Type::Int,
+                        Box::new(value.clone()),
+                        Box::new(mir::Expression::Int(limit)),
+                    )
+                };
+                let outside = mir::Expression::Or(
+                    Box::new(beyond(mir::Binary::Less, low)),
+                    Box::new(beyond(mir::Binary::Greater, high)),
+                );
+                let written = match &parameter.hint {
+                    Some(Hint::Identifier(name)) => names.get(name),
+                    _ => b"",
+                };
+                let short = written.rsplit(|byte| *byte == b'\\').next().unwrap_or(written);
+                let message = format!(
+                    "`{}` holds a number from {low} to {high}, and the number is outside it.",
+                    String::from_utf8_lossy(short),
+                );
+                let exception = mir::Expression::Exception(
+                    mir::Exception::ArgumentOutOfRange,
+                    Box::new(mir::Expression::Text(message.into_bytes())),
+                );
+                checks.push(mir::Statement::If {
+                    condition: outside,
+                    then: vec![mir::Statement::Throw(exception)],
+                    otherwise: Vec::new(),
+                });
+            }
+            types.push(kind);
+            values.push(value);
+        }
+        let returns = match method.return_type_hint.as_ref().map(|hint| &hint.hint) {
+            Some(hint) => c_type(hint),
+            None => None,
+        };
+        let Some(returns) = returns else {
+            return self.refuse(at, "A result of an `extern \"C\"` method that the native build can read");
+        };
+        let symbol = String::from_utf8_lossy(method.name.value).into_owned();
+        let called = mir::Expression::Foreign(symbol, types, returns, values);
+        let last = if returns == mir::CType::Void {
+            mir::Statement::Evaluate(called)
+        } else {
+            mir::Statement::Return(Some(called))
+        };
+        checks.push(last);
+
+        Ok(Some(checks))
+    }
+
     /// The class whose declaration holds the offset.
     fn enclosing(&self, offset: u32) -> Option<Vec<u8>> {
         let classes = Node::Program(self.checked.program()).filter_map(|node| match node {
@@ -6069,6 +6170,12 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             if object.name.as_bytes().eq_ignore_ascii_case(number::MODE) {
                 return Some(Concrete::Value(Type::Int));
+            }
+            match c_backing(object.name.as_bytes()) {
+                Some(CBacking::Int) => return Some(Concrete::Value(Type::Int)),
+                Some(CBacking::Float) => return Some(Concrete::Value(Type::Float)),
+                Some(CBacking::String) => return Some(Concrete::Value(Type::Text)),
+                None => {}
             }
             let types = object
                 .type_parameters
@@ -7860,6 +7967,14 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::MODE) => {
                 Written::Value(Type::Int)
             }
+            // A C number or string type of `Sharp.Interop` is held as the `int`, `float` or `string` it holds.
+            Hint::Identifier(name) if c_backing(self.checked.names().get(name)).is_some() => {
+                Written::Value(match c_backing(self.checked.names().get(name)) {
+                    Some(CBacking::Float) => Type::Float,
+                    Some(CBacking::String) => Type::Text,
+                    _ => Type::Int,
+                })
+            }
             // A name the resolver gives no class, as a built-in type's.
             Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
                 Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
@@ -8731,6 +8846,9 @@ impl<'program, 'check> Front<'program, 'check> {
                         mir::Expression::Runtime("sharp_command_line", Type::List(mir::Element::Counted), Vec::new());
 
                     vec![mir::Statement::Return(Some(called))]
+                }
+                MethodBody::Abstract(_) if let Some(statements) = self.foreign(&body, method.name_span, code)? => {
+                    statements
                 }
                 MethodBody::Abstract(_) => match (self.imported(method.name_span), method.parameters) {
                     (Some(function), Some(parameters)) => {
@@ -11657,6 +11775,18 @@ impl<'program, 'check> Front<'program, 'check> {
             },
             Expression::Access(Access::Property(access)) if self.chains(body, access.object) => {
                 self.safe_property(body, expression, access.object, &access.property)?
+            }
+            // A C number or string type of `Sharp.Interop` is held as the value it holds, which `value` reads as it is.
+            Expression::Access(Access::Property(access))
+                if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if name.value == b"value")
+                    && self
+                        .checked
+                        .types()
+                        .expression_type(access.object)
+                        .get_single_named_object()
+                        .is_some_and(|object| c_backing(object.name.as_bytes()).is_some()) =>
+            {
+                self.expression(body, access.object)?
             }
             Expression::Access(Access::Property(access)) => {
                 if names_global(access.object)

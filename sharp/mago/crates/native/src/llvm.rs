@@ -67,6 +67,7 @@ use crate::link::MACOS;
 use crate::live::BY_NAME;
 use crate::mir;
 use crate::mir::Binary;
+use crate::mir::CType;
 use crate::mir::CaseValue;
 use crate::mir::Catch;
 use crate::mir::Class;
@@ -3080,6 +3081,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The values of `expressions`, each kept while the ones after it are worked out.
+    /// The LLVM integer type of a C integer of that many bytes.
+    fn c_integer(&self, bytes: u8) -> IntType<'context> {
+        match bytes {
+            1 => self.context.i8_type(),
+            2 => self.context.i16_type(),
+            4 => self.context.i32_type(),
+            _ => self.context.i64_type(),
+        }
+    }
+
     fn values(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
         expressions
             .iter()
@@ -4775,6 +4786,59 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let after = self.block("after_leave");
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
+            }
+            Expression::Foreign(symbol, parameters, returns, arguments) => {
+                let mark = self.kept.len();
+                let arguments = self.values(arguments)?;
+                self.kept.truncate(mark);
+                let mut passed: Vec<BasicValueEnum<'context>> = Vec::with_capacity(arguments.len());
+                for (argument, kind) in arguments.into_iter().zip(parameters) {
+                    passed.push(match kind {
+                        CType::Integer { bytes, .. } if *bytes < 8 => self
+                            .builder
+                            .build_int_truncate(argument.into_int_value(), self.c_integer(*bytes), "")?
+                            .into(),
+                        CType::Float { bytes: 4 } => self
+                            .builder
+                            .build_float_trunc(argument.into_float_value(), self.context.f32_type(), "")?
+                            .into(),
+                        _ => argument,
+                    });
+                }
+                let types: Vec<BasicMetadataTypeEnum<'context>> =
+                    passed.iter().map(|value| value.get_type().into()).collect();
+                let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
+                let given: Option<BasicTypeEnum<'context>> = match returns {
+                    CType::Integer { bytes, .. } => Some(self.c_integer(*bytes).into()),
+                    CType::Float { bytes: 4 } => Some(self.context.f32_type().into()),
+                    CType::Float { .. } => Some(self.context.f64_type().into()),
+                    CType::Void => None,
+                };
+                let function = self.module.get_function(symbol).unwrap_or_else(|| {
+                    let signature = match given {
+                        Some(given) => given.fn_type(&types, false),
+                        None => self.context.void_type().fn_type(&types, false),
+                    };
+                    self.module.add_function(symbol, signature, None)
+                });
+                let call = self.builder.build_call(function, &passed, "")?;
+                let Some(result) = call.try_as_basic_value().basic() else { return Ok(None) };
+
+                return Ok(Some(match returns {
+                    CType::Integer { bytes, signed } if *bytes < 8 => {
+                        let word = self.context.i64_type();
+                        let number = result.into_int_value();
+                        if *signed {
+                            self.builder.build_int_s_extend(number, word, "")?.into()
+                        } else {
+                            self.builder.build_int_z_extend(number, word, "")?.into()
+                        }
+                    }
+                    CType::Float { bytes: 4 } => {
+                        self.builder.build_float_ext(result.into_float_value(), self.context.f64_type(), "")?.into()
+                    }
+                    _ => result,
+                }));
             }
             Expression::Given(symbol, returns, arguments) => {
                 let mark = self.kept.len();

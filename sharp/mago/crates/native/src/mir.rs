@@ -836,6 +836,8 @@ pub enum Expression {
     Parallel(FunctionId, Vec<Expression>, Box<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
+    /// Calls the C function of the name, whose parameters and result are the C types written, with the arguments.
+    Foreign(String, Vec<CType>, CType, Vec<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.
     Mutate(&'static str, Box<Place>, Vec<Expression>, Option<Type>),
     /// Calls the method of the name on the first argument, an object of no known class, which the table of names finds
@@ -1026,6 +1028,14 @@ pub enum Binary {
     BitwiseXor,
     ShiftLeft,
     ShiftRight,
+}
+
+/// A C type that a call of an `extern "C"` method passes or gets back, of the width its declaration gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CType {
+    Integer { bytes: u8, signed: bool },
+    Float { bytes: u8 },
+    Void,
 }
 
 /// PHP's operators on values of any type, in the order sharp/runtime's `sharp_mixed_operator` numbers them.
