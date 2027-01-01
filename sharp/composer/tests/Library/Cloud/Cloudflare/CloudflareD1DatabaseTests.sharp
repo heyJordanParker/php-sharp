@@ -1,0 +1,242 @@
+namespace Sharp.Tests.Cloud.Cloudflare;
+
+import Sharp.Cloud.Cloudflare.CloudflareD1Database;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Sharp.Tests.Cloud.Cloudflare
+{
+    singleton ScriptedHttp = ScriptedHttp;
+    singleton Http(ScriptedHttp http) = http;
+    singleton CloudflareD1Database(Http http) = new CloudflareD1Database(
+        http,
+        "acc",
+        "db1",
+        new Secret<string>("api-token"),
+    );
+}
+
+public synchronized final class CloudflareD1DatabaseTests
+{
+    private const string QUERY = "https://api.cloudflare.com/client/v4/accounts/acc/d1/database/db1/query";
+
+    public CloudflareD1DatabaseTests(
+        private ScriptedHttp http,
+        private CloudflareD1Database database,
+    ) {}
+
+    [Test]
+    public async void queryReadsTheRowsAndBindsTheParameters()
+    {
+        this.http.script([
+            CloudflareD1DatabaseTests.answer([["id": 1, "name": "ada"], ["id": 2, "name": "grace"]]),
+        ]);
+
+        const rows = await this.database.query("SELECT * FROM users WHERE active = ?", [true]);
+
+        Expect.that(this.http.sent[0].method == HttpMethod.Post);
+        Expect.that(this.http.sent[0].url == CloudflareD1DatabaseTests.QUERY);
+        Expect.that(this.http.sent[0].headers["authorization"] == "Bearer api-token");
+        Expect.that(
+            this.http.sent[0].body?.toText() == "{\"sql\":\"SELECT * FROM users WHERE active = ?\",\"params\":[1]}",
+        );
+        Expect.that(rows == [["id": 1, "name": "ada"], ["id": 2, "name": "grace"]]);
+    }
+
+    [Test]
+    public async void queryFirstAndScalarReadTheFirstRow()
+    {
+        this.http.script([
+            CloudflareD1DatabaseTests.answer([["id": 7, "name": "ada"]]),
+            CloudflareD1DatabaseTests.answer([["total": 41]]),
+            CloudflareD1DatabaseTests.answer([]),
+        ]);
+
+        const first = await this.database.queryFirst("SELECT * FROM users LIMIT 1");
+        const total = await this.database.scalar("SELECT count(*) AS total FROM users");
+        const none = await this.database.queryFirst("SELECT * FROM users WHERE id = ?", [0]);
+
+        Expect.that(first == ["id": 7, "name": "ada"]);
+        Expect.that(total == 41);
+        Expect.that(none == null);
+    }
+
+    [Test]
+    public async void executeGivesTheRowsItChanged()
+    {
+        this.http.script([CloudflareD1DatabaseTests.answer([], 3)]);
+
+        const changed = await this.database.execute("UPDATE users SET active = 0");
+
+        Expect.that(changed == 3);
+        Expect.that(this.http.sent.count() == 1);
+    }
+
+    [Test]
+    public async void aTransactionSendsAllItsWritesAsOneAtomicBatch()
+    {
+        this.http.script([
+            CloudflareD1DatabaseTests.json([
+                "success": true,
+                "result": [
+                    ["success": true, "results": [], "meta": ["changes": 1]],
+                    ["success": true, "results": [], "meta": ["changes": 1]],
+                ],
+            ]),
+        ]);
+
+        const written =
+            await this.database.transaction(async () => {
+                const first = await this.database.execute("INSERT INTO ledger (amount) VALUES (?)", [-10]);
+                const second = await this.database.execute("INSERT INTO ledger (amount) VALUES (?)", [10]);
+
+                return first + second;
+            });
+
+        Expect.that(written == 0);
+        Expect.that(this.http.sent.count() == 1);
+        Expect.that(this.http.sent[0].url == CloudflareD1DatabaseTests.QUERY);
+        Expect.that(
+            this.http.sent[0].body?.toText()
+            == "{\"batch\":[{\"sql\":\"INSERT INTO ledger (amount) VALUES (?)\",\"params\":[-10]},{\"sql\":\"INSERT INTO ledger (amount) VALUES (?)\",\"params\":[10]}]}",
+        );
+    }
+
+    [Test]
+    public async void aTransactionThatThrowsSendsNothing()
+    {
+        this.http.script([]);
+        string refused = "";
+
+        try {
+            await this.database.transaction(async () => {
+                await this.database.execute("INSERT INTO ledger (amount) VALUES (1)");
+
+                throw new InvalidOperationException("stop");
+            });
+        } catch (InvalidOperationException failure) {
+            refused = failure.getMessage();
+        }
+
+        Expect.that(refused == "stop");
+        Expect.that(this.http.sent.isEmpty());
+    }
+
+    [Test]
+    public async void aBatchD1RefusesFailsTheTransactionAndTheNextOneStartsEmpty()
+    {
+        this.http.script([
+            CloudflareD1DatabaseTests.json([
+                "success": false,
+                "errors": [["code": 7500, "message": "UNIQUE constraint failed: ledger.id"]],
+            ], 400),
+            CloudflareD1DatabaseTests.answer([]),
+        ]);
+        string refused = "";
+
+        try {
+            await this.database.transaction(async () => {
+                await this.database.execute("INSERT INTO ledger (id) VALUES (1)");
+            });
+        } catch (IOException failure) {
+            refused = failure.getMessage();
+        }
+        await this.database.transaction(async () => {
+            await this.database.execute("INSERT INTO ledger (id) VALUES (2)");
+        });
+
+        Expect.that(
+            refused
+            == "CloudflareD1Database.commit: Cloudflare refused the request with 400: 7500: UNIQUE constraint failed: ledger.id",
+        );
+        Expect.that(
+            this.http.sent[0].body?.toText()
+            == "{\"batch\":[{\"sql\":\"INSERT INTO ledger (id) VALUES (1)\",\"params\":[]}]}",
+        );
+        Expect.that(
+            this.http.sent[1].body?.toText()
+            == "{\"batch\":[{\"sql\":\"INSERT INTO ledger (id) VALUES (2)\",\"params\":[]}]}",
+        );
+    }
+
+    [Test]
+    public async void aReadInATransactionIsSentAtOnceAndTheWritesWait()
+    {
+        this.http.script([
+            CloudflareD1DatabaseTests.answer([["balance": 90]]),
+            CloudflareD1DatabaseTests.answer([]),
+        ]);
+
+        await this.database.transaction(async () => {
+            await this.database.execute("UPDATE accounts SET balance = 80");
+            await this.database.scalar("SELECT balance FROM accounts");
+        });
+
+        Expect.that(this.http.sent.count() == 2);
+        Expect.that(this.http.sent[0].body?.toText() == "{\"sql\":\"SELECT balance FROM accounts\",\"params\":[]}");
+        Expect.that(
+            this.http.sent[1].body?.toText()
+            == "{\"batch\":[{\"sql\":\"UPDATE accounts SET balance = 80\",\"params\":[]}]}",
+        );
+    }
+
+    [Test]
+    public async void aNestedTransactionThatThrowsDropsOnlyItsOwnWrites()
+    {
+        this.http.script([CloudflareD1DatabaseTests.answer([])]);
+
+        await this.database.transaction(async () => {
+            await this.database.execute("INSERT INTO ledger (id) VALUES (1)");
+            try {
+                await this.database.transaction(async () => {
+                    await this.database.execute("INSERT INTO ledger (id) VALUES (2)");
+
+                    throw new InvalidOperationException("inner");
+                });
+            } catch (InvalidOperationException failure) {
+            }
+            await this.database.execute("INSERT INTO ledger (id) VALUES (3)");
+        });
+
+        Expect.that(
+            this.http.sent[0].body?.toText()
+            == "{\"batch\":[{\"sql\":\"INSERT INTO ledger (id) VALUES (1)\",\"params\":[]},{\"sql\":\"INSERT INTO ledger (id) VALUES (3)\",\"params\":[]}]}",
+        );
+    }
+
+    [Test]
+    public async void interactiveTransactionStatementsAreRefusedAndNothingIsSent()
+    {
+        this.http.script([]);
+        List<string> refused = [];
+
+        for (const sql of ["BEGIN", "begin transaction", "COMMIT", "ROLLBACK", "SAVEPOINT a", "RELEASE a"]) {
+            try {
+                await this.database.execute(sql);
+            } catch (InvalidOperationException failure) {
+                refused.add(failure.getMessage());
+            }
+        }
+
+        Expect.that(refused.count() == 6);
+        Expect.that(
+            refused[0]
+            == "CloudflareD1Database: D1 has no interactive transaction, so `BEGIN` is refused. Call `Database.transaction`, which sends its statements as one atomic batch.",
+        );
+        Expect.that(this.http.sent.isEmpty());
+    }
+
+    private static HttpResponse answer(List<Map<string, Any?>> rows, int changes = 0) =>
+        CloudflareD1DatabaseTests.json([
+            "success": true,
+            "errors": [],
+            "result": [["success": true, "results": rows, "meta": ["changes": changes]]],
+        ]);
+
+    private static HttpResponse json(Map<string, Any?> body, int status = 200) =>
+        HttpResponse.json<Map<string, Any?>>(body, status);
+}

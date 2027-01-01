@@ -1,0 +1,149 @@
+namespace Sharp.Cloud.Cloudflare;
+
+import Sharp.Data.Database;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.Url;
+import Sharp.Security.Secret;
+
+/// A `Database` in one D1 database, over Cloudflare's REST API. D1 has no interactive transaction, so `transaction`
+/// holds each `execute` of its body, and commits them together as one atomic D1 batch. A read in it gives the database
+/// as committed, without the writes the body holds.
+public effect class CloudflareD1Database : Database
+{
+    private CloudflareApi api;
+    private string endpoint;
+    private bool open = false;
+    private bool reading = false;
+    private List<Map<string, Any?>> held = [];
+    private Map<string, int> marks = [:];
+
+    public CloudflareD1Database(Http http, string accountId, string databaseId, Secret<string> apiToken)
+    {
+        this.api = new CloudflareApi(http, apiToken);
+        this.endpoint = `/accounts/${Url.encode(accountId)}/d1/database/${Url.encode(databaseId)}/query`;
+    }
+
+    public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
+        await this.rows("query", sql, parameters);
+
+    public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
+        (await this.rows("queryFirst", sql, parameters)).getOrNull(0);
+
+    public override async Any? scalar(string sql, List<Any?> parameters = [])
+    {
+        const row = (await this.rows("scalar", sql, parameters)).getOrNull(0);
+
+        return row == null ? null : row.values().getOrNull(0);
+    }
+
+    public override async int execute(string sql, List<Any?> parameters = [])
+    {
+        if (this.reading) {
+            throw new InvalidOperationException(
+                "Database.execute: a readTransaction is open, which only reads. Write after it returns.",
+            );
+        }
+        const statement = CloudflareD1Database.statement(sql, parameters);
+        if (this.open) {
+            this.held.add(statement);
+
+            return 0;
+        }
+        const results =
+            await this.api.expect("CloudflareD1Database.execute", HttpMethod.Post, this.endpoint, statement);
+
+        return CloudflareD1Database.changes(results.value as List<Any?> ?? []);
+    }
+
+    protected override async void begin()
+    {
+        this.open = true;
+        this.held = [];
+        this.marks = [:];
+    }
+
+    protected override async void beginRead()
+    {
+        this.reading = true;
+        await this.begin();
+    }
+
+    protected override async void commit()
+    {
+        const batch = this.held;
+        this.finish();
+        if (batch.isNotEmpty()) {
+            await this.api.expect("CloudflareD1Database.commit", HttpMethod.Post, this.endpoint, ["batch": batch]);
+        }
+    }
+
+    protected override async void rollback()
+    {
+        this.finish();
+    }
+
+    protected override async void savepoint(string name)
+    {
+        this.marks[name] = this.held.count();
+    }
+
+    protected override async void releaseSavepoint(string name)
+    {
+        this.marks.remove(name);
+    }
+
+    protected override async void rollbackToSavepoint(string name)
+    {
+        this.held = this.held.slice(0, this.marks.get(name) ?? 0);
+    }
+
+    protected override bool conflicted(Throwable failure) => false;
+
+    private void finish()
+    {
+        this.open = false;
+        this.reading = false;
+        this.held = [];
+    }
+
+    private async List<Map<string, Any?>> rows(string caller, string sql, List<Any?> parameters)
+    {
+        const results =
+            await this.api.expect(
+                `CloudflareD1Database.${caller}`,
+                HttpMethod.Post,
+                this.endpoint,
+                CloudflareD1Database.statement(sql, parameters),
+            );
+        const first = (results.value as List<Any?> ?? []).getOrNull(0) as Map<string, Any?> ?? [:];
+        List<Map<string, Any?>> rows = [];
+        for (const row of first.get("results") as List<Any?> ?? []) {
+            rows.add(row as Map<string, Any?> ?? [:]);
+        }
+
+        return rows;
+    }
+
+    private static int changes(List<Any?> results)
+    {
+        const meta = (results.getOrNull(0) as Map<string, Any?> ?? [:]).get("meta") as Map<string, Any?> ?? [:];
+
+        return meta.get("changes") as int ?? 0;
+    }
+
+    private static Map<string, Any?> statement(string sql, List<Any?> parameters)
+    {
+        const text = sql.trim().uppercase();
+        for (const word of ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"]) {
+            if (text.startsWith(word)) {
+                throw new InvalidOperationException(
+                    `CloudflareD1Database: D1 has no interactive transaction, so \`${word}\` is refused. `
+                    + "Call `Database.transaction`, which sends its statements as one atomic batch.",
+                );
+            }
+        }
+
+        return ["sql": sql, "params": parameters.map(value => value is bool flag ? (flag ? 1 : 0) : value)];
+    }
+}
