@@ -143,3 +143,33 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_function_that_is_not_compiled_yet_names_its_own_line() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Main
+{
+    private static function jumps(): void
+    {
+        $read = 'never';
+
+        echo (fn () => $GLOBALS[$read])();
+    }
+
+    public static function run(): int
+    {
+        try {
+            self::jumps();
+        } catch (Error $error) {
+            echo $error->getLine(), "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, "8\n");
+
+    Ok(())
+}

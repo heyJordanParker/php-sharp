@@ -3190,7 +3190,7 @@ impl<'program> Front<'program> {
             b".",
         ]
         .concat();
-        let line = self.line_of(method);
+        let line = self.line_refused(&unsupported, method);
         let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
         let parameters = body.locals.len();
 
@@ -3952,10 +3952,23 @@ impl<'program> Front<'program> {
 
     /// The line of the file being written that the node starts on.
     fn line_of(&self, node: &impl HasSpan) -> u32 {
+        self.line_at(node.span().start.offset)
+    }
+
+    fn line_at(&self, offset: u32) -> u32 {
         let ends = self.classes.get(self.text).and_then(|class| self.newlines.get(class.unit));
-        let line = ends.map_or(0, |ends| ends.partition_point(|end| *end < node.span().start.offset as usize)) + 1;
+        let line = ends.map_or(0, |ends| ends.partition_point(|end| *end < offset as usize)) + 1;
 
         u32::try_from(line).unwrap_or(0)
+    }
+
+    /// The line of what is not compiled yet, or of the function it is in where another file holds it.
+    fn line_refused(&self, unsupported: &Unsupported, function: &impl HasSpan) -> u32 {
+        if unsupported.offset > 0 && unsupported.file == self.file {
+            self.line_at(unsupported.offset)
+        } else {
+            self.line_of(function)
+        }
     }
 
     fn throw(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {

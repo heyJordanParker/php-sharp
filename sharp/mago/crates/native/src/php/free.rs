@@ -321,7 +321,7 @@ impl<'program> Front<'program> {
             body.temporary(*kind);
         }
         let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", full, b"."].concat();
-        let line = self.line_of(function);
+        let line = self.line_refused(&unsupported, function);
         let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
 
         Ok(mir::Function {
