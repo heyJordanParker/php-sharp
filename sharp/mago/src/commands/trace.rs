@@ -43,6 +43,7 @@ use crate::commands::show::built_in;
 use crate::commands::show::dotted;
 use crate::commands::show::file_of;
 use crate::commands::show::line_of;
+use crate::commands::show::member_start;
 use crate::commands::show::signature;
 use crate::commands::show::uses;
 use crate::config::Configuration;
@@ -204,6 +205,8 @@ struct Trace<'s> {
     mentioned: HashSet<Word>,
     next: VecDeque<Piece>,
     seen: HashSet<(Word, Word)>,
+    /// The methods named by their signatures.
+    signed: HashSet<(Word, Word)>,
     /// The classes each file names, with where it names them, and whether `new` stands before the name.
     named: HashMap<FileId, Vec<(u32, Word, bool)>>,
     heard: Vec<(String, Word, String)>,
@@ -226,6 +229,7 @@ impl<'s> Trace<'s> {
             mentioned: HashSet::default(),
             next: VecDeque::new(),
             seen: HashSet::default(),
+            signed: HashSet::default(),
             named: HashMap::default(),
             heard: heard_by(server),
             chosen: HashSet::default(),
@@ -272,18 +276,22 @@ impl<'s> Trace<'s> {
         self.server.database().get(&file).is_ok_and(|file| file.name.ends_with(b".sharphtml"))
     }
 
-    /// Names what `class` declares at `start..end` by its signature.
-    fn name(&mut self, class: &ClassLikeMetadata, start: u32, end: u32) {
+    /// Names what `class` declares at `start..end` by its signature, and the classes `run` where that holds no code.
+    fn name(&mut self, class: &ClassLikeMetadata, start: u32, end: u32, run: &[String]) {
         let Ok(file) = file_of(self.server, class.span) else {
             return;
         };
         let source = String::from_utf8_lossy(file.sharp_source());
-        let from = source[..start as usize].rfind('\n').map_or(0, |at| at + 1);
+        let from = member_start(&source, start as usize);
         let Ok(place) = self.place(class) else {
             return;
         };
         let (_, signatures) = self.outside.entry(place).or_insert_with(|| (class.name, BTreeMap::new()));
-        signatures.insert(start, on_one_line(&signature(&source[from..end as usize])));
+        let mut named = on_one_line(&signature(&source[from..end as usize]));
+        if !run.is_empty() {
+            let _ = write!(named, " -> {}", run.join(", "));
+        }
+        signatures.insert(start, named);
     }
 
     /// Prints the line that declares `class` over its members, with its bindings, whose code runs when it is built.
@@ -334,7 +342,12 @@ impl<'s> Trace<'s> {
         if let Some(owner) = self.class(class)
             && !self.inside(owner)
         {
-            self.name(owner, start, end);
+            if self.signed.insert((class, method)) {
+                let has_body = metadata.method_metadata.as_ref().is_none_or(|method| method.has_body);
+                let (givers, run) = if has_body { Default::default() } else { self.givers(class, method) };
+                let run = if run.is_empty() { givers } else { run };
+                self.name(owner, start, end, &run.iter().map(|giver| name(*giver)).collect::<Vec<_>>());
+            }
 
             return;
         }
@@ -459,7 +472,7 @@ impl<'s> Trace<'s> {
             return;
         }
         if !self.inside(owner) {
-            self.name(owner, span.start.offset, span.end.offset);
+            self.name(owner, span.start.offset, span.end.offset, &[]);
 
             return;
         }

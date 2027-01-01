@@ -791,7 +791,7 @@ fn written(server: &Server, contents: &str, declaration: &Declaration) -> String
 
 /// Where the declaration of the member that starts at `start` of `contents` begins: at the start of its line, or, for
 /// a parameter on the line of its parameter list, after the `(` or the `,` before it.
-fn member_start(contents: &str, start: usize) -> usize {
+pub(crate) fn member_start(contents: &str, start: usize) -> usize {
     let line = contents[..start].rfind('\n').map_or(0, |at| at + 1);
     let mut depth = 0_i32;
     let mut comma = None;

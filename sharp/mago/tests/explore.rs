@@ -825,3 +825,34 @@ public class StripePayments : Payments
 
     assert!(shown.contains("5 public static StripePayments opened() => new StripePayments();\n"), "{shown}");
 }
+
+#[test]
+fn trace_names_the_class_that_runs_an_interfaces_method_outside_the_namespace() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Mail/Fees.sharp",
+        "namespace App.Mail;
+
+import App.Shop.Payments;
+
+public class Fees
+{
+    public Fees(private Payments payments) {}
+
+    public void take()
+    {
+        this.payments.charge(1);
+    }
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Fees.take"]));
+
+    assert!(
+        shown.ends_with("App.Shop.Payments app/Shop/Payments.sharp\n void charge(int amount) -> StripePayments\n"),
+        "{shown}"
+    );
+}
