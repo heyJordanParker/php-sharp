@@ -1,0 +1,12 @@
+namespace Sharp;
+
+public class Numbers<TError : Error>
+{
+    public float returned() => 7; // expect: invalid-return-statement
+
+    public float takes(float x) => this.takes(7) + x; // expect: invalid-argument
+
+    public float added(float x) => x + 7;
+
+    public string message(TError error) => error.messageZq; // expect: non-existent-property
+}

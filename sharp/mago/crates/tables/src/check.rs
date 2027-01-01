@@ -1074,7 +1074,6 @@ impl Checker<'_> {
             return true;
         }
         match (from, to) {
-            (Shape::Int, Shape::Float) => true,
             (Shape::Literal, Shape::Bool) => true,
             (Shape::List | Shape::Tuple, Shape::Map) => {
                 let key = self.types.argument(wanted, 0);
@@ -1214,6 +1213,17 @@ impl Checker<'_> {
             None => given.push((wanted, value)),
         }
         self.fixed_arguments.push(wanted);
+    }
+
+    /// A type parameter bound to a class or to `Object` has no more members than its bound.
+    fn as_bound(&mut self, of: TypeId) -> TypeId {
+        if self.types.shape(of) != Shape::Parameter {
+            return of;
+        }
+        match self.bound_of(of) {
+            Some(bound) if bound == OBJECT || self.types.shape(bound) == Shape::Class => bound,
+            _ => of,
+        }
     }
 
     /// Refuses at `at` to index the union `of` once for each value of it that holds no elements.
@@ -4815,11 +4825,7 @@ impl Checker<'_> {
             return ANY;
         }
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
-            let of = match self.types.shape(of) {
-                // A type parameter bound to `Object` has no more members than one.
-                Shape::Parameter if self.bound_of(of) == Some(OBJECT) => OBJECT,
-                _ => of,
-            };
+            let of = self.as_bound(of);
             if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-property-access" } else { "mixed-property-access" };
                 self.found(code, at);
@@ -5255,6 +5261,7 @@ impl Checker<'_> {
         }
         let found = self.find(of, called).or_else(|| self.extension(of, called));
         let Some((member, mut given)) = found.or_else(|| self.class_value(before, of, called)) else {
+            let of = self.as_bound(of);
             if self.types.shape(of) == Shape::Class {
                 let class = self.types.all[of as usize].key;
                 if self.declarations.classes[class as usize].kind == NodeKind::Enum {
