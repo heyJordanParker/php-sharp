@@ -1,6 +1,7 @@
 //! Does what a test asks of its visitor. Each call ends with the page at rest, and a call that can't be done says why in
 //! terms of the page.
 
+use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
 
 use blitz_dom::NodeId;
@@ -58,6 +59,8 @@ pub struct Session {
     isolate: v8::OwnedIsolate,
     app: Box<App>,
     watched: watch::Watched,
+    /// Whether a fault or a script that had to be ended left something behind.
+    is_broken: bool,
 }
 
 /// An argument of a page's own function.
@@ -70,10 +73,41 @@ enum Given<'a> {
     Files(Vec<Vec<u8>>),
 }
 
+/// What one visitor after another uses: V8, with the scripts it compiled.
+pub struct Browser {
+    session: Option<Session>,
+}
+
+impl Browser {
+    pub fn new() -> Self {
+        Self { session: None }
+    }
+
+    /// Serves a visitor until the test is gone, and says whether the next one can come.
+    pub fn serve(&mut self, stream: UnixStream) -> std::io::Result<bool> {
+        let (isolate, watched) = match self.session.take() {
+            Some(session) => session.leave(),
+            None => {
+                let isolate = scripts::new_isolate();
+                let watched = watch::watch(isolate.thread_safe_handle());
+                (isolate, watched)
+            }
+        };
+        blitz_dom::start_anew();
+        let session = self.session.insert(Session::new(stream, isolate, watched));
+        match session.serve() {
+            Ok(()) => {}
+            // A test that ends while its page still asks for something closes the socket.
+            Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof) => {}
+            Err(error) => return Err(error),
+        }
+        session.shut();
+        Ok(!session.is_broken)
+    }
+}
+
 impl Session {
-    pub fn new(stream: UnixStream) -> Self {
-        let isolate = scripts::new_isolate();
-        let watched = watch::watch(isolate.thread_safe_handle());
+    fn new(stream: UnixStream, isolate: v8::OwnedIsolate, watched: watch::Watched) -> Self {
         let app = App {
             wire: Wire::new(stream),
             visitor: Visitor::default(),
@@ -91,7 +125,12 @@ impl Session {
             frames: Vec::new(),
             closed: Vec::new(),
         };
-        Self { open: None, within: None, isolate, app: Box::new(app), watched }
+        Self { open: None, within: None, isolate, app: Box::new(app), watched, is_broken: false }
+    }
+
+    /// Gives back what the next visitor can use.
+    fn leave(self) -> (v8::OwnedIsolate, watch::Watched) {
+        (self.isolate, self.watched)
     }
 
     /// Answers the test until it is gone.
@@ -100,6 +139,7 @@ impl Session {
             let call: Call = serde_json::from_slice(&message.json)?;
             self.watched.start();
             let result = crate::broken::caught(|| self.answer(call, message.bytes));
+            self.is_broken |= result.as_ref().is_err_and(|why| why.starts_with("PHP#'s browser broke") || scripts::was_ended(why));
             if result.as_ref().is_err_and(|why| why.starts_with("PHP#'s browser broke")) {
                 // What broke may be half done, so the page goes.
                 let _ = crate::broken::caught(|| Ok(self.shut()));
@@ -864,13 +904,6 @@ impl Session {
             "clipboard" => json!(self.app.visitor.clipboard),
             _ => return Err(format!("a page has no `{what}`")),
         })
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.open = None;
-        scripts::forget();
     }
 }
 

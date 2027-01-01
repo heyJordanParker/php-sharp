@@ -219,6 +219,24 @@ fn forty_visitors_see_their_own_page() {
 }
 
 #[test]
+fn a_visitor_finds_nothing_of_the_one_before() {
+    let browser = Browser::start("turns");
+    let marks = "globalThis.mine = 1; Array.prototype.mine = 1; localStorage.mine = 1; document.cookie = 'mine=1'; \
+        Promise.reject(new Error('mine')); setTimeout(() => { throw new Error('mine'); }, 50)";
+    let read = "[globalThis.mine, [].mine, localStorage.mine, document.cookie, Math.random(), performance.now(), history.length, \
+        document.activeElement.localName, document.querySelectorAll('*').length, document.fonts.size].join()";
+    let mut all = Vec::new();
+    for _ in 0..6 {
+        let mut visitor = browser.visitor();
+        visitor.ask("open", json!({ "url": "/tree.html" })).expect("the page opens");
+        all.push(visitor.ask("evaluate", json!({ "script": read })).expect("the page tells"));
+        visitor.ask("open", json!({ "url": "/shadow.html" })).expect("a page with shadow trees opens");
+        let _ = visitor.ask("evaluate", json!({ "script": format!("(() => {{ {marks} }})()") }));
+    }
+    assert!(all.iter().all(|one| *one == all[0]), "{all:#?}");
+}
+
+#[test]
 fn a_script_that_breaks_ends_only_its_own_page() {
     let browser = Browser::start("faults");
     let mut one = browser.visitor();

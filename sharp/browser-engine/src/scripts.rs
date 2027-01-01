@@ -1,12 +1,12 @@
 //! Runs a page's scripts in V8. What every page has, from `document` to `fetch`, is made once and kept as a snapshot, so a
-//! page starts with all of it there. A compiled script is kept too, for each thread and for the whole process.
+//! page starts with all of it there. A compiled script is kept too, for each page that comes to the same process.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use url::Url;
 
@@ -28,12 +28,11 @@ const SOURCES: [&str; 8] = [
 /// The page's side of the browser as V8 keeps it, which the first process makes and each page's process reads.
 static SNAPSHOT: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// Scripts as V8 compiled them, by the text they came from.
-static COMPILED: LazyLock<Mutex<HashMap<u64, Arc<[u8]>>>> = LazyLock::new(Mutex::default);
-
 thread_local! {
-    /// The scripts this thread's pages ran, ready to run in the next one.
+    /// The scripts that pages ran, ready to run in the next one.
     static READY: RefCell<HashMap<u64, v8::Global<v8::UnboundScript>>> = RefCell::default();
+    /// The modules that pages ran as V8 compiled them, as a module itself belongs to one page.
+    static MODULES: RefCell<HashMap<u64, Arc<[u8]>>> = RefCell::default();
     static REJECTED: RefCell<Vec<(v8::Global<v8::Promise>, v8::Global<v8::Value>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -105,13 +104,16 @@ unsafe extern "C" fn on_full(_: *mut c_void, now: usize, _: usize) -> usize {
     now + (MEMORY >> 2)
 }
 
+const TOOK_ALL: &str = "a script of the page took more than a gigabyte of memory.";
+const NEVER_STOPPED: &str = "a script of the page ran for 20 seconds and never stopped.";
+
 /// Why V8 ended a script.
 pub fn ended() -> String {
-    if FULL.take() {
-        "a script of the page took more than a gigabyte of memory.".to_owned()
-    } else {
-        "a script of the page ran for 20 seconds and never stopped.".to_owned()
-    }
+    if FULL.take() { TOOK_ALL } else { NEVER_STOPPED }.to_owned()
+}
+
+pub fn was_ended(why: &str) -> bool {
+    why.contains(TOOK_ALL) || why.contains(NEVER_STOPPED)
 }
 
 pub fn new_isolate() -> v8::OwnedIsolate {
@@ -129,12 +131,6 @@ pub fn new_isolate() -> v8::OwnedIsolate {
     isolate.set_host_initialize_import_meta_object_callback(on_meta);
     isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
     isolate
-}
-
-/// Forgets what belongs to this thread's isolate, before the isolate goes.
-pub fn forget() {
-    READY.take();
-    REJECTED.take();
 }
 
 pub fn text<'s>(scope: &v8::PinScope<'s, '_>, text: &str) -> v8::Local<'s, v8::String> {
@@ -169,16 +165,6 @@ fn key(code: &str, url: &str, line: i32) -> u64 {
     hasher.finish()
 }
 
-fn kept(key: u64) -> Option<Arc<[u8]>> {
-    COMPILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned()
-}
-
-fn keep(key: u64, made: Option<v8::UniqueRef<v8::CachedData<'static>>>) {
-    if let Some(made) = made {
-        COMPILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, made.to_vec().into());
-    }
-}
-
 /// Runs a script of the page. An error it throws stays with the caller's scope.
 pub fn run<'s>(scope: &mut v8::PinScope<'s, '_>, code: &str, url: &str, line: i32) -> Option<v8::Local<'s, v8::Value>> {
     if code.len() < WORTH_KEEPING {
@@ -193,27 +179,11 @@ pub fn run<'s>(scope: &mut v8::PinScope<'s, '_>, code: &str, url: &str, line: i3
     }
     let source = text(scope, code);
     let origin = origin(scope, url, line, false);
-    let old = kept(key);
-    let script = match &old {
-        Some(old) => {
-            let data = v8::script_compiler::CachedData::new(old);
-            let mut source = v8::script_compiler::Source::new_with_cached_data(source, Some(&origin), data);
-            let how = v8::script_compiler::CompileOptions::ConsumeCodeCache;
-            v8::script_compiler::compile_unbound_script(scope, &mut source, how, v8::script_compiler::NoCacheReason::NoReason)
-        }
-        None => {
-            let mut source = v8::script_compiler::Source::new(source, Some(&origin));
-            let how = v8::script_compiler::CompileOptions::NoCompileOptions;
-            v8::script_compiler::compile_unbound_script(scope, &mut source, how, v8::script_compiler::NoCacheReason::NoReason)
-        }
-    }?;
+    let mut source = v8::script_compiler::Source::new(source, Some(&origin));
+    let how = v8::script_compiler::CompileOptions::NoCompileOptions;
+    let script = v8::script_compiler::compile_unbound_script(scope, &mut source, how, v8::script_compiler::NoCacheReason::NoReason)?;
     READY.with_borrow_mut(|all| all.insert(key, v8::Global::new(scope, script)));
-    let value = script.bind_to_current_context(scope).run(scope);
-    if old.is_none() {
-        // What ran is compiled by now, so the next thread finds that too.
-        keep(key, script.create_code_cache());
-    }
-    value
+    script.bind_to_current_context(scope).run(scope)
 }
 
 // ---- Modules
@@ -305,7 +275,7 @@ fn load<'s>(scope: &mut v8::PinScope<'s, '_>, url: &str, source: Option<&str>) -
     let key = key(code, url, 0);
     let text = text(scope, code);
     let origin = origin(scope, url, 1, true);
-    let old = (code.len() >= WORTH_KEEPING).then(|| kept(key)).flatten();
+    let old = (code.len() >= WORTH_KEEPING).then(|| MODULES.with_borrow(|all| all.get(&key).cloned())).flatten();
     let module = match &old {
         Some(old) => {
             let data = v8::script_compiler::CachedData::new(old);
@@ -367,7 +337,9 @@ pub fn run_module<'s>(
     let value = module.evaluate(scope)?;
     for (key, fresh) in std::mem::take(&mut current()?.fresh_modules) {
         let fresh = v8::Local::new(scope, fresh);
-        keep(key, fresh.get_unbound_module_script(scope).create_code_cache());
+        if let Some(made) = fresh.get_unbound_module_script(scope).create_code_cache() {
+            MODULES.with_borrow_mut(|all| all.insert(key, made.to_vec().into()));
+        }
     }
     Some((module, v8::Local::<v8::Promise>::try_from(value).ok()?))
 }
