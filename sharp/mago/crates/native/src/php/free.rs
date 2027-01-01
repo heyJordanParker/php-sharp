@@ -13,7 +13,6 @@ use super::Declared;
 use super::Enclosing;
 use super::Front;
 use super::Kind;
-use super::UNTOLD;
 use super::Unit;
 use super::after;
 use super::builtin;
@@ -171,10 +170,10 @@ impl<'program> Front<'program> {
             let outer = self.enter((class, class));
             let value = match parameter.ampersand {
                 Some(_) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
-                    let value = self.value_as(&mut Body::default(), default.value, element, UNTOLD)?;
+                    let value = self.standing(default.value, element)?;
                     Ok(Self::referenced_default(value, element.0))
                 }),
-                None => self.value_as(&mut Body::default(), default.value, kind, UNTOLD),
+                None => self.standing(default.value, kind),
             };
             self.enter(outer);
             passed.push(value?);

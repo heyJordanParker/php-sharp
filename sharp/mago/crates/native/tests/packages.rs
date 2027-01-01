@@ -29,6 +29,43 @@ fn printed(files: &[(&str, &str)]) -> Result<String, Box<dyn std::error::Error>>
 }
 
 #[test]
+fn a_default_makes_an_object_whose_constructor_counts_its_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Validator
+{
+    public array $rules;
+    public function __construct(string $first = 'none')
+    {
+        $this->rules = func_get_args();
+    }
+}
+final class Facade
+{
+    public function __construct(private readonly Validator $validator = new Validator('strict'))
+    {
+    }
+    public function rules(): string
+    {
+        return implode(',', $this->validator->rules);
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        echo (new Facade())->rules(), ' ', (new Facade(new Validator('a', 'b')))->rules(), "\n";
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, "strict a,b\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_catch_names_a_class_and_one_that_extends_it() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Broken extends RuntimeException

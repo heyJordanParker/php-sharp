@@ -1766,7 +1766,7 @@ impl<'program> Front<'program> {
                 }
                 let mut name = parameter.variable.name.to_vec();
                 let default = match &parameter.default_value {
-                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
+                    Some(default) => Some(self.standing(default.value, kind)?),
                     // A variadic parameter gathers what the call gives from its place on, and none as an empty array.
                     None if parameter.ellipsis.is_some() => {
                         name.splice(0..0, *b"...");
@@ -2579,7 +2579,7 @@ impl<'program> Front<'program> {
                     _ if self.celled(&field) => {
                         let cell = match default {
                             Some(default) => {
-                                let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                                let value = self.standing(default, kind)?;
                                 self.stored(&field, value)
                             }
                             None => {
@@ -2597,11 +2597,11 @@ impl<'program> Front<'program> {
                         (integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default(), None)
                     }
                     (Some(default), _) if self.script => {
-                        let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                        let value = self.standing(default, kind)?;
                         starting.push((name, value));
                         (0, None)
                     }
-                    (Some(default), _) => (0, Some(self.value_as(&mut Body::default(), default, kind, UNTOLD)?)),
+                    (Some(default), _) => (0, Some(self.standing(default, kind)?)),
                     // Its place starts as null, which a read of it finds before the first write.
                     (None, _) => (0, None),
                 };
@@ -2668,7 +2668,7 @@ impl<'program> Front<'program> {
             let word = match (&case.item, name) {
                 (item, NAME_OF_CASE) => mir::Expression::Text(item.name().value.to_vec()),
                 (EnumCaseItem::Backed(item), _) => {
-                    let (value, kind) = self.value(&mut Body::default(), item.value)?;
+                    let (value, kind) = self.standing_value(item.value)?;
                     returns = kind;
                     value
                 }
@@ -2789,9 +2789,7 @@ impl<'program> Front<'program> {
         }
         let backed = self.cases_of(class).first().map(|case| &case.item);
         let kind = match backed {
-            Some(EnumCaseItem::Backed(item)) if word == VALUE_OF_CASE => {
-                self.value(&mut Body::default(), item.value)?.1
-            }
+            Some(EnumCaseItem::Backed(item)) if word == VALUE_OF_CASE => self.standing_value(item.value)?.1,
             _ => Type::Text,
         };
         let function = self.function_of(class, word);
@@ -2875,7 +2873,7 @@ impl<'program> Front<'program> {
         }
         self.reading.push(constant);
         let outer = self.enter((held, text));
-        let value = self.value(&mut Body::default(), value);
+        let value = self.standing_value(value);
         self.enter(outer);
         self.reading.pop();
 
@@ -3403,7 +3401,7 @@ impl<'program> Front<'program> {
                 let value = match property.default {
                     Some(default) => {
                         let outer = self.enter((self.class, property.text));
-                        let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD);
+                        let value = self.standing(default, property.kind);
                         self.enter(outer);
                         self.stored(&property, value?)
                     }
@@ -3438,7 +3436,7 @@ impl<'program> Front<'program> {
                 continue;
             };
             let outer = self.enter((self.class, property.text));
-            let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD);
+            let value = self.standing(default, property.kind);
             self.enter(outer);
             let value = match value {
                 Ok(value) => value,
@@ -6044,10 +6042,10 @@ impl<'program> Front<'program> {
             let outer = self.enter((class, text));
             let value = match referenced {
                 Some(parameter) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
-                    let value = self.value_as(&mut Body::default(), default, element, UNTOLD)?;
+                    let value = self.standing(default, element)?;
                     Ok(Self::referenced_default(value, element.0))
                 }),
-                None => self.value_as(&mut Body::default(), default, *kind, UNTOLD),
+                None => self.standing(default, *kind),
             };
             self.enter(outer);
             values.push(value?);

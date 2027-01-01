@@ -263,7 +263,7 @@ impl Front<'_> {
         let mut defaults = Vec::with_capacity(parameters.parameters.len());
         for parameter in parameters.parameters.iter() {
             let mut default = match &parameter.default_value {
-                Some(default) => Some(self.value_of(&mut Body::default(), default.value, Type::Mixed)?),
+                Some(default) => Some(self.standing(default.value, (Type::Mixed, None))?),
                 None => None,
             };
             let mut taken = parameter.variable.name.to_vec();

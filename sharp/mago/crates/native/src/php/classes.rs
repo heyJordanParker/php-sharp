@@ -190,7 +190,7 @@ impl Front<'_> {
     /// The type of the values of a backed enum's cases, none for any other class.
     fn backing(&mut self, class: usize) -> Result<Option<Type>, Unsupported> {
         match self.cases_of(class).first().map(|case| &case.item) {
-            Some(EnumCaseItem::Backed(item)) => Ok(Some(self.value(&mut Body::default(), item.value)?.1)),
+            Some(EnumCaseItem::Backed(item)) => Ok(Some(self.standing_value(item.value)?.1)),
             _ => Ok(None),
         }
     }
@@ -210,7 +210,7 @@ impl Front<'_> {
             let EnumCaseItem::Backed(item) = &case.item else {
                 return Err(self.unsupported("The value of a case that has none"));
             };
-            let (value, _) = self.value(&mut Body::default(), item.value)?;
+            let (value, _) = self.standing_value(item.value)?;
             let value_of_case = Box::new(mir::Expression::Local(held));
             let case = mir::Expression::Case(id, index);
             let case = if site.is_some() { case } else { boxed(Type::Object, case) };

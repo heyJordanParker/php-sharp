@@ -3,7 +3,6 @@
 
 use super::Body;
 use super::Front;
-use super::UNTOLD;
 use super::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -65,11 +64,11 @@ impl Front<'_> {
             };
             let value = if parameter.ampersand.is_some() {
                 self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
-                    let value = self.value_as(&mut Body::default(), default.value, element, UNTOLD)?;
+                    let value = self.standing(default.value, element)?;
                     Ok(Self::referenced_default(value, element.0))
                 })
             } else {
-                self.value_as(&mut Body::default(), default.value, *kind, UNTOLD)
+                self.standing(default.value, *kind)
             };
             match value {
                 Ok(value) => arguments.push(value),

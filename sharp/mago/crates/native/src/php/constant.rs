@@ -12,6 +12,9 @@ use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Front;
+use super::Kind;
+use super::UNTOLD;
+use super::Value;
 use super::full_name;
 use super::magic;
 use crate::front::Unsupported;
@@ -95,7 +98,45 @@ pub(super) fn declared(node: Node<'_, '_>, found: &mut Declared) {
     node.visit_children(&mut |child| declared(child, found));
 }
 
+/// What starts the name of the function that gives a value kept in a local. Where the value is written follows.
+const STANDING: &[u8] = b"\x06value ";
+
 impl Front<'_> {
+    /// The value of an expression that is written outside any function's code, as a default is.
+    pub(super) fn standing(&mut self, expression: &Expression<'_>, kind: Kind) -> Result<mir::Expression, Unsupported> {
+        let mut body = Body::default();
+        let value = self.value_as(&mut body, expression, kind, UNTOLD)?;
+
+        Ok(self.apart(body, expression, value, kind.0))
+    }
+
+    /// As `standing`, for a value of whichever type the expression gives, as a class constant's is.
+    pub(super) fn standing_value(&mut self, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+        let mut body = Body::default();
+        let (value, kind) = self.value(&mut body, expression)?;
+
+        Ok((self.apart(body, expression, value, kind), kind))
+    }
+
+    /// The value as code of any function may run it: one that keeps something in a local is a function of its own, since
+    /// the code it stands in holds other values in its locals.
+    fn apart(&mut self, body: Body, node: &impl HasSpan, value: mir::Expression, kind: mir::Type) -> mir::Expression {
+        if body.locals.is_empty() {
+            return value;
+        }
+        let unit = self.classes.get(self.text).map_or(0, |class| class.unit);
+        let name = [STANDING, format!("{unit} {}", node.span().start.offset).as_bytes()].concat();
+        let taken = self.called.len();
+        let function = self.function_of(self.class, &name);
+        if self.called.len() > taken {
+            let given = vec![mir::Statement::Return(Some(value))];
+            let written = self.written(self.class, &name, 0, body, Some((kind, None)), given);
+            self.closures.insert(taken, written);
+        }
+
+        mir::Expression::Call(function, Vec::new())
+    }
+
     /// Whether a file may declare a constant of the name in a namespace, so that reading it there asks the program.
     fn may_be_declared(&self, name: &[u8]) -> bool {
         self.constants.computed || self.constants.names.contains(name)
