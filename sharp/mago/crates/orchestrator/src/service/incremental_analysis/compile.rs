@@ -2655,7 +2655,8 @@ impl IncrementalAnalysisService {
                         None => held(&last.translations),
                     };
                     next.translations.extend(translation.map(|translation| (file.name.to_vec(), translation)));
-                    let library = held(&last.library_translations);
+                    // The codex build checks what these rest on, so each is carried whatever its key.
+                    let library = last.library_translations.get(file.name.as_ref()).cloned();
                     next.library_translations.extend(library.map(|translation| (file.name.to_vec(), translation)));
                     next.files.insert(file.name.to_vec(), record);
                 }
@@ -3407,7 +3408,13 @@ impl IncrementalAnalysisService {
             Reach::reaching_files(&self.codebase, &self.native_symbol_references, |file_id| ids.contains(&file_id));
         let (errors, _) = self.errors(|issues| issues);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-        let key = |compiled: &CompiledFiles, file: &File| Some(compiled.files.get(file.name.as_ref())?.file.key);
+        let elsewhere = self.said_to_other_files()?;
+        let key = |compiled: &CompiledFiles, file: &File| {
+            let mut bytes = elsewhere.as_bytes().to_vec();
+            bytes.extend(compiled.files.get(file.name.as_ref())?.file.key);
+
+            ObjectId::of_blob(&bytes).as_bytes().first_chunk::<16>().copied()
+        };
         let held: Vec<Option<Translation>> = library
             .iter()
             .map(|file| {
@@ -3444,6 +3451,31 @@ impl IncrementalAnalysisService {
         });
 
         Ok(translations.collect())
+    }
+
+    /// A name of all a file's analysis reads of other files: their declarations, the effects of their bodies, and what
+    /// their bodies say to a caller, a return type or an assertion taken from a body. A file's translation can read any
+    /// of them, and no narrower record of which it read is kept.
+    fn said_to_other_files(&self) -> Result<ObjectId, OrchestratorError> {
+        let declarations = self.declarations_name();
+        let mut said = Vec::new();
+        for (key, method) in self.codebase.function_likes.iter() {
+            let returned = method.return_from_body.as_ref().and(method.return_type_metadata.as_ref());
+            let asserted = (&method.assertions, &method.if_true_assertions, &method.if_false_assertions);
+            if returned.is_none() && asserted.0.is_empty() && asserted.1.is_empty() && asserted.2.is_empty() {
+                continue;
+            }
+
+            let entry = bincode::serde::encode_to_vec((key, returned, asserted), bincode::config::standard());
+            said.push(entry.map_err(|error| {
+                OrchestratorError::General(format!("What a library method says does not encode: {error}."))
+            })?);
+        }
+        said.sort_unstable();
+        said.push(declarations.as_bytes().to_vec());
+        said.push(self.effects_name(declarations).as_bytes().to_vec());
+
+        Ok(ObjectId::of_blob(&said.concat()))
     }
 
     /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
