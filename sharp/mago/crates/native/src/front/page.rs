@@ -30,6 +30,10 @@ impl Front<'_, '_> {
             b"pagePlace" => Some(("sharp_page_place", Type::Bool, &[INT])),
             b"pageRows" => Some(("sharp_page_rows", INT, &[INT, INT, INT])),
             b"pageRowsEnd" => Some(("sharp_page_rows_end", Type::Bool, &[INT])),
+            b"pageBegin" => Some(("sharp_page_begin", INT, &[])),
+            b"pageEnd" => Some(("sharp_page_end", TEXT, &[INT])),
+            b"pageMarkup" => Some(("sharp_page_markup", Type::Bool, &[INT, INT, INT, TEXT])),
+            b"pageStarts" => Some(("sharp_page_starts", TEXT, &[TEXT, TEXT, TEXT])),
             b"pageEvent" => Some(("sharp_page_event_text", TEXT, &[TEXT])),
             _ => None,
         };

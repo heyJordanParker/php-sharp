@@ -1,10 +1,11 @@
-//! Lowers a view to the class that draws it in the browser.
+//! Lowers a view that runs in the browser, or that one of those shows, to the class both the server and the browser
+//! draw it with.
 //!
-//! The server's class of a view writes its HTML. The browser's draws the same view, and draws it again after each
-//! event: its one method names each place of the view that can change, and `Sharp.Web.Drawing` changes the ones whose
-//! value is another than before. Each run of markup that is there whole or not at all is a block: the view, a branch of
-//! an `@if`, a row of an `@for`. A block's HTML is one literal, in which a comment stands for each place that code
-//! fills, and the nodes the code changes are numbered in the order the HTML holds them.
+//! The class has one method that draws it, `sharpDraw`, which names each place of the view that can change and gives
+//! its value to `Sharp.Web.Drawing`. On the server that writes the view's HTML. In the browser it makes the view of the
+//! HTML the server sent, and after each event changes the places whose value is another than before. Each run of markup
+//! that is there whole or not at all is a block: the view, a branch of an `@if`, a row of an `@for`. A block's HTML is
+//! one literal with a mark at each place that code fills, and the nodes the code changes are numbered in its order.
 
 use super::Attr;
 use super::Element;
@@ -20,14 +21,23 @@ use super::elements::attribute_kind;
 use super::elements::element;
 use super::escape;
 
-const IMPORTS: &str =
-    "import Sharp.Net.Url;\nimport Sharp.Text.Html;\nimport Sharp.Text.View;\nimport Sharp.Web.Drawing;\n";
+const IMPORTS: &str = "import Sharp.Encoding.Json;\nimport Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.View;\nimport Sharp.Web.Drawing;\n";
 
-/// The comments that stand for a text alone in its element, a text beside other nodes, and the end of a place another
-/// block goes, as sharp/runtime/browser's page.js reads them.
-const ALONE: &[u8] = b"<!--0-->";
-const BESIDE: &[u8] = b"<!--1-->";
-const PLACE: &[u8] = b"<!--2-->";
+/// Starts every mark of a block's HTML. No view's text holds it, so one search finds the next place.
+const MARK: u8 = 1;
+
+/// The comments that stand for a text alone in its element, a text beside other nodes, and a place another block goes,
+/// as sharp/runtime/src/page.rs and sharp/runtime/browser/page.js read them.
+const ALONE: &[u8] = b"<!--\x010-->";
+const BESIDE: &[u8] = b"<!--\x011-->";
+const PLACE: &[u8] = b"<!--\x012-->";
+
+/// Where a view is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Server,
+    Browser,
+}
 
 /// The elements in which a browser keeps no white space between the elements they hold.
 const TIGHT: [&[u8]; 13] = [
@@ -49,8 +59,17 @@ const TIGHT: [&[u8]; 13] = [
 /// The elements whose white space shows.
 const LOOSE: [&[u8]; 4] = [b"pre", b"textarea", b"script", b"style"];
 
+/// The elements in which a browser reads each `<` as text, so a mark stands for all they hold.
+const PLAIN: [&str; 2] = ["title", "textarea"];
+
 /// What one place of a block does when it is drawn.
 enum Step<'nodes> {
+    /// The whole text of an element that holds nothing but text.
+    Joined {
+        children: &'nodes [Node],
+        cell: usize,
+        node: usize,
+    },
     Text {
         value: Range,
         cell: usize,
@@ -149,13 +168,13 @@ enum Child<'nodes> {
     Node(&'nodes Node),
 }
 
-/// Lowers the markup of a file named `class_name`, in `namespace`, to the class that draws it in the browser.
+/// Lowers the markup of a file named `class_name`, in `namespace`, to the class that draws it on `side`.
 #[must_use]
-pub fn lower_for_browser(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
+pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, side: Side) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = parser.nodes(&mut Vec::new());
     let mut emitter = Emitter::new(source);
-    emitter.browser_file(class_name, namespace, &nodes, &parser.problems);
+    emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
     Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors }
 }
@@ -166,20 +185,30 @@ pub fn runs_in_browser(source: &[u8]) -> bool {
     source.trim_ascii_start().starts_with(b"@rendermode")
 }
 
+/// The short name of each component the view shows.
+#[must_use]
+pub fn shown_components(source: &[u8]) -> Vec<Vec<u8>> {
+    let tags = source.windows(2).enumerate().filter(|(_, pair)| pair[0] == b'<' && pair[1].is_ascii_uppercase());
+
+    tags.map(|(at, _)| source[at + 1..].iter().copied().take_while(|&byte| super::is_name_part(byte)).collect())
+        .collect()
+}
+
 impl Emitter<'_> {
-    fn browser_file(
+    fn drawn_file(
         &mut self,
         class_name: &str,
-        namespace: Option<&str>,
+        namespace: &str,
         nodes: &[Node],
         problems: &[(usize, String)],
+        side: Side,
     ) {
-        if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
+        if !namespace.is_empty() {
             self.scaffold(0, &format!("namespace {namespace};\n\n"));
         }
         self.scaffold(0, IMPORTS);
         self.imports(nodes);
-        self.scaffold(0, &format!("\n[View]\npublic final class {class_name}\n{{\n"));
+        self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
         for (at, message) in problems {
             self.error(*at, message.clone());
         }
@@ -191,60 +220,130 @@ impl Emitter<'_> {
         if let Some((start, end)) = code {
             self.members(start, end, &mut parameters);
         }
-        self.taken(&parameters);
-        self.scaffold(0, "\n    public void sharpDraw(int b0)\n    {\n");
+        for node in nodes {
+            if let Node::Inject { kind, name } = node {
+                self.injected(*kind, *name, side);
+            }
+        }
+        self.taken(class_name, &parameters);
+        let page = nodes.iter().any(|node| matches!(node, Node::RenderMode));
+        let named = if namespace.is_empty() { class_name.to_owned() } else { format!("{namespace}.{class_name}") };
+        self.rendered(&named, page, &parameters);
+        if page && side == Side::Browser {
+            self.started(class_name, &parameters);
+        }
+        self.scaffold(0, "\n    internal void sharpDraw(int sharpB0)\n    {\n");
         self.block(nodes, b"", 0);
         self.scaffold(0, "    }\n}\n");
     }
 
-    /// The properties of the view's parameters, and the method that gives them their values, which a view that holds
-    /// this one runs each time it draws it.
-    fn taken(&mut self, parameters: &[Parameter]) {
+    /// The object of a class whose methods stay on the server. Only an event calls one, and events are the browser's.
+    fn injected(&mut self, kind: Range, name: Range, side: Side) {
+        self.scaffold(kind.0, "    private ");
+        self.copy(kind.0, kind.1);
+        self.scaffold(name.0, " ");
+        self.copy(name.0, name.1);
+        match side {
+            Side::Server => self.scaffold(
+                name.1,
+                " => throw new InvalidOperationException(\"Only the browser calls an injected class.\");\n",
+            ),
+            Side::Browser => {
+                self.scaffold(name.1, " { get; } = new ");
+                self.copy(kind.0, kind.1);
+                self.scaffold(kind.1, "();\n");
+            }
+        }
+    }
+
+    /// The properties of the view's parameters, the constructor, and the method that gives the parameters their values
+    /// again, which a view that holds this one runs each time it draws it.
+    fn taken(&mut self, class_name: &str, parameters: &[Parameter]) {
+        if parameters.is_empty() {
+            return;
+        }
         for parameter in parameters {
             let (start, end) = parameter.declaration;
             let (name, _) = named(self.source, start, end);
             self.scaffold(start, "    ");
-            // `late` goes before the type, after the modifiers.
-            let place = type_start(self.source, start, end);
-            self.copy(start, place);
-            self.scaffold(place, "late ");
-            self.copy(place, name.1);
+            self.copy(start, name.1);
             self.scaffold(name.1, " { get; private set; }\n");
         }
-        self.scaffold(0, "\n    internal void sharpTake(");
-        let required = parameters.iter().filter(|parameter| parameter.default.is_none());
-        let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
-        for (index, parameter) in required.chain(optional).enumerate() {
+        for head in [format!("public {class_name}"), "internal void sharpTake".to_owned()] {
+            self.scaffold(0, &format!("\n    {head}("));
+            let required = parameters.iter().filter(|parameter| parameter.default.is_none());
+            let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
+            for (index, parameter) in required.chain(optional).enumerate() {
+                let (start, end) = parameter.declaration;
+                let (name, _) = named(self.source, start, end);
+                if index > 0 {
+                    self.scaffold(start, ", ");
+                }
+                self.copy(type_start(self.source, start, end), name.1);
+                if let Some((start, end)) = parameter.default {
+                    self.scaffold(start, " = ");
+                    self.copy(start, end);
+                }
+            }
+            self.scaffold(0, ")\n    {\n");
+            for parameter in parameters {
+                let (name, _) = named(self.source, parameter.declaration.0, parameter.declaration.1);
+                self.scaffold(name.0, "        this.");
+                self.copy(name.0, name.1);
+                self.scaffold(name.0, " = ");
+                self.copy(name.0, name.1);
+                self.scaffold(name.0, ";\n");
+            }
+            self.scaffold(0, "    }\n");
+        }
+        for parameter in parameters {
             let (start, end) = parameter.declaration;
             let (name, _) = named(self.source, start, end);
-            if index > 0 {
-                self.scaffold(start, ", ");
-            }
-            self.copy(type_start(self.source, start, end), name.1);
-            if let Some((start, end)) = parameter.default {
-                self.scaffold(start, " = ");
-                self.copy(start, end);
-            }
-        }
-        self.scaffold(0, ")\n    {\n");
-        for parameter in parameters {
-            let (name, _) = named(self.source, parameter.declaration.0, parameter.declaration.1);
-            self.scaffold(name.0, "        this.");
-            self.copy(name.0, name.1);
-            self.scaffold(name.0, " = ");
-            self.copy(name.0, name.1);
-            self.scaffold(name.0, ";\n");
-        }
-        self.scaffold(0, "    }\n");
-        for parameter in parameters {
-            let (start, end) = parameter.declaration;
-            let (name, _) = named(self.source, start, end);
-            let kind = &self.source[type_start(self.source, start, end)..name.0];
-            if kind.trim_ascii() == b"Html" {
+            if self.source[type_start(self.source, start, end)..name.0].trim_ascii() == b"Html" {
                 self.html_members.push(self.source[name.0..name.1].to_vec());
             }
             self.members.push(self.source[name.0..name.1].to_vec());
         }
+    }
+
+    /// The method that gives the view's HTML: a page's also holds what the browser starts it with.
+    fn rendered(&mut self, named_as: &str, page: bool, parameters: &[Parameter]) {
+        if !page {
+            self.scaffold(0, "\n    public Html render() => Html.drawn((int block) => { this.sharpDraw(block); });\n");
+            return;
+        }
+        self.scaffold(0, &format!("\n    public Html render() => Html.page(\"{named_as}\", "));
+        if parameters.is_empty() {
+            self.scaffold(0, "\"[]\"");
+        } else {
+            self.scaffold(0, "Json.encode([");
+            for parameter in parameters {
+                let (name, _) = named(self.source, parameter.declaration.0, parameter.declaration.1);
+                self.scaffold(name.0, "this.");
+                self.copy(name.0, name.1);
+                self.scaffold(name.0, ", ");
+            }
+            self.scaffold(0, "])");
+        }
+        self.scaffold(0, ", (int block) => { this.sharpDraw(block); });\n");
+    }
+
+    /// The method that starts the page in the browser, from what the server drew it with.
+    fn started(&mut self, class_name: &str, parameters: &[Parameter]) {
+        self.scaffold(0, "\n    public static void sharpStart()\n    {\n");
+        if !parameters.is_empty() {
+            self.scaffold(0, "        const given = Drawing.given();\n");
+        }
+        self.scaffold(0, &format!("        const page = new {class_name}("));
+        for (place, parameter) in parameters.iter().enumerate() {
+            let (start, end) = parameter.declaration;
+            let (name, _) = named(self.source, start, end);
+            self.copy(name.0, name.1);
+            self.scaffold(name.0, ": typeof(");
+            self.copy(type_start(self.source, start, end), trimmed_end(self.source, name.0));
+            self.scaffold(name.0, &format!(").parse(given[{place}]).unwrap(), "));
+        }
+        self.scaffold(0, ");\n        Drawing.run(() => { page.sharpDraw(0); });\n    }\n");
     }
 
     /// Draws `nodes`, the children of an element named `parent`, as the block the local `b<number>` holds.
@@ -253,7 +352,7 @@ impl Emitter<'_> {
         self.collect(&spaced(self.source, nodes, parent), &mut block, false);
         let html = escape(&block.html);
         let (nodes, cells) = (block.nodes, block.cells);
-        self.scaffold(0, &format!("        Drawing.open(b{number}, \"{html}\", {nodes}, {cells});\n"));
+        self.scaffold(0, &format!("        Drawing.open(sharpB{number}, \"{html}\", {nodes}, {cells});\n"));
         for step in block.steps {
             self.step(step, number);
         }
@@ -293,7 +392,7 @@ impl Emitter<'_> {
                     block.steps.push(Step::Match { at: *at, subject: *subject, arms, cell, node });
                 }
                 Node::Element(element) => self.collect_element(element, block),
-                Node::Code(_) | Node::Import(_) | Node::RenderMode => {}
+                Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode => {}
                 Node::Problem { at, message } => {
                     block.steps.push(Step::Problem { at: *at, message: message.clone() });
                 }
@@ -313,7 +412,7 @@ impl Emitter<'_> {
         let changes = element.attributes.iter().any(|attribute| self.changes(attribute));
         block.html.extend_from_slice(format!("<{name}").as_bytes());
         let node = if changes {
-            block.html.extend_from_slice(b" _");
+            block.html.extend_from_slice(&[b' ', MARK]);
             block.node()
         } else {
             0
@@ -327,7 +426,12 @@ impl Emitter<'_> {
             self.collect_attribute(&name, attribute, checked, node, block);
         }
         block.html.push(b'>');
-        if !element_is_void(&name) {
+        if PLAIN.contains(&&*name) && element.children.iter().any(|child| !matches!(child, Node::Text(_))) {
+            block.html.extend_from_slice(ALONE);
+            let (cell, node) = (block.cell(), block.node());
+            block.steps.push(Step::Joined { children: &element.children, cell, node });
+            block.html.extend_from_slice(format!("</{name}>").as_bytes());
+        } else if !element_is_void(&name) {
             self.collect(&spaced(self.source, &element.children, name.as_bytes()), block, true);
             block.html.extend_from_slice(format!("</{name}>").as_bytes());
         }
@@ -391,15 +495,33 @@ impl Emitter<'_> {
     fn step(&mut self, step: Step<'_>, number: usize) {
         match step {
             Step::Text { value: (start, end), cell, node } => {
-                self.scaffold(start, &format!("        Drawing.text(b{number}, {cell}, {node}, "));
+                self.scaffold(start, &format!("        Drawing.text(sharpB{number}, {cell}, {node}, "));
                 self.copy(start, end);
                 self.scaffold(end, ");\n");
             }
+            Step::Joined { children, cell, node } => {
+                let at = element_start(children);
+                self.scaffold(at, &format!("        Drawing.text(sharpB{number}, {cell}, {node}, `"));
+                for child in children {
+                    match child {
+                        Node::Text((start, end)) => {
+                            let text = escape(&self.source[*start..*end]).replace('`', "\\`");
+                            self.scaffold(*start, &text);
+                        }
+                        Node::Expression((start, end)) => {
+                            self.scaffold(*start, "${");
+                            self.copy(*start, *end);
+                            self.scaffold(*end, "}");
+                        }
+                        _ => self.error(at, "This element holds text alone: print a value in it with `@`.".into()),
+                    }
+                }
+                self.scaffold(at, "`);\n");
+            }
             Step::Html { value: (start, end), cell, node } => {
-                let inner = self.branch(start, number, cell, node, 0);
                 self.scaffold(start, "        ");
                 self.copy(start, end);
-                self.scaffold(end, &format!(".sharpDraw(b{inner});\n        Drawing.place(b{inner});\n"));
+                self.scaffold(end, &format!(".drawAt(sharpB{number}, {cell}, {node});\n"));
             }
             Step::Attribute { kind, name, value: (start, end), cell, node } => {
                 let call = if kind == Attribute::Flag { "flag" } else { "attribute" };
@@ -413,7 +535,7 @@ impl Emitter<'_> {
                 let after = if text.1.is_empty() { text.0.to_owned() } else { format!("{}`", text.0) };
                 self.scaffold(
                     start,
-                    &format!("        Drawing.{call}(b{number}, {cell}, {node}, \"{name}\", {}", text.1),
+                    &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", {}", text.1),
                 );
                 self.copy(start, end);
                 self.scaffold(end, &format!("{after});\n"));
@@ -426,7 +548,7 @@ impl Emitter<'_> {
                 let (before, after) = if method { ("() => ", "()") } else { ("", "") };
                 self.scaffold(
                     start,
-                    &format!("        Drawing.listen(b{number}, {cell}, {node}, \"{event}\", {before}"),
+                    &format!("        Drawing.listen(sharpB{number}, {cell}, {node}, \"{event}\", {before}"),
                 );
                 self.copy(start, end);
                 self.scaffold(end, &format!("{after});\n"));
@@ -434,11 +556,11 @@ impl Emitter<'_> {
             Step::Bind { value: (start, end), checked, cell, node } => {
                 let (call, name, event) =
                     if checked { ("flag", "checked", "change") } else { ("attribute", "value", "input") };
-                self.scaffold(start, &format!("        Drawing.{call}(b{number}, {cell}, {node}, \"{name}\", "));
+                self.scaffold(start, &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", "));
                 self.copy(start, end);
                 self.scaffold(
                     end,
-                    &format!(");\n        Drawing.listen(b{number}, {}, {node}, \"{event}\", () => {{ ", cell + 1),
+                    &format!(");\n        Drawing.listen(sharpB{number}, {}, {node}, \"{event}\", () => {{ ", cell + 1),
                 );
                 self.copy(start, end);
                 let read = if checked { "Drawing.event(\"checked\") == \"true\"" } else { "Drawing.event(\"value\")" };
@@ -456,7 +578,7 @@ impl Emitter<'_> {
                 match otherwise {
                     Some(body) => self.inner(at, body, (number, cell, node), branches.len()),
                     None => {
-                        self.scaffold(at, &format!("        Drawing.branch(b{number}, {cell}, {node}, -1);\n"));
+                        self.scaffold(at, &format!("        Drawing.branch(sharpB{number}, {cell}, {node}, -1);\n"));
                     }
                 }
                 self.scaffold(at, "        }\n");
@@ -484,7 +606,10 @@ impl Emitter<'_> {
     fn branch(&mut self, at: usize, outer: usize, cell: usize, node: usize, branch: usize) -> usize {
         self.builders += 1;
         let inner = self.builders;
-        self.scaffold(at, &format!("        const b{inner} = Drawing.branch(b{outer}, {cell}, {node}, {branch});\n"));
+        self.scaffold(
+            at,
+            &format!("        const sharpB{inner} = Drawing.branch(sharpB{outer}, {cell}, {node}, {branch});\n"),
+        );
 
         inner
     }
@@ -492,7 +617,7 @@ impl Emitter<'_> {
     fn inner(&mut self, at: usize, body: &[Node], (outer, cell, node): (usize, usize, usize), branch: usize) {
         let inner = self.branch(at, outer, cell, node, branch);
         self.block(body, b"div", inner);
-        self.scaffold(at, &format!("        Drawing.place(b{inner});\n"));
+        self.scaffold(at, &format!("        Drawing.place(sharpB{inner});\n"));
     }
 
     fn rows(&mut self, at: usize, header: Range, body: &[Node], (outer, cell, node): (usize, usize, usize)) {
@@ -513,43 +638,34 @@ impl Emitter<'_> {
             );
             return;
         };
-        self.scaffold(at, &format!("        const r{inner} = Drawing.rows(b{outer}, {cell}, {node});\n        for ("));
+        self.scaffold(
+            at,
+            &format!("        const sharpR{inner} = Drawing.rows(sharpB{outer}, {cell}, {node});\n        for ("),
+        );
         self.copy(header.0, header.1);
-        self.scaffold(header.1, &format!(") {{\n        const b{inner} = Drawing.row(r{inner}, "));
+        self.scaffold(header.1, &format!(") {{\n        const sharpB{inner} = Drawing.row(sharpR{inner}, "));
         self.copy(start, end);
         self.scaffold(end, ");\n");
         self.block(body, b"tbody", inner);
-        self.scaffold(at, &format!("        }}\n        Drawing.endRows(r{inner});\n"));
+        self.scaffold(at, &format!("        }}\n        Drawing.endRows(sharpR{inner});\n"));
     }
 
-    /// Draws the component of a tag, which is one object for as long as its place is there.
+    /// Draws the component of a tag, which is one object for as long as its place is there. Each value it takes is
+    /// worked out once, and given to the object whether it is made now or was made before.
     fn held(&mut self, element: &Element, name: &str, (outer, cell, node): (usize, usize, usize)) {
         let at = element.at;
         let children = spaced(self.source, &element.children, b"div");
         self.builders += 1;
         let inner = self.builders;
         let held = cell + 1;
-        self.scaffold(at, &format!("        const c{inner} = Drawing.view(b{outer}, {held}, () => new {name}());\n"));
-        let content = !children.is_empty();
-        if content {
-            self.builders += 1;
-            let child = self.builders;
-            self.scaffold(at, &format!("        const h{inner} = new Html((int b{child}) => {{\n"));
-            self.block(&element.children, b"div", child);
-            self.scaffold(at, "        });\n");
-        }
-        self.scaffold(at, &format!("        c{inner}.sharpTake("));
-        let mut first = true;
+        let mut given = Vec::new();
         for attribute in &element.attributes {
             let written = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
             if written == "@key" {
                 continue;
             }
-            if !first {
-                self.scaffold(attribute.name.0, ", ");
-            }
-            first = false;
-            self.scaffold(attribute.name.0, &format!("{}: ", written.trim_start_matches('@')));
+            let value = format!("sharpA{inner}X{}", given.len());
+            self.scaffold(attribute.name.0, &format!("        const {value} = "));
             match attribute.value {
                 Value::None => self.scaffold(attribute.name.1, "true"),
                 Value::Literal((start, end)) => {
@@ -558,15 +674,37 @@ impl Emitter<'_> {
                 }
                 Value::Expression((start, end)) => self.copy(start, end),
             }
+            self.scaffold(attribute.name.1, ";\n");
+            given.push((attribute.name.0, written.trim_start_matches('@').to_owned(), value));
         }
-        if content {
-            self.scaffold(at, &format!("{}content: h{inner}", if first { "" } else { ", " }));
+        if !children.is_empty() {
+            self.builders += 1;
+            let child = self.builders;
+            self.scaffold(at, &format!("        const sharpH{inner} = Html.drawn((int sharpB{child}) => {{\n"));
+            self.block(&element.children, b"div", child);
+            self.scaffold(at, "        });\n");
+            given.push((at, "content".to_owned(), format!("sharpH{inner}")));
         }
         self.scaffold(
             at,
-            &format!(
-                ");\n        const b{inner} = Drawing.branch(b{outer}, {cell}, {node}, 0);\n        c{inner}.sharpDraw(b{inner});\n        Drawing.place(b{inner});\n"
-            ),
+            &format!("        const sharpC{inner} = Drawing.view(sharpB{outer}, {held}, () => new {name}("),
+        );
+        for (at, name, value) in &given {
+            self.scaffold(*at, &format!("{name}: {value}, "));
+        }
+        self.scaffold(at, "));\n");
+        if !given.is_empty() {
+            self.scaffold(at, &format!("        sharpC{inner}.sharpTake("));
+            for (at, name, value) in &given {
+                self.scaffold(*at, &format!("{name}: {value}, "));
+            }
+            self.scaffold(at, ");\n");
+        }
+        self.branch(at, outer, cell, node, 0);
+        let block = self.builders;
+        self.scaffold(
+            at,
+            &format!("        sharpC{inner}.sharpDraw(sharpB{block});\n        Drawing.place(sharpB{block});\n"),
         );
     }
 
@@ -576,6 +714,13 @@ impl Emitter<'_> {
 
         written.starts_with(b"Html.")
             || written.strip_prefix(b"this.").is_some_and(|name| self.html_members.iter().any(|member| member == name))
+    }
+}
+
+fn element_start(children: &[Node]) -> usize {
+    match children.first() {
+        Some(Node::Text((start, _)) | Node::Expression((start, _))) => *start,
+        _ => 0,
     }
 }
 
@@ -594,8 +739,10 @@ fn spaced<'nodes>(source: &[u8], nodes: &'nodes [Node], parent: &[u8]) -> Vec<Ch
     if LOOSE.contains(&parent) {
         return nodes.iter().map(Child::Node).collect();
     }
-    let shown: Vec<&Node> =
-        nodes.iter().filter(|node| !matches!(node, Node::Code(_) | Node::Import(_) | Node::RenderMode)).collect();
+    let shown: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| !matches!(node, Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode))
+        .collect();
     let mut children: Vec<Child<'nodes>> = Vec::with_capacity(shown.len());
     for node in shown {
         let Node::Text((start, end)) = node else {
@@ -650,6 +797,15 @@ fn named(source: &[u8], start: usize, end: usize) -> (Range, usize) {
     }
 
     ((first, last), accessors)
+}
+
+/// Where the white space before `end` starts.
+fn trimmed_end(source: &[u8], mut end: usize) -> usize {
+    while end > 0 && source[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+
+    end
 }
 
 /// Where a property's type starts, after its modifiers.

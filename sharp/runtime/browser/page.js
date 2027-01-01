@@ -3,7 +3,7 @@
 
 // What a comment of a block's HTML stands for: text that is alone in its element, text beside other nodes, and the end
 // of a place another block goes.
-const ALONE = '0', BESIDE = '1', PLACE = '2'
+const ALONE = '\x010', BESIDE = '\x011', PLACE = '\x012'
 const SENT = 2 ** 31
 const FIRST_CHILD = 0, NEXT = 1, PARENT = 2, KEEP = 3
 // The events that don't reach what is around their element.
@@ -54,15 +54,17 @@ export async function start(source, root = document, more = {}) {
     const steps = []
     const visit = (node) => {
       let found = false
-      if (node.nodeType === 8 && /^[012]$/.test(node.data)) {
-        const made = document.createTextNode(node.data === PLACE ? '' : ' ')
-        made.kind = node.data
+      // The text of a `title` or a `textarea` holds its mark as it is written.
+      const mark = node.nodeType === 8 ? node.data : node.nodeType === 3 ? /^<!--(\x01.)-->$/.exec(node.data)?.[1] : ''
+      if (mark?.[0] === '\x01') {
+        const made = document.createTextNode(mark === PLACE ? '' : ' ')
+        made.kind = mark
         node.replaceWith(made)
         steps.push(KEEP)
         return true
       }
-      if (node.nodeType === 1 && node.hasAttribute('_')) {
-        node.removeAttribute('_')
+      if (node.nodeType === 1 && node.hasAttribute('\x01')) {
+        node.removeAttribute('\x01')
         node.kept = found = true
         steps.push(KEEP)
       }
@@ -110,6 +112,7 @@ export async function start(source, root = document, more = {}) {
 
   // Takes the nodes the server sent for the block, from `node` on, or nothing where they are of another block.
   const claim = ({ top }, node, at) => {
+    if (node.nodeType === 10) node = node.nextSibling
     const first = node
     let last = node
     at += 2
@@ -120,10 +123,13 @@ export async function start(source, root = document, more = {}) {
           nodes[at++] = node
         } else if (wanted.kind === BESIDE) {
           if (node?.nodeType !== 8) return false
+          // The comment says how long the text is, since a text after it in the HTML is one with it.
+          const length = +node.data
           let found = node.nextSibling
-          if (found.nodeType !== 3) found.before(found = document.createTextNode(''))
+          if (length === 0) node.after(found = document.createTextNode(''))
+          else if (found.length > length) found.splitText(length)
           nodes[at++] = found
-          node = found.nextSibling
+          node = found
         } else if (wanted.kind === PLACE) {
           if (node?.data !== '[') return false
           const start = node.nextSibling
@@ -269,7 +275,7 @@ export async function start(source, root = document, more = {}) {
       return held.length
     },
     read: (into) => view().set(held, into),
-    ...more,
+    ...more.sharp,
   }
 
   const made = await (source instanceof WebAssembly.Module
@@ -280,9 +286,12 @@ export async function start(source, root = document, more = {}) {
   bytes = new Uint8Array(memory.buffer)
   fixed = page.__heap_base.value
   // The page's block goes before this node, and is the whole document where the server sent one.
-  const end = root === document ? { sent: document.documentElement, parentNode: null } : root.appendChild(document.createTextNode(''))
+  const given = document.getElementById('sharp-page')
+  const end = root === document ? { sent: document.firstChild, parentNode: document } : root.appendChild(document.createTextNode(''))
   if (root !== document && end.previousSibling) end.sent = root.firstChild
   nodes.push(end)
+  now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
   page.main()
+  now = undefined
   return page
 }

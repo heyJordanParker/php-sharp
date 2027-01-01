@@ -1266,6 +1266,14 @@ function pageRow(int $rows, mixed $key): int {}
 
 function pageRowsEnd(int $rows): void {}
 
+function pageBegin(): int {}
+
+function pageEnd(int $drawing): string {}
+
+function pageMarkup(int $block, int $cell, int $node, string $markup): void {}
+
+function pageStarts(string $markup, string $name, string $given): string {}
+
 function pageEvent(string $name): string {}
 
 /**

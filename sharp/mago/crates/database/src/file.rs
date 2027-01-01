@@ -12,9 +12,11 @@ use std::time::UNIX_EPOCH;
 use crate::error::DatabaseError;
 use crate::markup::Lowered;
 use crate::markup::LoweringError;
+use crate::markup::Side;
 use crate::markup::is_markup_name;
 use crate::markup::lower;
-use crate::markup::lower_for_browser;
+use crate::markup::lower_drawn;
+use crate::markup::runs_in_browser;
 use crate::utils::read_file;
 
 /// A stable, unique identifier for a file.
@@ -362,24 +364,30 @@ impl File {
         }
     }
 
-    /// The view as the browser draws it: its class is the one [`lower_for_browser`] writes. Its hash is another than the
+    /// The view as a page draws it on `side`: its class is the one [`lower_drawn`] writes. Its hash is another than the
     /// view's own, so an analysis that holds the view reads this one anew.
     #[must_use]
     #[allow(clippy::big_endian_bytes)]
-    pub fn for_browser(&self) -> Self {
-        let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-        let class_name = String::from_utf8_lossy(name.strip_suffix(b".sharphtml").unwrap_or(name)).into_owned();
-        let namespace = match &self.folder_namespace {
-            Some(FolderNamespace::Namespace(namespace)) => Some(&**namespace),
-            _ => None,
-        };
-        let lowered = lower_for_browser(self.contents(), &class_name, namespace);
+    pub fn drawn(&self, side: Side) -> Self {
+        let (class_name, namespace) = self.markup_class();
+        let lowered = lower_drawn(self.contents(), &class_name, namespace, side);
         let mut file = self.clone();
         file.source_hash = OnceLock::from(xxhash_rust::xxh3::xxh3_128(&lowered.text).to_be_bytes());
         file.lowered = OnceLock::from(Some(Box::new(lowered)));
         file.modified_ns = None;
 
         file
+    }
+
+    /// The name of the class a `.sharphtml` file declares, and its namespace.
+    fn markup_class(&self) -> (String, Option<&str>) {
+        let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+        let namespace = match &self.folder_namespace {
+            Some(FolderNamespace::Namespace(namespace)) => Some(&**namespace),
+            _ => None,
+        };
+
+        (String::from_utf8_lossy(name.strip_suffix(b".sharphtml").unwrap_or(name)).into_owned(), namespace)
     }
 
     /// The contents of the file. A file the loader took the hash of from a record is read now, and one that can no
@@ -430,14 +438,14 @@ impl File {
                     return None;
                 }
 
-                let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-                let class_name = String::from_utf8_lossy(name.strip_suffix(b".sharphtml").unwrap_or(name)).into_owned();
-                let namespace = match &self.folder_namespace {
-                    Some(FolderNamespace::Namespace(namespace)) => Some(&**namespace),
-                    _ => None,
+                let (class_name, namespace) = self.markup_class();
+                let lowered = if runs_in_browser(self.contents()) {
+                    lower_drawn(self.contents(), &class_name, namespace, Side::Server)
+                } else {
+                    lower(self.contents(), &class_name, namespace)
                 };
 
-                Some(Box::new(lower(self.contents(), &class_name, namespace)))
+                Some(Box::new(lowered))
             })
             .as_deref()
     }

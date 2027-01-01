@@ -1,5 +1,12 @@
 namespace Sharp.Text;
 
+import Sharp.Internal;
+
+extern Internal.pageBegin uses none;
+extern Internal.pageEnd uses none;
+extern Internal.pageStarts uses none;
+extern Internal.pageMarkup uses none;
+
 public final class Html
 {
     internal Html(
@@ -7,6 +14,30 @@ public final class Html
     ) {}
 
     public static Html raw(string html) => new Html(html);
+
+    // The markup a view draws. The compiler writes each call of this and of the two below.
+    public static Html drawn(Function<void(int) uses none> draw)
+    {
+        const drawing = Internal.pageBegin();
+        try {
+            draw(drawing);
+
+            return new Html(Internal.pageEnd(drawing));
+        } catch (Throwable thrown) {
+            Internal.pageEnd(drawing);
+
+            throw thrown;
+        }
+    }
+
+    // A whole page, with what its script in the browser starts from.
+    public static Html page(string name, string given, Function<void(int) uses none> draw) =>
+        new Html(Internal.pageStarts(Html.drawn(draw).markup, name, given));
+
+    public void drawAt(int block, int cell, int node)
+    {
+        Internal.pageMarkup(block, cell, node, this.markup);
+    }
 
     public static string escape(string text) => global.htmlspecialchars(text);
 

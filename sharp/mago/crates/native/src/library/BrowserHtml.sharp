@@ -7,12 +7,18 @@ public final class Html
 {
     internal Html(private Function<void(int) uses none> draw) {}
 
-    public void sharpDraw(int block)
-    {
-        this.draw(block);
-    }
-
     public static Html raw(string html) => new Html((int block) => { Drawing.open(block, html, 0, 0); });
+
+    public static Html drawn(Function<void(int) uses none> draw) => new Html(draw);
+
+    public static Html page(string name, string given, Function<void(int) uses none> draw) => new Html(draw);
+
+    public void drawAt(int block, int cell, int node)
+    {
+        const inner = Drawing.branch(block, cell, node, 0);
+        this.draw(inner);
+        Drawing.place(inner);
+    }
 
     public static string escape(string text) => global.htmlspecialchars(text);
 

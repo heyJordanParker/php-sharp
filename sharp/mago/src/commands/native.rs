@@ -16,6 +16,8 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_database::markup::Side;
+use mago_database::markup::runs_in_browser;
 use mago_database::project::this_platform;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
@@ -78,10 +80,10 @@ pub struct NativeCommand {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
     pub host: Option<String>,
 
-    /// Writes the view of this file as the WebAssembly module of its page, from sharp/runtime/browser's bitcode as
+    /// Writes the WebAssembly module of the project's pages, from sharp/runtime/browser's bitcode as
     /// `--runtime` and the archive of its compiler's own functions as `--system`.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests", "host"])]
-    pub page: Option<String>,
+    #[arg(long, conflicts_with_all = ["program", "tests", "host"])]
+    pub pages: bool,
 }
 
 impl NativeCommand {
@@ -109,19 +111,21 @@ impl NativeCommand {
         };
         // A page's program holds the files its view reaches, and any other all of the app's.
         let mut reached = None;
-        if let Some(page) = &self.page {
-            match compile_page(server.database_mut(), page) {
+        if self.pages {
+            match compile_pages(server.database_mut()) {
                 Ok(files) => reached = Some(files),
                 Err(message) => return Ok(refuse(&message)),
             }
             self.program = Some(PAGE_PROGRAM.to_owned());
+        } else {
+            server.database_mut().draw_pages(Side::Server);
         }
         let tests = self.tests;
         let is_compiled = |file: &File| match &reached {
             Some(reached) => reached.contains(file.name.as_ref()),
             None => is_compiled(file, tests),
         };
-        compile_library(server.database_mut(), &is_compiled, tests, self.host.is_some(), self.page.is_some());
+        compile_library(server.database_mut(), &is_compiled, tests, self.host.is_some(), self.pages);
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
@@ -291,7 +295,7 @@ impl NativeCommand {
             };
         };
 
-        if self.page.is_some() {
+        if self.pages {
             let written = std::fs::read(&self.runtime)
                 .map_err(|error| format!("{} could not be read: {error}.", self.runtime.display()))
                 .and_then(|runtime| {
@@ -444,7 +448,7 @@ pub(crate) fn compile_into(
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
-        page: None,
+        pages: false,
     };
 
     compile.execute_from(server, configuration, color_choice)
@@ -899,35 +903,39 @@ fn compile_library(
     }
 }
 
-/// The file of the class whose `main` a page's program runs, which [`compile_page`] writes.
+/// The file of the class whose `main` the pages' program runs, which [`compile_pages`] writes.
 const PAGE_PROGRAM: &str = "app/PageProgram.sharp";
 
-/// Makes each view of the app the one the browser draws, adds the class that starts `page`, and gives the files of the
-/// app the page's program holds: each whose class one of them names.
-fn compile_page(database: &mut Database<'_>, page: &str) -> Result<BTreeSet<Vec<u8>>, String> {
-    let views: Vec<File> = database
+/// Makes each view of the app's pages the one the browser draws, adds the class that starts a page by its name, and
+/// gives the files of the app the pages' program holds: each whose class one of them names.
+fn compile_pages(database: &mut Database<'_>) -> Result<BTreeSet<Vec<u8>>, String> {
+    database.draw_pages(Side::Browser);
+    let mut pages: Vec<String> = database
         .files()
         .filter(|file| file.name.starts_with(b"app/") && file.name.ends_with(b".sharphtml"))
-        .map(|file| file.for_browser())
+        .filter(|file| runs_in_browser(file.contents()))
+        .filter_map(|file| declared_classes(&file).into_iter().next())
+        .map(|class| String::from_utf8_lossy(&class).replace('\\', "."))
         .collect();
-    let started = views.iter().find(|view| view.name.as_ref() == page.as_bytes());
-    let started = started.ok_or_else(|| format!("{page} is no view of the project's `app/`."))?;
-    if !mago_database::markup::runs_in_browser(started.contents()) {
-        return Err(format!(
-            "{page} runs on the server alone: write `@rendermode InteractiveWebAssembly` first in it."
+    if pages.is_empty() {
+        return Err(
+            "No view of the project runs in the browser: write `@rendermode InteractiveWebAssembly` first in one."
+                .into(),
+        );
+    }
+    pages.sort_unstable();
+    let (mut imports, mut starts) = (String::new(), String::new());
+    for (place, page) in pages.iter().enumerate() {
+        imports.push_str(&format!("import {page} as Page{place};\n"));
+        starts.push_str(&format!(
+            "        if (Drawing.starts(\"{page}\")) {{\n            Page{place}.sharpStart();\n        }}\n"
         ));
     }
-    let class = declared_classes(started).into_iter().next().unwrap_or_default();
-    let class = String::from_utf8_lossy(&class).replace('\\', ".");
-    let name = class.rsplit('.').next().unwrap_or_default();
     let source = format!(
-        "namespace App;\n\nimport {class};\nimport Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n        const page = new {name}();\n        Drawing.run(() => {{ page.sharpDraw(0); }});\n    }}\n}}\n",
+        "namespace App;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n}}\n",
     );
     let program =
         File::new(Cow::Borrowed(PAGE_PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(source.into_bytes()));
-    for view in views {
-        database.add(view);
-    }
     database.add(program);
 
     let files: Vec<_> = database.files().filter(|file| file.name.starts_with(b"app/")).collect();

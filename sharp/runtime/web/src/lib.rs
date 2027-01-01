@@ -172,7 +172,8 @@ pub unsafe extern "C" fn sharp_serve(
             return 1;
         }
     };
-    let serving = Serving { listen, public: None, builds: None };
+    // The files of the app's own `public/`, in the folder the program starts in, are served as themselves.
+    let serving = Serving { listen, public: Some("public".into()), builds: None };
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
     budget::limit_to(limit, exhausted);
     serve();

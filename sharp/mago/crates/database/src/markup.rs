@@ -12,10 +12,12 @@ use self::elements::Attribute;
 use self::elements::attribute_kind;
 use self::elements::element;
 
-pub use browser::lower_for_browser;
-pub use browser::runs_in_browser;
+pub use drawn::Side;
+pub use drawn::lower_drawn;
+pub use drawn::runs_in_browser;
+pub use drawn::shown_components;
 
-mod browser;
+mod drawn;
 mod elements;
 
 /// Whether the file named `name` is markup, a view that lowers to a PHP# class.
@@ -125,6 +127,8 @@ enum Node {
     Code(Range),
     /// `@import Name.Space;`, the name it imports.
     Import(Range),
+    /// `@inject Type name`: an object of a class whose methods stay on the server.
+    Inject { kind: Range, name: Range },
     /// `@rendermode InteractiveWebAssembly`: the view runs in the browser too.
     RenderMode,
     /// A mistake in the structure, at the place of `at`.
@@ -297,6 +301,23 @@ impl Parser<'_> {
                 }
 
                 Some(vec![Node::RenderMode])
+            }
+            b"inject" => {
+                let end = find(self.source, word_end, b"\n").unwrap_or(self.source.len());
+                self.position = end;
+                let end = trim_end(self.source, word_end, end);
+                let mut kind = word_end;
+                while kind < end && self.source[kind].is_ascii_whitespace() {
+                    kind += 1;
+                }
+                let Some(space) = self.source[kind..end].iter().rposition(u8::is_ascii_whitespace) else {
+                    let message =
+                        "`@inject` takes a class and the name the view calls it by, as `@inject OrderDesk desk`.";
+                    return Some(vec![Node::Problem { at, message: message.into() }]);
+                };
+                let name = (kind + space + 1, end);
+
+                Some(vec![Node::Inject { kind: (kind, trim_end(self.source, kind, kind + space)), name }])
             }
             b"import" => {
                 let end = find(self.source, word_end, b";")?;
@@ -681,6 +702,13 @@ impl Parser<'_> {
                     Value::None
                 }
             },
+            // A text of the code's own, as `@`/orders/${id}``.
+            Some(b'@') if self.peek(1) == Some(b'`') => {
+                let begin = self.position + 1;
+                let end = self.string_end(begin).map_or(self.source.len(), |close| close + 1);
+                self.position = end;
+                Value::Expression((begin, end))
+            }
             Some(b'@') => {
                 let begin = self.position + 1;
                 let end = self.implicit_expression(self.name_end(begin));
@@ -969,7 +997,7 @@ impl<'source> Emitter<'source> {
                 self.scaffold(*at, "        }\n");
             }
             Node::Element(element) => self.element(element, builder),
-            Node::Code(_) | Node::Import(_) | Node::RenderMode => {}
+            Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode => {}
             Node::Problem { at, message } => self.error(*at, message.clone()),
         }
     }
@@ -1122,6 +1150,7 @@ fn escape(bytes: &[u8]) -> String {
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
             '$' => escaped.push_str("\\$"),
+            '\u{1}' => escaped.push_str("\\x01"),
             character => escaped.push(character),
         }
     }

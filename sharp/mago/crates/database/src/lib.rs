@@ -307,6 +307,40 @@ impl<'config> Database<'config> {
         id
     }
 
+    /// The project's views that run in the browser, and every view one of those shows, which a page's drawing reaches.
+    #[must_use]
+    pub fn page_views(&self) -> Vec<Arc<File>> {
+        let views: Vec<&Arc<File>> = self
+            .files
+            .values()
+            .filter(|file| !file.is_standard_library && markup::is_markup_name(&file.name))
+            .collect();
+        let mut reached: Vec<Arc<File>> =
+            views.iter().filter(|view| markup::runs_in_browser(view.contents())).map(|view| Arc::clone(view)).collect();
+        let mut next = 0;
+        while let Some(view) = reached.get(next) {
+            next += 1;
+            for name in markup::shown_components(view.contents()) {
+                let wanted = [name.as_slice(), b".sharphtml"].concat();
+                let shown = views.iter().filter(|view| view.name.rsplit(|byte| *byte == b'/').next() == Some(&wanted));
+                let shown: Vec<_> = shown
+                    .filter(|view| !reached.iter().any(|held| held.id == view.id))
+                    .map(|view| Arc::clone(view))
+                    .collect();
+                reached.extend(shown);
+            }
+        }
+
+        reached
+    }
+
+    /// Makes each view a page's drawing reaches the one drawn on `side`.
+    pub fn draw_pages(&mut self, side: markup::Side) {
+        for view in self.page_views() {
+            self.add(view.drawn(side));
+        }
+    }
+
     /// Updates a file's content using its stable `FileId`.
     ///
     /// This recalculates derived data like file size, line endings, and `FileRevision`, and drops the modification time

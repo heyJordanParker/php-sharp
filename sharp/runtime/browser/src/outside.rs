@@ -18,7 +18,6 @@ missing! {
     sharp_outside_time_zones
     sharp_outside_files
     sharp_outside_passwords
-    sharp_outside_secrets
     sharp_outside_text_encodings
     sharp_outside_untyped_json
     sharp_outside_filters
@@ -170,16 +169,16 @@ pub mod secret {
 
     impl Refusal {
         pub fn message(self) -> String {
-            super::sharp_outside_secrets()
+            "A page holds no key, so it reads and writes no `Secret`.".to_owned()
         }
     }
 
     pub fn encrypt(_: &[u8], _: &[u8]) -> Result<Vec<u8>, Refusal> {
-        super::sharp_outside_secrets()
+        Err(Refusal::Unset)
     }
 
     pub fn decrypt(_: &[u8], _: &[u8]) -> Result<Vec<u8>, Refusal> {
-        super::sharp_outside_secrets()
+        Err(Refusal::Unset)
     }
 }
 

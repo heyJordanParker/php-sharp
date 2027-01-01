@@ -1,0 +1,362 @@
+//! Writes the HTML of a view that also runs in the browser.
+//!
+//! The view's one method draws it on both sides. Here each call copies the block's HTML up to the next mark and writes
+//! the value there, so a drawing reads each byte once and keeps no tree. sharp/runtime/browser takes the nodes of this
+//! HTML as its own, by the comments written here: `<!--5-->` before a text of five UTF-16 units that stands beside
+//! other nodes, and `<!--[-->` and `<!--]-->` around a place another block goes.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+
+use crate::html;
+use crate::value::Reference;
+use crate::value::Text;
+
+/// What every mark of a block's HTML starts with.
+const MARK: u8 = 1;
+
+/// The flags of an escape: `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
+const ESCAPES: i64 = 11;
+
+/// A block whose HTML is written up to `at`.
+struct Block {
+    html: *const u8,
+    length: usize,
+    at: usize,
+    /// How many of its marks were written.
+    node: i64,
+    /// Whether it is a row, which the next row of its loop ends.
+    row: bool,
+}
+
+#[derive(Default)]
+struct Drawing {
+    page: Vec<u8>,
+    /// The blocks that are open, each inside the one before it.
+    blocks: Vec<Block>,
+}
+
+thread_local! {
+    /// The drawings that run on the thread, each while the one before it draws what it holds.
+    static DRAWINGS: RefCell<Vec<Drawing>> = const { RefCell::new(Vec::new()) };
+}
+
+enum Mark {
+    Element,
+    Alone,
+    Beside,
+    Place,
+}
+
+impl Block {
+    /// The HTML before the next mark and the mark, where it has one.
+    fn next(&mut self) -> (&'static [u8], Option<Mark>) {
+        // SAFETY: `html` is a literal of the program, which lasts as long as it runs.
+        let html: &'static [u8] = unsafe { std::slice::from_raw_parts(self.html, self.length) };
+        let left = &html[self.at..];
+        let Some(found) = memchr::memchr(MARK, left) else {
+            self.at = html.len();
+            return (left, None);
+        };
+        if left[..found].ends_with(b"<!--") {
+            let mark = match left[found + 1] {
+                b'0' => Mark::Alone,
+                b'1' => Mark::Beside,
+                _ => Mark::Place,
+            };
+            self.at += found + b"\x010-->".len();
+
+            return (&left[..found - b"<!--".len()], Some(mark));
+        }
+        self.at += found + 1;
+
+        // The space before an element's mark goes with it.
+        (&left[..found - 1], Some(Mark::Element))
+    }
+}
+
+impl Drawing {
+    /// Writes the block's HTML up to the mark of the node, and gives the mark where it is not written yet.
+    fn reach(&mut self, node: i64) -> Option<Mark> {
+        let block = self.blocks.last_mut()?;
+        while block.node <= node {
+            let (html, mark) = block.next();
+            self.page.extend_from_slice(html);
+            block.node += 1;
+            if block.node > node || mark.is_none() {
+                return mark;
+            }
+        }
+
+        None
+    }
+
+    fn open(&mut self, row: bool) -> i64 {
+        self.blocks.push(Block { html: std::ptr::null(), length: 0, at: 0, node: 0, row });
+
+        self.blocks.len() as i64
+    }
+
+    /// Writes the rest of the last block.
+    fn close(&mut self) {
+        let Some(mut block) = self.blocks.pop() else { return };
+        while !block.html.is_null() && block.at < block.length {
+            let (html, _) = block.next();
+            self.page.extend_from_slice(html);
+        }
+    }
+
+    fn text(&mut self, node: i64, value: &[u8]) {
+        if let Some(Mark::Beside) = self.reach(node) {
+            let units = if value.is_ascii() {
+                value.len()
+            } else {
+                String::from_utf8_lossy(value).chars().map(char::len_utf16).sum()
+            };
+            self.page.extend_from_slice(b"<!--");
+            self.page.extend_from_slice(itoa::Buffer::new().format(units).as_bytes());
+            self.page.extend_from_slice(b"-->");
+        }
+        self.escaped(value);
+    }
+
+    fn escaped(&mut self, value: &[u8]) {
+        for (at, part) in
+            html::htmlspecialchars(value, ESCAPES, None, true, &mut |_| {}).split(|&b| b == b'\r').enumerate()
+        {
+            // A browser reads a carriage return of its own as a new line.
+            if at > 0 {
+                self.page.extend_from_slice(b"&#13;");
+            }
+            self.page.extend_from_slice(part);
+        }
+    }
+}
+
+fn draw<T>(with: impl FnOnce(&mut Drawing) -> T) -> Option<T> {
+    DRAWINGS.with_borrow_mut(|drawings| drawings.last_mut().map(with))
+}
+
+/// Starts a drawing, and gives its first block.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_begin() -> i64 {
+    DRAWINGS.with_borrow_mut(|drawings| {
+        drawings.push(Drawing::default());
+
+        drawings.last_mut().map_or(0, |drawing| drawing.open(false))
+    })
+}
+
+/// Ends the last drawing, and gives its HTML.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_end(_: i64) -> Text {
+    let drawing = DRAWINGS.with_borrow_mut(Vec::pop);
+    let mut drawing = drawing.unwrap_or_default();
+    while !drawing.blocks.is_empty() {
+        drawing.close();
+    }
+
+    Text::new(drawing.page)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_open(_: i64, html: ManuallyDrop<Text>, _: i64, _: i64) -> bool {
+    draw(|drawing| {
+        if let Some(block) = drawing.blocks.last_mut() {
+            (block.html, block.length) = (html.as_ptr(), html.len());
+        }
+    });
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_text(_: i64, _: i64, node: i64, value: ManuallyDrop<Text>) -> bool {
+    draw(|drawing| drawing.text(node, &value));
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_int(_: i64, _: i64, node: i64, value: i64) -> bool {
+    draw(|drawing| drawing.text(node, itoa::Buffer::new().format(value).as_bytes()));
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_float(_: i64, _: i64, node: i64, value: f64) -> bool {
+    draw(|drawing| drawing.text(node, &crate::number::float_text(value, None)));
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_attribute(
+    _: i64,
+    _: i64,
+    node: i64,
+    name: ManuallyDrop<Text>,
+    value: ManuallyDrop<Text>,
+) -> bool {
+    draw(|drawing| {
+        drawing.reach(node);
+        drawing.page.push(b' ');
+        drawing.page.extend_from_slice(&name);
+        drawing.page.extend_from_slice(b"=\"");
+        drawing.escaped(&value);
+        drawing.page.push(b'"');
+    });
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_flag(_: i64, _: i64, node: i64, name: ManuallyDrop<Text>, on: bool) -> bool {
+    draw(|drawing| {
+        drawing.reach(node);
+        if on {
+            drawing.page.push(b' ');
+            drawing.page.extend_from_slice(&name);
+        }
+    });
+
+    true
+}
+
+/// Writes nothing: only the browser has events.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_listen(
+    _: i64,
+    _: i64,
+    _: i64,
+    _: ManuallyDrop<Text>,
+    _: ManuallyDrop<Reference>,
+    _: bool,
+) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_branch(_: i64, _: i64, node: i64, branch: i64) -> i64 {
+    draw(|drawing| {
+        drawing.reach(node);
+        if branch < 0 {
+            drawing.page.extend_from_slice(b"<!--[--><!--]-->");
+            return 0;
+        }
+        drawing.page.extend_from_slice(b"<!--[-->");
+
+        drawing.open(false)
+    })
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_place(_: i64) -> bool {
+    draw(|drawing| {
+        drawing.close();
+        drawing.page.extend_from_slice(b"<!--]-->");
+    });
+
+    true
+}
+
+/// Writes markup that was drawn before at the place.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_markup(_: i64, _: i64, node: i64, markup: ManuallyDrop<Text>) -> bool {
+    draw(|drawing| {
+        drawing.reach(node);
+        drawing.page.extend_from_slice(b"<!--[-->");
+        drawing.page.extend_from_slice(&markup);
+        drawing.page.extend_from_slice(b"<!--]-->");
+    });
+
+    true
+}
+
+/// A view on the server is made for each drawing, so no place holds one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_held(_: i64, _: i64) -> crate::names::Words {
+    crate::names::Words::new(crate::mixed::Mixed::Null)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hold(_: i64, _: i64, _: ManuallyDrop<Reference>) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_rows(_: i64, _: i64, node: i64) -> i64 {
+    draw(|drawing| {
+        drawing.reach(node);
+        drawing.page.extend_from_slice(b"<!--[-->");
+    });
+
+    0
+}
+
+fn row() -> i64 {
+    draw(|drawing| {
+        if drawing.blocks.last().is_some_and(|block| block.row) {
+            drawing.close();
+        }
+
+        drawing.open(true)
+    })
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_row_int(_: i64, _: i64) -> i64 {
+    row()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_row_text(_: i64, _: ManuallyDrop<Text>) -> i64 {
+    row()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_rows_end(_: i64) -> bool {
+    draw(|drawing| {
+        if drawing.blocks.last().is_some_and(|block| block.row) {
+            drawing.close();
+        }
+        drawing.page.extend_from_slice(b"<!--]-->");
+    });
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_event_text(_: ManuallyDrop<Text>) -> Text {
+    Text::new(Vec::new())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_run(_: *const c_void) -> bool {
+    true
+}
+
+/// The page with what its script starts from: the page's name, and what it was drawn with as JSON, which escapes `<`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_starts(
+    markup: ManuallyDrop<Text>,
+    name: ManuallyDrop<Text>,
+    given: ManuallyDrop<Text>,
+) -> Text {
+    let body = memchr::memmem::rfind(&markup, b"</body>").unwrap_or(markup.len());
+    let (before, after) = markup.split_at(body);
+    let script = [
+        b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"".as_slice(),
+        &name,
+        b"\">",
+        &given,
+        b"</script><script type=\"module\" src=\"/_app/app.js\"></script>",
+    ]
+    .concat();
+
+    Text::new([before, &script, after].concat())
+}

@@ -65,6 +65,7 @@ pub mod offsets;
 mod openssl;
 pub mod owners;
 pub mod pack;
+pub mod page;
 pub mod parallel;
 pub mod parse;
 pub mod password;

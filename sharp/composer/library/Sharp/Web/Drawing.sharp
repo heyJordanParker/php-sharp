@@ -1,5 +1,7 @@
 namespace Sharp.Web;
 
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
 
 extern Internal.pageOpen uses none;
@@ -17,8 +19,9 @@ extern Internal.pageRowsEnd uses none;
 extern Internal.pageEvent uses none;
 extern Internal.pageRun uses none;
 
-// What the compiler writes a view that runs in the browser with. A view draws itself again after each event, and each
-// call here reaches the page only where the value it is given is another than the one that stands there.
+// What the compiler draws a view that runs in the browser with. On the server each call writes the view's HTML. In the
+// browser a view draws itself again after each event, and a call reaches the page only where the value it is given is
+// another than the one that stands there.
 public static class Drawing
 {
     public static void open(int block, string html, int nodes, int cells)
@@ -76,6 +79,13 @@ public static class Drawing
     }
 
     public static string event(string name) => Internal.pageEvent(name);
+
+    // Whether the page that starts is the one of the name.
+    public static bool starts(string page) => Internal.pageEvent("page") == page;
+
+    // What the server drew the page that starts with, each parameter in its order.
+    public static List<Any?> given() =>
+        Json.parse<JsonValue>(Internal.pageEvent("given")).ok()?.value as List<Any?> ?? [];
 
     public static void run<T>(T draw)
     {
