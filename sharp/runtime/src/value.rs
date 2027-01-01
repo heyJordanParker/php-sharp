@@ -2353,6 +2353,9 @@ const WITHIN: usize = 32;
 /// memory starts there once its elements moved out.
 const LEAST_BESIDE: usize = 16;
 
+/// The elements that a list has room for from its first one on.
+const LEAST_ROOM: usize = 4;
+
 /// The memory of a list's object, and where the elements after its body start.
 type Room<T> = (NonNull<Object<Elements<T>>>, NonNull<T>);
 
@@ -2518,7 +2521,7 @@ impl<T, const LISTED: bool> Elements<T, LISTED> {
         }
         self.move_back();
         let room = gone + room;
-        let more = (room * 2).max(4);
+        let more = (room * 2).max(LEAST_ROOM);
         let bytes = |count: usize| {
             let Ok(layout) = std::alloc::Layout::array::<T>(count) else {
                 panic!("no memory holds a list of {count} elements")
@@ -2898,6 +2901,13 @@ impl<T: Element> List<T> {
         T: Clone,
     {
         let leads = T::COUNTS && element.leads();
+        // The one empty list that many hold becomes one whose first elements lie in its own object.
+        if self.holders() > 1
+            && self.is_empty()
+            && let Some(list) = Self::with_room(LEAST_ROOM, BESIDE)
+        {
+            *self = list;
+        }
         self.own().push(element);
         if leads && self.is_green() {
             self.lead();
@@ -5555,6 +5565,7 @@ mod tests {
     use super::Entries;
     use super::Key;
     use super::Keyed;
+    use super::List;
     use super::Text;
     use super::digits;
     use super::sharp_text_join;
@@ -5605,6 +5616,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_list_made_from_an_empty_one_that_others_hold_takes_every_element() {
+        let empty = List::<i64>::new(Vec::new());
+        let none = List::<Text>::new(Vec::new());
+        for count in 0..12i64 {
+            let (mut numbers, mut texts) = (empty.clone(), none.clone());
+            for at in 0..count {
+                numbers.add(at);
+                texts.add(Text::copied(format!("a text of more than one word {at}").as_bytes()));
+                assert_eq!(numbers.holders(), 1);
+            }
+            let (held, second) = (numbers.clone(), texts.clone());
+            numbers.add(-1);
+            texts.add(Text::copied(b""));
+            assert!(held.iter().copied().eq(0..count));
+            assert_eq!(second.len(), count as usize);
+            assert!(numbers.iter().copied().eq((0..count).chain([-1])));
+            assert!(texts.iter().zip(second.iter()).all(|(one, two)| **one == **two));
+        }
+        assert!(empty.is_empty() && none.is_empty());
     }
 
     #[test]
