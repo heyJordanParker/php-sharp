@@ -264,8 +264,10 @@ pub fn lower_remote(source: &[u8], side: Side) -> Option<Lowered> {
                 writer.copy((method.gives.0, method.name.1));
                 writer.write(method.name.1, "(");
                 writer.copy(method.list);
-                let given = method.parameters.iter().map(|(_, name)| writer.text_of(*name)).collect::<Vec<_>>().join(", ");
-                let given = if given.is_empty() { "\"[]\"".to_owned() } else { format!("RemoteCall.answer([{given}])") };
+                let given =
+                    method.parameters.iter().map(|(_, name)| writer.text_of(*name)).collect::<Vec<_>>().join(", ");
+                let given =
+                    if given.is_empty() { "\"[]\"".to_owned() } else { format!("RemoteCall.answer([{given}])") };
                 let call = format!("RemoteCall.send(\"{called}/{name}\", {given})");
                 let body = if gives == "void" {
                     format!(")\n    {{\n        await {call};\n    }}\n")
@@ -278,7 +280,7 @@ pub fn lower_remote(source: &[u8], side: Side) -> Option<Lowered> {
         }
     }
 
-    Some(Lowered { text: writer.text, segments: writer.segments, errors: Vec::new() })
+    Some(Lowered { text: writer.text, segments: writer.segments, errors: Vec::new(), tags: Vec::new() })
 }
 
 #[cfg(test)]
@@ -293,7 +295,10 @@ mod tests {
         let proxy = String::from_utf8_lossy(&proxy).into_owned();
 
         assert!(proxy.contains("public async List<Order> search(OrderSearch search, Map<string, int> counts) => RemoteCall.read<List<Order>>(await RemoteCall.send(\"App.Orders.OrderDesk/search\", RemoteCall.answer([search, counts])));"), "{proxy}");
-        assert!(proxy.contains("await RemoteCall.send(\"App.Orders.OrderDesk/pay\", RemoteCall.answer([id]));"), "{proxy}");
+        assert!(
+            proxy.contains("await RemoteCall.send(\"App.Orders.OrderDesk/pay\", RemoteCall.answer([id]));"),
+            "{proxy}"
+        );
         assert!(proxy.contains("internal async int counted()"), "{proxy}");
         assert!(!proxy.contains("other") && !proxy.contains("Database database"), "{proxy}");
     }

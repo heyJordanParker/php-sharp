@@ -127,12 +127,18 @@ fn collects_named_arguments(target: &InvocationTarget<'_>) -> bool {
         && !target.get_function_like_metadata().is_some_and(|function| function.flags.is_built_in())
 }
 
-/// Whether the call gives a page what one of its events runs. The browser runs it after the view is drawn, so drawing
-/// the view has none of its effects, and it may have any.
-fn listens_to_a_page(target: &InvocationTarget<'_>) -> bool {
-    matches!(target.get_function_like_identifier(), Some(FunctionLikeIdentifier::Method(class, method))
-        if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Web\\Drawing")
-            && method.as_bytes().eq_ignore_ascii_case(b"listen"))
+/// Whether the call gives a page what one of its events runs, or a view what it runs at one. The browser runs it after
+/// the view is drawn, so drawing the view has none of its effects, and it may have any.
+fn listens_to_a_page(codebase: &CodebaseMetadata, target: &InvocationTarget<'_>) -> bool {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = target.get_function_like_identifier() else {
+        return false;
+    };
+
+    codebase.get_class_like(*class).is_some_and(|class| {
+        class.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View")
+            || class.original_name.as_bytes() == b"Sharp\\Web\\Drawing"
+                && method.as_bytes().eq_ignore_ascii_case(b"listen")
+    })
 }
 
 /// Whether `parameter` is a PHP# function parameter whose type states no effects, or a collection method's function,
@@ -1239,7 +1245,7 @@ pub fn analyze_invocation<'ctx, 'arena>(
                         &invocation.target,
                     )
                     && !takes_on_effects(parameter_ref)
-                    && !listens_to_a_page(&invocation.target)
+                    && !listens_to_a_page(context.codebase, &invocation.target)
                 {
                     record_function_values(
                         context,

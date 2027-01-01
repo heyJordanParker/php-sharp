@@ -1277,6 +1277,32 @@ function pageStatus(int $call): int {}
 
 function pageAnswer(int $call): string {}
 
+/**
+ * Makes a node of a page the place of a package's component, gives it a value, and a function it may run.
+ */
+function jsTag(int $block, int $cell, int $node, string $name): void {}
+
+function jsGive(int $block, int $cell, int $node, string $name, mixed $value): void {}
+
+/**
+ * @template TRun
+ * @param TRun $run
+ */
+function jsHear(int $block, int $cell, int $node, string $name, mixed $run): void {}
+
+/**
+ * @template TRun
+ * @param TRun $run
+ */
+function jsFunction(mixed $run): int {}
+
+/**
+ * Reads or calls a value of JavaScript's, as `how` says, and `jsThrew` gives what that threw.
+ */
+function jsReach(mixed $target, string $name, mixed $given, int $how): mixed {}
+
+function jsThrew(): string {}
+
 function pageBegin(): int {}
 
 function pageEnd(int $drawing): string {}

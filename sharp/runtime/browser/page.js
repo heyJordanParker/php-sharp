@@ -160,6 +160,7 @@ export async function start(source, root = document, more = {}) {
     now = { event, node }
     page.sharp_page_event(number)
     now = before
+    extra?.flush()
   }
 
   const from = (first, last, each) => {
@@ -207,8 +208,8 @@ export async function start(source, root = document, more = {}) {
       }
       return place
     },
-    text: (node, at, length) => { nodes[node].data = text(at, length) },
-    number: (node, value) => { nodes[node].data = value },
+    text(node, at, length) { nodes[node].data = text(at, length); extra?.touch(nodes[node].parentNode) },
+    number(node, value) { nodes[node].data = value; extra?.touch(nodes[node].parentNode) },
     attribute(node, name, nameLength, at, length) {
       const element = nodes[node], called = text(name, nameLength), value = text(at, length)
       if (called === 'class' && typeof element.className === 'string') element.className = value
@@ -245,8 +246,13 @@ export async function start(source, root = document, more = {}) {
     place(before) {
       const end = nodes[before]
       end.parentNode.insertBefore(batch, end)
+      extra?.touch(end.parentNode)
     },
     remove(block, count, out) {
+      if (extra) {
+        if (out) extra.touch(nodes[block].parentNode)
+        for (let at = block + 2; at < block + count; at++) if (nodes[at]?.tag) extra.gone(nodes[at])
+      }
       if (out) {
         const first = nodes[block], last = nodes[block + 1]
         if (first === last) first.remove()
@@ -257,6 +263,7 @@ export async function start(source, root = document, more = {}) {
     },
     clear(first, end) {
       const start = nodes[first], last = nodes[end], parent = last.parentNode
+      extra?.touch(parent)
       if (parent.firstChild === start && parent.lastChild === last) {
         parent.textContent = ''
         parent.appendChild(last)
@@ -266,13 +273,14 @@ export async function start(source, root = document, more = {}) {
     },
     wake(milliseconds) {
       clearTimeout(timer)
-      timer = setTimeout(() => page.sharp_page_turn(), milliseconds)
+      timer = setTimeout(() => { page.sharp_page_turn(); extra?.flush() }, milliseconds)
     },
     send(number, at, length, given, givenLength) {
       const answered = (status, text) => {
         const written = writer.encode(text), room = page.sharp_page_room(written.length)
         view().set(written, room)
         page.sharp_page_answered(number, status, room, written.length)
+        extra?.flush()
       }
       fetch(decode(at, length), {
         method: 'POST',
@@ -287,8 +295,33 @@ export async function start(source, root = document, more = {}) {
       return held.length
     },
     read: (into) => view().set(held, into),
-    ...more.sharp,
+    regex(at, length, text, textLength, every) {
+      try {
+        const { match, names } = pattern(decode(at, length)), subject = decode(text, textLength)
+        const plain = subject.length === textLength, answer = [names.length]
+        const place = (at) => plain ? at : writer.encode(subject.slice(0, at)).length
+        for (const name of names) answer.push(...name === undefined ? [-1] : [name.length, ...writer.encode(name)])
+        match.lastIndex = 0
+        for (let one; one = match.exec(subject);) {
+          for (const ends of one.indices) answer.push(...ends ? ends.map(place) : [-1, -1])
+          if (!every) break
+          if (one[0] === '') match.lastIndex += subject.codePointAt(match.lastIndex) > 0xFFFF ? 2 : 1
+        }
+        held = new Uint8Array(Int32Array.from(answer).buffer)
+      } catch (error) {
+        console.error(error)
+        held = new Uint8Array(0)
+      }
+      return held.length
+    },
   }
+  const extra = more.packages?.({
+    nodes, text, decode, view,
+    write: (value) => writer.encode(value),
+    hold: (bytes) => (held = bytes).length,
+    exports: () => page,
+  })
+  Object.assign(sharp, extra?.imports)
 
   const made = await (source instanceof WebAssembly.Module
     ? WebAssembly.instantiate(source, { sharp }).then((instance) => ({ instance }))
@@ -308,9 +341,60 @@ export async function start(source, root = document, more = {}) {
     now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
     page.main()
     now = undefined
+    extra?.flush()
   }
   begin()
   return { ...page, begin }
+}
+
+// A pattern as PHP# writes it, delimiters and modifiers among it, as JavaScript's.
+const patterns = new Map()
+const pattern = (written) => {
+  const held = patterns.get(written)
+  if (held) return held
+  const closing = { '(': ')', '[': ']', '{': '}', '<': '>' }[written[0]] ?? written[0], end = written.lastIndexOf(closing)
+  const modifiers = written.slice(end + 1), names = [undefined]
+  let source = '', inside = false
+  for (let at = 1; at < end; at++) {
+    const letter = written[at]
+    if (letter === '\\') {
+      const next = written[++at]
+      source += { A: '(?<![^])', z: '(?![^])', Z: '(?=\\n?(?![^]))', h: inside ? ' \\t' : '[ \\t]', R: '(?:\\r\\n|\\n|\\r)' }[next]
+        // JavaScript lets a backslash stand only before what it gives a meaning.
+        ?? (next === 'x' && written[at + 1] === '{' ? '\\u' : undefined)
+        ?? (/[\w^$\\.*+?()[\]{}|/]/.test(next) || inside && next === '-' ? letter + next : next)
+    } else if (inside) {
+      const named = letter === '[' && /^\[:(\w+):\]/.exec(written.slice(at))
+      if (named) {
+        source += { alpha: 'A-Za-z', digit: '0-9', alnum: 'A-Za-z0-9', upper: 'A-Z', lower: 'a-z', space: '\\s', xdigit: '0-9A-Fa-f', word: '\\w', punct: '!-\\/:-@\\[-`{-~' }[named[1]] ?? ''
+        at += named[0].length - 1
+      } else {
+        source += letter === '[' ? '\\[' : letter
+        inside = letter !== ']'
+      }
+    } else if (letter === '[') {
+      inside = true
+      source += letter
+      if (written[at + 1] === '^') source += written[++at]
+      if (written[at + 1] === ']') { source += '\\]'; at++ }
+    } else if (letter === '(') {
+      const name = /^\(\?P?<([A-Za-z_]\w*)>/.exec(written.slice(at))
+      if (name) { names.push(name[1]); source += `(?<${name[1]}>`; at += name[0].length - 1 }
+      else if (written.startsWith('(?>', at)) { source += '(?:'; at += 2 }
+      else { if (written[at + 1] !== '?') names.push(undefined); source += letter }
+    } else if (letter === '+' && /[*+?}]/.test(written[at - 1]) && written[at - 2] !== '\\') {
+      // It never gives back what it took, which changes how fast it is and seldom what it finds.
+    } else if (modifiers.includes('x') && /\s/.test(letter)) {
+    } else if (modifiers.includes('x') && letter === '#') {
+      while (at < end && written[at] !== '\n') at++
+    } else {
+      source += letter
+    }
+  }
+  const flags = ['i', 'm', 's'].filter((one) => modifiers.includes(one)).join('')
+  const made = { match: new RegExp(source, `dgu${flags}`), names }
+  patterns.set(written, made)
+  return made
 }
 
 // Makes the children of `parent` those of `next`, and keeps each one that is there already, such as a style sheet.
@@ -355,8 +439,8 @@ const show = (html) => {
 
 // Starts the page the server sent. A link to another page of the app opens it in this document, and the app's own
 // state stays.
-export async function open(source) {
-  const app = await start(source)
+export async function open(source, more) {
+  const app = await start(source, document, more)
   const seen = new Map()
   const load = (url) => {
     let found = seen.get(url)

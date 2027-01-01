@@ -42,6 +42,8 @@ pub mod remove;
 pub mod rename;
 pub mod restore;
 pub mod run;
+#[cfg(feature = "native")]
+pub mod script;
 pub mod sharp;
 pub mod show;
 pub mod stdin_input;

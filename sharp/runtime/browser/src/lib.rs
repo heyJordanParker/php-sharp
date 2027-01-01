@@ -46,11 +46,13 @@ pub mod pack;
 pub mod owners;
 pub mod page;
 pub mod parallel;
+pub mod pcre;
 #[path = "../../src/parse.rs"]
 pub mod parse;
 #[path = "../../src/record.rs"]
 pub mod record;
 pub mod resource;
+pub mod script;
 pub mod shared;
 #[path = "../../src/string.rs"]
 pub mod string;
@@ -69,7 +71,6 @@ pub use outside::hash;
 pub use outside::library;
 pub use outside::network;
 pub use outside::normalizer;
-pub use outside::pcre;
 pub use outside::secret;
 
 // What a file of sharp/runtime's takes of C's library and of `crc-fast`, by their names there.

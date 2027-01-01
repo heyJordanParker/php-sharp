@@ -14,7 +14,6 @@ macro_rules! missing {
 }
 
 missing! {
-    sharp_outside_regular_expressions
     sharp_outside_time_zones
     sharp_outside_files
     sharp_outside_passwords
@@ -110,52 +109,6 @@ pub mod normalizer {
 
     pub fn normalizer_normalize(_: &[u8], _: i64) -> Result<Option<Cow<'_, [u8]>>, ValueError> {
         super::sharp_outside_normalization()
-    }
-}
-
-pub mod pcre {
-    use super::Warn;
-
-    pub struct Group<'text> {
-        pub name: Option<Vec<u8>>,
-        pub value: Option<&'text [u8]>,
-    }
-
-    pub struct Matches<'text> {
-        pub groups: Vec<Group<'text>>,
-        pub mark: Option<Vec<u8>>,
-    }
-
-    pub fn preg_match<'text>(_: &[u8], _: &'text [u8], _: &mut Warn<'_>) -> Result<Option<Matches<'text>>, ()> {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_match_all<'text>(_: &[u8], _: &'text [u8], _: &mut Warn<'_>) -> Result<Vec<Matches<'text>>, ()> {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_grep<'text>(_: &[u8], _: &[&'text [u8]], _: &mut Warn<'_>) -> Result<(Vec<&'text [u8]>, i64), ()> {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_split<'text>(_: &[u8], _: &'text [u8], _: &mut Warn<'_>) -> Result<Vec<&'text [u8]>, ()> {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_last_error() -> i64 {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_last_error_msg(_: i64) -> &'static str {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_quote(_: &[u8], _: Option<&[u8]>) -> Vec<u8> {
-        super::sharp_outside_regular_expressions()
-    }
-
-    pub fn preg_replace(_: &[u8], _: &[u8], _: &[u8], _: i64, _: &mut Warn<'_>) -> Result<(Vec<u8>, i64), ()> {
-        super::sharp_outside_regular_expressions()
     }
 }
 

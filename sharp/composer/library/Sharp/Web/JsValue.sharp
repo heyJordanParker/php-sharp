@@ -1,0 +1,93 @@
+namespace Sharp.Web;
+
+import Sharp.Encoding.JsonValue;
+import Sharp.Internal;
+import Sharp.Internal.Encoded;
+
+extern Internal.jsReach uses none;
+extern Internal.jsThrew uses none;
+extern Internal.jsFunction uses none;
+
+// A value of JavaScript's, as a package from npm gives one. Only a page that runs in the browser has any.
+public final class JsValue
+{
+    // A text, a number, a bool or null as itself, and any other value as its place in the browser's table.
+    internal JsValue(private Any? held) {}
+
+    public bool isNull => this.held == null;
+
+    // The value as a `T`. What JavaScript gives is checked against it, as what a server sends is.
+    public T to<T>()
+    {
+        if (this is T same) {
+            return same;
+        }
+        if (this.held is T held) {
+            return held;
+        }
+
+        return JsValue.parsed(this.held)
+            ?? JsValue.parsed(JsValue.reach(this.held, "", [], 5))
+            ?? JsValue.parsed(JsValue.reach(this.held, "day", [], 5))
+            ?? throw this.refused(typeof(T).name());
+    }
+
+    private static T? parsed<T>(Any? value) => typeof(T).parse(value).ok();
+
+    private PackageException refused(string wanted) =>
+        new PackageException(`A package gave ${JsValue.text(JsValue.reach(this.held, "", [], 12))}, and ${wanted} is wanted.`);
+
+    private static string text(Any? value) => value is string text ? text : "another value";
+
+    public JsValue get(string name) => new JsValue(JsValue.reach(this.held, name, [], 0));
+
+    public void set<T>(string name, T value)
+    {
+        JsValue.reach(this.held, name, [value], 3);
+    }
+
+    // Calls the value's method of the name.
+    public JsValue call(string method, [Encoded] List<Any?> given = []) =>
+        new JsValue(JsValue.reach(this.held, method, given, 1));
+
+    // Calls the value, which is a function.
+    public JsValue run([Encoded] List<Any?> given = []) => new JsValue(JsValue.reach(this.held, "", given, 1));
+
+    // Makes an object of the value, which is a class.
+    public JsValue make([Encoded] List<Any?> given = []) => new JsValue(JsValue.reach(this.held, "", given, 2));
+
+    // What the value gives once it is there, as a promise does.
+    public async JsValue settled()
+    {
+        const call = JsValue.number(JsValue.reach(this.held, "", [], 9));
+        Internal.pageAwait(call);
+
+        return new JsValue(JsValue.reach(null, "", [call], 10));
+    }
+
+    private static int number(Any? value) => value is int number ? number : 0;
+
+    // A value of the program's as JavaScript's own.
+    public static JsValue of<T>(T value) => new JsValue(JsValue.reach(null, "", [value], 7));
+
+    // What a package exports, by the package's name on npm.
+    public static JsValue package(string name) => new JsValue(JsValue.reach(null, name, [], 4));
+
+    // What the browser itself gives every page, as `document`.
+    public static JsValue global(string name) => new JsValue(JsValue.reach(null, name, [], 8));
+
+    // A function JavaScript can call, which is given the list of what it is called with.
+    public static JsValue function<T>(T run) =>
+        new JsValue(JsValue.reach(null, "", [Internal.jsFunction(run)], 11));
+
+    internal static Any? reach(Any? target, string name, [Encoded] List<Any?> given, int how)
+    {
+        const found = Internal.jsReach(target, name, given, how);
+        const threw = Internal.jsThrew();
+        if (threw != "") {
+            throw new PackageException(threw);
+        }
+
+        return found;
+    }
+}

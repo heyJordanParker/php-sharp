@@ -411,6 +411,31 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
     Ok(unsafe { boxed(at, field.shape.get()) })
 }
 
+/// What an object writes: another value in its place, or each of its fields by its key.
+pub enum Parts {
+    Value(Mixed),
+    Fields(Vec<(&'static [u8], Mixed)>),
+}
+
+/// What `object` writes, each value as its field holds it, or none where its class writes nothing or threw.
+pub fn parts(object: &Reference) -> Option<Parts> {
+    let class = object.described()?;
+    // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
+    let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+    if let Some(writes) = class.writes {
+        let given = run(writes, object).ok()?;
+        if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+            return Some(Parts::Value(given));
+        }
+    }
+    if class.value != 0 {
+        return Some(Parts::Value(field_of(object, fields.first()?).ok()?));
+    }
+    let values = fields.iter().map(|field| Some((field.key.get(), field_of(object, field).ok()?)));
+
+    Some(Parts::Fields(values.collect::<Option<_>>()?))
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,

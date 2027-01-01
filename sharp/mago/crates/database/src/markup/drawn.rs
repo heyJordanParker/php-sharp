@@ -20,8 +20,15 @@ use super::elements::Attribute;
 use super::elements::attribute_kind;
 use super::elements::element;
 use super::escape;
+use crate::script;
+use crate::script::Given;
+use crate::script::Scripts;
+use crate::script::Tag;
 
 const IMPORTS: &str = "import Sharp.Encoding.Json;\nimport Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.View;\nimport Sharp.Web.Drawing;\n";
+
+/// What the children of a component of JavaScript's stand in, which white space beside a line's end is no part of.
+const TAG: &[u8] = b"sharp-tag";
 
 /// Starts every mark of a block's HTML. No view's text holds it, so one search finds the next place.
 const MARK: u8 = 1;
@@ -31,6 +38,9 @@ const MARK: u8 = 1;
 const ALONE: &[u8] = b"<!--\x010-->";
 const BESIDE: &[u8] = b"<!--\x011-->";
 const PLACE: &[u8] = b"<!--\x012-->";
+
+const BOX: &[u8] = b"<sharp-box>";
+const BOX_END: &[u8] = b"</sharp-box>";
 
 /// Where a view is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +111,7 @@ enum Step<'nodes> {
         node: usize,
     },
     If {
+        boxed: bool,
         branches: &'nodes [(Range, Vec<Node>)],
         otherwise: Option<&'nodes [Node]>,
         at: usize,
@@ -108,6 +119,7 @@ enum Step<'nodes> {
         node: usize,
     },
     For {
+        boxed: bool,
         at: usize,
         header: Range,
         body: &'nodes [Node],
@@ -115,6 +127,7 @@ enum Step<'nodes> {
         node: usize,
     },
     Match {
+        boxed: bool,
         at: usize,
         subject: Range,
         arms: &'nodes [(Range, Vec<Node>)],
@@ -124,6 +137,13 @@ enum Step<'nodes> {
     Component {
         element: &'nodes Element,
         name: String,
+        cell: usize,
+        node: usize,
+    },
+    /// A component of JavaScript's.
+    Script {
+        element: &'nodes Element,
+        import: String,
         cell: usize,
         node: usize,
     },
@@ -160,6 +180,18 @@ impl Block<'_> {
 
         (self.cell(), self.node())
     }
+
+    /// As [`Self::place`], in a box of its own where `boxed` says so.
+    fn boxed(&mut self, boxed: bool) -> (usize, usize) {
+        if !boxed {
+            return self.place();
+        }
+        self.html.extend_from_slice(BOX);
+        let place = self.place();
+        self.html.extend_from_slice(BOX_END);
+
+        place
+    }
 }
 
 /// A node with its white space as the page holds it.
@@ -170,13 +202,14 @@ enum Child<'nodes> {
 
 /// Lowers the markup of a file named `class_name`, in `namespace`, to the class that draws it on `side`.
 #[must_use]
-pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, side: Side) -> Lowered {
+pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, side: Side, scripts: &Scripts) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = parser.nodes(&mut Vec::new());
     let mut emitter = Emitter::new(source);
+    emitter.script_imports(&nodes, scripts);
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
-    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors }
+    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
 }
 
 /// Whether the view says that it runs in the browser, which its first line does.
@@ -194,7 +227,26 @@ pub fn shown_components(source: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The tags of components of JavaScript's in the view, which `scripts` says the imports of.
+#[must_use]
+pub fn script_tags(source: &[u8], scripts: &Scripts) -> Vec<Tag> {
+    if scripts.is_empty() { Vec::new() } else { lower_drawn(source, "View", None, Side::Browser, scripts).tags }
+}
+
 impl Emitter<'_> {
+    /// Keeps what the view imports of JavaScript's.
+    fn script_imports(&mut self, nodes: &[Node], scripts: &Scripts) {
+        for node in nodes {
+            match node {
+                Node::Import((start, end)) if scripts.holds(self.source[*start..*end].trim_ascii()) => {
+                    self.scripts.push(String::from_utf8_lossy(self.source[*start..*end].trim_ascii()).into_owned());
+                }
+                Node::Code(range) => self.code = *range,
+                _ => {}
+            }
+        }
+    }
+
     fn drawn_file(
         &mut self,
         class_name: &str,
@@ -207,7 +259,9 @@ impl Emitter<'_> {
             self.scaffold(0, &format!("namespace {namespace};\n\n"));
         }
         self.scaffold(0, IMPORTS);
-        self.imports(nodes);
+        let only_tags = self.only_tags();
+        self.imports(nodes, &only_tags);
+        let imported = self.text.len();
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
         for (at, message) in problems {
             self.error(*at, message.clone());
@@ -232,9 +286,57 @@ impl Emitter<'_> {
         if page && side == Side::Browser {
             self.started(class_name, &parameters);
         }
-        self.scaffold(0, "\n    internal void sharpDraw(int sharpB0)\n    {\n");
+        self.scaffold(0, "\n    public void sharpDraw(int sharpB0)\n    {\n");
         self.block(nodes, b"", 0);
         self.scaffold(0, "    }\n}\n");
+        self.import_tags(imported);
+    }
+
+    /// Each import that only tags use, whose classes are [`Self::import_tags`]'s.
+    fn only_tags(&self) -> Vec<String> {
+        let imports = self.scripts.iter().filter(|import| {
+            let member = [script::short(import).as_bytes(), b"."].concat();
+
+            !self.source.windows(member.len()).enumerate().any(|(at, word)| {
+                *word == *member
+                    && at.checked_sub(1).is_none_or(|before| {
+                        let before = self.source[before];
+
+                        !matches!(before, b'.' | b'<' | b'/') && !super::is_name_part(before)
+                    })
+            })
+        });
+
+        imports.cloned().collect()
+    }
+
+    /// Writes the imports of the classes that draw the view's components of JavaScript's, where the imports end.
+    fn import_tags(&mut self, at: usize) {
+        let mut classes: Vec<String> = self
+            .tags
+            .iter()
+            .map(|tag| match tag.import.rsplit_once('.') {
+                Some((namespace, _)) => format!("import {namespace}.{};\n", tag.class),
+                None => format!("import {};\n", tag.class),
+            })
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        let text = classes.concat();
+        if text.is_empty() {
+            return;
+        }
+        let length = text.len() as u32;
+        self.text.splice(at..at, text.into_bytes());
+        let place = self.segments.partition_point(|segment| (segment.generated as usize) < at);
+        for segment in &mut self.segments[place..] {
+            segment.generated += length;
+        }
+        for error in self.errors.iter_mut().filter(|error| error.start as usize >= at) {
+            error.start += length;
+            error.end += length;
+        }
+        self.segments.insert(place, super::Segment::new(at, 0, length as usize, false));
     }
 
     /// The object of a class whose methods stay on the server. Only an event calls one, and events are the browser's.
@@ -270,7 +372,7 @@ impl Emitter<'_> {
             self.copy(start, name.1);
             self.scaffold(name.1, " { get; private set; }\n");
         }
-        for head in [format!("public {class_name}"), "internal void sharpTake".to_owned()] {
+        for head in [format!("public {class_name}"), "public void sharpTake".to_owned()] {
             self.scaffold(0, &format!("\n    {head}("));
             let required = parameters.iter().filter(|parameter| parameter.default.is_none());
             let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
@@ -346,8 +448,17 @@ impl Emitter<'_> {
 
     /// Draws `nodes`, the children of an element named `parent`, as the block the local `b<number>` holds.
     fn block(&mut self, nodes: &[Node], parent: &[u8], number: usize) {
+        self.filled(&spaced(self.source, nodes, parent), number, parent == TAG);
+    }
+
+    /// Draws the children of a component of JavaScript's as the block `number`.
+    fn boxed_block(&mut self, nodes: &[&Node], number: usize) {
+        self.filled(&spaced(self.source, nodes.iter().copied(), TAG), number, true);
+    }
+
+    fn filled(&mut self, children: &[Child<'_>], number: usize, boxed: bool) {
         let mut block = Block::default();
-        self.collect(&spaced(self.source, nodes, parent), &mut block, false);
+        self.collect(children, &mut block, false, boxed);
         let html = escape(&block.html);
         let (nodes, cells) = (block.nodes, block.cells);
         self.scaffold(0, &format!("        Drawing.open(sharpB{number}, \"{html}\", {nodes}, {cells});\n"));
@@ -356,7 +467,9 @@ impl Emitter<'_> {
         }
     }
 
-    fn collect<'nodes>(&self, children: &[Child<'nodes>], block: &mut Block<'nodes>, inside: bool) {
+    /// Adds the nodes to the block. In a component of JavaScript's, `boxed`, each element and each component of PHP#'s
+    /// stands in a `sharp-box`, which its framework draws a place for.
+    fn collect<'nodes>(&self, children: &[Child<'nodes>], block: &mut Block<'nodes>, inside: bool, boxed: bool) {
         for child in children {
             let node = match child {
                 Child::Text(text) => {
@@ -368,7 +481,7 @@ impl Emitter<'_> {
             match node {
                 Node::Text((start, end)) => block.html.extend_from_slice(&self.source[*start..*end]),
                 Node::Expression(value) if self.is_html(*value) => {
-                    let (cell, node) = block.place();
+                    let (cell, node) = block.boxed(boxed);
                     block.steps.push(Step::Html { value: *value, cell, node });
                 }
                 Node::Expression(value) => {
@@ -379,17 +492,17 @@ impl Emitter<'_> {
                 Node::If { at, branches, otherwise } => {
                     let (cell, node) = block.place();
                     let otherwise = otherwise.as_deref();
-                    block.steps.push(Step::If { branches, otherwise, at: *at, cell, node });
+                    block.steps.push(Step::If { boxed, branches, otherwise, at: *at, cell, node });
                 }
                 Node::For { at, header, body } => {
                     let (cell, node) = block.place();
-                    block.steps.push(Step::For { at: *at, header: *header, body, cell, node });
+                    block.steps.push(Step::For { boxed, at: *at, header: *header, body, cell, node });
                 }
                 Node::Match { at, subject, arms } => {
                     let (cell, node) = block.place();
-                    block.steps.push(Step::Match { at: *at, subject: *subject, arms, cell, node });
+                    block.steps.push(Step::Match { boxed, at: *at, subject: *subject, arms, cell, node });
                 }
-                Node::Element(element) => self.collect_element(element, block),
+                Node::Element(element) => self.collect_element(element, block, boxed),
                 Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode => {}
                 Node::Problem { at, message } => {
                     block.steps.push(Step::Problem { at: *at, message: message.clone() });
@@ -398,14 +511,22 @@ impl Emitter<'_> {
         }
     }
 
-    fn collect_element<'nodes>(&self, element: &'nodes Element, block: &mut Block<'nodes>) {
+    fn collect_element<'nodes>(&self, element: &'nodes Element, block: &mut Block<'nodes>, boxed: bool) {
         let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
-        if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        if let Some(import) = self.scripts.iter().find(|import| script::short(import) == name) {
             let (cell, node) = block.place();
+            block.steps.push(Step::Script { element, import: import.clone(), cell, node });
+            return;
+        }
+        if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+            let (cell, node) = block.boxed(boxed);
             // The cell before the place's own holds the component itself.
             block.cells += 1;
             block.steps.push(Step::Component { element, name, cell, node });
             return;
+        }
+        if boxed {
+            block.html.extend_from_slice(BOX);
         }
         let changes = element.attributes.iter().any(|attribute| self.changes(attribute));
         block.html.extend_from_slice(format!("<{name}").as_bytes());
@@ -430,8 +551,11 @@ impl Emitter<'_> {
             block.steps.push(Step::Joined { children: &element.children, cell, node });
             block.html.extend_from_slice(format!("</{name}>").as_bytes());
         } else if !element_is_void(&name) {
-            self.collect(&spaced(self.source, &element.children, name.as_bytes()), block, true);
+            self.collect(&spaced(self.source, &element.children, name.as_bytes()), block, true, false);
             block.html.extend_from_slice(format!("</{name}>").as_bytes());
+        }
+        if boxed {
+            block.html.extend_from_slice(BOX_END);
         }
     }
 
@@ -564,25 +688,29 @@ impl Emitter<'_> {
                 let read = if checked { "Drawing.event(\"checked\") == \"true\"" } else { "Drawing.event(\"value\")" };
                 self.scaffold(end, &format!(" = {read}; }});\n"));
             }
-            Step::If { branches, otherwise, at, cell, node } => {
+            Step::If { boxed, branches, otherwise, at, cell, node } => {
+                let parent = if boxed { TAG } else { b"div" };
                 for (index, ((start, end), body)) in branches.iter().enumerate() {
                     self.scaffold(at, if index == 0 { "        if (" } else { " else if (" });
                     self.copy(*start, *end);
                     self.scaffold(*end, ") {\n");
-                    self.inner(at, body, (number, cell, node), index);
+                    self.inner(at, body, parent, (number, cell, node), index);
                     self.scaffold(at, "        }");
                 }
                 self.scaffold(at, " else {\n");
                 match otherwise {
-                    Some(body) => self.inner(at, body, (number, cell, node), branches.len()),
+                    Some(body) => self.inner(at, body, parent, (number, cell, node), branches.len()),
                     None => {
                         self.scaffold(at, &format!("        Drawing.branch(sharpB{number}, {cell}, {node}, -1);\n"));
                     }
                 }
                 self.scaffold(at, "        }\n");
             }
-            Step::For { at, header, body, cell, node } => self.rows(at, header, body, (number, cell, node)),
-            Step::Match { at, subject, arms, cell, node } => {
+            Step::For { boxed, at, header, body, cell, node } => {
+                self.rows(at, header, (body, boxed), (number, cell, node));
+            }
+            Step::Match { boxed, at, subject, arms, cell, node } => {
+                let parent = if boxed { TAG } else { b"div" };
                 self.scaffold(at, "        match (");
                 self.copy(subject.0, subject.1);
                 self.scaffold(subject.1, ") {\n");
@@ -590,12 +718,13 @@ impl Emitter<'_> {
                     self.scaffold(*start, "            ");
                     self.copy(*start, *end);
                     self.scaffold(*end, " => {\n");
-                    self.inner(at, body, (number, cell, node), index);
+                    self.inner(at, body, parent, (number, cell, node), index);
                     self.scaffold(*end, "            },\n");
                 }
                 self.scaffold(at, "        }\n");
             }
             Step::Component { element, name, cell, node } => self.held(element, &name, (number, cell, node)),
+            Step::Script { element, import, cell, node } => self.script(element, import, (number, cell, node)),
             Step::Problem { at, message } => self.error(at, message),
         }
     }
@@ -612,13 +741,26 @@ impl Emitter<'_> {
         inner
     }
 
-    fn inner(&mut self, at: usize, body: &[Node], (outer, cell, node): (usize, usize, usize), branch: usize) {
+    fn inner(
+        &mut self,
+        at: usize,
+        body: &[Node],
+        parent: &[u8],
+        (outer, cell, node): (usize, usize, usize),
+        branch: usize,
+    ) {
         let inner = self.branch(at, outer, cell, node, branch);
-        self.block(body, b"div", inner);
+        self.block(body, parent, inner);
         self.scaffold(at, &format!("        Drawing.place(sharpB{inner});\n"));
     }
 
-    fn rows(&mut self, at: usize, header: Range, body: &[Node], (outer, cell, node): (usize, usize, usize)) {
+    fn rows(
+        &mut self,
+        at: usize,
+        header: Range,
+        (body, boxed): (&[Node], bool),
+        (outer, cell, node): (usize, usize, usize),
+    ) {
         self.builders += 1;
         let inner = self.builders;
         let key = body.iter().find_map(|node| match node {
@@ -644,7 +786,7 @@ impl Emitter<'_> {
         self.scaffold(header.1, &format!(") {{\n        const sharpB{inner} = Drawing.row(sharpR{inner}, "));
         self.copy(start, end);
         self.scaffold(end, ");\n");
-        self.block(body, b"tbody", inner);
+        self.block(body, if boxed { TAG } else { b"tbody" }, inner);
         self.scaffold(at, &format!("        }}\n        Drawing.endRows(sharpR{inner});\n"));
     }
 
@@ -706,6 +848,99 @@ impl Emitter<'_> {
         );
     }
 
+    /// Draws a component of JavaScript's, with the class `sharp` writes for what the tag gives it: each value in the
+    /// order of their names, and each run of markup under the name its `slot` says, or `children`.
+    fn script(&mut self, element: &Element, import: String, (outer, cell, node): (usize, usize, usize)) {
+        enum Value_<'element> {
+            Attribute(&'element Attr),
+            Markup(Vec<&'element Node>),
+        }
+        let at = element.at;
+        let mut given: Vec<(String, Given, Value_<'_>)> = Vec::new();
+        for attribute in &element.attributes {
+            let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+            if matches!(&*name, "@key" | "slot") {
+                continue;
+            }
+            if let Some(event) = name.strip_prefix('@') {
+                self.error(
+                    attribute.name.0,
+                    format!("A component of JavaScript's takes `{event}` by its own name, without `@`."),
+                );
+                continue;
+            }
+            let kind = match attribute.value {
+                Value::None => Given::Flag,
+                Value::Literal((start, end)) => {
+                    Given::Text(String::from_utf8_lossy(&self.source[start..end]).into_owned())
+                }
+                Value::Expression((start, end)) => {
+                    let code = &self.source[self.code.0..self.code.1];
+                    script::parameters(&self.source[start..end], code)
+                        .map_or(Given::Value, |(count, waits)| Given::Function(count, waits))
+                }
+            };
+            given.push((name, kind, Value_::Attribute(attribute)));
+        }
+        for child in &element.children {
+            if matches!(child, Node::Text((start, end)) if self.source[*start..*end].trim_ascii().is_empty()) {
+                // White space of its own is part of the markup around it alone.
+                if let Some((_, _, Value_::Markup(nodes))) = given.last_mut() {
+                    nodes.push(child);
+                }
+                continue;
+            }
+            let name = self.slot(child);
+            match given.iter_mut().find(|(held, ..)| *held == name) {
+                Some((_, _, Value_::Markup(nodes))) => nodes.push(child),
+                _ => given.push((name, Given::Html, Value_::Markup(vec![child]))),
+            }
+        }
+        given.sort_by(|(one, ..), (two, ..)| one.cmp(two));
+        let signature: Vec<(String, Given)> =
+            given.iter().map(|(name, kind, _)| (name.clone(), kind.clone())).collect();
+        let class = script::class_of(script::short(&import), &signature);
+
+        self.branch(at, outer, cell, node, 0);
+        let block = self.builders;
+        self.scaffold(at, &format!("        {class}.draw(sharpB{block}"));
+        for (_, _, value) in given {
+            self.scaffold(at, ", ");
+            match value {
+                Value_::Attribute(attribute) => match attribute.value {
+                    Value::None => self.scaffold(attribute.name.0, "true"),
+                    Value::Literal((start, end)) => {
+                        let text = escape(&self.source[start..end]);
+                        self.scaffold(start, &format!("\"{text}\""));
+                    }
+                    Value::Expression((start, end)) => self.copy(start, end),
+                },
+                Value_::Markup(nodes) => {
+                    self.builders += 1;
+                    let child = self.builders;
+                    self.scaffold(at, &format!("Html.drawn((int sharpB{child}) => {{\n"));
+                    self.boxed_block(&nodes, child);
+                    self.scaffold(at, "        })");
+                }
+            }
+        }
+        self.scaffold(at, &format!(");\n        Drawing.place(sharpB{block});\n"));
+        self.tags.push(Tag { import, class, given: signature, at });
+    }
+
+    /// The name a child of a component of JavaScript's is given under.
+    fn slot(&self, child: &Node) -> String {
+        let Node::Element(element) = child else { return "children".into() };
+        let named = element.attributes.iter().find_map(|attribute| match attribute.value {
+            Value::Literal((start, end)) if self.source[attribute.name.0..attribute.name.1] == *b"slot" => {
+                Some(String::from_utf8_lossy(&self.source[start..end]).into_owned())
+            }
+            _ => None,
+        });
+
+        named.unwrap_or_else(|| "children".into())
+    }
+
     /// Whether the expression gives `Html`, which its text says: a parameter of that type, or a call of its class.
     fn is_html(&self, (start, end): Range) -> bool {
         let written = self.source[start..end].trim_ascii();
@@ -733,12 +968,12 @@ fn is_plain_text(written: &[u8]) -> bool {
 
 /// The children of an element named `parent`, with each run of white space as one space, and none where the element
 /// starts or ends or keeps none.
-fn spaced<'nodes>(source: &[u8], nodes: &'nodes [Node], parent: &[u8]) -> Vec<Child<'nodes>> {
+fn spaced<'nodes>(source: &[u8], nodes: impl IntoIterator<Item = &'nodes Node>, parent: &[u8]) -> Vec<Child<'nodes>> {
+    let nodes = nodes.into_iter();
     if LOOSE.contains(&parent) {
-        return nodes.iter().map(Child::Node).collect();
+        return nodes.map(Child::Node).collect();
     }
     let shown: Vec<&Node> = nodes
-        .iter()
         .filter(|node| !matches!(node, Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode))
         .collect();
     let mut children: Vec<Child<'nodes>> = Vec::with_capacity(shown.len());
@@ -756,7 +991,9 @@ fn spaced<'nodes>(source: &[u8], nodes: &'nodes [Node], parent: &[u8]) -> Vec<Ch
             }
             None => Vec::new(),
         };
-        for &byte in &source[*start..*end] {
+        // JSX keeps no white space that holds the end of a line.
+        let (start, end) = if parent == TAG { within_lines(source, *start, *end) } else { (*start, *end) };
+        for &byte in &source[start..end] {
             if !byte.is_ascii_whitespace() {
                 text.push(byte);
             } else if text.last() != Some(&b' ') {
@@ -780,6 +1017,17 @@ fn spaced<'nodes>(source: &[u8], nodes: &'nodes [Node], parent: &[u8]) -> Vec<Ch
     children.retain(|child| !matches!(child, Child::Text(text) if text.is_empty() || tight && text == b" "));
 
     children
+}
+
+/// The text from `start` to `end` without the white space it starts or ends with, where that holds the end of a line.
+fn within_lines(source: &[u8], start: usize, end: usize) -> Range {
+    let text = &source[start..end];
+    let before = text.len() - text.trim_ascii_start().len();
+    let after = text.trim_ascii_end().len();
+    let start = if text[..before].contains(&b'\n') { start + before } else { start };
+    let end = if text[after.min(text.len())..].contains(&b'\n') { end - (text.len() - after) } else { end };
+
+    (start, end.max(start))
 }
 
 /// The name a property's declaration gives, and where its accessors start.

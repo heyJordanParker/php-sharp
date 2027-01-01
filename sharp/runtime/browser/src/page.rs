@@ -19,6 +19,7 @@ use crate::names::Words;
 use crate::throw;
 use crate::value::Header;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
 
 #[link(wasm_import_module = "sharp")]
@@ -67,6 +68,9 @@ enum Cell {
     Flag(bool),
     Handler(u32),
     Held(Reference),
+    /// What a component of a package was given, as it crossed, and the value, which holds what only its number crossed
+    /// of.
+    Given(Vec<u8>, Mixed),
     /// The block that stands at the place, and which of the blocks that can stand there it is.
     Branch(i64, Box<Block>),
     Rows(Box<Rows>),
@@ -313,17 +317,109 @@ pub extern "C" fn sharp_page_listen(
     // SAFETY: compiled code names only blocks it draws.
     let block = unsafe { block(at) };
     let node = block.node(node);
-    let held = &mut block.cells[cell as usize];
-    let handler = Handler { run: Reference::clone(&run), waits };
+    if let Some(number) = kept(&mut block.cells[cell as usize], Handler { run: Reference::clone(&run), waits }) {
+        // SAFETY: the browser reads the name before the call returns.
+        unsafe { listen(node, event.as_ptr(), event.len(), number) };
+    }
+}
+
+/// Keeps the handler in the cell, and gives its number where the cell held none.
+fn kept(held: &mut Cell, handler: Handler) -> Option<u32> {
     if let Cell::Handler(number) = held {
         let before = HANDLERS.with_borrow_mut(|handlers| handlers.held[*number as usize].replace(handler));
         drop(before);
-        return;
+        return None;
     }
     let number = HANDLERS.with_borrow_mut(|handlers| handlers.add(handler));
-    // SAFETY: the browser reads the name before the call returns.
-    unsafe { listen(node, event.as_ptr(), event.len(), number) };
     *held = Cell::Handler(number);
+
+    Some(number)
+}
+
+#[link(wasm_import_module = "sharp")]
+unsafe extern "C" {
+    /// Makes the node the place of a package's component.
+    fn tag(node: u32, name: *const u8, length: usize);
+    /// Gives the component at the node a value under the name, or a function that runs the handler of a number.
+    fn give(node: u32, name: *const u8, name_length: usize, value: *const u8, length: usize);
+    fn hear(node: u32, name: *const u8, length: usize, handler: u32);
+}
+
+/// Makes the node the place of the component `name` of a package, the first time its block is drawn.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_tag(at: i64, cell: i64, node: i64, name: ManuallyDrop<Text>) {
+    // SAFETY: compiled code names only blocks it draws.
+    let block = unsafe { block(at) };
+    let node = block.node(node);
+    let held = &mut block.cells[cell as usize];
+    if matches!(held, Cell::Empty) {
+        // SAFETY: the browser reads the name before the call returns.
+        unsafe { tag(node, name.as_ptr(), name.len()) };
+        *held = Cell::Flag(true);
+    }
+}
+
+/// Gives the component at the node the value under the name, where it is another than before.
+///
+/// # Safety
+///
+/// `value` is a slot that holds a value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_js_give(at: i64, cell: i64, node: i64, name: ManuallyDrop<Text>, value: *const Slot) {
+    // SAFETY: compiled code names only blocks it draws.
+    let block = unsafe { block(at) };
+    let node = block.node(node);
+    let held = &mut block.cells[cell as usize];
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
+    let mut written = Vec::new();
+    crate::script::written(&value, &mut written);
+    if !matches!(held, Cell::Given(shown, _) if *shown == written) {
+        // SAFETY: the browser reads both before the call returns.
+        unsafe { give(node, name.as_ptr(), name.len(), written.as_ptr(), written.len()) };
+        *held = Cell::Given(written, value);
+    }
+}
+
+/// Gives the component at the node a function that runs `run`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_hear(
+    at: i64,
+    cell: i64,
+    node: i64,
+    name: ManuallyDrop<Text>,
+    run: ManuallyDrop<Reference>,
+    waits: bool,
+) {
+    // SAFETY: compiled code names only blocks it draws.
+    let block = unsafe { block(at) };
+    let node = block.node(node);
+    if let Some(number) = kept(&mut block.cells[cell as usize], Handler { run: Reference::clone(&run), waits }) {
+        // SAFETY: the browser reads the name before the call returns.
+        unsafe { hear(node, name.as_ptr(), name.len(), number) };
+    }
+}
+
+/// Keeps a function that JavaScript may run at any time, and gives its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_function(run: ManuallyDrop<Reference>, waits: bool) -> i64 {
+    HANDLERS.with_borrow_mut(|handlers| handlers.add(Handler { run: Reference::clone(&run), waits })).into()
+}
+
+/// Forgets a function [`sharp_js_function`] kept, which JavaScript can't reach any more.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_forget(number: u32) {
+    let held = HANDLERS.with_borrow_mut(|handlers| handlers.take(number));
+    drop(held);
+}
+
+/// Runs a function JavaScript calls, without a drawing after it: see `answers` of packages.js.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_call(number: u32) {
+    let handler = HANDLERS.with_borrow(|handlers| handlers.held.get(number as usize).cloned().flatten());
+    if let Some(handler) = handler {
+        run(&handler.run, handler.waits);
+    }
 }
 
 /// The block `branch` at the place, which takes the place of another one. A `branch` below 0 leaves it empty.

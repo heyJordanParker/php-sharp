@@ -1,0 +1,55 @@
+namespace Sharp.Web;
+
+import Sharp.Internal;
+import Sharp.Internal.Encoded;
+
+extern Internal.jsTag uses none;
+extern Internal.jsGive uses none;
+extern Internal.jsHear uses none;
+
+// What the classes `sharp` writes for the packages an app lists are made with.
+public static class Packages
+{
+    public static void tag(int block, int cell, int node, string name)
+    {
+        Internal.jsTag(block, cell, node, name);
+    }
+
+    public static void give<T>(int block, int cell, int node, string name, [Encoded] T value)
+    {
+        Internal.jsGive(block, cell, node, name, value);
+    }
+
+    public static void hear<T>(int block, int cell, int node, string name, T run)
+    {
+        Internal.jsHear(block, cell, node, name, run);
+    }
+
+    // What JavaScript called the function that runs now with, by its place.
+    public static T argument<T>(int place) => new JsValue(JsValue.reach(null, "", [place], 13)).to<T>();
+
+    // As `argument`, or null where JavaScript gave none.
+    public static T? optional<T>(int place)
+    {
+        const given = new JsValue(JsValue.reach(null, "", [place], 13));
+
+        return given.isNull ? null : given.to<T>();
+    }
+
+    // What the function that runs now gives JavaScript.
+    public static void answer<T>([Encoded] T value)
+    {
+        JsValue.reach(null, "", [value], 14);
+    }
+
+    // The values a function is called with, whose last ones are a list.
+    public static List<Any?> spread<T>(List<Any?> first, List<T> rest)
+    {
+        List<Any?> all = first;
+        for (const value of rest) {
+            all.add(value);
+        }
+
+        return all;
+    }
+}

@@ -144,6 +144,8 @@ pub fn scan_method<'arena>(
     }
 
     metadata.name_span = Some(method.name_span);
+    // A view keeps each function it is given and runs it at an event, so drawing the view has none of its effects.
+    let is_view = class_like_metadata.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View");
     metadata.parameters = method
         .parameter_list
         .parameters
@@ -156,7 +158,7 @@ pub fn scan_method<'arena>(
                 context,
                 scope,
             )?;
-            parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, takes_on_effects(p));
+            parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, !is_view && takes_on_effects(p));
 
             Some(parameter)
         })

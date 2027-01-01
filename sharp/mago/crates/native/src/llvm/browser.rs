@@ -23,6 +23,7 @@ use inkwell::targets::Target;
 use inkwell::targets::TargetMachine;
 use inkwell::targets::TargetTriple;
 use inkwell::types::BasicTypeEnum;
+use inkwell::values::AnyValueEnum;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
@@ -37,8 +38,15 @@ use crate::mir::Program;
 const FEATURES: &str = "+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext";
 
 /// What the page's JavaScript calls.
-const EXPORTS: [&str; 5] =
-    ["main", "sharp_page_event", "sharp_page_turn", "sharp_page_room", "sharp_page_answered"];
+const EXPORTS: [&str; 7] = [
+    "main",
+    "sharp_page_answered",
+    "sharp_page_call",
+    "sharp_page_event",
+    "sharp_page_forget",
+    "sharp_page_room",
+    "sharp_page_turn",
+];
 
 /// What a function of sharp/runtime/browser that a browser can't answer is named after.
 const OUTSIDE: &str = "sharp_outside_";
@@ -103,12 +111,13 @@ fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Res
 
     // A page has one thread, so its counts need no atomic steps, which no pass may take away.
     let kept = EXPORTS.map(|name| format!("preserve-gv={name}")).join(";");
-    let passes = format!("internalize<{kept}>,function(lower-atomic),globaldce,{},globaldce", std::env::var("GOALC_OPT").unwrap_or("default<O2>".into()));
+    let passes = format!(
+        "internalize<{kept}>,function(lower-atomic),globaldce,{},globaldce",
+        std::env::var("GOALC_OPT").unwrap_or("default<O2>".into())
+    );
     module.run_passes(&passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
-    if let Some(name) = outside(&module) {
-        return Err(format!(
-            "A page's code runs in the browser, which has no {name}: call a method of the server for it."
-        ));
+    if let Some((name, from)) = outside(&module) {
+        return Err(format!("`{from}` runs in the browser, which has no {name}: call a method of the server for it."));
     }
     let object = file.with_extension("o");
     machine.write_to_file(&module, FileType::Object, &object).map_err(|message| message.to_string())?;
@@ -118,13 +127,34 @@ fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Res
     linked
 }
 
-/// What the code still calls that no browser answers, in words.
-fn outside(module: &Module<'_>) -> Option<String> {
+/// What the code still calls that no browser answers, in words, and the function of the program that reaches it.
+fn outside(module: &Module<'_>) -> Option<(String, String)> {
     module.get_functions().find_map(|function| {
         let name = function.get_name().to_str().ok()?.strip_prefix(OUTSIDE)?.replace('_', " ");
-        let used = function.as_global_value().as_pointer_value().get_first_use().is_some();
+        let mut seen = vec![function];
+        let mut next = 0;
+        while let Some(called) = seen.get(next).copied() {
+            next += 1;
+            let mut used = called.as_global_value().as_pointer_value().get_first_use();
+            while let Some(one) = used {
+                used = one.get_next_use();
+                let caller = match one.get_user() {
+                    AnyValueEnum::InstructionValue(call) => call.get_parent().and_then(|block| block.get_parent()),
+                    _ => None,
+                };
+                let Some(caller) = caller else { continue };
+                let named = caller.get_name().to_string_lossy().into_owned();
+                // A function of the library's has a mangled name, or one of `sharp_`.
+                if !named.starts_with("_R") && !named.starts_with("_ZN") && !named.starts_with("sharp_") {
+                    return Some((name, named));
+                }
+                if !seen.contains(&caller) {
+                    seen.push(caller);
+                }
+            }
+        }
 
-        used.then_some(name)
+        (next > 1).then(|| (name, "its code".to_owned()))
     })
 }
 
@@ -265,8 +295,12 @@ pub(super) fn main<'context>(
 /// Links the page's object with what LLVM calls by itself, such as `memcmp`.
 fn link(object: &Path, builtins: &Path, file: &Path) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let mut arguments =
-        vec!["wasm-ld".to_owned(), "--no-entry".to_owned(), "--gc-sections".to_owned(), (if std::env::var_os("GOALC_NAMES").is_some() { "--strip-debug" } else { "--strip-all" }).to_owned()];
+    let mut arguments = vec![
+        "wasm-ld".to_owned(),
+        "--no-entry".to_owned(),
+        "--gc-sections".to_owned(),
+        (if std::env::var_os("GOALC_NAMES").is_some() { "--strip-debug" } else { "--strip-all" }).to_owned(),
+    ];
     arguments.extend(["-O2", "-z", "stack-size=262144", "--export=__heap_base", "-o"].map(str::to_owned));
     arguments.push(text(file));
     arguments.extend(EXPORTS.map(|name| format!("--export-if-defined={name}")));

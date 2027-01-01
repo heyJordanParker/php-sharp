@@ -10,7 +10,9 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use crate::html;
+use crate::names::Words;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// What every mark of a block's HTML starts with.
@@ -380,4 +382,30 @@ pub extern "C" fn sharp_page_status(_: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_answer(_: i64) -> Text {
     Text::new(b"Only the browser sends a call.".to_vec())
+}
+
+/// On the server a package's component is an empty element, which the browser draws it in.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_tag(_: i64, _: i64, _: i64, _: ManuallyDrop<Text>) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_give(_: i64, _: i64, _: i64, _: ManuallyDrop<Text>, _: *const Slot) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_hear(_: i64, _: i64, _: i64, _: ManuallyDrop<Text>, _: ManuallyDrop<Reference>, _: bool) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_function(_: ManuallyDrop<Reference>, _: bool) -> i64 {
+    0
+}
+
+/// No JavaScript runs on the server, so each reach throws there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_reach(_: *const Slot, _: ManuallyDrop<Text>, _: *const Slot, _: i64) -> Words {
+    Words::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_threw() -> Text {
+    Text::new(b"A package from npm runs in the browser only, and this is the server.".to_vec())
 }

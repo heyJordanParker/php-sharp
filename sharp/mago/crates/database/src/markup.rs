@@ -11,10 +11,12 @@
 use self::elements::Attribute;
 use self::elements::attribute_kind;
 use self::elements::element;
+use crate::script::Tag;
 
 pub use drawn::Side;
 pub use drawn::lower_drawn;
 pub use drawn::runs_in_browser;
+pub use drawn::script_tags;
 pub use drawn::shown_components;
 
 mod drawn;
@@ -79,6 +81,8 @@ pub struct Lowered {
     pub segments: Vec<Segment>,
     /// The mistakes the lowering found in the file.
     pub errors: Vec<LoweringError>,
+    /// The components of JavaScript the view shows.
+    pub tags: Vec<Tag>,
 }
 
 impl Lowered {
@@ -110,7 +114,7 @@ pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowere
 
     emitter.file(class_name, namespace, &nodes, &parser.problems);
 
-    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors }
+    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
 }
 
 type Range = (usize, usize);
@@ -769,6 +773,11 @@ struct Emitter<'source> {
     html_members: Vec<Vec<u8>>,
     /// The names of the view's parameters.
     members: Vec<Vec<u8>>,
+    /// What the view imports of JavaScript, each by its short name.
+    scripts: Vec<String>,
+    /// The members of the view's `@code`.
+    code: Range,
+    tags: Vec<Tag>,
 }
 
 const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
@@ -790,13 +799,18 @@ impl<'source> Emitter<'source> {
             builders: 0,
             html_members: Vec::new(),
             members: Vec::new(),
+            scripts: Vec::new(),
+            code: (0, 0),
+            tags: Vec::new(),
         }
     }
 
     /// The imports the view writes.
-    fn imports(&mut self, nodes: &[Node]) {
+    fn imports(&mut self, nodes: &[Node], but: &[String]) {
         for node in nodes {
-            if let Node::Import((start, end)) = node {
+            if let Node::Import((start, end)) = node
+                && !but.iter().any(|import| import.as_bytes() == self.source[*start..*end].trim_ascii())
+            {
                 self.scaffold(*start, "import ");
                 self.copy(*start, *end);
                 self.scaffold(*end, ";\n");
@@ -840,7 +854,7 @@ impl<'source> Emitter<'source> {
             self.scaffold(0, &format!("namespace {namespace};\n\n"));
         }
         self.scaffold(0, IMPORTS);
-        self.imports(nodes);
+        self.imports(nodes, &[]);
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
 
         for (at, message) in problems {

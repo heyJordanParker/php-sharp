@@ -37,6 +37,10 @@ impl Front<'_, '_> {
             b"pageFetch" => Some(("sharp_page_fetch", INT, &[TEXT, TEXT])),
             b"pageStatus" => Some(("sharp_page_status", INT, &[INT])),
             b"pageAnswer" => Some(("sharp_page_answer", TEXT, &[INT])),
+            b"jsTag" => Some(("sharp_js_tag", Type::Bool, &[INT, INT, INT, TEXT])),
+            b"jsGive" => Some(("sharp_js_give", Type::Bool, &[INT, INT, INT, TEXT, Type::Mixed])),
+            b"jsReach" => Some(("sharp_js_reach", Type::Mixed, &[Type::Mixed, TEXT, Type::Mixed, INT])),
+            b"jsThrew" => Some(("sharp_js_threw", TEXT, &[])),
             b"pageEvent" => Some(("sharp_page_event_text", TEXT, &[TEXT])),
             _ => None,
         };
@@ -98,19 +102,22 @@ impl Front<'_, '_> {
 
                 mir::Expression::Runtime(symbol, INT, values)
             }
-            (b"pageListen", [block, cell, node, event, run]) => {
-                let kind = self.type_of(body, run)?;
-                let waits = match function_of(kind) {
-                    Some((takes, None)) if takes.is_empty() => false,
-                    Some((takes, Some(Type::Async))) if takes.is_empty() => true,
-                    _ => return self.refuse(expression, "An event handler that takes or gives a value"),
-                };
+            (b"jsFunction", [run]) => {
+                let (kind, waits) = self.handler(body, expression, run)?;
+                let values = vec![self.expression_as(body, run, Some(kind))?, mir::Expression::Bool(waits)];
+
+                mir::Expression::Runtime("sharp_js_function", INT, values)
+            }
+            (b"pageListen" | b"jsHear", [block, cell, node, event, run]) => {
+                let (kind, waits) = self.handler(body, expression, run)?;
                 let mut values = ints(body, &[block, cell, node])?;
                 values.push(self.expression_as(body, event, Some(TEXT))?);
                 values.push(self.expression_as(body, run, Some(kind))?);
                 values.push(mir::Expression::Bool(waits));
 
-                mir::Expression::Runtime("sharp_page_listen", Type::Bool, values)
+                let symbol = if name == b"jsHear" { "sharp_js_hear" } else { "sharp_page_listen" };
+
+                mir::Expression::Runtime(symbol, Type::Bool, values)
             }
             (b"pageHeld", [block, cell]) => {
                 let values = ints(body, &[block, cell])?;
@@ -131,5 +138,20 @@ impl Front<'_, '_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The type of the function `run` that an event runs, and whether it waits.
+    fn handler(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        run: &Expression<'_>,
+    ) -> Result<(Type, bool), Unsupported> {
+        let kind = self.type_of(body, run)?;
+        match function_of(kind) {
+            Some((takes, None)) if takes.is_empty() => Ok((kind, false)),
+            Some((takes, Some(Type::Async))) if takes.is_empty() => Ok((kind, true)),
+            _ => self.refuse(expression, "An event handler that takes or gives a value"),
+        }
     }
 }

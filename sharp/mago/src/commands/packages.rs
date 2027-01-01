@@ -792,6 +792,16 @@ fn restored(
         .map_err(|error| error.to_string())
 }
 
+/// What the project in `workspace` takes from npm, or none where it has no list of its packages.
+///
+/// # Errors
+///
+/// When its `sharp.toml` can't be read, or this machine has no folder for what `sharp` downloads.
+#[cfg(feature = "native")]
+pub fn npm_of(workspace: &Path) -> Result<Npm, String> {
+    Ok(npm(&listed(workspace)?, &cache()?))
+}
+
 /// What the project takes from npm.
 fn npm(packages: &Packages, cache: &Path) -> Npm {
     let dependencies = packages

@@ -1,0 +1,7 @@
+namespace Sharp.Web;
+
+// What a package from npm threw, in its own words.
+public class PackageException : Exception
+{
+    public PackageException(string message) : super(message) {}
+}

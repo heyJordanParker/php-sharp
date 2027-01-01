@@ -19,6 +19,7 @@ use crate::markup::lower_drawn;
 use crate::markup::runs_in_browser;
 use crate::remote::is_remote;
 use crate::remote::lower_remote;
+use crate::script::Scripts;
 use crate::utils::read_file;
 
 /// A stable, unique identifier for a file.
@@ -369,10 +370,10 @@ impl File {
     /// The view as a page draws it on `side`: its class is the one [`lower_drawn`] writes. Its hash is another than the
     /// view's own, so an analysis that holds the view reads this one anew.
     #[must_use]
-    pub fn drawn(&self, side: Side) -> Self {
+    pub fn drawn(&self, side: Side, scripts: &Scripts) -> Self {
         let (class_name, namespace) = self.markup_class();
 
-        self.lowered_as(lower_drawn(self.contents(), &class_name, namespace, side))
+        self.lowered_as(lower_drawn(self.contents(), &class_name, namespace, side, scripts))
     }
 
     /// The class whose methods a page calls as it is on `side`, or none for any other file.
@@ -454,7 +455,7 @@ impl File {
 
                 let (class_name, namespace) = self.markup_class();
                 let lowered = if runs_in_browser(self.contents()) {
-                    lower_drawn(self.contents(), &class_name, namespace, Side::Server)
+                    lower_drawn(self.contents(), &class_name, namespace, Side::Server, &Scripts::default())
                 } else {
                     lower(self.contents(), &class_name, namespace)
                 };

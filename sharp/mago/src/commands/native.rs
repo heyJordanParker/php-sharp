@@ -19,6 +19,7 @@ use mago_database::file::FileType;
 use mago_database::markup::Side;
 use mago_database::markup::runs_in_browser;
 use mago_database::project::this_platform;
+use mago_database::script::Scripts;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::resolver::ChangingMembers;
@@ -43,6 +44,9 @@ use mago_syntax::parser::parse_file;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::restore::Install;
+use crate::commands::script::declare;
+use crate::commands::script::pack;
+use crate::commands::script::scripts;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
@@ -109,16 +113,25 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
+        let workspace = configuration.source.workspace.clone();
+        let scripts = match scripts(&workspace) {
+            Ok(scripts) => scripts,
+            Err(message) => return Ok(refuse(&message)),
+        };
+        let found = match declare(&workspace, server.database_mut(), &scripts) {
+            Ok(found) => found,
+            Err(message) => return Ok(refuse(&message)),
+        };
         // A page's program holds the files its view reaches, and any other all of the app's.
         let mut reached = None;
         if self.pages {
-            match compile_pages(server.database_mut()) {
+            match compile_pages(server.database_mut(), &scripts) {
                 Ok(files) => reached = Some(files),
                 Err(message) => return Ok(refuse(&message)),
             }
             self.program = Some(PAGE_PROGRAM.to_owned());
         } else {
-            server.database_mut().draw_pages(Side::Server);
+            server.database_mut().draw_pages(Side::Server, &scripts);
         }
         let tests = self.tests;
         let is_compiled = |file: &File| match &reached {
@@ -300,7 +313,8 @@ impl NativeCommand {
                 .map_err(|error| format!("{} could not be read: {error}.", self.runtime.display()))
                 .and_then(|runtime| {
                     mago_native::llvm::write_browser_program(&program, &runtime, &self.system, &self.executable)
-                });
+                })
+                .and_then(|()| pack(&workspace, &self.executable, found.as_ref()));
             server.leak();
 
             return Ok(written.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
@@ -908,8 +922,8 @@ const PAGE_PROGRAM: &str = "app/PageProgram.sharp";
 
 /// Makes each view of the app's pages the one the browser draws, adds the class that starts a page by its name, and
 /// gives the files of the app the pages' program holds: each whose class one of them names.
-fn compile_pages(database: &mut Database<'_>) -> Result<BTreeSet<Vec<u8>>, String> {
-    database.draw_pages(Side::Browser);
+fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<BTreeSet<Vec<u8>>, String> {
+    database.draw_pages(Side::Browser, scripts);
     let mut pages: Vec<String> = database
         .files()
         .filter(|file| file.name.starts_with(b"app/") && file.name.ends_with(b".sharphtml"))
@@ -932,7 +946,7 @@ fn compile_pages(database: &mut Database<'_>) -> Result<BTreeSet<Vec<u8>>, Strin
         ));
     }
     let source = format!(
-        "namespace App;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n}}\n",
+        "namespace SharpPages;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n}}\n",
     );
     let program =
         File::new(Cow::Borrowed(PAGE_PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(source.into_bytes()));

@@ -689,6 +689,10 @@ pub fn too_wide_members(
         }
 
         for (member, _, _, is_open) in public_members(codebase, *class_name, class) {
+            // The methods the compiler draws a view with are called from every view that shows it.
+            if member.as_bytes().starts_with(b"sharpt") || member.as_bytes().starts_with(b"sharpd") {
+                continue;
+            }
             let uses: Vec<Option<Word>> = member_uses
                 .get(&(member, class_key))
                 .into_iter()

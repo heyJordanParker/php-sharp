@@ -19,6 +19,9 @@ use crate::source::download;
 /// Where a project's npm packages are installed, from its own folder.
 pub const FOLDER: &str = "vendor/.npm";
 
+/// What `sharp` itself packs the app's pages with, and reads the packages' types with.
+const TOOLS: [(&str, &str); 2] = [("typescript", "^5.9"), ("vite", "^8")];
+
 /// Bun's own lock file.
 const BUN_LOCK: &str = "bun.lock";
 
@@ -88,7 +91,8 @@ impl Npm {
     ) -> Result<String, RestoreError> {
         let folder = project.join(FOLDER);
         let lock = folder.join(BUN_LOCK);
-        let manifest = serde_json::json!({ "private": true, "dependencies": dependencies });
+        let tools: BTreeMap<_, _> = TOOLS.into_iter().filter(|(name, _)| !dependencies.contains_key(*name)).collect();
+        let manifest = serde_json::json!({ "private": true, "dependencies": dependencies, "devDependencies": tools });
         written(&folder, fs::create_dir_all(&folder))?;
         let file = folder.join("package.json");
         written(&file, fs::write(&file, format!("{manifest:#}\n")))?;
@@ -114,7 +118,35 @@ impl Npm {
             return Err(RestoreError::Npm(format!("Bun couldn't install the npm packages:\n{said}")));
         }
 
+        // An editor, and each tool that reads the app's own JavaScript and CSS, looks for a package here.
+        #[cfg(unix)]
+        {
+            let link = project.join("node_modules");
+            if fs::symlink_metadata(&link).is_err() {
+                written(&link, std::os::unix::fs::symlink(Path::new(FOLDER).join("node_modules"), &link))?;
+            }
+        }
+
         fs::read_to_string(&lock).map_err(|cause| RestoreError::File { path: lock, cause })
+    }
+
+    /// Runs the script `script` with `arguments`, both from the folder the packages of the project in `project` are in.
+    ///
+    /// # Errors
+    ///
+    /// When Bun can't run, or the script fails, with what it said.
+    pub fn run(&self, project: &Path, script: &str, arguments: &[&str]) -> Result<(), RestoreError> {
+        let bun = self.program()?;
+        let mut command = Command::new(&bun);
+        command.arg(script).args(arguments).current_dir(project.join(FOLDER));
+        let ran = mago_database::process::output(&mut command)
+            .map_err(|error| RestoreError::Npm(format!("sharp can't run {}: {error}.", bun.display())))?;
+        let said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
+        if !ran.status.success() {
+            return Err(RestoreError::Npm(said));
+        }
+
+        Ok(())
     }
 
     /// The pinned Bun, downloaded on its first use.
