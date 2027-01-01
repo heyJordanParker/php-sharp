@@ -1,8 +1,0 @@
-namespace Sharp.Net;
-
-public enum SameSite : string
-{
-    case Strict = "Strict";
-    case Lax = "Lax";
-    case None = "None";
-}
