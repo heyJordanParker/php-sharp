@@ -19,11 +19,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 use hashbrown::HashMap;
-use hashbrown::HashSet;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;
+use crate::roots::Roots;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
@@ -61,7 +61,7 @@ thread_local! {
     /// The object that stands where a freed cycle held another. What a slot of it is moved to can outlive the cycle, so
     /// it is never freed.
     static NOTHING: &'static Header = Box::leak(Box::new(Header::lasting(&Table::NOTHING)));
-    static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
+    static ROOTS: RefCell<Roots> = const { RefCell::new(Roots::new()) };
     static COLLECTING: Cell<bool> = const { Cell::new(false) };
     static THRESHOLD: Cell<usize> = const { Cell::new(THRESHOLD_LEAST) };
     static DISABLED: Cell<bool> = const { Cell::new(false) };
@@ -158,7 +158,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
 
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
-    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
+    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(Roots::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
@@ -206,7 +206,7 @@ pub fn gc_status() -> Array {
         Mixed::Int(COLLECTED.get()),
         Mixed::Int(THRESHOLD.get() as i64),
         Mixed::Int(16 * 1024),
-        Mixed::Int(ROOTS.with_borrow(HashSet::len) as i64),
+        Mixed::Int(ROOTS.with_borrow(Roots::len) as i64),
         seconds(STARTED.with(Instant::elapsed)),
         seconds(SPENT.get()),
         seconds(Duration::ZERO),
@@ -224,13 +224,13 @@ pub fn gc_status() -> Array {
 
 /// Takes what this thread keeps to look at later, for the thread that waits on it.
 pub(crate) fn take_roots() -> Vec<usize> {
-    ROOTS.take().into_iter().map(|object| object.as_ptr().expose_provenance()).collect()
+    ROOTS.take().iter().map(|object| object.as_ptr().expose_provenance()).collect()
 }
 
 /// Keeps what `take_roots` took from another thread.
 pub(crate) fn keep_roots(roots: Vec<usize>) {
     let roots = roots.into_iter().filter_map(|object| NonNull::new(std::ptr::with_exposed_provenance_mut(object)));
-    ROOTS.with_borrow_mut(|kept| kept.extend(roots));
+    ROOTS.with_borrow_mut(|kept| roots.for_each(|object| kept.insert(object)));
 }
 
 /// Forgets `object`, which is about to be freed.
@@ -245,7 +245,7 @@ pub unsafe extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
         return;
     }
     // As above: with the roots gone, there is nothing to forget.
-    let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
+    let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(object));
 }
 
 /// Keeps `object`, a body paused inside a `try` with a `finally`, and what closes it.
@@ -299,9 +299,9 @@ pub extern "C" fn sharp_paused_end() {
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usize> {
+unsafe fn collect(roots: &Roots, closes: bool) -> Option<usize> {
     let mut seen: Vec<NonNull<Header>> = Vec::with_capacity(roots.len());
-    for &root in roots {
+    for root in roots.iter() {
         // SAFETY: each root is live.
         let header = unsafe { root.as_ref() };
         header.buffer(false);
@@ -326,7 +326,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     }
     SEEN.set(seen.len());
 
-    let mut pending: Vec<NonNull<Header>> = roots.iter().copied().collect();
+    let mut pending: Vec<NonNull<Header>> = roots.iter().collect();
     while let Some(object) = pending.pop() {
         if color(object) != GRAY {
             continue;
@@ -445,8 +445,11 @@ unsafe fn keep(objects: impl Iterator<Item = NonNull<Header>>) {
     ROOTS.with_borrow_mut(|roots| {
         for object in objects {
             // SAFETY: the caller's contract above.
-            unsafe { object.as_ref() }.buffer(true);
-            roots.insert(object);
+            let header = unsafe { object.as_ref() };
+            if !header.buffered() {
+                header.buffer(true);
+                roots.insert(object);
+            }
         }
     });
 }
@@ -596,7 +599,7 @@ mod tests {
     fn recorded_after(array: &Array) -> usize {
         drop(array.clone());
         drop(array.clone());
-        super::ROOTS.with_borrow(hashbrown::HashSet::len)
+        super::ROOTS.with_borrow(super::Roots::len)
     }
 
     #[test]
