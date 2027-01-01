@@ -2,7 +2,9 @@
 //!
 //! `names.filter(name => name.isNotEmpty()).map(name => name.length())` makes a list that the next function reads once
 //! and frees. Where working out each value of it changes nothing and can't throw, no code tells whether that happens
-//! before the loop or in it, so the loop runs over what the list is made from.
+//! before the loop or in it, so the loop runs over what the list is made from. Where it can throw, and the code that
+//! reads the list does nothing but work a value out as well, the two loops are one until something throws. The function
+//! then starts again with a loop for each, so that what the program sees is thrown as the source says.
 
 use mago_hash::HashMap;
 
@@ -22,6 +24,7 @@ use super::flattened::unset;
 use super::joined::is_join;
 use super::lanes::literal;
 use crate::mir::Binary;
+use crate::mir::Catch;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -50,6 +53,7 @@ pub(super) fn with_fused(mut program: Program) -> Program {
         reversed: HashMap::default(),
         counts: HashMap::default(),
         safe: Vec::new(),
+        quiet: borrow::quiet(&program),
         makers: Vec::new(),
         written,
         unset,
@@ -67,7 +71,7 @@ pub(super) fn with_fused(mut program: Program) -> Program {
         function.body = body;
         if function.yields.is_none() {
             fused.reverses(&mut function, &mut program.functions);
-            while fused.joins(&mut function, &program.functions) {}
+            while fused.joins(&mut function, &program.functions, false) {}
         }
         fused.makers[at] = fused.maker(&function);
         program.functions[at] = function;
@@ -85,6 +89,10 @@ struct Maker {
     leaves_out: bool,
     /// Whether it reads a field that some code writes, so that when it does matters.
     sees_changes: bool,
+    /// Whether a turn can throw.
+    throws: bool,
+    /// The function whose loop it is, where this one only runs that first.
+    of: Option<usize>,
 }
 
 struct Fused {
@@ -98,6 +106,8 @@ struct Fused {
     counts: HashMap<Type, usize>,
     /// Which functions change nothing and can't throw, and whether each reads a field that some code writes.
     safe: Vec<Option<bool>>,
+    /// Which functions only work a number out, and may throw.
+    quiet: Vec<bool>,
     makers: Vec<Option<Maker>>,
     /// The fields that each function writes, and then those that any code does.
     written: Vec<Written>,
@@ -134,37 +144,76 @@ impl Fused {
 
         !function.asynchronous
             && function.yields.is_none()
-            && self.is_safe(value, &[])
+            && self.works_out(value, &[], false)
             && before.iter().all(|statement| match statement {
                 Statement::Line(_) => true,
-                Statement::Set(local, value) => local.0 >= function.parameters && self.is_safe(value, &[]),
+                Statement::Set(local, value) => local.0 >= function.parameters && self.works_out(value, &[], false),
                 _ => false,
             })
     }
 
-    /// Whether working the expression out changes nothing and can't throw, in a turn that has not reached the end of
-    /// the lists in `reads`, whose index is the local beside each.
-    fn is_safe(&self, expression: &Expression, reads: &[(Local, Local)]) -> bool {
+    /// Whether working the expression out changes nothing, in a turn that has not reached the end of the lists in
+    /// `reads`, whose index is the local beside each. It can't throw either, unless it `may_throw`.
+    fn works_out(&self, expression: &Expression, reads: &[(Local, Local)], may_throw: bool) -> bool {
+        let works_out = |expression: &Expression| self.works_out(expression, reads, may_throw);
         is_safe_where(expression, &|expression| match expression {
-            Expression::Index(list, index, _) => match (without_site(list), without_site(index)) {
-                (Expression::Local(list), Expression::Local(index)) => reads.contains(&(*list, *index)),
-                (Expression::Local(list), index) => {
-                    reads.iter().any(|(read, at)| read == list && *index == from_end(*read, *at))
+            Expression::Index(list, index, _) => {
+                let is_there = match (without_site(list), without_site(index)) {
+                    (Expression::Local(list), Expression::Local(index)) => reads.contains(&(*list, *index)),
+                    (Expression::Local(list), index) => {
+                        reads.iter().any(|(read, at)| read == list && *index == from_end(*read, *at))
+                    }
+                    _ => false,
+                };
+
+                is_there || (may_throw && works_out(list) && works_out(index))
+            }
+            Expression::Lookup(table, key, Type::Int | Type::Text, _) => works_out(table) && works_out(key),
+            Expression::Assign(local, value) => reads.iter().all(|(_, index)| index != local) && works_out(value),
+            Expression::Call(function, given) => {
+                let is_known = self.safe.get(function.0).is_some_and(Option::is_some)
+                    || (may_throw && self.quiet.get(function.0) == Some(&true));
+
+                is_known && given.iter().all(works_out)
+            }
+            Expression::Field(..) => is_set(expression, &self.unset),
+            Expression::Runtime("sharp_mb_strlen", _, given) => given.iter().all(works_out),
+            Expression::Binary(_, kind, ..) => may_throw && !kind.is_counted(),
+            Expression::Unary(_, value) | Expression::FloatToInt(value) => may_throw && works_out(value),
+            _ => false,
+        })
+    }
+
+    /// Whether the function runs to its end unless something throws, and only works out what it gives.
+    fn only_works_out(&self, function: &Function) -> bool {
+        !function.asynchronous
+            && function.yields.is_none()
+            && function.body.split_last().is_some_and(|(last, before)| {
+                matches!(last, Statement::Return(Some(value)) if self.works_out(value, &[], true))
+                    && self.are_worked_out(before, function.parameters)
+            })
+    }
+
+    fn are_worked_out(&self, statements: &[Statement], parameters: usize) -> bool {
+        let works_out = |value: &Expression| self.works_out(value, &[], true);
+        let are_worked_out = |statements: &[Statement]| self.are_worked_out(statements, parameters);
+        statements.iter().all(|statement| match statement {
+            Statement::Line(_) => true,
+            Statement::Set(local, value) => parameters <= local.0 && (is_new(value) || works_out(value)),
+            Statement::Append(Place::Local(list), value) => parameters <= list.0 && works_out(value),
+            Statement::Evaluate(value) => match without_site(value) {
+                Expression::Assign(local, value) => parameters <= local.0 && works_out(value),
+                Expression::Mutate(symbol, place, ..) => {
+                    symbol.starts_with(FIT) && matches!(**place, Place::Local(list) if parameters <= list.0)
                 }
                 _ => false,
             },
-            Expression::Lookup(table, key, Type::Int | Type::Text, _) => {
-                self.is_safe(table, reads) && self.is_safe(key, reads)
+            Statement::If { condition, then, otherwise } => {
+                works_out(condition) && are_worked_out(then) && are_worked_out(otherwise)
             }
-            Expression::Assign(local, value) => {
-                reads.iter().all(|(_, index)| index != local) && self.is_safe(value, reads)
+            Statement::Loop { condition, body, step, .. } => {
+                works_out(condition) && are_worked_out(body) && are_worked_out(step)
             }
-            Expression::Call(function, given) => {
-                self.safe.get(function.0).is_some_and(Option::is_some)
-                    && given.iter().all(|given| self.is_safe(given, reads))
-            }
-            Expression::Field(..) => is_set(expression, &self.unset),
-            Expression::Runtime("sharp_mb_strlen", _, given) => given.iter().all(|given| self.is_safe(given, reads)),
             _ => false,
         })
     }
@@ -207,6 +256,10 @@ impl Fused {
     }
 
     fn maker(&self, function: &Function) -> Option<Maker> {
+        self.maker_where(function, false).or_else(|| self.maker_where(function, true))
+    }
+
+    fn maker_where(&self, function: &Function, throws: bool) -> Option<Maker> {
         if function.asynchronous || function.yields.is_some() {
             return None;
         }
@@ -235,7 +288,8 @@ impl Fused {
             match statement {
                 Statement::Set(local, value) if local == list => made = is_new(value),
                 Statement::Set(local, Expression::Int(0)) if *local == index => begins = true,
-                Statement::Set(local, value) if local.0 >= function.parameters && self.is_safe(value, &[]) => {}
+                Statement::Set(local, value)
+                    if local.0 >= function.parameters && self.works_out(value, &[], throws) => {}
                 _ => return None,
             }
         }
@@ -248,7 +302,7 @@ impl Fused {
             sees_changes |= self.sees_changes(node);
         });
         let fitted = usize::from(function.body.iter().any(|statement| fits(statement, *list)));
-        let given = self.gives(body, *list, index, &pairs)?;
+        let given = self.gives(body, *list, (index, &pairs), throws)?;
 
         // Where it is made, where a value goes to it, and where it is given back.
         (begins && made && !changed && names == 3 + fitted).then_some(Maker {
@@ -256,11 +310,19 @@ impl Fused {
             reads,
             leaves_out: given == Gives::Some,
             sees_changes,
+            throws,
+            of: None,
         })
     }
 
     /// Whether the statements add one value to the list as the last thing they do, in every turn or in some.
-    fn gives(&self, body: &[Statement], list: Local, index: Local, reads: &[(Local, Local)]) -> Option<Gives> {
+    fn gives(
+        &self,
+        body: &[Statement],
+        list: Local,
+        (index, reads): (Local, &[(Local, Local)]),
+        throws: bool,
+    ) -> Option<Gives> {
         let (adds, before) = body.split_last()?;
         let sets = |statement: &Statement| match statement {
             Statement::Line(_) => true,
@@ -268,7 +330,7 @@ impl Fused {
                 *local != list
                     && *local != index
                     && !reads.iter().any(|(read, _)| read == local)
-                    && self.is_safe(value, reads)
+                    && self.works_out(value, reads, throws)
             }
             _ => false,
         };
@@ -278,14 +340,16 @@ impl Fused {
         match adds {
             Statement::Append(Place::Local(into), value) if *into == list => {
                 let is_safe = match literal(value) {
-                    Some((_, parts)) => parts.iter().all(|(_, part)| self.is_safe(part, reads)),
-                    None => self.is_safe(value, reads),
+                    Some((_, parts)) => parts.iter().all(|(_, part)| self.works_out(part, reads, throws)),
+                    None => self.works_out(value, reads, throws),
                 };
 
                 is_safe.then_some(Gives::Each)
             }
-            Statement::If { condition, then, otherwise } if otherwise.is_empty() && self.is_safe(condition, reads) => {
-                self.gives(then, list, index, reads).map(|_| Gives::Some)
+            Statement::If { condition, then, otherwise }
+                if otherwise.is_empty() && self.works_out(condition, reads, throws) =>
+            {
+                self.gives(then, list, (index, reads), throws).map(|_| Gives::Some)
             }
             _ => None,
         }
@@ -366,13 +430,29 @@ impl Fused {
         if let Some(known) = self.joined.get(&(function, place, maker)) {
             return *known;
         }
-        let made = self.join(&functions[function], place, maker, functions);
+        let throws = self.makers[maker].as_ref().is_some_and(|maker| maker.throws);
+        let made = if throws && !self.only_works_out(&functions[function]) {
+            None
+        } else {
+            self.join(&functions[function], place, maker, functions)
+        };
         let id = made.map(|made| {
-            self.makers.push(self.maker(&made));
+            let id = functions.len();
+            let found = self.maker(&made);
             self.safe.push(None);
-            functions.push(made);
+            if !throws {
+                self.makers.push(found);
+                functions.push(made);
 
-            FunctionId(functions.len() - 1)
+                return FunctionId(id);
+            }
+            let more = functions[maker].parameters;
+            let both = trying(&made, id, (function, place), (maker, more));
+            self.makers.extend([None, found.map(|found| Maker { throws: true, of: Some(id), ..found })]);
+            self.safe.push(None);
+            functions.extend([made, both]);
+
+            FunctionId(id + 1)
         });
         self.joined.insert((function, place, maker), id);
 
@@ -394,7 +474,7 @@ impl Fused {
         let given = (place..place + more).map(|parameter| Expression::Local(Local(parameter))).collect();
         function.body.insert(0, Statement::Set(list, Expression::Call(FunctionId(maker), given)));
 
-        if !self.joins(&mut function, functions) {
+        if !self.joins(&mut function, functions, true) {
             return None;
         }
         name_once(&mut function);
@@ -402,8 +482,8 @@ impl Fused {
         Some(function)
     }
 
-    /// Has one loop of the function work out what it reads, and gives whether one does.
-    fn joins(&self, function: &mut Function, functions: &[Function]) -> bool {
+    /// Has one loop of the function work out what it reads, which `may_throw`, and gives whether one does.
+    fn joins(&self, function: &mut Function, functions: &[Function], may_throw: bool) -> bool {
         let mut names: HashMap<Local, usize> = HashMap::default();
         let mut calls = false;
         each_in(&function.body, &mut |node| {
@@ -414,7 +494,7 @@ impl Fused {
             return false;
         }
         let mut body = std::mem::take(&mut function.body);
-        let joined = self.joins_in(&mut body, function, &names, functions);
+        let joined = self.joins_in(&mut body, function, &names, (functions, may_throw));
         function.body = body;
 
         joined
@@ -429,22 +509,24 @@ impl Fused {
         list: &mut Vec<Statement>,
         function: &mut Function,
         names: &HashMap<Local, usize>,
-        functions: &[Function],
+        (functions, may_throw): (&[Function], bool),
     ) -> bool {
         for at in 0..list.len() {
-            if self.joins_at(list, at, function, names, functions) {
+            if self.joins_at(list, at, function, names, (functions, may_throw)) {
                 return true;
             }
             let inside = match &mut list[at] {
                 Statement::If { then, otherwise, .. } => {
-                    self.joins_in(then, function, names, functions)
-                        || self.joins_in(otherwise, function, names, functions)
+                    self.joins_in(then, function, names, (functions, may_throw))
+                        || self.joins_in(otherwise, function, names, (functions, may_throw))
                 }
-                Statement::Loop { body, .. } => self.joins_in(body, function, names, functions),
+                Statement::Loop { body, .. } => self.joins_in(body, function, names, (functions, may_throw)),
                 Statement::Try { body, catches, finally } => {
-                    self.joins_in(body, function, names, functions)
-                        || catches.iter_mut().any(|catch| self.joins_in(&mut catch.body, function, names, functions))
-                        || self.joins_in(finally, function, names, functions)
+                    self.joins_in(body, function, names, (functions, may_throw))
+                        || catches
+                            .iter_mut()
+                            .any(|catch| self.joins_in(&mut catch.body, function, names, (functions, may_throw)))
+                        || self.joins_in(finally, function, names, (functions, may_throw))
                 }
                 _ => false,
             };
@@ -463,7 +545,7 @@ impl Fused {
         at: usize,
         function: &mut Function,
         names: &HashMap<Local, usize>,
-        functions: &[Function],
+        (functions, may_throw): (&[Function], bool),
     ) -> bool {
         let Statement::Set(held, value) = &list[at] else {
             return false;
@@ -472,7 +554,8 @@ impl Fused {
         let Expression::Call(called, _) = without_site(value) else {
             return false;
         };
-        let Some(maker) = self.makers.get(called.0).and_then(Option::as_ref) else {
+        let Some(maker) = self.makers.get(called.0).and_then(Option::as_ref).filter(|maker| may_throw || !maker.throws)
+        else {
             return false;
         };
         let Some(read) = read_after(&list[at + 1..], held, names) else {
@@ -485,7 +568,7 @@ impl Fused {
         if held.0 < function.parameters || maker.sees_changes && self.writes(body) {
             return false;
         }
-        let made = &functions[called.0];
+        let made = &functions[maker.of.unwrap_or(called.0)];
         let first = function.locals.len();
         function.locals.extend(&made.locals);
         let mut own = made.body.clone();
@@ -502,13 +585,18 @@ impl Fused {
             return false;
         };
         // A value nothing reads is not worked out, as no code can tell.
-        let each = (names.get(&each) != Some(&1)).then_some(each);
+        let is_read = names.get(&each) != Some(&1);
+        let held = |value| {
+            let is_told = is_read || maker.throws && !self.works_out(&value, &[], false);
+
+            is_told.then_some(Statement::Set(each, value))
+        };
         let mut before = Vec::new();
         let mut joined = None;
         for statement in own {
             match statement {
                 Statement::Loop { condition, mut body, step, test_first } => {
-                    put_turn(&mut body, result, each, &mut turn);
+                    put_turn(&mut body, result, &held, &mut turn);
                     joined = Some(Statement::Loop { condition, body, step, test_first });
                 }
                 Statement::Set(local, value) if local != result => before.push(Statement::Set(local, value)),
@@ -549,6 +637,27 @@ impl Fused {
         }
 
         true
+    }
+}
+
+/// The function that runs `made`, whose number is `id`, and where that throws, the two it is written from: the one that
+/// takes a list at a place, and the one that makes that list of so many parameters.
+fn trying(made: &Function, id: usize, (reader, place): (usize, usize), (maker, more): (usize, usize)) -> Function {
+    let given: Vec<Expression> = (0..made.parameters).map(read).collect();
+    let mut apart = given.clone();
+    let list = apart.splice(place..place + more, [Expression::Null(Type::Object)]).collect();
+    apart[place] = Expression::Call(FunctionId(maker), list);
+    let calls = |function, given| Statement::Return(Some(Expression::Call(FunctionId(function), given)));
+    let caught = Catch { types: Vec::new(), local: None, body: vec![calls(reader, apart)] };
+
+    Function {
+        name: made.name.clone(),
+        parameters: made.parameters,
+        locals: made.locals[..made.parameters].to_vec(),
+        returns: made.returns,
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::Try { body: vec![calls(id, given)], catches: vec![caught], finally: Vec::new() }],
     }
 }
 
@@ -874,14 +983,19 @@ fn read_after(statements: &[Statement], held: Local, names: &HashMap<Local, usiz
 }
 
 /// Runs the turn on the value where it went to the list.
-fn put_turn(body: &mut Vec<Statement>, list: Local, each: Option<Local>, turn: &mut Vec<Statement>) {
+fn put_turn(
+    body: &mut Vec<Statement>,
+    list: Local,
+    held: &dyn Fn(Expression) -> Option<Statement>,
+    turn: &mut Vec<Statement>,
+) {
     match body.pop() {
         Some(Statement::Append(Place::Local(into), value)) if into == list => {
-            body.extend(each.map(|each| Statement::Set(each, value)));
+            body.extend(held(value));
             body.append(turn);
         }
         Some(Statement::If { condition, mut then, otherwise }) => {
-            put_turn(&mut then, list, each, turn);
+            put_turn(&mut then, list, held, turn);
             body.push(Statement::If { condition, then, otherwise });
         }
         other => body.extend(other),

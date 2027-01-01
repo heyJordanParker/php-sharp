@@ -132,7 +132,7 @@ pub(super) fn is_safe_where(expression: &Expression, holds: &dyn Fn(&Expression)
                 _ => false,
             };
 
-            is_checked && is_safe(one) && is_safe(two)
+            (is_checked || holds(expression)) && is_safe(one) && is_safe(two)
         }
         Expression::And(one, two) | Expression::Or(one, two) => is_safe(one) && is_safe(two),
         Expression::Conditional(one, two, three) => is_safe(one) && is_safe(two) && is_safe(three),
