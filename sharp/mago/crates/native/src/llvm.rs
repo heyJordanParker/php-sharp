@@ -711,6 +711,7 @@ fn emit<'context>(
             borrow::Lender::new(function, constructs, reads, &written_fields[id], &handed[id], &kills, literals)
         })
         .collect();
+    let raw = raw(program);
     let matters = matters::Matters::of(program);
     let lets_go = closing::Closing::of(program, &lenders, &matters, closes);
     let writer = |value| Writer {
@@ -755,6 +756,7 @@ fn emit<'context>(
         called_at: None,
         exception: &exception,
         literal,
+        raw,
         facts,
         coroutine: None,
         lender: None,
@@ -1439,6 +1441,22 @@ fn literal_object<'context>(
     global.set_linkage(Linkage::Private);
 
     global.as_pointer_value()
+}
+
+/// `Html.raw`, where all it does is to make an object of its text, and the class of that object.
+fn raw(program: &Program) -> Option<(FunctionId, ClassId)> {
+    let makes = |function: &Function| {
+        let [Statement::Return(Some(made))] = function.body.as_slice() else { return None };
+        let (_, Expression::New(class, _, given)) = placed(made) else { return None };
+        let [given] = given.as_slice() else { return None };
+        let class_of = &program.classes[class.0];
+        let is_markup = class_of.name == b"Sharp.Text.Html" && class_of.fields == [Type::Text];
+
+        (is_markup && *placed(given).1 == Expression::Local(Local(0))).then_some(*class)
+    };
+    let named = program.functions.iter().enumerate().filter(|(_, function)| function.name == b"Html::raw");
+
+    named.into_iter().find_map(|(id, function)| Some((FunctionId(id), makes(function)?)))
 }
 
 /// The table a literal `string`'s object holds. No release reaches its count, so its function frees nothing.
@@ -2221,6 +2239,8 @@ struct Writer<'context, 'program, 'body> {
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
+    /// `Html.raw`, and the class of what it gives.
+    raw: Option<(FunctionId, ClassId)>,
     /// The table of each class value's record.
     facts: PointerValue<'context>,
     /// The coroutine of an `async` method.
@@ -4747,6 +4767,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 phi.as_basic_value()
             }
             Expression::Call(id, arguments) => {
+                if let Some(markup) = self.markup(*id, arguments)? {
+                    return Ok(Some(markup.into()));
+                }
                 let mark = self.kept.len();
                 let arguments = self.passed(arguments, &self.taken[id.0])?;
                 let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
@@ -6227,6 +6250,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The function of the program's that the code being written calls: its copy, in a copy.
+    /// The object that `Html.raw` gives for a text the source writes. Nothing changes one, so each such text has one
+    /// object, as long as the program runs.
+    fn markup(&self, id: FunctionId, arguments: &[Expression]) -> Result<Option<PointerValue<'context>>, Failure> {
+        let (Some((raw, class)), [text]) = (self.raw, arguments) else {
+            return Ok(None);
+        };
+        let (_, Expression::Text(text)) = placed(text) else {
+            return Ok(None);
+        };
+        if raw != id {
+            return Ok(None);
+        }
+        let layout = &self.classes[class.0];
+        let text = self.literal(text);
+        let name = format!("markup.{}", text.get_name().to_string_lossy());
+        if let Some(global) = self.module.get_global(&name) {
+            return Ok(Some(global.as_pointer_value()));
+        }
+        let integer = self.context.i64_type();
+        let mut fields = vec![integer.const_int(layouts::HELD_FOR_GOOD, false).into(), layout.table.into()];
+        fields.extend(layout.numbered.then(|| BasicValueEnum::from(integer.const_zero())));
+        fields.push(text.into());
+        let global = self.module.add_global(layout.object, None, &name);
+        global.set_initializer(&layout.object.const_named_struct(&fields));
+        global.set_linkage(Linkage::Private);
+
+        Ok(Some(global.as_pointer_value()))
+    }
+
     fn program_function(&self, id: usize) -> FunctionValue<'context> {
         if self.shared { self.copies.function(FunctionId(id)) } else { self.functions[id] }
     }

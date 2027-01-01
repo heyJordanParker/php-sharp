@@ -23,6 +23,9 @@ use crate::walk::each_child;
 use crate::walk::each_in;
 use crate::walk::parts;
 
+/// What gives a text with entities for the characters that HTML reads as its own, which is written in place as a part.
+pub(crate) const ESCAPE: &str = "sharp_html_escape";
+
 /// The most expressions in a function whose parts its callers take, and the most parts of one text.
 const COPIED: usize = 320;
 const PARTS: usize = 48;
@@ -178,7 +181,7 @@ fn pieces(function: &Function) -> Option<Pieces> {
     }
     let parts = match value {
         Expression::Join(parts) => parts.clone(),
-        Expression::Runtime("sharp_int_padded", ..) | Expression::IntToText(_) => vec![value.clone()],
+        Expression::Runtime("sharp_int_padded" | ESCAPE, ..) | Expression::IntToText(_) => vec![value.clone()],
         _ => return None,
     };
     let mut is_changed = false;
@@ -264,6 +267,7 @@ fn change(part: &mut Expression, changed: impl FnOnce(Box<Expression>) -> Expres
         Expression::Runtime("sharp_int_padded", _, taken) if matches!(taken[1], Expression::Int(_)) => {
             change(&mut taken[0]);
         }
+        Expression::Runtime(ESCAPE, _, taken) => change(&mut taken[0]),
         part => change(part),
     }
 }

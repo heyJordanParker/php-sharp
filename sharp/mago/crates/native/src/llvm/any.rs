@@ -58,11 +58,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Object => COUNTED_TAG + 2,
             _ => return Err(Failure::new("a value of any type has no test for this type")),
         };
-        let value = self.value(value)?;
+        let (value, lent) = self.glance(value)?;
         let [_, found] = self.words(value)?;
         let tag = found.get_type().const_int(tag, false);
         let same = self.builder.build_int_compare(IntPredicate::EQ, found, tag, "")?;
-        self.release(value)?;
+        self.let_go(value, lent)?;
 
         Ok(same)
     }
@@ -74,7 +74,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
     ) -> Result<IntValue<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let value = self.value(value)?;
+        let (value, lent) = self.glance(value)?;
         let [word, found] = self.words(value)?;
         let tag = found.get_type().const_int(COUNTED_TAG + 2, false);
         let object = self.builder.build_int_compare(IntPredicate::EQ, found, tag, "")?;
@@ -100,14 +100,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(done);
         let result = self.builder.build_phi(self.context.bool_type(), "")?;
         result.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&one, reads)]);
-        self.release(value)?;
+        self.let_go(value, lent)?;
 
         Ok(result.as_basic_value().into_int_value())
     }
 
     /// Whether the exception is not null and holds one of `tags`.
     pub(super) fn thrown_is(&mut self, tags: &[u64], value: &'body Expression) -> Result<IntValue<'context>, Failure> {
-        let value = self.value(value)?;
+        let (value, lent) = self.glance(value)?;
         let exception = value.into_pointer_value();
         let none = self.builder.build_is_null(exception, "")?;
         let before = self.builder.get_insert_block().ok_or(Failure::new("no block to write"))?;
@@ -128,7 +128,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(done);
         let result = self.builder.build_phi(self.context.bool_type(), "")?;
         result.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&one, reads)]);
-        self.release(value)?;
+        self.let_go(value, lent)?;
 
         Ok(result.as_basic_value().into_int_value())
     }

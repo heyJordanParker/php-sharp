@@ -1150,7 +1150,7 @@ pub(crate) mod text {
     /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
-        Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
+        Text::escaped(&text)
     }
 
     /// PHP's `htmlspecialchars_decode` with its default flags.

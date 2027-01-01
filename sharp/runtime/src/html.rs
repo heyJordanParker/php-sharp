@@ -355,6 +355,83 @@ pub fn htmlspecialchars<'text>(
     Cow::Owned(escape(text, false, flags, charset, double_encode))
 }
 
+/// How many bytes `text` takes once it is escaped as [`htmlspecialchars`] does by default.
+pub(crate) fn escaped_length(text: &[u8]) -> usize {
+    let (mut more, mut high) = (0, 0);
+    for bytes in text.chunks(32) {
+        let mut longer = 0;
+        for &byte in bytes {
+            longer += u8::from(byte == b'&') * 4;
+            longer += u8::from(byte == b'<' || byte == b'>') * 3;
+            longer += u8::from(byte == b'"' || byte == b'\'') * 5;
+            high |= byte;
+        }
+        more += usize::from(longer);
+    }
+    if high >= 0x80 && std::str::from_utf8(text).is_err() {
+        return escaped_anew(text).len();
+    }
+
+    text.len() + more
+}
+
+/// Writes `text` escaped as [`htmlspecialchars`] does by default, and gives how many bytes that are.
+///
+/// # Safety
+///
+/// There is room for as many bytes as [`escaped_length`] gives from `to`, and none of them is `text`'s.
+pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
+    const ONES: u64 = u64::MAX / 0xFF;
+    let has = |word: u64, byte: u8| {
+        let other = word ^ (ONES * u64::from(byte));
+
+        other.wrapping_sub(ONES) & !other & (ONES << 7)
+    };
+    if !text.is_ascii() && std::str::from_utf8(text).is_err() {
+        let escaped = escaped_anew(text);
+        // SAFETY: the caller's contract above.
+        unsafe { to.copy_from_nonoverlapping(escaped.as_ptr(), escaped.len()) };
+
+        return escaped.len();
+    }
+    let (mut at, mut written) = (0, 0);
+    while at < text.len() {
+        if let Some(bytes) = text[at..].first_chunk::<8>() {
+            let word = u64::from_le_bytes(*bytes);
+            // The lowest bit is of the first byte an entity stands for. Those above it may be of none.
+            let found = [b'&', b'<', b'>', b'"', b'\''].iter().fold(0, |found, byte| found | has(word, *byte));
+            // SAFETY: what is left of the text takes as many bytes at least as it has.
+            unsafe { to.add(written).cast::<[u8; 8]>().write_unaligned(*bytes) };
+            let plain = found.trailing_zeros() as usize / 8;
+            at += plain;
+            written += plain;
+            if found == 0 {
+                continue;
+            }
+        }
+        let entity: &[u8] = match text[at] {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'"' => b"&quot;",
+            b'\'' => b"&#039;",
+            _ => &text[at..=at],
+        };
+        // SAFETY: as above, and the entity was counted.
+        unsafe { to.add(written).copy_from_nonoverlapping(entity.as_ptr(), entity.len()) };
+        written += entity.len();
+        at += 1;
+    }
+
+    written
+}
+
+/// `text` escaped by default a character at a time, which finds the bytes that are no UTF-8.
+#[cold]
+fn escaped_anew(text: &[u8]) -> Vec<u8> {
+    escape(text, false, ENT_QUOTES | ENT_SUBSTITUTE, Charset::Utf8, true)
+}
+
 /// PHP's `htmlentities`.
 #[must_use]
 pub fn htmlentities<'text>(

@@ -36,6 +36,7 @@ use crate::heap::Passing;
 use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
+use crate::html;
 use crate::layout::Layout;
 use crate::string::are_same;
 use crate::string::find_byte;
@@ -561,6 +562,17 @@ impl Text {
 
         // SAFETY: it writes every byte, and zeros after them.
         unsafe { Self::written(length, write) }
+    }
+
+    /// The text with entities for the characters that HTML reads as its own, as `htmlspecialchars` writes it by default.
+    pub(crate) fn escaped(text: &Self) -> Self {
+        let length = html::escaped_length(text);
+        if length == text.len() && text.utf8().is_some() {
+            return text.clone();
+        }
+
+        // SAFETY: the bytes take the room this counted.
+        unsafe { Self::written(length, |room| _ = html::write_escaped(text, room)) }
     }
 
     /// A text of `length` bytes, which `write` writes.
@@ -1211,8 +1223,29 @@ const INT: u64 = u64::MAX;
 /// The most digits that an `int` is written with zeros up to as a part, whose width [`INT`] is less by.
 const PADDED: u64 = 18;
 
+/// Set beside the length of the bytes that are written with entities for the characters that HTML reads as its own.
+const ESCAPED: u64 = 1 << 41;
+
 fn length_of([word, length]: Part) -> usize {
-    if length < INT - PADDED { (length & LENGTH) as usize } else { number_length(word.cast_signed(), INT - length) }
+    if length >= INT - PADDED {
+        return number_length(word.cast_signed(), INT - length);
+    }
+    if length & ESCAPED != 0 {
+        // SAFETY: a part's bytes are there to read.
+        return html::escaped_length(unsafe { bytes_of([word, length]) });
+    }
+
+    (length & LENGTH) as usize
+}
+
+/// The bytes of a part that is no `int`.
+///
+/// # Safety
+///
+/// They stay there unchanged while they are read.
+unsafe fn bytes_of<'bytes>([start, length]: Part) -> &'bytes [u8] {
+    // SAFETY: the caller's contract above.
+    unsafe { std::slice::from_raw_parts(start as *const u8, (length & LENGTH) as usize) }
 }
 
 /// How many bytes the `int` takes in decimal with zeros before it, up to `width` digits.
@@ -1248,6 +1281,11 @@ fn digits_of(value: i64) -> usize {
 #[inline]
 unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
     for &part in parts {
+        if part[1] < INT - PADDED && part[1] & ESCAPED != 0 {
+            // SAFETY: the caller's contract above.
+            to = unsafe { to.add(html::write_escaped(bytes_of(part), to)) };
+            continue;
+        }
         let length = length_of(part);
         // SAFETY: the caller's contract above.
         unsafe {

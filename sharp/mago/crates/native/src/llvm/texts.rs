@@ -14,6 +14,7 @@ use super::Writer;
 use super::layouts;
 use super::memory::Memory;
 use crate::characters;
+use crate::joined::ESCAPE;
 use crate::mir::Expression;
 use crate::mir::Local;
 use crate::mir::Statement;
@@ -29,6 +30,10 @@ const WIDE: i64 = 18;
 
 /// The most parts that a text grows by one after the other.
 const PIECES: usize = 4;
+
+/// Set beside the length of a part that is written with entities for what HTML reads as its own, as sharp/runtime reads
+/// it.
+const ESCAPED: u64 = 1 << 41;
 
 /// The bits of the word of a `string` that a part takes beside its length.
 const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
@@ -62,6 +67,8 @@ impl Parts<'_> {
 /// A part as it is worked out.
 enum Value<'context> {
     Text(PointerValue<'context>),
+    /// A text that is written with entities for the characters that HTML reads as its own.
+    Escaped(PointerValue<'context>),
     /// Where the bytes start, and how many there are with what is known of them.
     Bytes([BasicValueEnum<'context>; 2]),
     Int(BasicValueEnum<'context>),
@@ -142,9 +149,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let [first, more @ ..] = leaves.as_slice() else {
             return Ok(None);
         };
-        let quiet = |part: &&Expression| match part {
+        let quiet = |part: &&Expression| match bare(part) {
             Expression::IntToText(number) => self.is_quiet(number),
             Expression::Text(_) => true,
+            Expression::Runtime(ESCAPE, _, taken) => self.is_quiet(&taken[0]),
             part => self.is_quiet(part),
         };
         if more.is_empty() || !is_first(bare(first)) || !more.iter().all(quiet) {
@@ -500,7 +508,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             |leaf: &Expression| matches!(leaf, Expression::Text(_) | Expression::Runtime("sharp_text_part", ..));
         let glances = leaves.iter().all(|leaf| match leaf {
             Expression::IntToText(number) => self.is_quiet(number),
-            Expression::Runtime(characters::WRITTEN, _, taken) => self.is_quiet(&taken[0]),
+            Expression::Runtime(characters::WRITTEN | ESCAPE, _, taken) => self.is_quiet(&taken[0]),
             leaf if let Some((number, _)) = padded(leaf) => self.is_quiet(number),
             leaf if let Some((condition, ..)) = views::view_of(leaf) => {
                 matches!(condition, Expression::Runtime(_, _, taken) if taken.iter().all(|taken| self.is_counted_in(taken)))
@@ -534,11 +542,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 values.push(Value::Bytes([start, length.into()]));
                 continue;
             }
-            let (value, lent) = if glances { self.glance(leaf)? } else { self.lend(leaf)? };
+            let escaped = match bare(leaf) {
+                Expression::Runtime(ESCAPE, _, taken) => Some(&taken[0]),
+                _ => None,
+            };
+            let text = escaped.unwrap_or(leaf);
+            let (value, lent) = if glances { self.glance(text)? } else { self.lend(text)? };
             if !lent {
                 self.keep(value);
             }
-            values.push(Value::Text(value.into_pointer_value()));
+            let text = value.into_pointer_value();
+            values.push(if escaped.is_some() { Value::Escaped(text) } else { Value::Text(text) });
         }
         let owned = self.kept.split_off(mark);
         // A text's bytes stay where they are until it is let go of, so they are read once every part is worked out.
@@ -546,6 +560,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for value in &values {
             match *value {
                 Value::Text(text) => words.extend(self.known_words(text)?),
+                Value::Escaped(text) => {
+                    let [start, word] = self.known_words(text)?;
+                    let escaped = integer.const_int(ESCAPED, false);
+                    words.extend([start, self.builder.build_or(word.into_int_value(), escaped, "")?.into()]);
+                }
                 Value::Bytes([start, length]) => {
                     let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
                     words.extend([start.into(), length]);
