@@ -60,7 +60,7 @@ mod class_constants {
 
 /// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by
 /// name, as values of any type.
-pub(super) fn is_runtime_class(name: &[u8]) -> bool {
+pub(crate) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
     [

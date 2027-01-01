@@ -459,6 +459,12 @@ void sharp_date_set_time(timelib_time *time, long long hour, long long minute, l
 	timelib_update_from_sse(time);
 }
 
+void sharp_date_set_microsecond(timelib_time *time, long long usec)
+{
+	time->us = usec;
+	timelib_update_ts(time, NULL);
+}
+
 void sharp_date_set_timestamp(timelib_time *time, long long timestamp)
 {
 	timelib_unixtime2local(time, timestamp);

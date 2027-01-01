@@ -22,6 +22,7 @@ use super::Runs;
 use super::Signature;
 use super::Tables;
 use super::Unsupported;
+use super::WEAK_MAP;
 use super::Written;
 use super::any::any_shape;
 use super::setter;
@@ -29,22 +30,35 @@ use super::table_answer;
 use super::type_of::type_text;
 use crate::mir;
 use crate::mir::Type;
+use crate::php::classes::is_runtime_class;
+
+/// Whether sharp/runtime writes the class. A `WeakMap` has functions of its own.
+fn is_written_by_the_runtime(class: &[u8]) -> bool {
+    is_runtime_class(class) && !class.eq_ignore_ascii_case(WEAK_MAP)
+}
 
 impl<'program> Front<'program, '_> {
-    /// Whether plain PHP of a package declares the class, which the checker reads from the package's source.
+    /// Whether no PHP# file declares the class, so the program makes it and calls it by name: plain PHP of a package,
+    /// which the checker reads from the package's source, or a class sharp/runtime writes.
     pub(super) fn is_plain(&self, body: &Body<'_>, class: &[u8]) -> bool {
         if body.tables.templates.contains_key(class) {
             return false;
         }
         let key = self.codebase.class_key(word(class));
-
-        self.codebase.get_class_like(key).is_some_and(|found| !found.flags.is_sharp() && !found.flags.is_built_in())
+        // The checker reads no source of a class the runtime writes.
+        is_written_by_the_runtime(class)
+            || self
+                .codebase
+                .get_class_like(key)
+                .is_some_and(|found| !found.flags.is_sharp() && !found.flags.is_built_in())
     }
 
     /// The classes of plain PHP that the program makes, and the methods of each it calls, which a method named
-    /// `new` stands for where it only makes one.
+    /// `new` stands for where it only makes one. The build compiles these, and none sharp/runtime writes.
     fn plain_called(&self, class: &[u8], method: &[u8]) {
-        self.plain.borrow_mut().insert((class.to_vec(), method.to_vec()));
+        if !is_written_by_the_runtime(class) {
+            self.plain.borrow_mut().insert((class.to_vec(), method.to_vec()));
+        }
     }
 
     /// The values a call by name passes: each argument as one of any type.
@@ -416,6 +430,15 @@ impl<'program> Front<'program, '_> {
             values.extend(self.plain_arguments(body, expression, arguments)?);
 
             mir::Expression::Runtime("sharp_call_static", Type::Mixed, values)
+        } else if is_written_by_the_runtime(&class) {
+            let held = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
+            values.push(mir::Expression::Boxed(Type::Object, Box::new(held)));
+            values.extend(self.plain_arguments(body, expression, arguments)?);
+
+            mir::Expression::Named(Box::new(mir::Expression::Text(name.to_vec())), values)
         } else {
             let held = match receiver {
                 Some(receiver) => receiver,
