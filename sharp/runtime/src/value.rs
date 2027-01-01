@@ -3781,8 +3781,7 @@ struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Listed,
-    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
-    /// entry.
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none in a table of [`FEW`].
     heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
@@ -3824,10 +3823,17 @@ fn chain_of(hash: u64, chains: usize, mixes: bool) -> usize {
     hash as usize & chains.wrapping_sub(1)
 }
 
+/// The most entries a table has room for that keeps no chains: each of its entries leads to the one before it.
+const FEW: usize = 4;
+
 /// How many chains a table with room for so many entries has. In a small one, whose chains take little memory, half of
 /// them stay empty, so fewer keys share one.
 const fn chains(room: usize) -> usize {
-    if 4 <= room && room <= 1024 { room * 2 } else { room }
+    match room {
+        0..=FEW => 0,
+        ..=1024 => room * 2,
+        _ => room,
+    }
 }
 
 /// Who looks for a text.
@@ -3877,6 +3883,21 @@ impl Entries {
         chain_of(hash, self.heads.len(), self.mixes)
     }
 
+    /// The place of the first entry in the chain of the hash, which is the last entry of a table with no chains.
+    #[inline(always)]
+    fn head(&self, hash: u64) -> u32 {
+        self.heads.get(self.chain(hash)).copied().unwrap_or((self.listed.length as u32).wrapping_sub(1))
+    }
+
+    /// Has the chain of the hash start at the place.
+    #[inline(always)]
+    fn start_at(&mut self, hash: u64, place: u32) {
+        let chain = self.chain(hash);
+        if let Some(head) = self.heads.get_mut(chain) {
+            *head = place;
+        }
+    }
+
     #[inline]
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
         self.look(hash, key).0
@@ -3892,9 +3913,7 @@ impl Entries {
     #[inline(always)]
     fn look_for(&self, hash: u64, is: impl Fn(&Entry) -> bool) -> (Option<usize>, usize) {
         let mut steps = 0;
-        let Some(&(mut place)) = self.heads.get(self.chain(hash)) else {
-            return (None, steps);
-        };
+        let mut place = self.head(hash);
         // An entry takes a power of two of bytes, and shifting by it takes fewer steps than multiplying.
         let shift = self.listed.stride.trailing_zeros();
         // SAFETY: the first entry's slot, where it has one, is in the room.
@@ -4011,7 +4030,7 @@ impl Entries {
         let found = if recent < self.listed.length && matches!(read(recent), (true, next) if next != GONE) {
             Some(recent)
         } else {
-            let mut place = self.heads.get(self.chain(word)).copied().unwrap_or(END);
+            let mut place = self.head(word);
             let mut steps = 0;
             while place != END
                 && let (false, next) = read(place as usize)
@@ -4029,15 +4048,14 @@ impl Entries {
             if word.cast_signed() >= self.next {
                 self.next = word.cast_signed().saturating_add(1);
             }
-            let (chain, place) = (self.chain(word), self.listed.length);
-            let head = &mut self.heads[chain];
+            let (next, place) = (self.head(word), self.listed.length);
             if HAVE {
                 // SAFETY: there is room for one more entry.
                 unsafe { slot(place).write(value) };
             }
             // SAFETY: as above.
-            unsafe { at(place).write(Entry { word, mark: 0, next: *head }) };
-            *head = place as u32;
+            unsafe { at(place).write(Entry { word, mark: 0, next }) };
+            self.start_at(word, place as u32);
             self.listed.length = place + 1;
             self.length += 1;
 
@@ -4084,10 +4102,9 @@ impl Entries {
             self.mixes = true;
             self.chain_again();
         }
-        let chain = self.chain(hash);
-        let place = self.listed.len();
-        self.listed.push(Entry::new(hash, key, self.heads[chain]), value);
-        self.heads[chain] = place as u32;
+        let (next, place) = (self.head(hash), self.listed.len());
+        self.listed.push(Entry::new(hash, key, next), value);
+        self.start_at(hash, place as u32);
         self.length += 1;
 
         true
@@ -4104,6 +4121,9 @@ impl Entries {
             let room = (self.listed.room * 2).max(LEAST);
             self.heads.resize(chains(room), END);
             self.listed.reserve(room);
+            if self.heads.is_empty() {
+                return;
+            }
         }
         self.chain_again();
     }
@@ -4112,10 +4132,11 @@ impl Entries {
     fn chain_again(&mut self) {
         self.heads.fill(END);
         let (chains, mixes) = (self.heads.len(), self.mixes);
+        let mut last = END;
         for place in 0..self.listed.len() {
             let entry = self.listed.entry_mut(place);
             if !entry.is_gone() {
-                let head = &mut self.heads[chain_of(entry.chained(), chains, mixes)];
+                let head = self.heads.get_mut(chain_of(entry.chained(), chains, mixes)).unwrap_or(&mut last);
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -4123,17 +4144,13 @@ impl Entries {
 
     fn remove(&mut self, key: &Key) -> bool {
         let hash = Self::hash(key);
-        let chain = self.chain(hash);
-        let Some(&first) = self.heads.get(chain) else {
-            return false;
-        };
-        let (mut before, mut place) = (END, first);
+        let (mut before, mut place) = (END, self.head(hash));
         while place != END {
             let entry = self.listed.entry(place as usize);
             if entry.is(hash, key) {
                 let after = entry.next;
                 if before == END {
-                    self.heads[chain] = after;
+                    self.start_at(hash, after);
                 } else {
                     self.listed.entry_mut(before as usize).next = after;
                 }
@@ -4147,17 +4164,14 @@ impl Entries {
         false
     }
 
-    /// Leaves a gap where the entry was, and takes off the gaps that then end the list.
+    /// Leaves a gap where the entry was, and takes off the gaps that then end the list. What a `__destruct` of the value
+    /// does with the table comes after that.
     fn drop_at(&mut self, place: usize) {
-        if !self.listed.entry(place).is_gone() {
-            let value = *self.listed.value(place);
-            let entry = std::mem::replace(self.listed.entry_mut(place), Entry::gone());
+        let held = (!self.listed.entry(place).is_gone()).then(|| {
             self.length -= 1;
-            drop(entry);
-            if counts(self.counted, self.mixed, value) {
-                release(value);
-            }
-        }
+
+            (*self.listed.value(place), std::mem::replace(self.listed.entry_mut(place), Entry::gone()))
+        });
         while !self.listed.is_empty() && self.listed.entry(self.listed.len() - 1).is_gone() {
             self.listed.length -= 1;
         }
@@ -4167,6 +4181,12 @@ impl Entries {
                 passed += 1;
             }
             self.listed.entry_mut(0).word = passed as u64;
+        }
+        if let Some((value, entry)) = held {
+            drop(entry);
+            if counts(self.counted, self.mixed, value) {
+                release(value);
+            }
         }
     }
 }
@@ -4912,10 +4932,9 @@ impl Keyed {
                 table.next = table.next.max(word.saturating_add(1));
             }
             let hash = Entries::hash(&key);
-            let chain = table.chain(hash);
-            let place = table.listed.len() as u32;
-            table.listed.push(Entry::new(hash, key, table.heads[chain]), value);
-            table.heads[chain] = place;
+            let (next, place) = (table.head(hash), table.listed.len() as u32);
+            table.listed.push(Entry::new(hash, key, next), value);
+            table.start_at(hash, place);
         }
         table.length = table.listed.len();
         if table.mixed && cyclic {
@@ -5584,6 +5603,36 @@ mod tests {
                     assert_eq!((&*joined, &*longer), (&*written, &*written));
                     assert_eq!(joined.key_hash(), Text::copied(&written).key_hash());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_of_few_entries_finds_each_key_while_others_come_and_go() {
+        let mut turn = 1u64;
+        for _ in 0..300 {
+            let (mut table, mut held) = (Keyed::new(false), Vec::<(i64, u64)>::new());
+            for _ in 0..40 {
+                turn = turn.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+                let (key, value) = ((turn >> 40) as i64 % 6, turn >> 50);
+                let at = held.iter().position(|(one, _)| *one == key);
+                if turn >> 63 == 0 {
+                    assert_eq!(table.put(Key::Word(key), [value, 0]), at.is_none());
+                    match at {
+                        Some(at) => held[at].1 = value,
+                        None => held.push((key, value)),
+                    }
+                } else {
+                    assert_eq!(table.remove(&Key::Word(key)), at.is_some());
+                    at.map(|at| held.remove(at));
+                }
+                let found = |key| table.find(&Key::Word(key)).map(|slot| slot[0]);
+                assert!(
+                    (0..6).all(|key| found(key) == held.iter().find(|(one, _)| *one == key).map(|(_, value)| *value))
+                );
+                let listed =
+                    table.iter().map(|(key, slot)| (if let Key::Word(word) = *key { word } else { -1 }, slot[0]));
+                assert!(listed.eq(held.iter().copied()));
             }
         }
     }
