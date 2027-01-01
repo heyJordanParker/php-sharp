@@ -1670,7 +1670,26 @@ pub(crate) fn binary() -> Vec<u8> {
 /// The process's arguments, as `Environment.arguments` gives them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_command_line() -> List<Text> {
-    List::new(ARGUMENTS.get().into_iter().flatten().map(|argument| Text::new(argument.clone())).collect())
+    List::new(arguments().iter().map(|argument| Text::new(argument.clone())).collect())
+}
+
+/// Whether the first argument names the program file, as `sharp run` is given one. The program then reads the arguments
+/// after that name as its own, behind the path the process started by.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_program_is(file: ManuallyDrop<Text>) -> bool {
+    let started = started_with();
+    let Some(named) = started.get(1) else {
+        return false;
+    };
+    let wanted: &[u8] = &file;
+    let given = named.strip_prefix(b"./").unwrap_or(named);
+    let same = given == wanted || given.strip_suffix(wanted).is_some_and(|folder| folder.ends_with(b"/"));
+    if same {
+        let rest = started.iter().take(1).chain(started.iter().skip(2)).cloned().collect();
+        keep_script_arguments(rest);
+    }
+
+    same
 }
 
 /// Whether `SHARP_ENV` picks the environment modules of the name.
