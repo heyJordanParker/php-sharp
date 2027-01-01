@@ -909,6 +909,9 @@ struct Body {
     /// Whether the function gives back the shared value of what it returns, as a method declared with `&` does for
     /// `= &call()`.
     by_reference: bool,
+    /// Whether this is the body of a text's generator declared with `&`, whose `yield` gives the shared value of what
+    /// it yields.
+    yields_reference: bool,
     /// Whether this is the body of a compiled method with `yield`.
     suspends: bool,
     /// The variables that code reads by name and that the method never names itself.
@@ -3244,7 +3247,8 @@ impl<'program> Front<'program> {
         let returns = if by_reference { Some((Type::Object, None)) } else { returns };
         let text = self.declaring(class, name).map_or(class, |(text, _)| text);
         self.enter((class, text));
-        let mut body = Body { returns, by_reference, ..Body::default() };
+        let yields_reference = self.script && method.ampersand.is_some() && generator::yields(Node::Method(method));
+        let mut body = Body { returns, by_reference, yields_reference, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
         let mut taken = Vec::new();
@@ -3325,6 +3329,10 @@ impl<'program> Front<'program> {
         if !self.scoped {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
             reference::declare_kept(&mut body, &self.kept, &mut statements);
+            if yields_reference {
+                let given = generator::given_by_reference(block.statements.as_slice());
+                reference::declare_kept(&mut body, &given, &mut statements);
+            }
         }
         if !self.scoped {
             let named = block.statements.iter().map(Node::Statement);
@@ -4160,11 +4168,14 @@ impl<'program> Front<'program> {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             // The loop's variable that is also its array walks the array it started with, which nothing else names.
             let own = matches!(each.expression, Expression::Variable(Variable::Direct(array)) if array.name == name);
-            let entry = if own {
+            let entry = if self.script && matches!(each.expression, Expression::Call(_)) {
+                self.bound_value(body, each, name, value)?
+            } else if own {
                 self.bound_own_entry(body, each, name, (held, read))?
             } else {
                 self.bound_entry(body, each, name, read)?
             };
+            let entry = if self.script { self.bound_yield(body, each, name, held, entry)? } else { entry };
             first.splice(0..0, entry);
         }
         for place in found {
@@ -4817,6 +4828,12 @@ impl<'program> Front<'program> {
                 return Ok(mir::Statement::Evaluate(self.matched(body, found)?.0));
             }
             Expression::Yield(yielded) if self.script || body.suspends => {
+                if body.yields_reference
+                    && let Some((key, access)) = generator::yielded_entry(yielded)
+                {
+                    return self.yield_entry(body, key, access);
+                }
+
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
             Expression::Construct(Construct::Print(print)) => {
@@ -4892,12 +4909,19 @@ impl<'program> Front<'program> {
                     && let Expression::UnaryPrefix(prefix) = assignment.rhs
                     && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
                     && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
-                    && matches!(prefix.operand, Expression::Call(Call::Method(_) | Call::StaticMethod(_)))
+                    && (matches!(prefix.operand, Expression::Call(Call::Method(_) | Call::StaticMethod(_)))
+                        || self.refers(prefix.operand))
                     && let Some(&holder) = body.shared.get(one.name) =>
             {
                 body.set.insert(one.name.to_vec());
                 self.reference_call = true;
-                let (taken, kind) = self.call(body, prefix.operand)?;
+                let (taken, kind) = if self.refers(prefix.operand) {
+                    let (taken, kind) = self.value(body, prefix.operand)?;
+
+                    (taken, Some((kind, None)))
+                } else {
+                    self.call(body, prefix.operand)?
+                };
                 self.reference_call = false;
                 if kind != Some((Type::Object, None)) {
                     return self.refuse(expression, "A reference of this form");

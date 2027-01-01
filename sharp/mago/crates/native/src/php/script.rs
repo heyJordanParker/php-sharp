@@ -915,6 +915,7 @@ impl<'program> Front<'program> {
         let Some(function) = declared.find(|one| one.name.value.eq_ignore_ascii_case(name)) else {
             return Ok(None);
         };
+        let wanted = std::mem::take(&mut self.reference_call) && function.ampersand.is_some();
         let parameters = &function.parameter_list.parameters;
         let mut arguments = arguments.to_vec();
         self.drop_unread(body, &mut arguments, parameters.len());
@@ -940,14 +941,20 @@ impl<'program> Front<'program> {
         let Some(top) = self.classes.iter().position(|declared| declared.name.is_empty()) else {
             return self.refuse(expression, "A call outside a script");
         };
-        let id = self.function_of(top, function.name.value);
+        let id = if wanted {
+            self.function_of(top, &[super::REFERENCED, function.name.value].concat())
+        } else {
+            self.function_of(top, function.name.value)
+        };
 
         let mut call = mir::Expression::Call(id, passed);
         if arguments.len() < parameters.len() {
             call = mir::Expression::Gave(arguments.len(), Box::new(call));
         }
 
-        Ok(Some((Self::written_back(body, from, call), mir::Type::Mixed)))
+        let kind = if wanted { mir::Type::Object } else { mir::Type::Mixed };
+
+        Ok(Some((Self::written_back(body, from, call), kind)))
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
@@ -1546,7 +1553,9 @@ impl<'program> Front<'program> {
 
     /// A function the script declares, whose parameters and result hold values of any type, each checked against the
     /// type it declares.
-    pub(super) fn script_function(&mut self, name: &[u8]) -> Result<mir::Function, Unsupported> {
+    pub(super) fn script_function(&mut self, word: &[u8]) -> Result<mir::Function, Unsupported> {
+        let by_reference = word.starts_with(super::REFERENCED);
+        let name = word.strip_prefix(super::REFERENCED).unwrap_or(word);
         let Some(function) = self.functions.iter().copied().find(|one| one.name.value.eq_ignore_ascii_case(name))
         else {
             return Err(self.unsupported("A call of a function the script does not declare"));
@@ -1562,6 +1571,9 @@ impl<'program> Front<'program> {
         if !generator {
             body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
         }
+        body.yields_reference = generator && function.ampersand.is_some();
+        // A generator's `return` gives its result by value.
+        body.by_reference = by_reference && !generator;
         if let Some(hint) = &function.return_type_hint {
             body.told = super::told_return(function.name.value, &hint.hint);
             body.returned = self.script_classes(Some(&hint.hint))?;
@@ -1570,6 +1582,10 @@ impl<'program> Front<'program> {
         body.named = function.name.value.to_vec();
         declare_assigned(&mut body, block);
         declare_shared(&mut body, block, &mut statements);
+        if body.yields_reference || body.by_reference {
+            let given = super::generator::given_by_reference(block);
+            super::reference::declare_kept(&mut body, &given, &mut statements);
+        }
         let block = self.leading_globals(&mut body, block, &mut statements)?;
         for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
@@ -1582,7 +1598,7 @@ impl<'program> Front<'program> {
         {
             statements.push(self.fallen_off(name, Some(hint)));
         }
-        Ok(scripted(name, parameters, body, statements, mir::Expression::Null(mir::Type::Mixed)))
+        Ok(scripted(word, parameters, body, statements, mir::Expression::Null(mir::Type::Mixed)))
     }
 }
 

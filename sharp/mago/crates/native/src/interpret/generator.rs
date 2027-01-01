@@ -18,6 +18,7 @@ use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::shared::Shared;
 use sharp_runtime::throw;
 use sharp_runtime::value::Kept;
 use sharp_runtime::value::Key;
@@ -185,6 +186,22 @@ pub(super) fn current(object: &Reference) -> Result<Option<(Mixed, Mixed)>, Faul
     })
 }
 
+/// The reference the generator waits at, which only one declared with `&` yields.
+pub(super) fn reference(object: &Reference) -> Result<Mixed, Fault> {
+    with(object, |generator| match Shared::of_value(&generator.current) {
+        Some(_) => Ok(generator.current.clone()),
+        None => Err(refused(
+            b"Exception",
+            "You can only iterate a generator by-reference if it declared that it yields by-reference",
+        )),
+    })
+}
+
+/// What reads the value a `yield` gave: what its reference holds, where it gave one.
+fn read(given: &Mixed) -> Mixed {
+    Shared::of_value(given).map_or_else(|| given.clone(), |reference| reference.get())
+}
+
 /// Gives the `yield` it waits at what the generator around it was given.
 pub(super) fn delegate(object: &Reference, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
     with(object, |generator| generator.advance(sent, thrown))
@@ -343,7 +360,7 @@ impl Generator {
     }
 
     fn entry(&self) -> Option<(Mixed, Mixed)> {
-        matches!(self.stage, Stage::Waiting(_) | Stage::Compiled(_)).then(|| (self.key.clone(), self.current.clone()))
+        matches!(self.stage, Stage::Waiting(_) | Stage::Compiled(_)).then(|| (self.key.clone(), read(&self.current)))
     }
 
     fn returned(&mut self) -> Result<Mixed, Fault> {
@@ -358,7 +375,7 @@ impl Generator {
         Ok(match name {
             b"current" => {
                 self.start()?;
-                self.current.clone()
+                read(&self.current)
             }
             b"key" => {
                 self.start()?;
@@ -374,7 +391,7 @@ impl Generator {
             }
             b"send" => {
                 self.advance(argument, None)?;
-                self.current.clone()
+                read(&self.current)
             }
             b"throw" => {
                 if !names::is_a(&argument, b"Throwable") {
@@ -386,7 +403,7 @@ impl Generator {
                     return Err(refused(b"TypeError", &why));
                 }
                 self.advance(Mixed::Null, Some(argument))?;
-                self.current.clone()
+                read(&self.current)
             }
             b"rewind" => {
                 self.rewind()?;
