@@ -826,6 +826,8 @@ struct Emitter<'source> {
     html_members: Vec<Vec<u8>>,
     /// The names of the view's parameters.
     members: Vec<Vec<u8>>,
+    /// Whether the app uses JavaScript's packages, whose functions may give a view.
+    has_packages: bool,
     /// Whether the view is drawn where no package runs, and may need one.
     lacks_packages: bool,
     /// The names of the view's own properties that work their value out, which a drawing does once.
@@ -858,6 +860,7 @@ impl<'source> Emitter<'source> {
             builders: 0,
             html_members: Vec::new(),
             members: Vec::new(),
+            has_packages: false,
             lacks_packages: false,
             derived: Vec::new(),
             scripts: Vec::new(),

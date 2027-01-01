@@ -2,6 +2,7 @@ namespace Sharp.Web;
 
 import Sharp.Internal;
 import Sharp.Internal.Encoded;
+import Sharp.Text.Component;
 
 extern Internal.jsTag uses none;
 extern Internal.jsGive uses none;
@@ -55,6 +56,17 @@ public static class Packages
     public static void draw<T>(int block, T draw)
     {
         Internal.jsDraw(block, draw);
+    }
+
+    // The view that stands in the block, which takes the values of the one a function of the page's just made, or that one.
+    public static Component kept(int block, Component made)
+    {
+        if (Internal.pageHeld(block, 1) is Drawn held && held.sharpFrom(made)) {
+            return held;
+        }
+        Internal.pageHold(block, 1, made);
+
+        return made;
     }
 
     // The values a function is called with, whose last ones are a list.

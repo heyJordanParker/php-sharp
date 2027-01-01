@@ -12678,7 +12678,7 @@ Add a package with `sharp add npm:<name>`, and import it as a class.
 - **What draws a framework's components is a package too.** `sharp add npm:<name>` adds the one a component needs.
 - **Markup between the tags is the component's content,** PHP#'s own elements with their handlers among it. Markup for another name says `slot="footer"`.
 - **`@bind` and `@bind:open` bind a member to a value a component changes,** as `<Dialog @bind:open=@this.open>` does through `onOpenChange`.
-- **A function that gives an element gives a view:** `itemContent=@((int index, Sale sale) => new SaleRow(sale: sale))`.
+- **A function that gives an element gives a view:** `itemContent=@((int index, Sale sale) => new SaleRow(sale: sale))`. The view keeps its own state for as long as the component shows it.
 - **`@attach` gives an element to a function,** once it stands in the page: `<canvas @attach=@((JsValue place) => this.chart(place))></canvas>`.
 - **What crosses is checked.** A text, a number, a `bool`, a list and an object with only data come as the type the code names. A `Date` of JavaScript's is a `Date` or an `Instant`. Any other value is a `JsValue`, whose `get`, `call` and `to<T>` read it. What a package throws is a `PackageException`.
 - **A package runs in the browser alone,** since the server runs no JavaScript. What a page's markup needs a package for is left out of the first HTML, and stands there once the page has loaded. Other code the server runs that calls one is a compile error at the method: `` `Titles.shown` runs on the server, and `LodashEs.startCase` runs in the browser alone. ``

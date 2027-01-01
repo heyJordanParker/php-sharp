@@ -1,0 +1,9 @@
+namespace Sharp.Web;
+
+import Sharp.Text.Component;
+
+// A view the compiler draws. It takes the values of another of its class, so what stands in the page keeps its state.
+public interface Drawn : Component
+{
+    bool sharpFrom(Component other);
+}

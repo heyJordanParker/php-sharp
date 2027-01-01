@@ -257,7 +257,7 @@ const declare = async () => {
       const held = read.map((one, at) => `const taken${at} = ${one}; `).join('')
       return {
         type: `Function<Component(${taken.join(', ')})>`,
-        run: `() => { ${held}const part = Packages.part(); Packages.draw(part, () => { Drawing.open(part, "<!--\\u{1}2-->", 1, 1); ${local}(${read.map((_, at) => `taken${at}`).join(', ')}).render().drawAt(part, 0, 0); }); }`,
+        run: `() => { ${held}const part = Packages.part(); Packages.draw(part, () => { Drawing.open(part, "<!--\\u{1}2-->", 1, 2); Packages.kept(part, ${local}(${read.map((_, at) => `taken${at}`).join(', ')})).render().drawAt(part, 0, 0); }); }`,
       }
     }
     const nothing = !gives || gives.none || gives.names.has('other') && gives.some.some((one) => one.flags & ts.TypeFlags.Any)

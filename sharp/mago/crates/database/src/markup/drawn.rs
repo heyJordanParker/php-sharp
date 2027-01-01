@@ -230,6 +230,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     let mut emitter = Emitter::new(source);
     emitter.side = Some(side);
     emitter.script_imports(&nodes, scripts);
+    emitter.has_packages = !scripts.is_empty();
     emitter.lacks_packages = side == Side::Server && scripts.reached(source);
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
@@ -320,12 +321,16 @@ impl Emitter<'_> {
                 }
             }
         }
+        if self.has_packages {
+            self.scaffold(0, "import Sharp.Web.Drawn;\n");
+        }
         let failure = "import Sharp.Web.PackageException;";
         if self.lacks_packages && !contains(self.source, failure.as_bytes()) {
             self.scaffold(0, &format!("{failure}\n"));
         }
         let imported = self.text.len();
-        self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
+        let kind = if self.has_packages { "Drawn" } else { "Component" };
+        self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : {kind}\n{{\n"));
         for (at, message) in problems {
             self.error(*at, message.clone());
         }
@@ -343,6 +348,9 @@ impl Emitter<'_> {
             }
         }
         self.taken(class_name, &parameters);
+        if self.has_packages {
+            self.taken_from(class_name, &parameters);
+        }
         let page = nodes.iter().any(|node| matches!(node, Node::RenderMode));
         let named = if namespace.is_empty() { class_name.to_owned() } else { format!("{namespace}.{class_name}") };
         self.rendered(&named, page && side == Side::Server, &parameters);
@@ -532,6 +540,24 @@ impl Emitter<'_> {
             }
             self.members.push(self.source[name.0..name.1].to_vec());
         }
+    }
+
+    /// The method that gives the view's parameters the values another view of its class was made with.
+    fn taken_from(&mut self, class_name: &str, parameters: &[Parameter]) {
+        self.scaffold(0, "\n    public bool sharpFrom(Component other)");
+        if parameters.is_empty() {
+            self.scaffold(0, &format!(" => other is {class_name};\n"));
+            return;
+        }
+        self.scaffold(0, &format!("\n    {{\n        if (other is {class_name} next) {{\n            this.sharpTake("));
+        let required = parameters.iter().filter(|parameter| parameter.default.is_none());
+        let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
+        for (index, parameter) in required.chain(optional).enumerate() {
+            let (name, _) = named(self.source, parameter.declaration.0, parameter.declaration.1);
+            self.scaffold(name.0, if index > 0 { ", next." } else { "next." });
+            self.copy(name.0, name.1);
+        }
+        self.scaffold(0, ");\n\n            return true;\n        }\n\n        return false;\n    }\n");
     }
 
     /// The method that gives the view's HTML: a page's also holds what the browser starts it with.
