@@ -38,6 +38,7 @@ use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
+use crate::front::Unsupported;
 use crate::interpret;
 use crate::interpret::Prepared;
 use crate::interpret::callable;
@@ -157,13 +158,24 @@ const COMPILED: php::Compiled = php::Compiled {
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_script(file, text, COMPILED).map_err(|refused| {
         let source = [b"<?php ", text].concat();
-        unparsed(file, &source).map_or_else(|| refused.into(), Into::into)
+        unparsed(file, &source).map_or_else(|| uncompiled(&source, refused), Into::into)
     })
 }
 
 fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_file(file, source, COMPILED)
-        .map_err(|refused| unparsed(file, source).map_or_else(|| refused.into(), Into::into))
+        .map_err(|refused| unparsed(file, source).map_or_else(|| uncompiled(source, refused), Into::into))
+}
+
+/// What the lowering refused, which where it is a compile error names its line.
+fn uncompiled(source: &[u8], refused: Unsupported) -> Box<dyn std::error::Error> {
+    if !refused.construct.starts_with("Fatal error: ") {
+        return refused.into();
+    }
+    let before = source.get(..refused.offset as usize).unwrap_or(source);
+    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+
+    format!("{} in {} on line {line}", refused.construct, refused.file).into()
 }
 
 fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {

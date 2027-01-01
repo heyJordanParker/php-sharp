@@ -1329,6 +1329,23 @@ impl Array {
         }
     }
 
+    /// Whether the entry is a reference something else holds too, which `var_dump` marks with `&`.
+    pub(crate) fn referenced(&self, key: &Key) -> bool {
+        let Store::Table(table) = self.store() else {
+            return false;
+        };
+
+        table.find(key).is_some_and(|slot| {
+            if slot[1] != SHARED {
+                return false;
+            }
+            // SAFETY: the tag says the word is a shared value, which the slot holds.
+            let shared = ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Reference>(&slot[0]) });
+
+            shared.holders() > 1
+        })
+    }
+
     /// The key `$array[] =` takes next, which a sort keeps.
     pub(crate) fn next_key(&self) -> Option<i64> {
         match self.store() {

@@ -4892,6 +4892,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_suspend"
                         | "sharp_suspend_pair"
                         | "sharp_suspend_from"
+                        | "sharp_unreferenced"
+                        | "sharp_yielded"
                         | "sharp_object_equals"
                         | "sharp_zone_offsets"
                         | "sharp_engine_ask"

@@ -107,7 +107,11 @@ fn declared() -> u32 {
         let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
         // What the step threw stands for the loop to take.
-        iterator::declare_generator(declared, |object, first| step(object, first).ok().flatten());
+        iterator::declare_generator(
+            declared,
+            |object, first| step(object, first).ok().flatten(),
+            |object| reference(object).unwrap_or(Mixed::Null),
+        );
         for (number, name) in METHODS.iter().enumerate() {
             let context = std::ptr::without_provenance::<c_void>(number);
             names::declare_method(b"Generator", name, run_method, context, Visibility::Public, b"Generator", true);
