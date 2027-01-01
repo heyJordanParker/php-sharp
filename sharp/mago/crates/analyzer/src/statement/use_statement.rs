@@ -1,4 +1,5 @@
 use mago_codex::metadata::CodebaseMetadata;
+use mago_database::markup::NPM_FOLDER;
 use mago_names::scope::php_name;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
@@ -261,7 +262,10 @@ pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identi
 /// Spec section 15: PHP# code listens with `Events.on` and raises events with `emit`, so only the standard library
 /// imports `Sharp.Internal`, the namespace of the engine's functions, or a name under it.
 pub(crate) fn check_internal_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
-    if context.source_file.is_standard_library || !is_sharp_internal(&php_name(name)) {
+    if context.source_file.is_standard_library
+        || context.source_file.name.starts_with(NPM_FOLDER)
+        || !is_sharp_internal(&php_name(name))
+    {
         return;
     }
 

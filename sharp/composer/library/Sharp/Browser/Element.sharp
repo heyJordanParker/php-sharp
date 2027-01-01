@@ -1,0 +1,58 @@
+namespace Sharp.Browser;
+
+public final class Element
+{
+    internal Element(public int jsObject { get; }) {}
+
+    public string value => Js.read<string>(Js.call(`g ${this.jsObject}.value`, []));
+
+    public void focus()
+    {
+        this.call("focus");
+    }
+
+    public void blur()
+    {
+        this.call("blur");
+    }
+
+    public void click()
+    {
+        this.call("click");
+    }
+
+    public void select()
+    {
+        this.call("select");
+    }
+
+    public void scrollIntoView()
+    {
+        this.call("scrollIntoView");
+    }
+
+    public void showModal()
+    {
+        this.call("showModal");
+    }
+
+    public void showPopover()
+    {
+        this.call("showPopover");
+    }
+
+    public void hidePopover()
+    {
+        this.call("hidePopover");
+    }
+
+    public void close()
+    {
+        this.call("close");
+    }
+
+    private void call(string method)
+    {
+        Js.call(`v ${this.jsObject}.${method}`, []);
+    }
+}

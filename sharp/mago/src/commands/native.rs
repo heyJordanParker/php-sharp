@@ -16,6 +16,7 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_database::markup::NPM_FOLDER;
 use mago_database::project::this_platform;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
@@ -772,7 +773,7 @@ impl Named {
 
 /// Whether the program holds the project's file: each under `app/`, and in a test program each under `tests/`.
 pub(crate) fn is_compiled(file: &File, tests: bool) -> bool {
-    file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
+    file.name.starts_with(b"app/") || file.name.starts_with(NPM_FOLDER) || tests && file.name.starts_with(b"tests/")
 }
 
 /// Where the standard library keeps the analysis SDK.

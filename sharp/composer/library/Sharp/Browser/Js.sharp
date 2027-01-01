@@ -1,0 +1,70 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+import Sharp.Encoding.Json;
+import Sharp.Internal.Encoded;
+import Sharp.Internal.ParsesTypeArgument;
+
+public static class Js
+{
+    public static string call(string target, [Encoded] List<Any?> given) =>
+        Js.answer(target, Dom.ask(`${target}\n${Js.text(given)}`));
+
+    public static async string wait(string target, [Encoded] List<Any?> given)
+    {
+        const number = Dom.waitFor(`${target}\n${Js.text(given)}`);
+        while (!Dom.answered(number)) {
+            await Dom.pause();
+        }
+
+        return Js.answer(target, Dom.answer(number));
+    }
+
+    [ParsesTypeArgument]
+    public static T read<T>(string answer)
+    {
+        const forms = answer.split("\t");
+        const first = Json.parse<T>(forms[0]);
+
+        return forms.count() > 1 && first.ok() is null ? Json.parse<T>(forms[1]).unwrap() : first.unwrap();
+    }
+
+    public static Callback run(string takes, bool gives, Function<void()> run) =>
+        new Callback(Dom.callback(-1, run), takes, gives);
+
+    public static int object(string answer) =>
+        Js.objectOrNull(answer) ?? throw new PackageException("it gave nothing where its types say an object");
+
+    public static int? objectOrNull(string answer) => Int.parse(answer).ok();
+
+    public static string given(int at)
+    {
+        const given = Dom.given().split("\n");
+
+        return at < given.count() && given[at] != "" ? given[at] : "null";
+    }
+
+    public static void give([Encoded] Any? value)
+    {
+        Dom.give(Js.text(value));
+    }
+
+    public static string text([Encoded] Any? value)
+    {
+        const text = Dom.json(value);
+        if (text == "") {
+            throw new PackageException("a value holds an object that JavaScript has nothing for");
+        }
+
+        return text;
+    }
+
+    private static string answer(string target, string answer)
+    {
+        if (answer.startsWith("!")) {
+            throw new PackageException(`${target.substring(2)}: ${answer.substring(1)}`);
+        }
+
+        return answer;
+    }
+}

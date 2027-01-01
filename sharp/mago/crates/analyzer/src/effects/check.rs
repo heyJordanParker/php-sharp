@@ -1845,6 +1845,10 @@ pub(crate) fn report_escaping_functions<'ast, 'arena>(
     parameters: &'ast FunctionLikeParameterList<'arena>,
     code: FunctionLikeBody<'ast, 'arena>,
 ) {
+    // The program of a page hands each view the functions that its constructor keeps, which the app's build checked.
+    if !context.source_file.is_application && !context.source_file.file_type.is_vendored() {
+        return;
+    }
     let taking: Vec<(Span, usize, Via)> = metadata
         .parameters
         .iter()

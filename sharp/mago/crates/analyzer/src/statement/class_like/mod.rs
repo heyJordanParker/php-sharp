@@ -53,6 +53,7 @@ use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::template::variance::Variance;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
+use mago_database::markup::NPM_FOLDER;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::TypeParametersNamed;
 use mago_names::binding::MethodParts;
@@ -236,6 +237,10 @@ fn report_class_like_named_as_a_namespace(
     name_span: Span,
 ) {
     let name = class_like_metadata.name;
+    // A package from npm is a class of its functions, and a namespace of its components and its types.
+    if context.source_file.name.starts_with(NPM_FOLDER) {
+        return;
+    }
     // The codebase keeps a namespace after its last class-like leaves it, so the class-likes decide.
     if !context.codebase.namespace_exists(name) {
         return;
@@ -1960,6 +1965,7 @@ fn check_public_types_named(context: &mut Context<'_, '_>, class: &ClassLikeMeta
     if !context.dialect.is_sharp()
         || context.source_file.is_standard_library
         || context.source_file.file_type.is_vendored()
+        || context.source_file.name.starts_with(NPM_FOLDER)
         || class.flags.is_internal_reach()
     {
         return;

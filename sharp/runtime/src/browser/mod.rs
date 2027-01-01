@@ -5,7 +5,9 @@ pub mod library;
 pub mod memory;
 pub(crate) mod numbers;
 pub mod owners;
+pub mod packages;
 pub mod page;
+pub mod patterns;
 pub(crate) mod search;
 pub mod tasks;
 

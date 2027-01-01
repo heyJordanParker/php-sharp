@@ -7053,7 +7053,7 @@ pub fn check_declarations(program: &Program, context: &mut Context<'_, '_, '_>) 
     let name = first_namespace(program).and_then(|namespace| namespace.name.as_ref());
 
     if let Some(FolderNamespace::Namespace(folder)) = &context.source_file.folder_namespace
-        && name.is_none_or(|name| name.value() != folder.as_bytes())
+        && name.map_or(!folder.is_empty(), |name| name.value() != folder.as_bytes())
     {
         // A folder whose name no namespace can take, as `it's`, gives the file a namespace no file can declare.
         let unnamed = folder.split('.').find(|part| {

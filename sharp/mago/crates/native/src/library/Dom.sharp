@@ -65,6 +65,28 @@ public static class Dom
 
     public static extern void leave();
 
+    public static extern bool attaches(int slot);
+
+    public static extern void attach(int slot, Function<void()> run);
+
+    public static extern void leaves(Function<void()> run);
+
+    public static Element element() => new Element(Dom.elementNumber());
+
+    private static extern int elementNumber();
+
+    internal static extern string json(Any? value);
+
+    internal static extern string ask(string text);
+
+    internal static extern int waitFor(string text);
+
+    internal static extern int callback(int number, Function<void()> run);
+
+    internal static extern string given();
+
+    internal static extern void give(string text);
+
     public static extern int request(string text);
 
     public static extern bool answered(int number);

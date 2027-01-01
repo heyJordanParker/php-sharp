@@ -340,11 +340,12 @@ struct DescribedField {
     shape: Words,
     offset: Size,
     omits_null: u64,
-    /// The function that gives the field's value, or none for one the object holds at `offset`.
-    read: Option<Read>,
     /// The name a `Secret` the field holds is encrypted for, as `App.SmtpAccount.password`, or empty when the field's
     /// type holds none.
     path: Words,
+    /// The function that gives the field's value, or none for one the object holds at `offset`. It stands last, so no
+    /// gap that only one of the two sides leaves comes before it.
+    read: Option<Read>,
 }
 
 /// A function of the program that takes a holder of an object, writes a value of any type, and gives what it threw.
@@ -429,6 +430,10 @@ pub(crate) fn fields_of(object: &Reference) -> Keyed {
 
     held
 }
+
+/// The flag that writes a day and a moment so that `bridge.js` makes each the date JavaScript has for it.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const JAVASCRIPT: u32 = 1 << 30;
 
 struct Encoder {
     out: Vec<u8>,
@@ -657,6 +662,17 @@ impl Encoder {
             let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
 
             return self.secret(&field_of(object, field)?);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if class.value == 1 && self.flags & JAVASCRIPT != 0 && !class.tag.get().is_empty() {
+            let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
+            self.out.extend_from_slice(b"{\"");
+            self.out.extend_from_slice(class.tag.get());
+            self.out.extend_from_slice(b"\":");
+            self.value(&field_of(object, field)?)?;
+            self.out.push(b'}');
+
+            return Ok(());
         }
         if class.value != 0 {
             return match fields.first() {

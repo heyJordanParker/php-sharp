@@ -37,6 +37,9 @@ pub fn is_sharp_name(name: &[u8]) -> bool {
     }
 }
 
+/// The folder that holds how PHP# declares what an app uses of its packages from npm, and the files it compiles.
+pub const NPM_FOLDER: &[u8] = b"vendor/npm/";
+
 /// A run of the lowered source and where it comes from in the file.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Segment {
@@ -172,6 +175,8 @@ struct Element {
     name: String,
     attributes: Vec<Attr>,
     children: Vec<Node>,
+    /// What a component is given for each parameter that an element in it names with `slot`.
+    slots: Vec<(String, Vec<Node>)>,
 }
 
 #[derive(Debug)]
@@ -675,7 +680,7 @@ impl Parser<'_> {
 
         let written = self.source[name_start..name_end].to_vec();
         let shown = String::from_utf8_lossy(&written).into_owned();
-        let mut element = Element { at, name: shown.clone(), attributes, children: Vec::new() };
+        let mut element = Element { at, name: shown.clone(), attributes, children: Vec::new(), slots: Vec::new() };
 
         if !closed {
             self.problems.push((at, format!("The tag `<{shown}` is never closed by a `>`.")));
@@ -694,6 +699,9 @@ impl Parser<'_> {
             self.position = end;
         } else {
             element.children = self.nodes(open);
+            if component {
+                self.take_slots(&mut element);
+            }
         }
         open.pop();
 
@@ -714,6 +722,30 @@ impl Parser<'_> {
         }
 
         Some(nodes)
+    }
+
+    /// Takes the children out that are written for a parameter of the component, each under the parameter's name.
+    fn take_slots(&self, element: &mut Element) {
+        for mut node in std::mem::take(&mut element.children) {
+            let named = if let Node::Element(child) = &mut node {
+                let slot = child.attributes.iter().position(|attribute| {
+                    self.source[attribute.name.0..attribute.name.1] == *b"slot"
+                        && matches!(attribute.value, Value::Literal(_))
+                });
+                slot.map(|at| child.attributes.remove(at))
+            } else {
+                None
+            };
+            let Some(Attr { value: Value::Literal((start, end)), .. }) = named else {
+                element.children.push(node);
+                continue;
+            };
+            let name = String::from_utf8_lossy(&self.source[start..end]).into_owned();
+            match element.slots.iter_mut().find(|(held, _)| *held == name) {
+                Some((_, nodes)) => nodes.push(node),
+                None => element.slots.push((name, vec![node])),
+            }
+        }
     }
 
     fn attribute(&mut self) -> Attr {
@@ -1181,6 +1213,8 @@ impl Emitter<'_> {
         };
         let call = match name {
             "@key" => "key",
+            "@attach" => "attach",
+            "@props" => "props",
             "@bind" => {
                 self.flush(builder);
                 self.scaffold(at, &format!("        {builder}.bound("));
@@ -1199,7 +1233,7 @@ impl Emitter<'_> {
             _ => {
                 self.error(
                     at,
-                    format!("`{name}` is no directive: write `@key`, `@bind`, or an event of HTML, as `@onclick`."),
+                    format!("`{name}` is no directive: write `@key`, `@bind`, `@attach`, or an event of HTML, as `@onclick`."),
                 );
 
                 return;
@@ -1251,16 +1285,17 @@ impl Emitter<'_> {
             }
         }
 
-        let content = if element.children.is_empty() {
-            None
-        } else {
+        let content = (!element.children.is_empty()).then_some(("content", &element.children));
+        let slots = element.slots.iter().map(|(name, nodes)| (name.as_str(), nodes));
+        let mut contents = Vec::new();
+        for (name, nodes) in slots.chain(content) {
             self.builders += 1;
             let child = format!("child{}", self.builders);
             self.scaffold(element.at, &format!("        const {child} = new Markup();\n"));
-            self.nodes(&element.children, &child);
+            self.nodes(nodes, &child);
             self.flush(&child);
-            Some(child)
-        };
+            contents.push((name, child));
+        }
 
         self.scaffold(element.at, &format!("        {builder}.component(new {name}("));
         let mut first = true;
@@ -1283,11 +1318,12 @@ impl Emitter<'_> {
                 Value::Expression((start, end)) => self.copy(*start, *end),
             }
         }
-        if let Some(child) = content {
+        for (name, child) in contents {
             if !first {
                 self.scaffold(element.at, ", ");
             }
-            self.scaffold(element.at, &format!("content: {child}.build()"));
+            first = false;
+            self.scaffold(element.at, &format!("{name}: {child}.build()"));
         }
         self.scaffold(element.at, "));\n");
     }
@@ -1319,14 +1355,9 @@ fn escape(bytes: &[u8]) -> String {
 fn member_end(source: &[u8], start: usize, limit: usize) -> usize {
     let mut depth = 0usize;
     let mut index = start;
-    let mut has_parameters = false;
 
     while index < limit {
         match source[index] {
-            b'(' if depth == 0 => {
-                has_parameters = true;
-                depth += 1;
-            }
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' => depth = depth.saturating_sub(1),
             b'}' => {
@@ -1336,7 +1367,8 @@ fn member_end(source: &[u8], start: usize, limit: usize) -> usize {
                     while after < limit && source[after].is_ascii_whitespace() {
                         after += 1;
                     }
-                    if has_parameters || source.get(after) != Some(&b'=') || source.get(after + 1) == Some(&b'>') {
+                    // Only a property has its default after its `}`.
+                    if source.get(after) != Some(&b'=') || source.get(after + 1) == Some(&b'>') {
                         return index + 1;
                     }
                 }

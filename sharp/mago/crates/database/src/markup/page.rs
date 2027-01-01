@@ -44,6 +44,8 @@ pub struct Handler {
     pub takes: Option<String>,
     /// It is `async`.
     pub waits: bool,
+    /// It gives a function, which runs when the element of an `@attach` leaves.
+    pub gives: bool,
 }
 
 /// What the compiler knows of the expressions of a view, by the offset in the file each starts at.
@@ -85,9 +87,8 @@ pub(super) fn written(
         }
     }
     put!(text, "\npublic final class {class_name} : Component\n{{\n");
-    if let Some(Node::Code(range)) = nodes.iter().find(|node| matches!(node, Node::Code(_))) {
-        writer.members(*range, class_name, &mut text);
-    }
+    let code = nodes.iter().find_map(|node| if let Node::Code(range) = node { Some(*range) } else { None });
+    writer.members(code, class_name, &mut text);
     text += "\n    public void draw()\n    {\n";
     let block = writer.block(nodes, false);
     put!(text, "        Dom.open({});\n{}        Dom.close();\n    }}\n}}\n", block.template(), block.code);
@@ -245,10 +246,11 @@ impl Writer<'_> {
         self.facts.printed.get(&self.start(range)).copied().unwrap_or(Printed::Other)
     }
 
-    /// The members of the `@code` block. A parameter is set again each time the view that draws this one is drawn.
-    fn members(&self, (start, end): Range, class_name: &str, text: &mut String) {
+    /// The members of the `@code` block, and the method that draws the view in another: the one that stands there with
+    /// the parameters of now, or a new one.
+    fn members(&self, code: Option<Range>, class_name: &str, text: &mut String) {
         let mut parameters: Vec<(String, Option<String>)> = Vec::new();
-        let mut index = start;
+        let (mut index, end) = code.unwrap_or_default();
         while index < end {
             if self.source[index].is_ascii_whitespace() {
                 index += 1;
@@ -271,17 +273,31 @@ impl Writer<'_> {
             }
             index = after;
         }
-        if parameters.is_empty() {
-            return;
-        }
         // Those with a default come last, as in the class the server runs.
         parameters.sort_by_key(|(_, default)| default.is_some());
-        put!(text, "\n    public {class_name}(\n");
-        for (declaration, default) in parameters {
-            let default = default.map_or_else(String::new, |default| format!(" = {default}"));
-            put!(text, "        {declaration}{default},\n");
+        let (mut takes, mut sets, mut gives) = (String::new(), String::new(), Vec::new());
+        for (declaration, default) in &parameters {
+            let default = default.as_ref().map_or_else(String::new, |default| format!(" = {default}"));
+            let (_, parameter) = declaration.split_once(char::is_whitespace).unwrap_or_default();
+            let parameter = parameter.rsplit_once('{').map_or(parameter, |(parameter, _)| parameter).trim();
+            let name = parameter.rsplit(char::is_whitespace).next().unwrap_or_default();
+            put!(takes, ", {parameter}{default}");
+            put!(sets, "            standing.{name} = {name};\n");
+            gives.push(format!("{name}: {name}"));
         }
-        *text += "    ) {}\n";
+        if !parameters.is_empty() {
+            put!(text, "\n    public {class_name}(\n");
+            for (declaration, default) in parameters {
+                let default = default.map_or_else(String::new, |default| format!(" = {default}"));
+                put!(text, "        {declaration}{default},\n");
+            }
+            *text += "    ) {}\n";
+        }
+        put!(
+            text,
+            "\n    public static void show(Component? shown{takes})\n    {{\n        if (shown is {class_name} standing) {{\n{sets}            standing.draw();\n        }} else {{\n            const made = new {class_name}({});\n            Dom.hold(made);\n            made.draw();\n        }}\n    }}\n",
+            gives.join(", "),
+        );
     }
 
     /// The template of the nodes.
@@ -487,6 +503,21 @@ impl Writer<'_> {
 
             return true;
         }
+        if name == "@props" {
+            let slot = block.place(format!("{node}:props"));
+            put!(block.code, "        Dom.property({slot}, {value});\n");
+
+            return false;
+        }
+        if name == "@attach" {
+            let slot = block.place(format!("{node}*"));
+            let gives = self.facts.handlers.get(&self.start(range)).is_some_and(|handler| handler.gives);
+            let run = format!("({value})(Dom.element())");
+            let run = if gives { format!("Dom.leaves({run})") } else { run };
+            put!(block.code, "        if (Dom.attaches({slot})) {{ Dom.attach({slot}, () => {{ {run}; }}); }}\n");
+
+            return false;
+        }
         if let Some(event) = name.strip_prefix("@on") {
             let slot = block.place(format!("{node}!{event}"));
             let handler = self.handler(range);
@@ -548,7 +579,7 @@ impl Writer<'_> {
     /// The function without parameters the event calls.
     fn handler(&self, range: Range) -> String {
         let value = self.copied(range);
-        let Some(Handler { takes, waits }) = self.facts.handlers.get(&self.start(range)) else {
+        let Some(Handler { takes, waits, .. }) = self.facts.handlers.get(&self.start(range)) else {
             return value;
         };
         let event = takes.as_ref().map_or_else(String::new, |class| format!("new {class}()"));
@@ -671,7 +702,7 @@ impl Writer<'_> {
         })
     }
 
-    /// Draws a component in the region: the one that stands there with the parameters of now, or a new one.
+    /// Draws a component in the region.
     fn component(&mut self, block: &mut Block, slot: usize, element: &Element, drawing: bool) {
         let mut values = Vec::new();
         for attribute in &element.attributes {
@@ -686,26 +717,23 @@ impl Writer<'_> {
             };
             values.push((name, value));
         }
-        if !self.items(&element.children).is_empty() {
-            let content = self.block(&element.children, drawing);
+        let content = ("content", &element.children);
+        for (parameter, nodes) in element.slots.iter().map(|(name, nodes)| (name.as_str(), nodes)).chain([content]) {
+            if self.items(nodes).is_empty() {
+                continue;
+            }
+            let content = self.block(nodes, drawing);
             let template = content.template();
             let drawn = format!("        Dom.open({template});\n{}        Dom.close();\n", content.code);
             let content = self.name("content");
             put!(block.code, "        const {content} = Html.drawn(Dom.keep(() => {{\n{drawn}        }}));\n");
-            values.push(("content".to_owned(), content));
+            values.push((parameter.to_owned(), content));
         }
-        let name = element.name.as_str();
-        let (held, made) = (self.name("held"), self.name("made"));
-        put!(block.code, "        if (Dom.component({slot}) is {name} {held}) {{\n");
-        for (parameter, value) in &values {
-            put!(block.code, "            {held}.{parameter} = {value};\n");
+        put!(block.code, "        {}.show(Dom.component({slot})", element.name);
+        for (parameter, value) in values {
+            put!(block.code, ", {parameter}: {value}");
         }
-        let given: Vec<String> = values.iter().map(|(parameter, value)| format!("{parameter}: {value}")).collect();
-        put!(
-            block.code,
-            "            {held}.draw();\n        }} else {{\n            const {made} = new {name}({});\n            Dom.hold({made});\n            {made}.draw();\n        }}\n",
-            given.join(", "),
-        );
+        block.code += ");\n";
     }
 }
 

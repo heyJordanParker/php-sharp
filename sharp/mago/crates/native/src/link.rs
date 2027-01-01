@@ -31,7 +31,8 @@ pub enum System {
 }
 
 /// The functions a page calls in its program, where the program holds them.
-pub(crate) const EXPORTS: [&str; 8] = [
+pub(crate) const EXPORTS: [&str; 9] = [
+    "sharp_call",
     "sharp_main",
     "sharp_event",
     "sharp_answer",

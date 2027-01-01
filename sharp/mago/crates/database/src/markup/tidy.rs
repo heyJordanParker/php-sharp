@@ -104,6 +104,9 @@ fn inside(mut element: Element) -> Element {
     let frame = is_frame(&element.name);
     let around = Around { edge: component || frame || is_block(&element.name), frame };
     element.children = within(element.children, around);
+    for (_, nodes) in &mut element.slots {
+        *nodes = within(std::mem::take(nodes), around);
+    }
     if element.name == "table" {
         element.children = with_body(element.children);
     }
@@ -130,6 +133,7 @@ fn with_body(nodes: Vec<Node>) -> Vec<Node> {
                 name: "tbody".into(),
                 attributes: Vec::new(),
                 children: vec![node],
+                slots: Vec::new(),
             })),
         }
     }

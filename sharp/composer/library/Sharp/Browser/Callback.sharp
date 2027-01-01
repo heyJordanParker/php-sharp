@@ -1,0 +1,10 @@
+namespace Sharp.Browser;
+
+public final class Callback
+{
+    internal Callback(
+        internal int jsFunction { get; },
+        internal string takes { get; },
+        internal bool gives { get; },
+    ) {}
+}

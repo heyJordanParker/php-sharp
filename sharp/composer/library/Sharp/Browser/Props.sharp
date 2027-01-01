@@ -1,0 +1,31 @@
+namespace Sharp.Browser;
+
+import Sharp.Internal.Encoded;
+
+public final class Props
+{
+    private Map<string, int> callbacks = [:];
+    private List<string> held = [];
+
+    public void set(string name, [Encoded] Any? value)
+    {
+        if (value is not null) {
+            this.held.add(`"${name}":${Js.text(value)}`);
+        }
+    }
+
+    public void run(string name, string takes, bool gives, Function<void()> run)
+    {
+        const number = Dom.callback(this.callbacks.get(name) ?? -1, run);
+        this.callbacks[name] = number;
+        this.set(name, new Callback(number, takes, gives));
+    }
+
+    public string take()
+    {
+        const json = this.held.join(",");
+        this.held = [];
+
+        return `{${json}}`;
+    }
+}

@@ -26,6 +26,8 @@ unsafe extern "C" {
     safe fn change(changes: *const u32, count: usize, text: *const u8, length: usize);
     /// Puts the page the server sent under the program's nodes, as the steps say, and gives whether all of it was there.
     safe fn adopt(steps: *const u32, count: usize) -> bool;
+    /// The number that `bridge.js` keeps the element of a node by.
+    safe fn element(node: u32) -> u32;
 }
 
 /// The node every view is drawn in. `page.js` gives it this number.
@@ -106,6 +108,8 @@ enum Kind {
     Named,
     Event,
     Region,
+    /// What is done with an element once it stands in the page.
+    Attach,
 }
 
 /// What a slot of a template is.
@@ -151,6 +155,8 @@ enum Slot {
     Bool(bool),
     Text(Text),
     Region(u32),
+    /// What runs when the element leaves.
+    Leaves(Reference),
 }
 
 /// A template in the page.
@@ -301,6 +307,15 @@ struct Page {
     found: Vec<Option<Reference>>,
     /// The nodes stand in the page the server sent, so the first drawing makes none.
     adopting: bool,
+    /// What the server's page can't hold, the elements with what each component of a package is given, until the nodes
+    /// have their numbers.
+    late: Vec<(u32, u32, Text)>,
+    /// What to do with new elements once they stand in the page, each with the block and the slot of its `@attach`.
+    attached: Vec<(u32, u32, Reference)>,
+    /// What to run for the elements that left.
+    left: Vec<Reference>,
+    /// The element that something is done with now, and the slot that says so.
+    element: (u32, u32),
 }
 
 thread_local! {
@@ -323,6 +338,10 @@ thread_local! {
         wanted: Vec::new(),
         found: Vec::new(),
         adopting: false,
+        late: Vec::new(),
+        attached: Vec::new(),
+        left: Vec::new(),
+        element: (NONE, 0),
     }) };
 }
 
@@ -382,6 +401,9 @@ impl Page {
                         }
 
                         Spec { kind: Kind::Event, node, name, before: Before::End, alone: false, empty: false }
+                    }
+                    [b'*', ..] => {
+                        Spec { kind: Kind::Attach, node, name: 0, before: Before::End, alone: false, empty: false }
                     }
                     [b':', name @ ..] => {
                         let (empty, name) = (name == b"class", self.name(name));
@@ -527,10 +549,14 @@ impl Page {
         let held = &self.templates[template as usize];
         let (count, slot_count) = (held.nodes, held.slots.len() as u32);
         for slot in slots..slots + slot_count {
-            if let Slot::Region(region) = std::mem::replace(&mut self.slots[slot as usize], Slot::Fresh)
-                && let Some(region) = self.regions.take(region)
-            {
-                self.forget_shown(region.shows);
+            match std::mem::replace(&mut self.slots[slot as usize], Slot::Fresh) {
+                Slot::Region(region) => {
+                    if let Some(region) = self.regions.take(region) {
+                        self.forget_shown(region.shows);
+                    }
+                }
+                Slot::Leaves(run) => self.left.push(run),
+                _ => {}
             }
         }
         self.slot_runs.give(slots, slot_count);
@@ -1082,11 +1108,14 @@ pub extern "C" fn sharp_page_number(slot: i64, number: i64) {
 
 fn write_named(slot: i64, text: &Text, kind: u32) {
     page(|page| {
-        if let Some((node, name)) = page.keep_text(slot as u32, text)
-            && !page.adopting
-        {
+        let Some((node, name)) = page.keep_text(slot as u32, text) else {
+            return;
+        };
+        if !page.adopting {
             let change = [kind, node, name, page.say(text)];
             page.changes.extend(change);
+        } else if *page.names[name as usize] == *b"props" {
+            page.late.push((node, name, text.clone()));
         }
     });
 }
@@ -1206,10 +1235,67 @@ pub(crate) fn end() -> bool {
 
             adopt(steps.as_ptr(), steps.len())
         };
+        for (node, name, text) in std::mem::take(&mut page.late) {
+            let change = [changes::PROPERTY, node, name, page.say(&text)];
+            page.changes.extend(change);
+        }
         page.send();
 
         adopted
     })
+}
+
+/// Whether the element of the slot is new.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_attaches(slot: i64) -> bool {
+    page(|page| matches!(page.slot(slot as u32), Some((Slot::Fresh, ..))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_attach(slot: i64, run: ManuallyDrop<Reference>) {
+    let run = Reference::clone(&run);
+    page(|page| {
+        let block = page.block;
+        if let Some((held, ..)) = page.slot(slot as u32) {
+            *held = Slot::Bool(true);
+            page.attached.push((block, slot as u32, run));
+        }
+    });
+}
+
+/// Keeps what runs when the element that is handed on now leaves.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_leaves(run: ManuallyDrop<Reference>) {
+    let run = Reference::clone(&run);
+    page(|page| {
+        let (block, slot) = page.element;
+        if let Some(block) = page.blocks.get(block) {
+            page.slots[(block.slots + slot) as usize] = Slot::Leaves(run);
+        }
+    });
+}
+
+/// The number that `bridge.js` gives the element that is handed on now.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_element() -> i64 {
+    let node = page(|page| {
+        let (block, slot) = page.element;
+
+        page.blocks.get(block).map_or(NONE, |block| block.nodes + page.spec(block, slot).node)
+    });
+
+    i64::from(element(node))
+}
+
+/// Hands each new element on, and ends what was done with each that left.
+pub(crate) fn hand_on(call: impl Fn(&Reference)) {
+    for run in page(|page| std::mem::take(&mut page.left)) {
+        call(&run);
+    }
+    for (block, slot, run) in page(|page| std::mem::take(&mut page.attached)) {
+        page(|page| page.element = (block, slot));
+        call(&run);
+    }
 }
 
 /// Forgets all that was drawn, and takes it out of the page.

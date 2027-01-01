@@ -175,6 +175,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 pub(super) fn described<'context>(
     context: &'context Context,
     module: &Module<'context>,
+    name: &[u8],
     layout: &Layout<'context>,
     json: Option<&mir::Json<mir::JsonRead>>,
     writes: Option<mir::FunctionId>,
@@ -219,9 +220,9 @@ pub(super) fn described<'context>(
             shape_length,
             offset.into(),
             omits_null.into(),
-            read.into(),
             sealed,
             sealed_length,
+            read.into(),
         ];
 
         Ok(context.const_struct(&parts, false))
@@ -241,7 +242,13 @@ pub(super) fn described<'context>(
         ),
     };
     let empty: (&[u8], &[u8]) = (b"", b"");
-    let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
+    // A package from npm is given a day or a moment as the date JavaScript has for it.
+    let date: (&[u8], &[u8]) = match name {
+        b"sharp\\time\\date" => (b"", b"jsDay"),
+        b"sharp\\time\\instant" => (b"", b"jsMoment"),
+        _ => empty,
+    };
+    let (tag_key, tag) = tag.map_or(date, |(key, name)| (key.as_slice(), name.as_slice()));
     let kinds: [BasicTypeEnum<'context>; 9] = [
         pointer.into(),
         integer.into(),
@@ -250,8 +257,8 @@ pub(super) fn described<'context>(
         integer.into(),
         integer.into(),
         pointer.into(),
-        pointer.into(),
         integer.into(),
+        pointer.into(),
     ];
     let each = context.struct_type(&kinds, false);
     let held = each.const_array(&fields);

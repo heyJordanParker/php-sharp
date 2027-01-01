@@ -42,6 +42,8 @@ pub struct Settings {
     pub table: Table,
     /// The files the settings came from: the `sharp.toml`, then each it includes.
     pub files: Vec<PathBuf>,
+    /// The names of the packages that run in the browser: those from npm, and the folders that hold a `package.json`.
+    pub npm: Vec<String>,
 }
 
 impl Settings {
@@ -155,7 +157,37 @@ pub fn settings(folder: &Path) -> Result<Option<Settings>, String> {
         files.push(path);
     }
 
-    Ok(Some(Settings { table, files }))
+    let npm = take_npm(folder, &mut table)?;
+
+    Ok(Some(Settings { table, files, npm }))
+}
+
+/// Takes the packages that run in the browser out of the dependencies, and gives their names.
+fn take_npm(folder: &Path, table: &mut Table) -> Result<Vec<String>, String> {
+    let Some(Value::Table(dependencies)) = table.get_mut("dependencies") else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    for (name, entry) in &*dependencies {
+        let Some(entry) = entry.as_table() else {
+            continue;
+        };
+        if let Some(range) = entry.get("npm") {
+            if !range.is_str() || entry.len() > 1 {
+                return Err(format!("\"{name}\" from npm takes its version alone, as {{ npm = \"^4\" }}."));
+            }
+            names.push(name.clone());
+        } else if let Some(path) = entry.get("path").and_then(Value::as_str) {
+            let own = folder.join(path);
+            let holds = |file: &str| own.join(file).is_file();
+            if holds("package.json") && !holds(FILE) && !holds("composer.json") {
+                names.push(name.clone());
+            }
+        }
+    }
+    dependencies.retain(|name, _| !names.iter().any(|taken| taken == name));
+
+    Ok(names)
 }
 
 /// The keys a file sets, each by its path: one per entry of a table, as `tasks.seed` or

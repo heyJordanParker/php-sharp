@@ -1,5 +1,7 @@
 namespace Sharp.Browser;
 
+import Sharp.Async;
+
 internal static class Dom
 {
     internal static string read(string name) => "";
@@ -9,4 +11,32 @@ internal static class Dom
     internal static void prevent() {}
 
     internal static void stop() {}
+
+    internal static string json(Any? value) => "{}";
+
+    internal static string ask(string text)
+    {
+        throw new InvalidOperationException(
+            `${text.split("\n")[0].substring(2)} is a package from npm, which runs in the browser only. Call it from a page that starts with \`@rendermode InteractiveWebAssembly\`.`,
+        );
+    }
+
+    internal static int waitFor(string text)
+    {
+        Dom.ask(text);
+
+        return 0;
+    }
+
+    internal static int callback(int number, Function<void()> run) => number;
+
+    internal static string given() => "";
+
+    internal static void give(string text) {}
+
+    internal static bool answered(int number) => true;
+
+    internal static string answer(int number) => "";
+
+    internal static async void pause() {}
 }

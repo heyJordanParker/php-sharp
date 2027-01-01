@@ -1,0 +1,6 @@
+namespace Sharp.Browser;
+
+public class PackageException : Exception
+{
+    public PackageException(string message) : super(message) {}
+}

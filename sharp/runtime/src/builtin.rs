@@ -1029,6 +1029,7 @@ pub(crate) mod text {
         found.map_or(-1, |found| i64::from(found.is_some()))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_matched() -> Keyed {
         GROUPS.take().unwrap_or_else(|| Keyed::new(true))
@@ -1046,6 +1047,7 @@ pub(crate) mod text {
         found.map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_sets() -> List<Keyed> {
         SETS.take().unwrap_or_else(|| List::new(Vec::new()))
@@ -1111,6 +1113,7 @@ pub(crate) mod text {
         replaced.map(|(text, _)| Text::new(text))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_replaced() -> i64 {
         REPLACED.get()

@@ -505,7 +505,8 @@ fn emit<'context>(
                 let other = module.add_global(pointer, None, "json.shared").as_pointer_value();
                 let plain = |id: FunctionId| functions[id.0];
                 let lent = counting.release;
-                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, lent, other)?;
+                let held =
+                    any::described(context, module, &class.name, layout, json.as_ref(), writes, &plain, lent, other)?;
                 descriptions.push((index, other, held));
                 held
             }
@@ -889,7 +890,17 @@ fn emit<'context>(
             let (class, layout) = (&program.classes[index], &classes[index]);
             let atomically = |id: FunctionId| copies.function(id);
             let lent = atomic.release;
-            any::described(context, module, layout, class.json.as_ref(), class.writes, &atomically, lent, other)?
+            any::described(
+                context,
+                module,
+                &class.name,
+                layout,
+                class.json.as_ref(),
+                class.writes,
+                &atomically,
+                lent,
+                other,
+            )?
         } else {
             held
         };

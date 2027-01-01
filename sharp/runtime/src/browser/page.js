@@ -4,7 +4,7 @@ const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
 /** Starts the program `module`, which draws in `root`. A program that draws the whole page is given the document. */
-export const start = async (module, root = document) => {
+export const start = async (module, root = document, extend = undefined) => {
   // The nodes the program changes, by the numbers it gave them.
   const nodes = [undefined, root];
   const templates = [];
@@ -236,9 +236,15 @@ export const start = async (module, root = document) => {
           i += 2;
       }
     }
+    extended?.changed();
   };
 
   const adopt = (at, count) => {
+    const all = take(at, count);
+    extended?.ready();
+    return all;
+  };
+  const take = (at, count) => {
     const words = new Uint32Array(memory.buffer, at, count);
     let parent = root;
     let next = root.firstChild;
@@ -364,6 +370,26 @@ export const start = async (module, root = document) => {
     turnTo(document.importNode(page.documentElement, true));
   };
 
+  // A pattern with its delimiters and its modifiers, as PHP writes one, in JavaScript's own words.
+  const expressions = new Map();
+  const expression = (pattern) => {
+    if (expressions.has(pattern)) return expressions.get(pattern);
+    const open = pattern[0];
+    const end = pattern.lastIndexOf({ '(': ')', '[': ']', '{': '}', '<': '>' }[open] ?? open);
+    const modifiers = pattern.slice(end + 1);
+    let source = pattern.slice(1, end).replace(/\(\?P</g, '(?<').replace(/\\A/g, '^').replace(/\\[zZ]/g, '$').replace(/\\h/g, '[ \\t]');
+    if (modifiers.includes('x')) source = source.replace(/\\.|\[(?:\\.|[^\]])*\]|\s+|#.*$/gm, (part) => (/^[\s#]/.test(part) ? '' : part));
+    const flags = `g${[...modifiers].filter((one) => 'ims'.includes(one)).join('')}`;
+    let made;
+    for (const unicode of ['u', '']) {
+      try {
+        made ??= new RegExp(source, flags + unicode);
+      } catch {}
+    }
+    expressions.set(pattern, made);
+    return made;
+  };
+
   const fail = (at, length) => console.error(read(at, length));
   const imports = {
     change,
@@ -381,6 +407,42 @@ export const start = async (module, root = document) => {
       return text.length;
     },
     read_number: (at, length) => Number(read(at, length)),
+    find: (at, length, from, size, all) => {
+      const regex = expression(read(at, length));
+      if (!regex) return false;
+      const text = read(from, size);
+      const found = [];
+      const number = (value) => found.push(new Uint8Array(new Int32Array([value]).buffer));
+      const write = (value) => {
+        if (value === undefined) return number(-1);
+        const bytes = encoder.encode(value);
+        number(bytes.length);
+        found.push(bytes);
+      };
+      // The program counts in bytes, and JavaScript in units of UTF-16.
+      let [units, bytes] = [0, 0];
+      const place = (unit) => {
+        bytes += encoder.encode(text.slice(units, unit)).length;
+        units = unit;
+        number(bytes);
+      };
+      for (const match of text.matchAll(regex)) {
+        place(match.index);
+        place(match.index + match[0].length);
+        number(match.length);
+        // A group is under its name where its place in the pattern says.
+        const named = regex.source.match(/\\.|\[(?:\\.|[^\]])*\]|\((?!\?)|\(\?<(?![=!])[^>]+>/g)?.filter((part) => part[0] === '(') ?? [];
+        match.forEach((value, group) => {
+          write(group && named[group - 1]?.slice(0, 3) === '(?<' ? named[group - 1].slice(3, -1) : '');
+          write(value);
+        });
+        if (!all) break;
+      }
+      const whole = new Uint8Array(found.reduce((sum, part) => sum + part.length, 0));
+      found.reduce((sum, part) => (whole.set(part, sum), sum + part.length), 0);
+      give(whole);
+      return true;
+    },
     change_case: (upper, at, length, out) => {
       const text = read(at, length);
       const bytes = encoder.encode(upper ? text.toUpperCase() : text.toLowerCase());
@@ -428,7 +490,15 @@ export const start = async (module, root = document) => {
       program.sharp_answer(number);
     },
   };
-  const { instance } = await WebAssembly.instantiateStreaming(module, { sharp: imports });
+  const extended = extend?.({
+    read,
+    give,
+    nodes,
+    get program() {
+      return program;
+    },
+  });
+  const { instance } = await WebAssembly.instantiateStreaming(module, { sharp: { ...imports, ...extended?.imports } });
   program = instance.exports;
   memory = program.memory;
   if (root === document) {
@@ -440,4 +510,5 @@ export const start = async (module, root = document) => {
     travel();
   }
   program.sharp_main();
+  if (root !== document) extended?.ready();
 };

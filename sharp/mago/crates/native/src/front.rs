@@ -7113,6 +7113,13 @@ impl<'program, 'check> Front<'program, 'check> {
             Kind::Struct if class.backing.is_some() => return Some(value()),
             _ => {}
         }
+        // An object of a package from npm crosses as its number, whatever its methods are named.
+        if self.codebase.get_declaring_property(name, word(b"$jsObject")).is_some() {
+            let (key, held) = (b"jsObject".to_vec(), b"jsObject".to_vec());
+            let number = mir::Member { key, held, omits_null: false, sealed: Vec::new() };
+
+            return Some(mir::Json::Object { tag: None, fields: vec![number] });
+        }
         self.json_object(name, false)
     }
 

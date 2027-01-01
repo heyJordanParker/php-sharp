@@ -37,11 +37,12 @@ pub fn view_facts(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> 
         let found = front.concrete(checked.types().expression_type(value), &[]);
         let place = checked.file().contents_offset(value.span().start.offset, false) as usize;
         match name {
-            b"on" | b"onAny" | b"onMouse" | b"onKey" | b"onSubmit" => {
+            b"on" | b"onAny" | b"onMouse" | b"onKey" | b"onSubmit" | b"attach" => {
                 if let Some(Concrete::Function(gives, takes, _)) = found {
                     let takes = takes.first().and_then(|event| front.written_name(event));
                     let waits = matches!(gives.as_deref(), Some(Concrete::Async(_)));
-                    facts.handlers.insert(place, Handler { takes, waits });
+                    let gives = matches!(gives.as_deref(), Some(Concrete::Function(..)));
+                    facts.handlers.insert(place, Handler { takes, waits, gives });
                 }
             }
             b"text" | b"key" | b"bound" | b"attribute" => {

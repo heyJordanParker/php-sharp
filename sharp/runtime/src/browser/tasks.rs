@@ -75,6 +75,8 @@ thread_local! {
     static ADDRESS: RefCell<Option<Text>> = const { RefCell::new(None) };
     /// No handler of an outer element sees the event.
     static STOPPED: Cell<bool> = const { Cell::new(false) };
+    /// The program runs now, and draws the page once it is done.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
     /// The soonest time a waiting call asked for.
     static SOONEST: Cell<f64> = const { Cell::new(f64::INFINITY) };
 }
@@ -139,17 +141,39 @@ fn draw(adopting: bool) {
         call(&closure);
         page::end();
     }
+    page::hand_on(call);
 }
 
 /// Goes on with every call that waits, then draws the page.
 fn turn() {
+    BUSY.set(true);
     SOONEST.set(f64::INFINITY);
     let tasks = TASKS.take();
     let waiting: Vec<Reference> = tasks.into_iter().filter(|task| !step(task)).collect();
     // A call may have started others.
     TASKS.with_borrow_mut(|tasks| tasks.splice(0..0, waiting).for_each(drop));
     draw(false);
+    BUSY.set(false);
     sleep();
+}
+
+/// What the browser wrote.
+pub(super) fn reserved() -> Text {
+    Text::new(RESERVED.take())
+}
+
+/// Runs what a package calls, and draws the page where it may have changed. A package may call while the program runs,
+/// which then draws soon.
+pub(super) fn called_back(closure: &Reference, turns: bool) {
+    call(closure);
+    if !turns {
+        return;
+    }
+    if BUSY.get() {
+        SOONEST.set(0.0);
+    } else {
+        turn();
+    }
 }
 
 fn sleep() {
@@ -163,7 +187,9 @@ fn sleep() {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_show(closure: ManuallyDrop<Reference>, adopting: bool) {
     DRAW.set(Some(Reference::clone(&closure)));
+    BUSY.set(true);
     draw(adopting);
+    BUSY.set(false);
     sleep();
 }
 
@@ -278,6 +304,7 @@ pub extern "C" fn sharp_event() {
         draw(false);
     });
     STOPPED.set(false);
+    BUSY.set(true);
     for handler in handlers {
         if STOPPED.get() {
             break;
@@ -316,7 +343,15 @@ pub extern "C" fn sharp_page_event_number(name: ManuallyDrop<Text>) -> f64 {
 /// Sends a request, and gives its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_start(text: ManuallyDrop<Text>) -> i64 {
-    let number = REQUESTS.with_borrow_mut(|requests| {
+    let number = requested();
+    request(number as u32, text.as_ptr(), text.len());
+
+    number as i64
+}
+
+/// The number of a new request.
+pub(super) fn requested() -> usize {
+    REQUESTS.with_borrow_mut(|requests| {
         let free = requests.iter().position(Option::is_none).unwrap_or(requests.len());
         if free == requests.len() {
             requests.push(None);
@@ -324,10 +359,7 @@ pub extern "C" fn sharp_request_start(text: ManuallyDrop<Text>) -> i64 {
         requests[free] = Some(Request { answer: None });
 
         free
-    });
-    request(number as u32, text.as_ptr(), text.len());
-
-    number as i64
+    })
 }
 
 /// Whether the request was answered.
