@@ -18,6 +18,7 @@ use mago_database::loader::EntryKind;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Status;
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_sharp_bridge::unit;
 use mago_syntax::cst::LiteralString;
@@ -45,6 +46,8 @@ const SOURCE_EXTENSIONS: [&str; 5] = ["php", "sharp", "inc", "phtml", "module"];
 struct Owners {
     classes: HashMap<&'static str, &'static str>,
     functions_and_constants: HashMap<&'static str, &'static str>,
+    /// The last word of each name above, and each extension's own name.
+    words: HashSet<&'static [u8]>,
 }
 
 impl Owners {
@@ -58,7 +61,33 @@ impl Owners {
             functions_and_constants.insert(*symbol, *extension);
         }
 
-        Self { classes, functions_and_constants }
+        let words = classes
+            .keys()
+            .chain(functions_and_constants.keys())
+            .chain(&OPTIONAL)
+            .filter_map(|name| name.rsplit('\\').next())
+            .map(str::as_bytes)
+            .collect();
+
+        Self { classes, functions_and_constants, words }
+    }
+
+    /// Whether `source` holds a word that may name what an extension owns, so a file that holds none, as almost every
+    /// file does, is never parsed. A name stands in the source whole, apart from a string's escape that writes a
+    /// letter.
+    fn may_be_named_in(&self, source: &[u8]) -> bool {
+        let writes_a_letter =
+            |pair: &[u8]| pair[0] == b'\\' && (matches!(pair[1], b'x' | b'X' | b'u') || pair[1].is_ascii_digit());
+        let in_a_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+        let mut word = Vec::new();
+
+        source.windows(2).any(writes_a_letter)
+            || source.split(|byte| !in_a_word(byte)).filter(|found| !found.is_empty()).any(|found| {
+                word.clear();
+                word.extend(found.iter().map(u8::to_ascii_lowercase));
+
+                self.words.contains(word.as_slice())
+            })
     }
 
     fn note_name(&self, used: &mut BTreeSet<&'static str>, name: &[u8]) {
@@ -99,6 +128,10 @@ impl<'ast, 'arena> Walker<'ast, 'arena, BTreeSet<&'static str>> for Strings<'_> 
 }
 
 fn used_in(owners: &Owners, name: &str, source: &[u8]) -> BTreeSet<&'static str> {
+    if !owners.may_be_named_in(source) {
+        return BTreeSet::new();
+    }
+
     let arena = LocalArena::new();
     let file = File::ephemeral(Cow::Owned(name.as_bytes().to_vec()), Cow::Owned(source.to_vec()));
     let program = parse_file_with_settings(&arena, &file, ParserSettings::default());
@@ -541,6 +574,14 @@ mod tests {
     fn a_class_name_and_a_whole_string_name_use_their_extension() {
         assert_eq!(used("new.php", "<?php\nnew \\Redis();\n"), BTreeSet::from(["redis"]));
         assert_eq!(used("string.php", "<?php\nextension_loaded('imagick');\n"), BTreeSet::from(["imagick"]));
+    }
+
+    #[test]
+    fn a_name_in_another_case_or_written_with_escapes_uses_its_extension() {
+        assert_eq!(used("case.php", "<?php\nImageCreate(1, 1);\n"), BTreeSet::from(["gd"]));
+        assert_eq!(used("hex.php", "<?php\nextension_loaded(\"\\x69magick\");\n"), BTreeSet::from(["imagick"]));
+        assert_eq!(used("octal.php", "<?php\nextension_loaded(\"\\151magick\");\n"), BTreeSet::from(["imagick"]));
+        assert_eq!(used("code.php", "<?php\nextension_loaded(\"\\u{69}magick\");\n"), BTreeSet::from(["imagick"]));
     }
 
     #[test]
