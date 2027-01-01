@@ -238,7 +238,12 @@ impl Types {
             members.retain(|&one| one == every || self.shape(one) != Shape::List);
         }
         // A type PHP# can't write stays one in a union with a type nothing types.
-        if let Some(any) = members.iter().copied().filter(|&one| self.is_any(one)).max() {
+        if let Some(any) = members
+            .iter()
+            .copied()
+            .filter(|&one| self.is_any(one) && !(self.is_resource(one) && members.contains(&INT)))
+            .max()
+        {
             if !members.contains(&NULL) {
                 return any;
             }
