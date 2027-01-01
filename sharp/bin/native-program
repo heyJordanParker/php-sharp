@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,163 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# What a `match` over the cases of an enum or over a few numbers gives, where the source writes each value.
+matched_values() {
+cd "$project"
+"$sharp" new console matchedvalues-app
+cd matchedvalues-app
+cat > app/Weekday.sharp <<'SHARP'
+namespace App;
+
+internal enum Weekday
+{
+    case Monday;
+    case Tuesday;
+    case Wednesday;
+    case Thursday;
+    case Friday;
+}
+SHARP
+cat > app/Size.sharp <<'SHARP'
+namespace App;
+
+internal enum Size : string
+{
+    case Small = "s";
+    case Medium = "m";
+    case Large = "l";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string named(Weekday day) => match (day) {
+        Weekday.Monday => "mon",
+        Weekday.Wednesday => "wednes",
+        Weekday.Tuesday => "tues",
+        Weekday.Friday => "fri",
+        Weekday.Thursday => "other",
+    };
+
+    private static int hours(Weekday day) => match (day) {
+        Weekday.Monday => 8,
+        Weekday.Tuesday => -3,
+        Weekday.Wednesday => 9223372036854775807,
+        Weekday.Thursday => 0,
+        Weekday.Friday => 6,
+    };
+
+    private static float rate(Size size) => match (size) {
+        Size.Small => 0.5,
+        Size.Medium => 1.25,
+        Size.Large => -2.0,
+    };
+
+    private static bool isBusy(Weekday day) => match (day) {
+        Weekday.Monday => true,
+        Weekday.Tuesday => false,
+        Weekday.Wednesday => true,
+        Weekday.Thursday => true,
+        Weekday.Friday => false,
+    };
+
+    private static string said(Weekday? day) => day == null ? "none" : Commands.named(day);
+
+    private static string told(int number) => match (number) {
+        3 => "three",
+        4 => "four",
+        7 => "seven",
+        -1 => "less",
+        default => "many",
+    };
+
+    private static int scaled(int number) => number == 1 ? 10 : number == 2 ? 20 : number == 3 ? 30 : 40;
+
+    private static int apart(int number) => match (number) {
+        -9223372036854775807 => 1,
+        0 => 2,
+        9223372036854775807 => 3,
+        default => 4,
+    };
+
+    public ExitCode main()
+    {
+        const days = [Weekday.Friday, Weekday.Thursday, Weekday.Wednesday, Weekday.Tuesday, Weekday.Monday];
+        for (const day of days) {
+            this.console.writeLine(`${Commands.named(day)} ${Commands.hours(day)} ${Commands.isBusy(day)}`);
+        }
+        List<Weekday?> some = [null, ...days];
+        this.console.writeLine(some.map((day) => Commands.said(day)).join(","));
+        Map<Weekday, int> counts = [:];
+        for (const day of [...days, ...days]) {
+            counts[day] = (counts[day] ?? 0) + Commands.named(day).length();
+        }
+        for (const [day, count] of counts) {
+            this.console.writeLine(`${Commands.named(day)}=${count}`);
+        }
+        for (const code of ["l", "s", "m"]) {
+            const size = Size.from(code);
+            this.console.writeLine(`${size.value} ${Commands.rate(size)}`);
+        }
+        for (let number = -3; number < 10; number++) {
+            this.console.writeLine(`${number} ${Commands.told(number)} ${Commands.scaled(number)}`);
+        }
+        for (const number of [-9223372036854775807, -1, 0, 1, 9223372036854775807]) {
+            this.console.writeLine(`${Commands.told(number)} ${Commands.scaled(number)} ${Commands.apart(number)}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/matchedvalues" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/matchedvalues" > matchedvalues.out
+diff - matchedvalues.out <<'OUTPUT'
+fri 6 false
+other 0 true
+wednes 9223372036854775807 true
+tues -3 false
+mon 8 true
+none,fri,other,wednes,tues,mon
+fri=6
+other=10
+wednes=12
+tues=8
+mon=6
+l -2
+s 0.5
+m 1.25
+-3 many 40
+-2 many 40
+-1 less 40
+0 many 40
+1 many 10
+2 many 20
+3 three 30
+4 four 40
+5 many 40
+6 many 40
+7 seven 40
+8 many 40
+9 many 40
+many 40 1
+less 40 4
+many 40 2
+many 10 4
+many 40 3
+OUTPUT
+echo "The native program's values of a match ran as expected."
 }
 
 # Methods with `yield` that call themselves over a tree, and the loops that read them.

@@ -106,6 +106,7 @@ mod layouts;
 mod lengths;
 mod lettered;
 mod letters;
+mod listed;
 mod loops;
 mod made;
 mod measured;
@@ -796,7 +797,7 @@ fn emit<'context>(
         described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
         layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
-        for values in &class.cases {
+        let objects = class.cases.iter().map(|values| {
             let mut fields = layouts::constant_start(context, layouts::LASTS, layout.table).to_vec();
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
@@ -805,8 +806,28 @@ fn emit<'context>(
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
-            let case = module.add_global(context.const_struct(&fields, false).get_type(), None, "case");
-            case.set_initializer(&context.const_struct(&fields, false));
+
+            context.const_struct(&fields, false)
+        });
+        let objects: Vec<_> = objects.collect();
+        // The cases of an enum lie one after the other, so where one lies says which it is.
+        if let [first, _, ..] = objects.as_slice() {
+            let row = module.add_global(first.get_type().array_type(objects.len() as u32), None, "cases");
+            row.set_initializer(&first.get_type().const_array(&objects));
+            row.set_linkage(Linkage::Private);
+            let integer = context.i32_type();
+            for (at, _) in objects.iter().enumerate() {
+                let place = [integer.const_zero(), integer.const_int(at as u64, false)];
+                // SAFETY: the row has an object at the place.
+                let case = unsafe {
+                    row.as_pointer_value().const_in_bounds_gep(row.get_value_type().into_array_type(), &place)
+                };
+                layouts::place_part_later(context, module, case, layout.table);
+                layout.cases.push(case);
+            }
+        } else if let [object] = objects.as_slice() {
+            let case = module.add_global(object.get_type(), None, "case");
+            case.set_initializer(object);
             case.set_linkage(Linkage::Private);
             // Each thread that answers requests keeps its own singletons.
             let kept = program.worker.is_some_and(|worker| worker.kept.0 == index);
@@ -5643,6 +5664,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::And(lhs, rhs) => self.either(lhs, rhs, true)?,
             Expression::Or(lhs, rhs) => self.either(lhs, rhs, false)?,
             Expression::Conditional(condition, then, otherwise) => {
+                if let Some(value) = self.listed(condition, then, otherwise)? {
+                    return Ok(Some(value));
+                }
                 if let Some(value) = self.chosen(condition, then, otherwise)? {
                     return Ok(Some(value));
                 }
@@ -6106,6 +6130,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return self.borrowed(second);
             }
             Expression::Conditional(condition, then, otherwise) => {
+                if let Some(value) = self.listed(condition, then, otherwise)? {
+                    return Ok(value);
+                }
                 let condition = self.condition(condition)?;
                 let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
                 self.builder.build_conditional_branch(condition, yes, no)?;

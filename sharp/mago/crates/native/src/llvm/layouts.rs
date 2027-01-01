@@ -175,7 +175,18 @@ pub(super) fn place_later<'context>(
 ) {
     if !STAYS {
         object.set_constant(false);
-        let object = object.as_pointer_value();
+        place_part_later(context, module, object.as_pointer_value(), table);
+    }
+}
+
+/// As [`place_later`], for an object that is a part of a global, which is no constant.
+pub(super) fn place_part_later<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    object: PointerValue<'context>,
+    table: PointerValue<'context>,
+) {
+    if !STAYS {
         // It takes every node, and refuses other metadata alone.
         drop(module.add_global_metadata(UNPLACED, &context.metadata_node(&[object.into(), table.into()])));
     }
