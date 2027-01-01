@@ -77,6 +77,11 @@ pub struct NativeCommand {
     /// Writes the program of the extension host whose file this is, which takes the host's name and file.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
     pub host: Option<String>,
+
+    /// Writes the view of this file as the WebAssembly module of its page, from sharp/runtime/browser's bitcode as
+    /// `--runtime` and the archive of its compiler's own functions as `--system`.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests", "host"])]
+    pub page: Option<String>,
 }
 
 impl NativeCommand {
@@ -102,7 +107,21 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
-        compile_library(server.database_mut(), self.tests, self.host.is_some());
+        // A page's program holds the files its view reaches, and any other all of the app's.
+        let mut reached = None;
+        if let Some(page) = &self.page {
+            match compile_page(server.database_mut(), page) {
+                Ok(files) => reached = Some(files),
+                Err(message) => return Ok(refuse(&message)),
+            }
+            self.program = Some(PAGE_PROGRAM.to_owned());
+        }
+        let tests = self.tests;
+        let is_compiled = |file: &File| match &reached {
+            Some(reached) => reached.contains(file.name.as_ref()),
+            None => is_compiled(file, tests),
+        };
+        compile_library(server.database_mut(), &is_compiled, tests, self.host.is_some(), self.page.is_some());
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
@@ -129,8 +148,7 @@ impl NativeCommand {
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
         server.analyze_changed()?;
-        let sources =
-            |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
+        let sources = |file: &File| is_compiled(file) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
         let effects = server.effects();
@@ -273,6 +291,16 @@ impl NativeCommand {
             };
         };
 
+        if self.page.is_some() {
+            let written = std::fs::read(&self.runtime)
+                .map_err(|error| format!("{} could not be read: {error}.", self.runtime.display()))
+                .and_then(|runtime| {
+                    mago_native::llvm::write_browser_program(&program, &runtime, &self.system, &self.executable)
+                });
+            server.leak();
+
+            return Ok(written.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
+        }
         let system = if cfg!(target_os = "macos") {
             System::MacOs { sdk: self.system }
         } else {
@@ -416,6 +444,7 @@ pub(crate) fn compile_into(
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
+        page: None,
     };
 
     compile.execute_from(server, configuration, color_choice)
@@ -761,7 +790,13 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
-fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
+fn compile_library(
+    database: &mut Database<'_>,
+    is_compiled: &dyn Fn(&File) -> bool,
+    tests: bool,
+    host: bool,
+    page: bool,
+) {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -775,7 +810,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         .map(|name| (name, true))
         .collect();
     let app = NamespaceClasses::new(declared);
-    for file in database.files().filter(|file| is_compiled(file, tests)) {
+    for file in database.files().filter(|file| is_compiled(file)) {
         named.read(&file, true, &app);
     }
     if tests {
@@ -786,11 +821,13 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 3] = [
+    let replaced: [(&[u8], &[u8]); 4] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
         (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
+        (b"/sharp/text/html.sharp", front::BROWSER_HTML),
     ];
+    let replaced = if page { &replaced[3..] } else { &replaced[..3] };
     let own: Vec<_> = database
         .files()
         .filter(|file| file.is_standard_library)
@@ -815,7 +852,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         });
         named.called.extend(analysis);
     }
-    if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
+    if !page && database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made
         // without naming `Bytes`, and the response's cookies read a `Duration`.
         let requested: [&[u8]; 3] = [mago_native::web::FEATURE.as_bytes(), b"sharp\\bytes", b"sharp\\time\\duration"];
@@ -860,6 +897,68 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         file.file_type = FileType::Host;
         database.add(file);
     }
+}
+
+/// The file of the class whose `main` a page's program runs, which [`compile_page`] writes.
+const PAGE_PROGRAM: &str = "app/PageProgram.sharp";
+
+/// Makes each view of the app the one the browser draws, adds the class that starts `page`, and gives the files of the
+/// app the page's program holds: each whose class one of them names.
+fn compile_page(database: &mut Database<'_>, page: &str) -> Result<BTreeSet<Vec<u8>>, String> {
+    let views: Vec<File> = database
+        .files()
+        .filter(|file| file.name.starts_with(b"app/") && file.name.ends_with(b".sharphtml"))
+        .map(|file| file.for_browser())
+        .collect();
+    let started = views.iter().find(|view| view.name.as_ref() == page.as_bytes());
+    let started = started.ok_or_else(|| format!("{page} is no view of the project's `app/`."))?;
+    if !mago_database::markup::runs_in_browser(started.contents()) {
+        return Err(format!(
+            "{page} runs on the server alone: write `@rendermode InteractiveWebAssembly` first in it."
+        ));
+    }
+    let class = declared_classes(started).into_iter().next().unwrap_or_default();
+    let class = String::from_utf8_lossy(&class).replace('\\', ".");
+    let name = class.rsplit('.').next().unwrap_or_default();
+    let source = format!(
+        "namespace App;\n\nimport {class};\nimport Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n        const page = new {name}();\n        Drawing.run(() => {{ page.sharpDraw(0); }});\n    }}\n}}\n",
+    );
+    let program =
+        File::new(Cow::Borrowed(PAGE_PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(source.into_bytes()));
+    for view in views {
+        database.add(view);
+    }
+    database.add(program);
+
+    let files: Vec<_> = database.files().filter(|file| file.name.starts_with(b"app/")).collect();
+    let mut declared: mago_hash::HashMap<Vec<u8>, usize> = mago_hash::HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        declared.extend(declared_classes(file).into_iter().map(|class| (class.to_ascii_lowercase(), index)));
+    }
+    let known: Vec<(Vec<u8>, bool)> = declared.keys().map(|class| (class.clone(), true)).collect();
+    let known = NamespaceClasses::new(known);
+    let mut reached = BTreeSet::from([PAGE_PROGRAM.as_bytes().to_vec()]);
+    let mut left: Vec<usize> =
+        files.iter().position(|file| file.name.as_ref() == PAGE_PROGRAM.as_bytes()).into_iter().collect();
+    while let Some(index) = left.pop() {
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &files[index]);
+        let names = NameResolver::new(&arena).resolve_in(
+            program,
+            &known,
+            &ChangingMembers::default(),
+            &ExternNamespaces::default(),
+        );
+        for (_, _, name, _) in names.iter() {
+            if let Some(&found) = declared.get(&name.to_ascii_lowercase())
+                && reached.insert(files[found].name.to_vec())
+            {
+                left.push(found);
+            }
+        }
+    }
+
+    Ok(reached)
 }
 
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.

@@ -1225,6 +1225,57 @@ function responseFlush(): void {}
 function responseFinish(): void {}
 
 /**
+ * What a view that runs in the browser draws itself with, which `Sharp.Web.Drawing` explains.
+ */
+function pageOpen(int $block, string $html, int $nodes, int $cells): void {}
+
+/**
+ * @template T
+ *
+ * @param T $value
+ */
+function pageText(int $block, int $cell, int $node, mixed $value): void {}
+
+function pageAttribute(int $block, int $cell, int $node, string $name, string $value): void {}
+
+function pageFlag(int $block, int $cell, int $node, string $name, bool $on): void {}
+
+/**
+ * @template T
+ *
+ * @param T $run
+ */
+function pageListen(int $block, int $cell, int $node, string $event, mixed $run): void {}
+
+function pageBranch(int $block, int $cell, int $node, int $branch): int {}
+
+function pagePlace(int $block): void {}
+
+function pageHeld(int $block, int $cell): mixed {}
+
+function pageHold(int $block, int $cell, object $view): void {}
+
+function pageRows(int $block, int $cell, int $node): int {}
+
+/**
+ * @template T
+ *
+ * @param T $key
+ */
+function pageRow(int $rows, mixed $key): int {}
+
+function pageRowsEnd(int $rows): void {}
+
+function pageEvent(string $name): string {}
+
+/**
+ * @template T
+ *
+ * @param T $draw
+ */
+function pageRun(mixed $draw): void {}
+
+/**
  * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
  * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
  * answer.

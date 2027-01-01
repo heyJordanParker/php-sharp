@@ -1,0 +1,24 @@
+namespace Sharp.Text;
+
+import Sharp.Web.Drawing;
+
+// Markup a view that runs in the browser holds: what draws it where it stands.
+public final class Html
+{
+    internal Html(private Function<void(int) uses none> draw) {}
+
+    public void sharpDraw(int block)
+    {
+        this.draw(block);
+    }
+
+    public static Html raw(string html) => new Html((int block) => { Drawing.open(block, html, 0, 0); });
+
+    public static string escape(string text) => global.htmlspecialchars(text);
+
+    public static string unescape(string text) => global.htmlspecialchars_decode(text);
+
+    public static string decodeEntities(string text) => global.html_entity_decode(text);
+
+    public static string stripTags(string text) => global.strip_tags(text);
+}

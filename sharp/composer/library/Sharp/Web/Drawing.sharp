@@ -1,0 +1,84 @@
+namespace Sharp.Web;
+
+import Sharp.Internal;
+
+extern Internal.pageOpen uses none;
+extern Internal.pageText uses none;
+extern Internal.pageAttribute uses none;
+extern Internal.pageFlag uses none;
+extern Internal.pageListen uses none;
+extern Internal.pageBranch uses none;
+extern Internal.pagePlace uses none;
+extern Internal.pageHeld uses none;
+extern Internal.pageHold uses none;
+extern Internal.pageRows uses none;
+extern Internal.pageRow uses none;
+extern Internal.pageRowsEnd uses none;
+extern Internal.pageEvent uses none;
+extern Internal.pageRun uses none;
+
+// What the compiler writes a view that runs in the browser with. A view draws itself again after each event, and each
+// call here reaches the page only where the value it is given is another than the one that stands there.
+public static class Drawing
+{
+    public static void open(int block, string html, int nodes, int cells)
+    {
+        Internal.pageOpen(block, html, nodes, cells);
+    }
+
+    public static void text<T>(int block, int cell, int node, T value)
+    {
+        Internal.pageText(block, cell, node, value);
+    }
+
+    public static void attribute(int block, int cell, int node, string name, string value)
+    {
+        Internal.pageAttribute(block, cell, node, name, value);
+    }
+
+    public static void flag(int block, int cell, int node, string name, bool on)
+    {
+        Internal.pageFlag(block, cell, node, name, on);
+    }
+
+    public static void listen<T>(int block, int cell, int node, string on, T run)
+    {
+        Internal.pageListen(block, cell, node, on, run);
+    }
+
+    public static int branch(int block, int cell, int node, int branch)
+        => Internal.pageBranch(block, cell, node, branch);
+
+    public static void place(int block)
+    {
+        Internal.pagePlace(block);
+    }
+
+    // The component at the place, which is one object for as long as its place is there.
+    public static TView view<TView : Object>(int block, int cell, Function<TView()> make)
+    {
+        if (Internal.pageHeld(block, cell) is TView held) {
+            return held;
+        }
+        const view = make();
+        Internal.pageHold(block, cell, view);
+
+        return view;
+    }
+
+    public static int rows(int block, int cell, int node) => Internal.pageRows(block, cell, node);
+
+    public static int row<TKey>(int rows, TKey key) => Internal.pageRow(rows, key);
+
+    public static void endRows(int rows)
+    {
+        Internal.pageRowsEnd(rows);
+    }
+
+    public static string event(string name) => Internal.pageEvent(name);
+
+    public static void run<T>(T draw)
+    {
+        Internal.pageRun(draw);
+    }
+}

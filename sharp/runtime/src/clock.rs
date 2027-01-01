@@ -1,5 +1,7 @@
 //! `time` and `hrtime`.
 
+pub(crate) use std::time::Instant;
+
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::value::Key;

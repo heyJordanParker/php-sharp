@@ -1,0 +1,288 @@
+// What the browser does for a PHP# page: it makes nodes, changes them, and says what happened to them. The page's own
+// code runs in WebAssembly, in `page.rs`, which decides everything.
+
+// What a comment of a block's HTML stands for: text that is alone in its element, text beside other nodes, and the end
+// of a place another block goes.
+const ALONE = '0', BESIDE = '1', PLACE = '2'
+const SENT = 2 ** 31
+const FIRST_CHILD = 0, NEXT = 1, PARENT = 2, KEEP = 3
+// The events that don't reach what is around their element.
+const STAYS = /^(focus|blur|load|error|scroll|mouseenter|mouseleave|pointerenter|pointerleave|toggle|invalid)$/
+
+export async function start(source, root = document, more = {}) {
+  let page, memory, bytes, fixed
+  const nodes = [], free = [], plans = new Map(), known = new Map(), heard = new Set()
+  const reader = new TextDecoder(), writer = new TextEncoder()
+  const batch = document.createDocumentFragment()
+  let now, held, timer
+
+  const view = () => bytes.length ? bytes : (bytes = new Uint8Array(memory.buffer))
+  const decode = (at, length) => {
+    const from = view()
+    if (length < 20) {
+      let text = ''
+      for (const end = at + length; at < end; at++) {
+        const code = from[at]
+        if (code > 127) return reader.decode(from.subarray(at - text.length, end))
+        text += String.fromCharCode(code)
+      }
+      return text
+    }
+    return reader.decode(from.subarray(at, at + length))
+  }
+  // A text the page's code holds from the start is read once.
+  const text = (at, length) => {
+    if (at >= fixed) return decode(at, length)
+    const key = at + length * 2 ** 32
+    let found = known.get(key)
+    if (found === undefined) known.set(key, found = decode(at, length))
+    return found
+  }
+
+  // How a block is made of its HTML: the nodes to copy, and the steps from the first one to each node the page changes.
+  const plan = (at, length) => {
+    const html = text(at, length)
+    let top
+    if (/^\s*<(!doctype|html)/i.test(html)) {
+      top = new DOMParser().parseFromString(html, 'text/html')
+      top = { childNodes: [top.documentElement], firstChild: top.documentElement, document: true }
+    } else {
+      const template = document.createElement('template')
+      template.innerHTML = html
+      top = template.content
+    }
+    const steps = []
+    const visit = (node) => {
+      let found = false
+      if (node.nodeType === 8 && /^[012]$/.test(node.data)) {
+        const made = document.createTextNode(node.data === PLACE ? '' : ' ')
+        made.kind = node.data
+        node.replaceWith(made)
+        steps.push(KEEP)
+        return true
+      }
+      if (node.nodeType === 1 && node.hasAttribute('_')) {
+        node.removeAttribute('_')
+        node.kept = found = true
+        steps.push(KEEP)
+      }
+      const before = steps.length
+      steps.push(FIRST_CHILD)
+      if (inside(node)) {
+        steps.push(PARENT)
+        node.changes = found = true
+      } else {
+        steps.length = before
+      }
+      return found
+    }
+    const inside = (parent) => {
+      const start = steps.length
+      let end = start
+      for (const child of [...parent.childNodes]) {
+        if (visit(child)) end = steps.length
+        steps.push(NEXT)
+      }
+      steps.length = end
+      return end > start
+    }
+    inside(top)
+    // What goes back up from the last node leads nowhere.
+    while (steps.length && steps.at(-1) !== KEEP) steps.pop()
+    if (!top.document) {
+      if (top.firstChild?.kind === PLACE) top.prepend(document.createTextNode(''))
+      if (top.firstChild !== null && steps.length && top.firstChild.data === '' && !top.firstChild.kind) steps.unshift(NEXT)
+      document.adoptNode(top)
+    }
+    const one = top.childNodes.length === 1 && !top.document
+    const made = { top, steps, copied: one ? top.firstChild : top, one }
+    plans.set(at, made)
+    return made
+  }
+
+  const take = (count) => {
+    const list = free[count]
+    if (list?.length) return list.pop()
+    const at = nodes.length
+    for (let left = count; left > 0; left--) nodes.push(null)
+    return at
+  }
+
+  // Takes the nodes the server sent for the block, from `node` on, or nothing where they are of another block.
+  const claim = ({ top }, node, at) => {
+    const first = node
+    let last = node
+    at += 2
+    const match = (parent, children, node) => {
+      for (const wanted of children) {
+        if (wanted.kind === ALONE) {
+          if (node?.nodeType !== 3) parent.prepend(node = document.createTextNode(''))
+          nodes[at++] = node
+        } else if (wanted.kind === BESIDE) {
+          if (node?.nodeType !== 8) return false
+          let found = node.nextSibling
+          if (found.nodeType !== 3) found.before(found = document.createTextNode(''))
+          nodes[at++] = found
+          node = found.nextSibling
+        } else if (wanted.kind === PLACE) {
+          if (node?.data !== '[') return false
+          const start = node.nextSibling
+          let depth = 1
+          for (node = start; ; node = node.nextSibling) {
+            if (!node) return false
+            if (node.nodeType === 8) depth += node.data === '[' ? 1 : node.data === ']' ? -1 : 0
+            if (!depth) break
+          }
+          if (start !== node) node.sent = start
+          nodes[at++] = node
+        } else if (wanted.nodeType === 3 && wanted.data === '') {
+          continue
+        } else {
+          if (node?.nodeName !== wanted.nodeName) return false
+          if (wanted.kept) nodes[at++] = node
+          if (wanted.changes && match(node, wanted.childNodes, node.firstChild) === false) return false
+        }
+        last = node
+        node = node.nextSibling
+      }
+    }
+    return match(node.parentNode, top.childNodes, node) === false ? null : [first, last]
+  }
+
+  const run = (number, event, node) => {
+    const before = now
+    now = { event, node }
+    page.sharp_page_event(number)
+    now = before
+  }
+
+  const from = (first, last, each) => {
+    for (let node = first; ; ) {
+      const next = node.nextSibling
+      each(node)
+      if (node === last) return
+      node = next
+    }
+  }
+
+  const sharp = {
+    now: () => performance.now(),
+    log: (at, length, kind) => console[kind ? 'error' : 'log'](decode(at, length)),
+    open(at, length, count, before) {
+      const made = plans.get(at) ?? plan(at, length)
+      const place = take(count)
+      const end = nodes[before]
+      if (end?.sent) {
+        const sent = claim(made, end.sent, place)
+        if (sent) {
+          nodes[place] = sent[0]
+          nodes[place + 1] = sent[1]
+          const next = sent[1].nextSibling
+          end.sent = next === end ? null : next
+          return (place | SENT) >>> 0
+        }
+        console.warn('The server sent another page than its code draws, so it is drawn again.')
+        from(end.sent, end.previousSibling, (node) => node.remove())
+        end.sent = null
+      }
+      let node = made.copied.cloneNode(true)
+      nodes[place] = made.one ? node : node.firstChild
+      nodes[place + 1] = made.one ? node : node.lastChild
+      let next = place + 2
+      if (!made.one) node = node.firstChild
+      const steps = made.steps
+      for (let step = 0; step < steps.length; step++) {
+        switch (steps[step]) {
+          case FIRST_CHILD: node = node.firstChild; break
+          case NEXT: node = node.nextSibling; break
+          case PARENT: node = node.parentNode; break
+          default: nodes[next++] = node
+        }
+      }
+      return place
+    },
+    text: (node, at, length) => { nodes[node].data = text(at, length) },
+    number: (node, value) => { nodes[node].data = value },
+    attribute(node, name, nameLength, at, length) {
+      const element = nodes[node], called = text(name, nameLength), value = text(at, length)
+      if (called === 'class' && typeof element.className === 'string') element.className = value
+      else if (called === 'value' && 'value' in element) { if (element.value !== value) element.value = value }
+      else element.setAttribute(called, value)
+    },
+    flag(node, name, length, on) {
+      const element = nodes[node], called = text(name, length)
+      if (called === 'checked' || called === 'selected' || called === 'muted') element[called] = !!on
+      else element.toggleAttribute(called, !!on)
+    },
+    listen(node, at, length, number) {
+      const name = text(at, length), key = '@' + name, element = nodes[node]
+      if (STAYS.test(name)) {
+        element.addEventListener(name, (event) => run(element[key], event, element))
+      } else if (!heard.has(name)) {
+        heard.add(name)
+        root.addEventListener(name, (event) => {
+          for (let found = event.target; found && !event.cancelBubble; found = found.parentNode) {
+            const number = found[key]
+            if (number === undefined || found.disabled) continue
+            if (name === 'submit') event.preventDefault()
+            run(number, event, found)
+          }
+        })
+      }
+      element[key] = number
+    },
+    gather(block) {
+      const first = nodes[block], last = nodes[block + 1]
+      if (first === last) batch.appendChild(first)
+      else from(first, last, (node) => batch.appendChild(node))
+    },
+    place(before) {
+      const end = nodes[before]
+      end.parentNode.insertBefore(batch, end)
+    },
+    remove(block, count, out) {
+      if (out) {
+        const first = nodes[block], last = nodes[block + 1]
+        if (first === last) first.remove()
+        else from(first, last, (node) => node.remove())
+      }
+      for (let at = block + count - 1; at >= block; at--) nodes[at] = null
+      ;(free[count] ??= []).push(block)
+    },
+    clear(first, end) {
+      const start = nodes[first], last = nodes[end], parent = last.parentNode
+      if (parent.firstChild === start && parent.lastChild === last) {
+        parent.textContent = ''
+        parent.appendChild(last)
+      } else {
+        from(start, last.previousSibling, (node) => node.remove())
+      }
+    },
+    wake(milliseconds) {
+      clearTimeout(timer)
+      timer = setTimeout(() => page.sharp_page_turn(), milliseconds)
+    },
+    event(at, length) {
+      const name = text(at, length)
+      const value = now?.node[name] ?? now?.event[name] ?? ''
+      held = writer.encode(value)
+      return held.length
+    },
+    read: (into) => view().set(held, into),
+    ...more,
+  }
+
+  const made = await (source instanceof WebAssembly.Module
+    ? WebAssembly.instantiate(source, { sharp }).then((instance) => ({ instance }))
+    : WebAssembly.instantiateStreaming(fetch(source), { sharp }))
+  page = made.instance.exports
+  memory = page.memory
+  bytes = new Uint8Array(memory.buffer)
+  fixed = page.__heap_base.value
+  // The page's block goes before this node, and is the whole document where the server sent one.
+  const end = root === document ? { sent: document.documentElement, parentNode: null } : root.appendChild(document.createTextNode(''))
+  if (root !== document && end.previousSibling) end.sent = root.firstChild
+  nodes.push(end)
+  page.main()
+  return page
+}

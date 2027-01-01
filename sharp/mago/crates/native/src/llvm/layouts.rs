@@ -1,10 +1,57 @@
 //! The objects compiled code and sharp/runtime both write or read, as compiled code lays them out. A test compares each
 //! with the runtime's own struct.
 
+use std::cell::Cell;
+
 use inkwell::AddressSpace;
 use inkwell::context::Context;
 use inkwell::types::BasicTypeEnum;
+use inkwell::types::IntType;
 use inkwell::types::StructType;
+use inkwell::values::BasicValueEnum;
+use inkwell::values::PointerValue;
+
+std::thread_local! {
+    /// Whether this thread writes a program of the browser, whose addresses and counts of bytes take 32 bits.
+    static BROWSER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Writes what `write` writes for the browser.
+pub(super) fn for_browser<T>(write: impl FnOnce() -> T) -> T {
+    BROWSER.set(true);
+    let written = write();
+    BROWSER.set(false);
+
+    written
+}
+
+pub(super) fn is_browser() -> bool {
+    BROWSER.get()
+}
+
+/// The integer a count of bytes or of elements takes where sharp/runtime reads it, its `usize`.
+pub(super) fn size(context: &Context) -> IntType<'_> {
+    if is_browser() { context.i32_type() } else { context.i64_type() }
+}
+
+/// What follows the header of an object sharp/runtime makes starts at 16 bytes, also where an address takes 4.
+fn header_table(context: &Context) -> BasicTypeEnum<'_> {
+    let pointer = context.ptr_type(AddressSpace::default()).into();
+    if is_browser() {
+        return context.struct_type(&[pointer, context.i32_type().into()], false).into();
+    }
+
+    pointer
+}
+
+/// The address of an object's table as the object's second field holds it.
+pub(super) fn table_of<'context>(context: &'context Context, table: PointerValue<'context>) -> BasicValueEnum<'context> {
+    if is_browser() {
+        return context.const_struct(&[table.into(), context.i32_type().const_zero().into()], false).into();
+    }
+
+    table.into()
+}
 
 /// The size of one object as LLVM lays it out on the machine the executable runs on, and the offset of each field.
 pub struct Measured {
@@ -63,7 +110,7 @@ pub(super) fn table(context: &Context) -> StructType<'_> {
         &[
             pointer.into(),
             pointer.into(),
-            context.i64_type().into(),
+            size(context).into(),
             pointer.into(),
             pointer.into(),
             pointer.into(),
@@ -92,7 +139,14 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[integer.into(), pointer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()],
+        &[
+            integer.into(),
+            header_table(context),
+            pointer.into(),
+            size(context).into(),
+            pointer.into(),
+            integer.into(),
+        ],
         false,
     )
 }
@@ -102,14 +156,14 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false)
+    context.struct_type(&[integer.into(), header_table(context), pointer.into(), size(context).into()], false)
 }
 
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries.
 pub(super) fn keyed(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
 
-    context.struct_type(&[integer.into(), context.ptr_type(AddressSpace::default()).into(), integer.into()], false)
+    context.struct_type(&[integer.into(), header_table(context), size(context).into()], false)
 }
 
 /// The bytes compiled code writes a value of a `Map` in.
@@ -124,7 +178,7 @@ pub(super) fn any(context: &Context) -> StructType<'_> {
 
 /// A `string` an exception holds without counting: its bytes and their length.
 pub(super) fn text(context: &Context) -> StructType<'_> {
-    context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
+    context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), size(context).into()], false)
 }
 
 /// The exception object: the header, its number's word, its type's tag, the type's name, its message, its file, its line

@@ -72,6 +72,7 @@ use crate::mir::Unset;
 
 mod any;
 mod borrow;
+mod browser;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -84,6 +85,7 @@ mod trace;
 mod units;
 mod web;
 
+pub use browser::write_browser_program;
 pub use layouts::Measured;
 pub use layouts::measured;
 
@@ -591,7 +593,7 @@ fn emit<'context>(
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
     });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+    if !layouts::is_browser() && (checks_classes || by_name.iter().any(|name| module.get_function(name).is_some())) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let mut declaring = Declarations::new(context);
         let names = writer(constructor);
@@ -927,6 +929,12 @@ fn emit<'context>(
         return Ok(traces);
     }
 
+    if layouts::is_browser() {
+        browser::main(context, module, functions[program.main.0], runtime.uncaught)?;
+
+        return Ok(traces);
+    }
+
     let status = context.i32_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
@@ -1191,12 +1199,13 @@ fn literal_object<'context>(
     if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
         return global.as_pointer_value();
     }
-    let [bytes, length] = constant_text(context, module, text);
-    let object = layouts::string(context).const_named_struct(&[
+    let [bytes, _] = constant_text(context, module, text);
+    let kind = layouts::string(context);
+    let object = kind.const_named_struct(&[
         integer.const_int(1 << 62, false).into(),
-        table.into(),
+        layouts::table_of(context, table),
         bytes.into_pointer_value().into(),
-        length.into_int_value().into(),
+        layouts::size(context).const_int(text.len() as u64, false).into(),
         pointer.const_null().into(),
         // The hash, which the runtime writes once a `Map` asks for it.
         integer.const_zero().into(),
@@ -1678,7 +1687,8 @@ fn numbers<'context>(
     let layout = layouts::handles(context);
     let list = module.get_global("sharp_handles").unwrap_or_else(|| {
         let list = module.add_global(layout, None, "sharp_handles");
-        list.set_thread_local(true);
+        // A page has one thread.
+        list.set_thread_local(!layouts::is_browser());
         list
     });
     let list = list.as_pointer_value();
@@ -2567,13 +2577,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The bytes and the length of the `string` `object` holds.
     fn held_text(&self, object: PointerValue<'context>) -> Result<[BasicMetadataValueEnum<'context>; 2], Failure> {
-        let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let layout = layouts::string(self.context);
         let start = self.builder.build_struct_gep(layout, object, 2, "")?;
         let start = self.builder.build_load(pointer, start, "")?;
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
-        let length = self.builder.build_load(integer, length, "")?;
+        let length = self.length_at(length)?;
 
         Ok([start.into(), length.into()])
     }
@@ -2700,13 +2709,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &self,
         object: PointerValue<'context>,
     ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
-        let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let layout = layouts::list(self.context);
         let start = self.builder.build_struct_gep(layout, object, 2, "")?;
         let start = self.builder.build_load(pointer, start, "")?.into_pointer_value();
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
-        let length = self.builder.build_load(integer, length, "")?.into_int_value();
+        let length = self.length_at(length)?;
 
         Ok((start, length))
     }
@@ -3335,11 +3343,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// How many entries the `Map` or `Set` object holds, the first word of what follows its header.
     fn size(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
-        let integer = self.context.i64_type();
         let layout = layouts::keyed(self.context);
         let length = self.builder.build_struct_gep(layout, object, 2, "")?;
 
-        Ok(self.builder.build_load(integer, length, "")?.into_int_value())
+        self.length_at(length)
+    }
+
+    /// The count sharp/runtime holds at `place`, as an `int`.
+    fn length_at(&self, place: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let held = self.builder.build_load(layouts::size(self.context), place, "")?.into_int_value();
+
+        Ok(self.builder.build_int_z_extend_or_bit_cast(held, self.context.i64_type(), "")?)
     }
 
     /// The runtime's form of a value a list takes: how the list holds it, and a `float` as its bits.
@@ -3510,7 +3524,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let bytes = self.builder.build_struct_gep(layouts::text(self.context), slot, 0, "")?;
         self.builder.build_store(bytes, pointer.into_pointer_value())?;
         let count = self.builder.build_struct_gep(layouts::text(self.context), slot, 1, "")?;
-        self.builder.build_store(count, length.into_int_value())?;
+        let length = length.into_int_value();
+        let length = self.builder.build_int_truncate_or_bit_cast(length, layouts::size(self.context), "")?;
+        self.builder.build_store(count, length)?;
 
         Ok(())
     }

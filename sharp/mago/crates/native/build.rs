@@ -26,7 +26,7 @@ fn lld() {
         .file("src/split.cpp")
         .compile("sharp-lld");
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
-    for library in ["lldELF", "lldMachO", "lldCommon"] {
+    for library in ["lldELF", "lldMachO", "lldWasm", "lldCommon"] {
         println!("cargo::rustc-link-lib=static={library}");
     }
 }

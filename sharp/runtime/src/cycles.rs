@@ -16,11 +16,11 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use hashbrown::HashMap;
 use hashbrown::HashSet;
 
+use crate::clock::Instant;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;

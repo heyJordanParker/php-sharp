@@ -14,6 +14,7 @@ use crate::markup::Lowered;
 use crate::markup::LoweringError;
 use crate::markup::is_markup_name;
 use crate::markup::lower;
+use crate::markup::lower_for_browser;
 use crate::utils::read_file;
 
 /// A stable, unique identifier for a file.
@@ -359,6 +360,26 @@ impl File {
             source_hash: OnceLock::from(source_hash),
             lowered: OnceLock::new(),
         }
+    }
+
+    /// The view as the browser draws it: its class is the one [`lower_for_browser`] writes. Its hash is another than the
+    /// view's own, so an analysis that holds the view reads this one anew.
+    #[must_use]
+    #[allow(clippy::big_endian_bytes)]
+    pub fn for_browser(&self) -> Self {
+        let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+        let class_name = String::from_utf8_lossy(name.strip_suffix(b".sharphtml").unwrap_or(name)).into_owned();
+        let namespace = match &self.folder_namespace {
+            Some(FolderNamespace::Namespace(namespace)) => Some(&**namespace),
+            _ => None,
+        };
+        let lowered = lower_for_browser(self.contents(), &class_name, namespace);
+        let mut file = self.clone();
+        file.source_hash = OnceLock::from(xxhash_rust::xxh3::xxh3_128(&lowered.text).to_be_bytes());
+        file.lowered = OnceLock::from(Some(Box::new(lowered)));
+        file.modified_ns = None;
+
+        file
     }
 
     /// The contents of the file. A file the loader took the hash of from a record is read now, and one that can no

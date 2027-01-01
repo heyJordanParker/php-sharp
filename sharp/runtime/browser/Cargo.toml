@@ -1,0 +1,18 @@
+[package]
+name = "sharp-browser"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The library a PHP# page links in the browser: sharp/runtime's values, and the page it draws."
+# A member of sharp/mago's workspace, as sharp/runtime/web is.
+workspace = "../../mago"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+hashbrown = { workspace = true }
+foldhash = { workspace = true }
+itoa = { workspace = true }
+memchr = { workspace = true }
+zmij = { workspace = true }

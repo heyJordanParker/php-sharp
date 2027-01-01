@@ -68,6 +68,14 @@ impl Library {
     }
 }
 
+/// Runs lld with `arguments`, the name of its driver first, and gives its exit code.
+pub(crate) fn run_lld(arguments: &[*const c_char]) -> c_int {
+    let _linking = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // SAFETY: each argument is a string that ends in zero, which its caller holds until the call returns.
+    unsafe { sharp_lld(arguments.as_ptr(), arguments.len()) }
+}
+
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
@@ -129,8 +137,5 @@ pub fn link(
         .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))
         .collect::<Result<Vec<_>, _>>()?;
     let pointers: Vec<*const c_char> = arguments.iter().map(|argument| argument.as_ptr()).collect();
-    let _linking = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
-    let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
-    if code == 0 { Ok(()) } else { Err(format!("lld could not link {}.", executable.display())) }
+    if run_lld(&pointers) == 0 { Ok(()) } else { Err(format!("lld could not link {}.", executable.display())) }
 }

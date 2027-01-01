@@ -1,0 +1,109 @@
+//! The natives of `Sharp.Web.Drawing`, which a view that runs in the browser calls to draw itself: each is a function
+//! of sharp/runtime/browser, picked by the type of the value it shows.
+
+use mago_syntax::cst::Expression;
+
+use super::Body;
+use super::Front;
+use super::Unsupported;
+use super::function_of;
+use crate::mir;
+use crate::mir::Type;
+
+const INT: Type = Type::Int;
+const TEXT: Type = Type::Text;
+
+impl Front<'_, '_> {
+    /// What a call of one of a page's natives gives, or none for any other native.
+    pub(super) fn page_native(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        taken: &[&Expression<'_>],
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let fixed: Option<(&'static str, Type, &[Type])> = match name {
+            b"pageOpen" => Some(("sharp_page_open", Type::Bool, &[INT, TEXT, INT, INT])),
+            b"pageAttribute" => Some(("sharp_page_attribute", Type::Bool, &[INT, INT, INT, TEXT, TEXT])),
+            b"pageFlag" => Some(("sharp_page_flag", Type::Bool, &[INT, INT, INT, TEXT, Type::Bool])),
+            b"pageBranch" => Some(("sharp_page_branch", INT, &[INT, INT, INT, INT])),
+            b"pagePlace" => Some(("sharp_page_place", Type::Bool, &[INT])),
+            b"pageRows" => Some(("sharp_page_rows", INT, &[INT, INT, INT])),
+            b"pageRowsEnd" => Some(("sharp_page_rows_end", Type::Bool, &[INT])),
+            b"pageEvent" => Some(("sharp_page_event_text", TEXT, &[TEXT])),
+            _ => None,
+        };
+        if let Some((symbol, gives, parameters)) = fixed {
+            if taken.len() != parameters.len() {
+                return self.refuse(expression, "A call of a page's native with other arguments");
+            }
+            let values = taken.iter().zip(parameters).map(|(value, kind)| self.expression_as(body, value, Some(*kind)));
+            let values = values.collect::<Result<Vec<_>, _>>()?;
+
+            return Ok(Some(mir::Expression::Runtime(symbol, gives, values)));
+        }
+        let ints = |body: &mut Body<'_>, values: &[&Expression<'_>]| {
+            values.iter().map(|value| self.expression_as(body, value, Some(INT))).collect::<Result<Vec<_>, _>>()
+        };
+
+        Ok(Some(match (name, taken) {
+            (b"pageText", [block, cell, node, value]) => {
+                let kind = self.type_of(body, value)?;
+                let symbol = match kind {
+                    Type::Text => "sharp_page_text",
+                    Type::Int => "sharp_page_int",
+                    Type::Float => "sharp_page_float",
+                    _ => return self.refuse(expression, "A view that prints other than a `string`, `int` or `float`"),
+                };
+                let mut values = ints(body, &[block, cell, node])?;
+                values.push(self.expression_as(body, value, Some(kind))?);
+
+                mir::Expression::Runtime(symbol, Type::Bool, values)
+            }
+            (b"pageRow", [rows, key]) => {
+                let kind = self.type_of(body, key)?;
+                let symbol = match kind {
+                    Type::Text => "sharp_page_row_text",
+                    Type::Int => "sharp_page_row_int",
+                    _ => return self.refuse(expression, "A `@key` of other than an `int` or a `string`"),
+                };
+                let mut values = ints(body, &[rows])?;
+                values.push(self.expression_as(body, key, Some(kind))?);
+
+                mir::Expression::Runtime(symbol, INT, values)
+            }
+            (b"pageListen", [block, cell, node, event, run]) => {
+                let kind = self.type_of(body, run)?;
+                let waits = match function_of(kind) {
+                    Some((takes, None)) if takes.is_empty() => false,
+                    Some((takes, Some(Type::Async))) if takes.is_empty() => true,
+                    _ => return self.refuse(expression, "An event handler that takes or gives a value"),
+                };
+                let mut values = ints(body, &[block, cell, node])?;
+                values.push(self.expression_as(body, event, Some(TEXT))?);
+                values.push(self.expression_as(body, run, Some(kind))?);
+                values.push(mir::Expression::Bool(waits));
+
+                mir::Expression::Runtime("sharp_page_listen", Type::Bool, values)
+            }
+            (b"pageHeld", [block, cell]) => {
+                let values = ints(body, &[block, cell])?;
+
+                mir::Expression::Runtime("sharp_page_held", Type::Mixed, values)
+            }
+            (b"pageHold", [block, cell, view]) => {
+                let mut values = ints(body, &[block, cell])?;
+                values.push(self.expression_as(body, view, Some(Type::Object))?);
+
+                mir::Expression::Runtime("sharp_page_hold", Type::Bool, values)
+            }
+            (b"pageRun", [draw]) => {
+                let kind = self.type_of(body, draw)?;
+                let values = vec![self.expression_as(body, draw, Some(kind))?];
+
+                mir::Expression::Runtime("sharp_page_run", Type::Bool, values)
+            }
+            _ => return Ok(None),
+        }))
+    }
+}

@@ -12,6 +12,10 @@ use self::elements::Attribute;
 use self::elements::attribute_kind;
 use self::elements::element;
 
+pub use browser::lower_for_browser;
+pub use browser::runs_in_browser;
+
+mod browser;
 mod elements;
 
 /// Whether the file named `name` is markup, a view that lowers to a PHP# class.
@@ -93,15 +97,7 @@ impl Lowered {
 pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = parser.nodes(&mut Vec::new());
-    let mut emitter = Emitter {
-        source,
-        text: Vec::new(),
-        segments: Vec::new(),
-        errors: Vec::new(),
-        pending: Vec::new(),
-        pending_anchor: 0,
-        builders: 0,
-    };
+    let mut emitter = Emitter::new(source);
 
     emitter.file(class_name, namespace, &nodes, &parser.problems);
 
@@ -129,6 +125,8 @@ enum Node {
     Code(Range),
     /// `@import Name.Space;`, the name it imports.
     Import(Range),
+    /// `@rendermode InteractiveWebAssembly`: the view runs in the browser too.
+    RenderMode,
     /// A mistake in the structure, at the place of `at`.
     Problem { at: usize, message: String },
 }
@@ -289,6 +287,17 @@ impl Parser<'_> {
             b"for" => self.for_block(at, word_end, open).map(|node| vec![node]),
             b"match" => self.match_block(at, word_end, open).map(|node| vec![node]),
             b"code" => self.code_block(at, word_end).map(|node| vec![node]),
+            b"rendermode" => {
+                let end = find(self.source, word_end, b"\n").unwrap_or(self.source.len());
+                self.position = end;
+                let mode = self.source[word_end..end].trim_ascii();
+                if mode != b"InteractiveWebAssembly" || !self.source[..at].trim_ascii().is_empty() {
+                    let message = "`@rendermode InteractiveWebAssembly` is the first line of a view that runs in the browser, and there is no other mode.";
+                    return Some(vec![Node::Problem { at, message: message.into() }]);
+                }
+
+                Some(vec![Node::RenderMode])
+            }
             b"import" => {
                 let end = find(self.source, word_end, b";")?;
                 self.position = end + 1;
@@ -721,6 +730,8 @@ struct Emitter<'source> {
     pending: Vec<u8>,
     pending_anchor: usize,
     builders: usize,
+    /// The view's parameters of the type `Html`, which hold markup.
+    html_members: Vec<Vec<u8>>,
 }
 
 const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
@@ -730,7 +741,31 @@ struct Parameter {
     default: Option<Range>,
 }
 
-impl Emitter<'_> {
+impl<'source> Emitter<'source> {
+    fn new(source: &'source [u8]) -> Self {
+        Self {
+            source,
+            text: Vec::new(),
+            segments: Vec::new(),
+            errors: Vec::new(),
+            pending: Vec::new(),
+            pending_anchor: 0,
+            builders: 0,
+            html_members: Vec::new(),
+        }
+    }
+
+    /// The imports the view writes.
+    fn imports(&mut self, nodes: &[Node]) {
+        for node in nodes {
+            if let Node::Import((start, end)) = node {
+                self.scaffold(*start, "import ");
+                self.copy(*start, *end);
+                self.scaffold(*end, ";\n");
+            }
+        }
+    }
+
     fn scaffold(&mut self, anchor: usize, text: &str) {
         let segment = Segment {
             generated: self.text.len() as u32,
@@ -767,13 +802,7 @@ impl Emitter<'_> {
             self.scaffold(0, &format!("namespace {namespace};\n\n"));
         }
         self.scaffold(0, IMPORTS);
-        for node in nodes {
-            if let Node::Import((start, end)) = node {
-                self.scaffold(*start, "import ");
-                self.copy(*start, *end);
-                self.scaffold(*end, ";\n");
-            }
-        }
+        self.imports(nodes);
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
 
         for (at, message) in problems {
@@ -937,7 +966,7 @@ impl Emitter<'_> {
                 self.scaffold(*at, "        }\n");
             }
             Node::Element(element) => self.element(element, builder),
-            Node::Code(_) | Node::Import(_) => {}
+            Node::Code(_) | Node::Import(_) | Node::RenderMode => {}
             Node::Problem { at, message } => self.error(*at, message.clone()),
         }
     }

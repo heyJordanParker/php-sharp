@@ -67,10 +67,14 @@ impl Front<'_, '_> {
             (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
             (b"parallelFilter", [items, predicate]) => self.on_every_core(body, expression, items, predicate, true)?,
             _ => {
-                return match self.request_native(body, expression, name, &taken)? {
-                    Some(call) => Ok(Some(call)),
-                    None => self.database_native(body, expression, name, &taken),
-                };
+                if let Some(call) = self.request_native(body, expression, name, &taken)? {
+                    return Ok(Some(call));
+                }
+                if let Some(call) = self.page_native(body, expression, name, &taken)? {
+                    return Ok(Some(call));
+                }
+
+                return self.database_native(body, expression, name, &taken);
             }
         }))
     }

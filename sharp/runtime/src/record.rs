@@ -363,7 +363,7 @@ pub(crate) unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, u
         _ => {
             // SAFETY: the caller's contract above.
             let list = unsafe { read::<ManuallyDrop<List<Reference>>>(value) };
-            (list.as_ptr().cast(), list.len(), 8)
+            (list.as_ptr().cast(), list.len(), size_of::<Reference>())
         }
     }
 }

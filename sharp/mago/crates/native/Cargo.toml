@@ -43,6 +43,8 @@ inkwell = { version = "0.11", default-features = false, features = [
     "no-libffi-linking",
     "target-x86",
     "target-aarch64",
+    # The code of a page, which runs in the browser.
+    "target-webassembly",
 ], optional = true }
 # The line tables of the object the compiler writes, which a program's trace table is read from.
 addr2line = { version = "0.25", default-features = false, features = ["std"], optional = true }

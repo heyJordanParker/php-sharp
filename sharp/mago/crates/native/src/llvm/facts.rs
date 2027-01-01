@@ -10,6 +10,7 @@ use inkwell::values::BasicValue;
 use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 
+use super::layouts;
 use super::literal_object;
 use crate::mir;
 use crate::mir::Facts;
@@ -23,6 +24,7 @@ pub(super) fn write<'context>(
 ) -> PointerValue<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
+    let size = layouts::size(context);
     let text = |text: &[u8]| literal_object(context, module, literal, text);
     let optional = |found: &Option<Vec<u8>>| found.as_deref().map_or_else(|| pointer.const_null(), text);
     let records: Vec<StructValue<'context>> = facts
@@ -50,9 +52,9 @@ pub(super) fn write<'context>(
                     optional(&facts.family).into(),
                     optional(&facts.tag).into(),
                     list.into(),
-                    integer.const_int(facts.interfaces.len() as u64, false).into(),
+                    size.const_int(facts.interfaces.len() as u64, false).into(),
                     variants.into(),
-                    integer.const_int(facts.variants.len() as u64, false).into(),
+                    size.const_int(facts.variants.len() as u64, false).into(),
                     family.into(),
                 ],
                 false,
@@ -68,9 +70,9 @@ pub(super) fn write<'context>(
             pointer.into(),
             pointer.into(),
             pointer.into(),
-            integer.into(),
+            size.into(),
             pointer.into(),
-            integer.into(),
+            size.into(),
             pointer.into(),
         ],
         false,
@@ -78,14 +80,14 @@ pub(super) fn write<'context>(
     let all = shape.const_array(&records);
     let held = constant(module, all.get_type().into(), &all, "records");
     let slots: Vec<_> = slots(facts).iter().map(|&at| context.i32_type().const_int(at.into(), false)).collect();
-    let mask = integer.const_int(slots.len() as u64 - 1, false);
+    let mask = size.const_int(slots.len() as u64 - 1, false);
     let slots = context.i32_type().const_array(&slots);
     let slots = constant(module, slots.get_type().into(), &slots, "slots");
     let table = context.const_struct(
         &[
             integer.const_int(1 << 62, false).into(),
             literal.into(),
-            integer.const_int(facts.len() as u64, false).into(),
+            size.const_int(facts.len() as u64, false).into(),
             held.into(),
             slots.into(),
             mask.into(),
@@ -112,9 +114,10 @@ fn literal_list<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let elements = pointer.const_array(texts);
     let elements = constant(module, elements.get_type().into(), &elements, "family");
-    let length = integer.const_int(texts.len() as u64, false);
+    let length = layouts::size(context).const_int(texts.len() as u64, false);
+    let literal = layouts::table_of(context, literal);
     let object = context.const_struct(
-        &[integer.const_int(1 << 62, false).into(), literal.into(), elements.into(), length.into(), length.into()],
+        &[integer.const_int(1 << 62, false).into(), literal, elements.into(), length.into(), length.into()],
         false,
     );
     // Each holder writes the count, so the object is no constant.

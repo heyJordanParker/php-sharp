@@ -128,6 +128,9 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
+/// The `Sharp.Text.Html` a page's program compiles in place of the library's, which draws its markup in the page.
+pub const BROWSER_HTML: &[u8] = include_bytes!("library/BrowserHtml.sharp");
+
 mod any;
 mod assignable;
 mod attributes;
@@ -147,6 +150,7 @@ mod lists;
 mod members;
 mod methods;
 mod number;
+mod page;
 mod parse;
 mod plain;
 pub use plain::plain_outside;

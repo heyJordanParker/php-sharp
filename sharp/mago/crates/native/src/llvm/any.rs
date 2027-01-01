@@ -16,6 +16,7 @@ use super::ExceptionLayout;
 use super::Failure;
 use super::Layout;
 use super::Writer;
+use super::layouts;
 use super::value_type;
 use crate::mir;
 use crate::mir::ClassId;
@@ -184,6 +185,7 @@ pub(super) fn described<'context>(
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
+    let size = layouts::size(context);
     let words = |bytes: &[u8]| {
         let held = context.const_string(bytes, false);
         let global = module.add_global(held.get_type(), None, "json");
@@ -191,7 +193,7 @@ pub(super) fn described<'context>(
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
 
-        [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
+        [global.as_pointer_value().into(), size.const_int(bytes.len() as u64, false).into()]
     };
     let call = |function: mir::FunctionId| read_into(context, module, functions(function), releases);
     let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool, sealed: &[u8]| -> Result<_, Failure> {
@@ -201,11 +203,11 @@ pub(super) fn described<'context>(
                     u32::try_from(*slot).map_err(|_| Failure::new("a class has too many fields"))? + layout.header;
                 let indices = [integer.const_zero(), context.i32_type().const_int(u64::from(index), false)];
                 // SAFETY: the address is of a slot the object has, counted from no object, so it is the slot's offset.
-                let offset = unsafe { pointer.const_null().const_gep(layout.object, &indices) }.const_to_int(integer);
+                let offset = unsafe { pointer.const_null().const_gep(layout.object, &indices) }.const_to_int(size);
 
                 (offset, shape.as_slice(), pointer.const_null())
             }
-            mir::JsonRead::Call(function) => (integer.const_zero(), b"a".as_slice(), call(*function)?),
+            mir::JsonRead::Call(function) => (size.const_zero(), b"a".as_slice(), call(*function)?),
         };
         let [key, key_length]: [BasicValueEnum<'context>; 2] = words(key);
         let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
@@ -244,14 +246,14 @@ pub(super) fn described<'context>(
     let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
     let kinds: [BasicTypeEnum<'context>; 9] = [
         pointer.into(),
+        size.into(),
+        pointer.into(),
+        size.into(),
+        size.into(),
         integer.into(),
         pointer.into(),
-        integer.into(),
-        integer.into(),
-        integer.into(),
         pointer.into(),
-        pointer.into(),
-        integer.into(),
+        size.into(),
     ];
     let each = context.struct_type(&kinds, false);
     let held = each.const_array(&fields);
@@ -262,7 +264,7 @@ pub(super) fn described<'context>(
     let [tag_key, tag_key_length] = words(tag_key);
     let [tag, tag_length] = words(tag);
     let value = integer.const_int(value, false);
-    let count = integer.const_int(fields.len() as u64, false);
+    let count = size.const_int(fields.len() as u64, false);
     let writes = writes.map(call).transpose()?.unwrap_or_else(|| pointer.const_null());
     let described = context.const_struct(
         &[
