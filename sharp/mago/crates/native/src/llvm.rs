@@ -3349,7 +3349,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        if !self.proven.is_inside(index) {
+        if !self.proven.is_inside(index) && !self.spans.is_inside(index) {
             self.within(at, length)?;
         }
         let held = value_type(self.context, kind);

@@ -74,6 +74,11 @@ impl Span {
         Self { low: self.low.min(other.low), high: self.high.max(other.high) }
     }
 
+    /// What of the span the other one holds too, or an end of it where there is nothing, as no code runs then.
+    fn within(self, other: Self) -> Self {
+        Self { low: self.low.max(other.low).min(self.high), high: self.high.min(other.high).max(self.low) }
+    }
+
     /// What of the span an `int` holds, as an operator throws for the rest.
     fn held(self) -> Self {
         Self { low: self.low.clamp(LOWEST, HIGHEST), high: self.high.clamp(LOWEST, HIGHEST) }
@@ -164,6 +169,8 @@ pub(super) struct Spans {
     unsigned: HashSet<*const Expression>,
     /// The highest that each index is which is never below 0 and never above [`NEAR`].
     near: HashMap<*const Expression, u64>,
+    /// The indexes that a condition says their lists have.
+    inside: HashSet<*const Expression>,
     /// The fields that hold less than any `int`.
     fields: HashMap<(usize, usize), Span>,
 }
@@ -219,6 +226,11 @@ impl Spans {
         self.unsigned.contains(&std::ptr::from_ref(comparison))
     }
 
+    /// Whether a condition says that the list has the index.
+    pub(super) fn is_inside(&self, index: &Expression) -> bool {
+        self.inside.contains(&std::ptr::from_ref(index))
+    }
+
     /// The highest that the index is, where that is known and near, and it is never below 0.
     pub(super) fn most(&self, index: &Expression) -> Option<u64> {
         self.near.get(&std::ptr::from_ref(index)).copied()
@@ -230,14 +242,58 @@ impl Spans {
     }
 }
 
+/// What conditions said of what is read.
+#[derive(Clone, Default)]
+struct Held<'program> {
+    locals: Vec<(Local, Span)>,
+    /// The numbers that a field or a list holds.
+    reads: Vec<(&'program Expression, Span)>,
+    /// The indexes that lists have, each with its list.
+    inside: Vec<(&'program Expression, &'program Expression)>,
+}
+
+/// What some code changes.
+struct Changes {
+    locals: Vec<Local>,
+    /// Whether it may change what a field or a list holds.
+    stirs: bool,
+}
+
+impl Changes {
+    /// Of the code that `walk` reads.
+    fn of(walk: impl FnOnce(&mut dyn FnMut(Node<'_>))) -> Self {
+        let mut changes = Self { locals: Vec::new(), stirs: false };
+        walk(&mut |node| {
+            each_written(node, &mut |local| changes.locals.push(local));
+            changes.stirs |= stirs(node);
+        });
+
+        changes
+    }
+
+    /// Whether it may change what the expression reads.
+    fn changes(&self, read: &Expression) -> bool {
+        let mut changed = false;
+        each(read, &mut |node| {
+            changed |= self.stirs && !matches!(node, Node::Expression(Expression::Local(_) | Expression::Int(_)));
+            each_named(node, &mut |local| changed |= self.locals.contains(&local));
+        });
+
+        changed
+    }
+}
+
 struct Finds<'program> {
     program: &'program Program,
     families: Vec<usize>,
     locals: Vec<Vec<Cell>>,
     results: Vec<Cell>,
     fields: HashMap<(usize, usize), Cell>,
-    /// What the conditions around the code say of locals that no code has written since.
-    held: Vec<(Local, Span)>,
+    /// What the conditions around the code say of what no code has changed since.
+    held: Held<'program>,
+    /// Whether what a field or a list holds stays until some code of the same function changes it: no other thread runs,
+    /// and no code runs as an object is let go of.
+    stays: bool,
     /// The locals of each function that code outside of it can write.
     lent: Vec<Vec<Local>>,
     /// The numbers that each function compares with.
@@ -315,7 +371,8 @@ impl<'program> Finds<'program> {
             locals: program.functions.iter().map(|function| vec![Cell::default(); function.locals.len()]).collect(),
             results: vec![Cell::default(); program.functions.len()],
             fields,
-            held: Vec::new(),
+            held: Held::default(),
+            stays: !program.classes.iter().any(|class| class.destructs) && !runs_beside(program),
             lent: program.functions.iter().map(lent).collect(),
             limits: program.functions.iter().map(limits).collect(),
             at: 0,
@@ -347,17 +404,17 @@ impl<'program> Finds<'program> {
 
     fn function(&mut self, id: usize) {
         self.at = id;
-        self.held.clear();
+        self.held = Held::default();
         self.statements(&self.program.functions[id].body);
     }
 
     /// Reads the statements. What the conditions around them say of a local holds until one of them writes it.
     fn statements(&mut self, statements: &'program [Statement]) {
         for statement in statements {
-            let written = written_in(|found| each_statement(statement, found));
+            let written = Changes::of(|found| each_statement(statement, found));
             match statement {
                 Statement::If { condition, then, otherwise } => {
-                    self.forget(&written_in(|found| each(condition, found)));
+                    self.forget(&Changes::of(|found| each(condition, found)));
                     self.expression(condition);
                     let around = self.held.clone();
                     for (body, holds) in [(then, true), (otherwise, false)] {
@@ -384,7 +441,7 @@ impl<'program> Finds<'program> {
                     self.statements(body);
                     // A turn goes on to the step from any place in it.
                     self.held = first;
-                    self.forget(&written_in(|found| each_in(body, found)));
+                    self.forget(&Changes::of(|found| each_in(body, found)));
                     self.statements(step);
                     self.held = around;
                     // Where no turn leaves the loop itself, only its condition ends it.
@@ -403,13 +460,22 @@ impl<'program> Finds<'program> {
                     }
                 }
                 statement => {
-                    if !sets_alone(statement) {
+                    if sets_alone(statement) {
+                        self.forget(&Changes { locals: Vec::new(), stirs: written.stirs });
+                    } else {
                         self.forget(&written);
                     }
-                    let mut nodes = Vec::new();
-                    each_statement(statement, &mut |node| nodes.push(node));
-                    for node in nodes {
-                        self.node(node);
+                    if let Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Return(Some(value)) =
+                        statement
+                    {
+                        self.node(Node::Statement(statement));
+                        self.expression(value);
+                    } else {
+                        let mut nodes = Vec::new();
+                        each_statement(statement, &mut |node| nodes.push(node));
+                        for node in nodes {
+                            self.node(node);
+                        }
                     }
                     self.forget(&written);
                 }
@@ -417,22 +483,26 @@ impl<'program> Finds<'program> {
         }
     }
 
-    /// Drops what the conditions said of the locals.
-    fn forget(&mut self, written: &[Local]) {
-        self.held.retain(|(local, _)| !written.contains(local));
+    /// Drops what the conditions said of what changes.
+    fn forget(&mut self, changes: &Changes) {
+        self.held.locals.retain(|(local, _)| !changes.locals.contains(local));
+        self.held.reads.retain(|(read, _)| !changes.changes(read));
+        self.held.inside.retain(|(index, list)| !changes.changes(index) && !changes.changes(list) && !changes.stirs);
     }
 
     /// Keeps what it says of each local that the condition is true, or that it is not.
     fn says(&mut self, condition: &'program Expression, is_true: bool) {
-        let written = written_in(|found| each(condition, found));
+        let written = Changes::of(|found| each(condition, found));
         let (operator, left, right) = match without_site(condition) {
             Expression::Binary(operator, Type::Int, left, right) => (*operator, left, right),
             Expression::And(first, second) if is_true => {
                 self.says(first, true);
+                self.forget(&Changes::of(|found| each(second, found)));
                 return self.says(second, true);
             }
             Expression::Or(first, second) if !is_true => {
                 self.says(first, false);
+                self.forget(&Changes::of(|found| each(second, found)));
                 return self.says(second, false);
             }
             Expression::Unary(Unary::Not, condition) => return self.says(condition, !is_true),
@@ -456,9 +526,15 @@ impl<'program> Finds<'program> {
             _ => return,
         };
         for (side, operator, other) in [(left, operator, right), (right, turned, left)] {
-            let Expression::Local(local) = without_site(side) else {
-                continue;
-            };
+            let side = without_site(side);
+            if operator == Binary::Less
+                && let Expression::Count(list) = without_site(other)
+                && self.is_steady(side, &written)
+                && self.is_steady(list, &written)
+                && self.span(side).is_some_and(|index| index.low >= 0)
+            {
+                self.held.inside.push((side, without_site(list)));
+            }
             let Some(other) = self.span(other) else {
                 continue;
             };
@@ -469,16 +545,51 @@ impl<'program> Finds<'program> {
                 Binary::Equal => other,
                 _ => Span { low: other.low, high: HIGHEST },
             };
-            if !written.contains(local) && !self.lent[self.at].contains(local) {
-                self.held.push((*local, held));
-            }
+            self.keep(side, held, &written);
         }
     }
 
+    /// Keeps that what is read there is between the numbers, where nothing has changed it since.
+    fn keep(&mut self, read: &'program Expression, span: Span, written: &Changes) {
+        match read {
+            Expression::Local(local) => {
+                if !written.locals.contains(local) && !self.lent[self.at].contains(local) {
+                    self.held.locals.push((*local, span));
+                }
+            }
+            Expression::Field(..) | Expression::Index(..) if self.is_steady(read, written) => {
+                self.held.reads.push((read, span));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the expression gives the same until some code changes what it reads, and `written` changes none of that.
+    fn is_steady(&self, read: &Expression, written: &Changes) -> bool {
+        let is_read = match without_site(read) {
+            Expression::Int(_) => true,
+            Expression::Local(local) => !self.lent[self.at].contains(local),
+            Expression::Field(object, class, index) => {
+                let late = &self.program.classes[class.0].late;
+
+                self.stays && !late.iter().any(|unset| unset.field == *index) && self.is_steady(object, written)
+            }
+            Expression::Index(list, index, _) => {
+                self.stays && self.is_steady(list, written) && self.is_steady(index, written)
+            }
+            Expression::Binary(Binary::Add | Binary::Subtract, Type::Int, one, two) => {
+                self.is_steady(one, written) && self.is_steady(two, written)
+            }
+            _ => false,
+        };
+
+        is_read && !written.changes(read)
+    }
+
     /// Keeps that the two are not the same number: one that is an end of what the other can be is none of it.
-    fn differ(&mut self, left: &'program Expression, right: &'program Expression, written: &[Local]) {
+    fn differ(&mut self, left: &'program Expression, right: &'program Expression, written: &Changes) {
         for (side, other) in [(left, right), (right, left)] {
-            let (Expression::Local(local), Expression::Int(number)) = (without_site(side), without_site(other)) else {
+            let (side, Expression::Int(number)) = (without_site(side), without_site(other)) else {
                 continue;
             };
             let (number, Some(span)) = (i128::from(*number), self.span(side)) else {
@@ -491,21 +602,30 @@ impl<'program> Finds<'program> {
             } else {
                 continue;
             };
-            if !written.contains(local) && !self.lent[self.at].contains(local) {
-                self.held.push((*local, held));
-            }
+            self.keep(side, held, written);
         }
     }
 
-    /// Reads the expression. What the first part of an `&&` or an `||` says holds in the second.
+    /// Reads the expression. What the first part of an `&&`, an `||` or a choice says holds in what runs after it.
     fn expression(&mut self, expression: &'program Expression) {
         if let Expression::And(first, second) | Expression::Or(first, second) = without_site(expression) {
             self.expression(first);
             let around = self.held.clone();
             self.says(first, matches!(without_site(expression), Expression::And(..)));
-            self.forget(&written_in(|found| each(second, found)));
+            self.forget(&Changes::of(|found| each(second, found)));
             self.expression(second);
             self.held = around;
+            return;
+        }
+        if let Expression::Conditional(condition, then, otherwise) = without_site(expression) {
+            self.expression(condition);
+            let around = self.held.clone();
+            for (part, holds) in [(then, true), (otherwise, false)] {
+                self.says(condition, holds);
+                self.forget(&Changes::of(|found| each(part, found)));
+                self.expression(part);
+                self.held.clone_from(&around);
+            }
             return;
         }
         let mut nodes = Vec::new();
@@ -528,6 +648,12 @@ impl<'program> Finds<'program> {
             if let Some(most) = u64::try_from(span.high).ok().filter(|_| span.high <= NEAR) {
                 marks.near.insert(std::ptr::from_ref(index), most);
             }
+        }
+        if let Node::Expression(Expression::Index(list, index, _)) = node
+            && self.held.inside.iter().any(|(held, of)| is_same(held, index) && is_same(of, list))
+            && let Some(marks) = &mut self.marks
+        {
+            marks.inside.insert(std::ptr::from_ref(index));
         }
         match node {
             Node::Expression(Expression::Assign(local, value) | Expression::Replace(local, value)) => {
@@ -653,6 +779,17 @@ impl<'program> Finds<'program> {
 
     /// Which numbers the expression can give, or none where it gives none.
     fn span(&self, expression: &Expression) -> Option<Span> {
+        let span = self.given(expression)?;
+        if !matches!(expression, Expression::Field(..) | Expression::Index(..)) {
+            return Some(span);
+        }
+        let said = self.held.reads.iter().filter(|(read, _)| is_same(read, expression));
+
+        Some(said.fold(span, |span, (_, held)| span.within(*held)))
+    }
+
+    /// As [`Self::span`], whatever the conditions say of a field or an element.
+    fn given(&self, expression: &Expression) -> Option<Span> {
         Some(match expression {
             Expression::Int(number) => Span::one(*number),
             Expression::Local(local) | Expression::Replace(local, _) => {
@@ -660,10 +797,9 @@ impl<'program> Finds<'program> {
                     return Some(WHOLE);
                 }
                 let span = self.locals[self.at][local.0].span?;
-                self.held.iter().filter(|(held, _)| held == local).fold(span, |span, (_, held)| Span {
-                    low: span.low.max(held.low).min(span.high),
-                    high: span.high.min(held.high).max(span.low),
-                })
+                let said = self.held.locals.iter().filter(|(held, _)| held == local);
+
+                said.fold(span, |span, (_, held)| span.within(*held))
             }
             Expression::Assign(_, value)
             | Expression::SetField(.., value)
@@ -848,6 +984,90 @@ pub(super) fn called_from_elsewhere(program: &Program) -> Vec<bool> {
     }
 
     open
+}
+
+/// Whether the program runs code of its own beside other code of its own.
+fn runs_beside(program: &Program) -> bool {
+    let mut found = false;
+    for function in &program.functions {
+        each_in(&function.body, &mut |node| found |= matches!(node, Node::Expression(Expression::Parallel(..))));
+    }
+
+    found
+}
+
+/// Whether the node may change what a field or a list holds, or run code that does.
+fn stirs(node: Node<'_>) -> bool {
+    match node {
+        Node::Begin | Node::End => false,
+        Node::Statement(statement) => !matches!(
+            statement,
+            Statement::Line(_)
+                | Statement::Set(..)
+                | Statement::Evaluate(_)
+                | Statement::If { .. }
+                | Statement::Loop { .. }
+                | Statement::Break(_)
+                | Statement::Continue(_)
+                | Statement::Return(_)
+                | Statement::Throw(_)
+                | Statement::End(_)
+        ),
+        Node::Expression(expression) => !matches!(
+            expression,
+            Expression::Int(_)
+                | Expression::Float(_)
+                | Expression::Bool(_)
+                | Expression::Text(_)
+                | Expression::Null(_)
+                | Expression::Local(_)
+                | Expression::At(..)
+                | Expression::Assign(..)
+                | Expression::Replace(..)
+                | Expression::Unary(..)
+                | Expression::Binary(..)
+                | Expression::And(..)
+                | Expression::Or(..)
+                | Expression::Conditional(..)
+                | Expression::Then(..)
+                | Expression::Field(..)
+                | Expression::Index(..)
+                | Expression::Count(_)
+                | Expression::TextLength(_)
+                | Expression::Within(..)
+                | Expression::Numbers(..)
+                | Expression::Number(..)
+                | Expression::IsNull(_)
+                | Expression::IntToFloat(_)
+                | Expression::FloatToInt(_)
+                | Expression::IntToText(_)
+                | Expression::Join(_)
+                | Expression::Runtime(..)
+                | Expression::Called(..)
+                | Expression::Gave(..)
+                | Expression::Around(..)
+                | Expression::Some(_)
+                | Expression::Unwrap(_)
+        ),
+    }
+}
+
+/// Whether the two read the same, which is a local, a field, an element, or a number beside one.
+fn is_same(one: &Expression, other: &Expression) -> bool {
+    match (without_site(one), without_site(other)) {
+        (Expression::Int(one), Expression::Int(other)) => one == other,
+        (Expression::Local(one), Expression::Local(other)) => one == other,
+        (Expression::Field(one, class, index), Expression::Field(other, of, at)) => {
+            class == of && index == at && is_same(one, other)
+        }
+        (Expression::Index(one, index, _), Expression::Index(other, at, _)) => {
+            is_same(one, other) && is_same(index, at)
+        }
+        (Expression::Binary(operator, _, one, by), Expression::Binary(as_well, _, other, and)) => {
+            operator == as_well && is_same(one, other) && is_same(by, and)
+        }
+        _ => false,
+    }
 }
 
 /// The locals that what `walk` reads writes.
