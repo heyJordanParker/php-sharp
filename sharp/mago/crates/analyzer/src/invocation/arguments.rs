@@ -1020,6 +1020,9 @@ pub fn verify_argument_type<'arena>(
             "`{parameter_type_str}` holds `{class}`, which a `.sharp` file cannot name, so make this call to `{target_name_str}` from plain PHP."
         ));
     }
+    if let Some(declared) = invocation_target.declared_elsewhere(context.source_file.id) {
+        issue = issue.with_annotation(declared);
+    }
     context.collector.report_with_code(kind, issue);
 
     false

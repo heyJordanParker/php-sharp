@@ -20,6 +20,7 @@ use mago_database::error::DatabaseError;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::membership::CanonicalFolders;
+use mago_objects::Batch;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
@@ -191,6 +192,12 @@ impl Server {
         self.service.call_targets(file_id)
     }
 
+    /// Every name the file `file_id` writes, each in full, as PHP writes it.
+    #[must_use]
+    pub fn resolved_names(&self, file_id: FileId) -> Vec<Vec<u8>> {
+        self.service.resolved_names(file_id)
+    }
+
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
     #[must_use]
     pub fn name_references(&self, file_id: FileId, name: &[u8]) -> Vec<(u32, u32)> {
@@ -299,6 +306,22 @@ impl Server {
     /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
     pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, ServerError> {
         Ok(self.service.persist(key, marker, objects)?)
+    }
+
+    /// Stores the state as [`Server::persist`] does, into `batch`, a batch of `objects` that the caller finishes, as
+    /// [`IncrementalAnalysisService::persist_into`] says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
+    pub fn persist_into(
+        &self,
+        key: &[u8],
+        marker: i64,
+        objects: &Objects,
+        batch: &Batch<'_>,
+    ) -> Result<ObjectId, ServerError> {
+        Ok(self.service.persist_into(key, marker, objects, batch)?)
     }
 
     /// Recheck each file whose contents changed since the analysis the server holds, hashing every file of the

@@ -17,7 +17,7 @@ public class Visitor
     {
         const request = context.request;
         const response = context.response;
-        const action = VisitorAction.tryFrom(Visitor.get(request, "do"));
+        const action = VisitorAction.tryFrom(Uploads.get(request, "do"));
         if (action == VisitorAction.Cookies) {
             response.write(`a=${request.cookies["a"] ?? "-"},b=${request.cookies["b"] ?? "-"}`);
         } else if (action == VisitorAction.Cookie) {
@@ -31,7 +31,4 @@ public class Visitor
             response.write("ok");
         }
     }
-
-    private static string get(HttpRequest request, string key) =>
-        Query.values(request.url.split("?", 2).getOrNull(1) ?? "")[key] is string value ? value : "-";
 }

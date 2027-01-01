@@ -14,15 +14,16 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::ptr::null;
 use std::ptr::null_mut;
-use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 mod chunks;
+mod lock;
 mod pages;
+
+use lock::Lock;
 
 /// The largest piece the lists hold.
 const LARGEST: usize = 16 * 1024;
@@ -108,7 +109,7 @@ impl Drop for Leaves {
 }
 
 /// Lists that threads handed on, for each size.
-static HANDED: [Mutex<Handed>; SIZES] = [const { Mutex::new(Handed(null())) }; SIZES];
+static HANDED: [Lock<Handed>; SIZES] = [const { Lock::new(Handed(null())) }; SIZES];
 
 /// The first piece of the last list handed on. The second piece of a list holds the list handed on before it in place
 /// of its count, so handing one on takes no memory.
@@ -221,7 +222,7 @@ fn hand_on(bin: &Bin, index: usize) {
         return;
     }
     bin.free.set(&raw const END);
-    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let mut handed = HANDED[index].lock();
     // SAFETY: the pieces are free, and in this thread's list alone.
     unsafe {
         chunks::LISTED.fetch_add((*first).count * size_of_bin(index), Ordering::Relaxed);
@@ -232,7 +233,7 @@ fn hand_on(bin: &Bin, index: usize) {
 
 /// Takes a list some thread handed on, and gives its first piece.
 fn take_handed(bin: &Bin, index: usize) -> Option<*mut u8> {
-    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let mut handed = HANDED[index].lock();
     let first = handed.0;
     if first.is_null() {
         return None;
@@ -290,7 +291,7 @@ fn cut(index: usize) -> *mut u8 {
 /// program that makes a few large lists over and over has the kernel clear no memory for them. What the next one leaves
 /// of it stays after it, so it grows into that. All of it goes before anything else is mapped, so a program never holds
 /// more for it.
-static SPARES: Mutex<[Spare; 4]> = Mutex::new([Spare::NONE; 4]);
+static SPARES: Lock<[Spare; 4]> = Lock::new([Spare::NONE; 4]);
 
 /// How many bytes they have.
 static SPARE: AtomicUsize = AtomicUsize::new(0);
@@ -322,7 +323,7 @@ impl Spare {
 }
 
 fn spares<T>(with: impl FnOnce(&mut [Spare; 4]) -> T) -> T {
-    let mut spares = SPARES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut spares = SPARES.lock();
     let given = with(&mut spares);
     SPARE.store(spares.iter().map(|spare| spare.size).sum(), Ordering::Relaxed);
 
@@ -360,6 +361,7 @@ fn mapped(size: usize) -> Option<NonNull<u8>> {
 }
 
 /// Whether spared memory gave the mapping that ends at `end` its next `more` bytes.
+#[cfg(target_os = "linux")]
 fn grows_into_spare(end: usize, more: usize) -> bool {
     spares(|spares| {
         let after = spares.iter_mut().find(|spare| spare.start == end && spare.size >= more);
@@ -523,7 +525,7 @@ static MOST: AtomicIsize = AtomicIsize::new(0);
 static UNWRITTEN: AtomicIsize = AtomicIsize::new(0);
 
 /// The mappings that grew last, by where they start, and how many bytes each grew by.
-static GROWN: Mutex<[(usize, usize); 8]> = Mutex::new([(0, 0); 8]);
+static GROWN: Lock<[(usize, usize); 8]> = Lock::new([(0, 0); 8]);
 
 /// The bytes the program holds that were written to, or may be.
 fn written() -> isize {
@@ -539,7 +541,7 @@ fn unwritten(before: usize, after: usize) {
 
 /// Says that the mapping at `old` is at `start` now and grew by `more` bytes, or is gone where that is nothing.
 fn mapping_grew(old: usize, start: usize, more: usize) {
-    let mut grown = GROWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut grown = GROWN.lock();
     let known = grown.iter().position(|&(start, _)| start == old);
     let place = match known {
         None if more == 0 => return,

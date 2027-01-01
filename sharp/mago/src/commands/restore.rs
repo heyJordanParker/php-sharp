@@ -51,7 +51,6 @@ impl Install {
     #[must_use]
     pub fn native(&self, web: bool) -> (PathBuf, PathBuf) {
         let folder = self.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("native"));
-
         let library = if web { "libsharp_web.a" } else { "libmago_native.a" };
 
         (folder.join(library), folder.join("system"))

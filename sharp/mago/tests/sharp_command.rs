@@ -652,8 +652,8 @@ mod stops {
     use std::process::Child;
     use std::process::ExitStatus;
     use std::process::Stdio;
-    use std::time::Duration;
 
+    use mago_database::clock::WATCH_DEADLINE;
     use mago_database::clock::poll_until;
 
     use super::*;
@@ -661,9 +661,6 @@ mod stops {
     use crate::common::compiling::CopiedInstall;
     use crate::common::compiling::linked_install;
     use crate::common::compiling::write;
-
-    /// How long after `sharp` is stopped every process it started has ended.
-    const ENDED_WITHIN: Duration = Duration::from_secs(2);
 
     /// A `sharp` installed as a release's archive lays it out, whose engine host is a script that runs `steps`, which
     /// write the id of each process to stop to `$processes`, and a project for it to run.
@@ -737,14 +734,14 @@ mod stops {
             let id = libc::pid_t::try_from(self.sharp.id()).unwrap();
             // SAFETY: `kill` only sends a signal, to a child this test has not waited for.
             assert_eq!(unsafe { libc::kill(id, signal) }, 0);
-            assert!(poll_until(ENDED_WITHIN, || self.sharp.try_wait().unwrap().is_some()), "sharp ran on");
+            assert!(poll_until(WATCH_DEADLINE, || self.sharp.try_wait().unwrap().is_some()), "sharp ran on");
 
             self.sharp.wait().unwrap()
         }
 
         fn ended(&self) -> bool {
             // SAFETY: signal 0 only asks whether the process is there.
-            poll_until(ENDED_WITHIN, || self.processes.iter().all(|&id| unsafe { libc::kill(id, 0) } != 0))
+            poll_until(WATCH_DEADLINE, || self.processes.iter().all(|&id| unsafe { libc::kill(id, 0) } != 0))
         }
     }
 
@@ -820,4 +817,15 @@ fn a_failed_build_ends_with_the_pages_of_its_errors() {
 
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(said.contains("To read how this works: sharp guide functions\n"), "{said}");
+}
+
+#[test]
+fn build_ends_with_how_long_it_takes_on_an_idle_computer() {
+    let directory = workspace(LAID);
+
+    let output = run(directory.path(), "build", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let (_, table) = stderr.split_once("all cores   slowest core   waits    time\n").expect(&stderr);
+    assert!(table.starts_with("sharp build, on 8 cores"), "{stderr}");
 }

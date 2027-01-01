@@ -91,7 +91,7 @@ impl PublishCommand {
         configuration.publishing = true;
         let workspace = configuration.source.workspace.clone();
         #[cfg(feature = "native")]
-        if !self.container && crate::commands::native::executable_entry(&workspace, true).is_some() {
+        if !self.container && crate::commands::native::executable_entry(&workspace).is_some() {
             let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace, error))?;
             let mut outcome = BuildCommand { writes_executable: true, ..BuildCommand::default() }
                 .execute(configuration, color_choice)?;

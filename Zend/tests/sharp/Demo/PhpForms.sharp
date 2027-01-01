@@ -53,5 +53,5 @@ public class PhpForms
 
     public string kind() => typeof(PhpForms);
 
-    public List<string> tags(string|List<string> value) => List.wrap(value);
+    public List<string> tags(string|List<string> value) => Tags.of(value);
 }

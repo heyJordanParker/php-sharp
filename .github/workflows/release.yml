@@ -118,6 +118,76 @@ jobs:
         with:
           end: true
 
+  # No release ships with an advisory open: the lockfiles of the commit it releases hold none RustSec lists, which
+  # sharp/bin/check advisories scans against the live database, as advisories.yml does for master every day. RELEASE
+  # waits for it, so no draft, asset or image is published while one is open.
+  ADVISORIES:
+    needs: VERSION
+    if: needs.VERSION.outputs.bump == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      # As advisories.yml's checkout, of the commit the run of master checked.
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 11 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &advisories-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /.gitignore
+            /sharp/.gitignore
+            /sharp/.cargo/
+            /ext/sharp/
+            /sapi/http/
+            !/sapi/http/vendor/
+            /sharp/mago/
+            /sharp/runtime/
+            /benchmark/sharp-perf/
+            /ext/pcre/pcre2lib/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *advisories-checkout
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Read the toolchain sharp/mago/Cargo.toml's rust-version names
+        id: rust
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' sharp/mago/Cargo.toml)
+          if [[ -z $version ]]; then
+            echo "::error::sharp/mago/Cargo.toml's [package] names no rust-version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        with:
+          tool: cargo-deny@0.20.2
+      - name: The lockfiles of the commit hold no advisory
+        run: sharp/bin/check advisories
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   crate_metadata:
     name: extract crate metadata
     needs: VERSION
@@ -247,7 +317,7 @@ jobs:
   # Apple silicon runners, since GitHub's macos-latest never started on throwaway bump #248: twice its jobs ended "not
   # acquired by Runner of type hosted even after multiple attempts", for macOS arm64's capacity, so a release that waits
   # on it can't publish. And glibc 2.39 or later Linux on arm64 and x86_64, each built on an Ubuntu 24.04 runner of its
-  # own architecture, which links the engine BUILD_MAGO_ENGINE built, and the Mac builds its own.
+  # own architecture, which links the engine BUILD_ENGINE built, and the Mac builds its own.
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
@@ -340,7 +410,7 @@ jobs:
       # The PHP# engine sharp links. A Linux platform's is the one the run of master that checked this commit built, which
       # the runtime image it is released with was built from too, since a compiled file names one engine build, and the
       # build id of an engine built here differs from it: libsharp.a, which the id's checksum covers, came out 23,768,824
-      # bytes from a full checkout and 25,400,188 from BUILD_MAGO_ENGINE's sparse one (#2686). The Mac has no image, so it
+      # bytes from a full checkout and 25,400,188 from BUILD_ENGINE's sparse one (#2686). The Mac has no image, so it
       # builds its own for the runner's own platform.
       - name: Build the engine mago links
         if: runner.os == 'macOS'
@@ -357,7 +427,7 @@ jobs:
           path: ${{ runner.temp }}/engine
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
-      # BUILD_MAGO_ENGINE's tar holds the engine's install folder, where build-mago makes it.
+      # BUILD_ENGINE's tar holds the engine's install folder, where build-mago makes it.
       - name: Unpack the engine mago links
         if: runner.os == 'Linux'
         shell: bash
@@ -634,7 +704,7 @@ jobs:
   # own version. Each part
   # publishes once, as sharp/bin/check --release explains, and a later run leaves what an earlier one published.
   RELEASE:
-    needs: [VERSION, sums]
+    needs: [VERSION, sums, ADVISORIES]
     # failure() and cancelled() count no needed job that ended cancelled: cancelled() is true only when the run is
     # cancelled, and a job past its timeout-minutes ends cancelled. Run 45455237056's IMAGE (linux/arm64) did, and
     # RELEASE then made its release public with no image and no Composer tag. So it also reads each needed job's result.
@@ -1300,12 +1370,12 @@ jobs:
           end: true
 
   # A failed release job cancels no run, since its tree already landed, and this one job deletes the draft it left.
-  # failure() is true here when any job it needs failed, so a failed VERSION, crate_metadata, source_archive, build,
+  # failure() is true here when any job it needs failed, so a failed VERSION, ADVISORIES, crate_metadata, source_archive, build,
   # sums, RELEASE, BOOT, PUBLISH or COMPOSER deletes it.
   failed_release:
     name: Delete the failed release's draft
     runs-on: ubuntu-latest
-    needs: [VERSION, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH, COMPOSER]
+    needs: [VERSION, ADVISORIES, crate_metadata, source_archive, build, sums, RELEASE, BOOT, PUBLISH, COMPOSER]
     if: failure()
     permissions:
       contents: write
