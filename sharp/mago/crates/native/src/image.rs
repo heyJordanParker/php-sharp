@@ -167,9 +167,10 @@ impl Image {
         &self.bytes[self.names.clone()]
     }
 
-    /// Where the image ends in the file and in memory, which is where a program starts.
+    /// How many bytes of the file an executable starts with: whole pages, which a filesystem that shares the bytes of a
+    /// copy takes without reading them.
     fn end(&self) -> u64 {
-        up(self.ends.max(self.ends_in_memory - BASE), PAGE)
+        up(self.symbols.end as u64, PAGE)
     }
 
     /// Where the byte at `address` is in the file.
@@ -230,9 +231,7 @@ impl Copied {
                 Self { file: options.create(true).truncate(true).open(&path)?, path: Some(path) }
             }
         };
-        // Whole pages, which a filesystem that shares the bytes of a copy takes without reading them.
         std::io::copy(&mut (&image.file).take(image.end()), &mut &copied.file)?;
-        copied.file.write_all_at(&vec![0; (image.end() - image.ends) as usize], image.ends)?;
 
         Ok(copied)
     }
@@ -333,6 +332,75 @@ pub(crate) fn export(path: &Path, names: &HashSet<Vec<u8>>) -> Result<Vec<u8>, S
     }
 
     Ok(written)
+}
+
+/// Writes the image at `path` again with its names and then its symbols right behind what is loaded, so an executable
+/// holds them where the image does, and adds its own after them. Each is a local one, which a table lists first, since
+/// nothing links to an executable.
+pub(crate) fn settle(path: &Path) -> Result<(), String> {
+    let image = Image::read(path)?;
+    let mut symbols = slice_from_all_bytes::<Symbol>(image.symbols())
+        .map_err(|()| "the image's symbols are cut off".to_owned())?
+        .to_vec();
+    for symbol in &mut symbols {
+        symbol.st_info = symbol.st_type();
+    }
+    let mut bytes = image.bytes[..image.ends as usize].to_vec();
+    let names_at = bytes.len() as u64;
+    bytes.extend(image.names());
+    bytes.resize(up(bytes.len() as u64, 8) as usize, 0);
+    let symbols_at = bytes.len() as u64;
+    bytes.extend(symbols.iter().flat_map(|symbol| bytes_of(symbol).to_vec()));
+    let symbols_size = bytes.len() as u64 - symbols_at;
+    bytes.resize(up(bytes.len() as u64, PAGE) as usize, 0);
+
+    let mut sections = image.sections.clone();
+    let mut section_names = image.section_names().to_vec();
+    let link = sections.len() as u32 + 1;
+    let of_symbols = (symbols_at, symbols_size, symbols.len() as u32);
+    sections.extend(name_sections(&mut section_names, link, of_symbols, (names_at, image.names().len() as u64)));
+    let title = titled(&mut section_names, b".shstrtab");
+    let names_of_sections = (0, bytes.len() as u64, section_names.len() as u64);
+    sections.push(section((title, elf::SHT_STRTAB, 0), names_of_sections, (0, 0, 1, 0)));
+    bytes.extend(&section_names);
+    bytes.resize(up(bytes.len() as u64, 8) as usize, 0);
+
+    let mut header = image.header;
+    header.e_shoff.set(LE, bytes.len() as u64);
+    header.e_shnum.set(LE, sections.len() as u16);
+    header.e_shstrndx.set(LE, sections.len() as u16 - 1);
+    bytes[..size_of::<Header>()].copy_from_slice(bytes_of(&header));
+    bytes.extend(sections.iter().flat_map(|section| bytes_of(section).to_vec()));
+    // The file is mapped until here.
+    drop(image);
+
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
+}
+
+/// Adds `name` to the names of the sections, and gives its place.
+fn titled(section_names: &mut Vec<u8>, name: &[u8]) -> u32 {
+    let at = section_names.len() as u32;
+    section_names.extend(name);
+    section_names.push(0);
+
+    at
+}
+
+/// The sections of the symbols, which lie at a place, take a size and are so many, and of their names, which are the
+/// section numbered `link`.
+fn name_sections(
+    section_names: &mut Vec<u8>,
+    link: u32,
+    (symbols_at, symbols_size, count): (u64, u64, u32),
+    (names_at, names_size): (u64, u64),
+) -> [Section; 2] {
+    let table = (titled(section_names, b".symtab"), elf::SHT_SYMTAB, 0);
+    let names = (titled(section_names, b".strtab"), elf::SHT_STRTAB, 0);
+
+    [
+        section(table, (0, symbols_at, symbols_size), (link, count, 8, size_of::<Symbol>() as u64)),
+        section(names, (0, names_at, names_size), (0, 0, 1, 0)),
+    ]
 }
 
 /// Where a section of an object goes.
@@ -493,6 +561,19 @@ impl<'data> Program<'data> {
             Kind::Aside(at) => &self.aside[at],
             kind => &self.loaded[loaded_index(kind)],
         }
+    }
+
+    /// The functions and the data that have a symbol, each with its object and where it goes.
+    fn named(&self) -> impl Iterator<Item = (&Part<'data>, &'data Symbol, Kind)> {
+        self.parts.iter().flat_map(|part| {
+            let listed = part.symbols.iter().filter(|held| matches!(held.st_type(), elf::STT_FUNC | elf::STT_OBJECT));
+
+            listed.filter_map(move |symbol| {
+                let (kind, _) = part.places.get(symbol.st_shndx(LE) as usize).copied().flatten()?;
+
+                Some((part, symbol, kind))
+            })
+        })
     }
 
     /// The address of a symbol that the object it stands in defines.
@@ -720,9 +801,15 @@ pub(crate) fn link(objects: &[Object], ready: Ready, executable: &Path) -> Resul
     let mut program = Program::read(objects)?;
     let Ready { image, exported, copy } = ready;
 
-    // The program starts on a page of its own past what the image holds in the file and in memory, and holds its
-    // constants, its code and its data, each from a page of its own on.
-    let start = image.end();
+    // The program starts on a page of its own past what the image holds in the file and in memory, where its symbols and
+    // then their names come right behind the image's. It holds its constants, its code and its data, each from a page of
+    // its own on.
+    let own_symbols = image.symbols.end as u64;
+    let named: Vec<(&Part<'_>, &Symbol, Kind)> = program.named().collect();
+    let own_names = own_symbols + (named.len() * size_of::<Symbol>()) as u64;
+    let names_end = own_names + named.iter().map(|(part, symbol, _)| part.name(symbol).len() as u64 + 1).sum::<u64>();
+    drop(named);
+    let start = up(names_end.max(image.ends_in_memory - BASE), PAGE);
     let segments = image.segments.len() + 3;
     let table = start;
     let mut at = table + (segments * size_of::<Segment>()) as u64;
@@ -789,16 +876,9 @@ pub(crate) fn link(objects: &[Object], ready: Ready, executable: &Path) -> Resul
     let mut section_names = image.section_names().to_vec();
     let mut tail: Vec<(u64, Vec<u8>)> = Vec::new();
     let first_own = sections.len();
-    let named = |section_names: &mut Vec<u8>, name: &[u8]| {
-        let at = section_names.len() as u32;
-        section_names.extend(name);
-        section_names.push(0);
-
-        at
-    };
     for (index, flags) in [(0, 0), (1, 0), (2, elf::SHF_EXECINSTR), (3, elf::SHF_WRITE)] {
         let output = &program.loaded[index];
-        let name = named(&mut section_names, &output.name);
+        let name = titled(&mut section_names, &output.name);
         sections.push(section(
             (name, elf::SHT_PROGBITS, elf::SHF_ALLOC | flags),
             (output.address, output.address - BASE, output.bytes.len() as u64),
@@ -807,30 +887,24 @@ pub(crate) fn link(objects: &[Object], ready: Ready, executable: &Path) -> Resul
     }
     let mut end = data_end;
     for output in &mut program.aside {
-        let name = named(&mut section_names, &output.name);
+        let name = titled(&mut section_names, &output.name);
         let bytes = std::mem::take(&mut output.bytes);
         sections.push(section((name, elf::SHT_PROGBITS, 0), (0, end, bytes.len() as u64), (0, 0, 1, 0)));
         tail.push((end, bytes));
         end = tail.last().map_or(end, |(at, bytes)| at + bytes.len() as u64);
     }
-    let (symbols, first_global, symbol_names) = symbols(&image, &program, first_own)?;
-    end = up(end, 8);
+    let names_at = image.names.start as u64;
+    let (symbols, symbol_names) = symbols(&program, first_own, (own_names - names_at) as u32);
+    let count = (image.symbols.len() + symbols.len()) / size_of::<Symbol>();
     let link = sections.len() as u32 + 1;
-    let name = named(&mut section_names, b".symtab");
-    sections.push(section(
-        (name, elf::SHT_SYMTAB, 0),
-        (0, end, symbols.len() as u64),
-        (link, first_global, 8, size_of::<Symbol>() as u64),
-    ));
-    tail.push((end, symbols));
-    end = tail.last().map_or(end, |(at, bytes)| at + bytes.len() as u64);
-    for (title, bytes) in [(b".strtab".as_slice(), symbol_names), (b".shstrtab", Vec::new())] {
-        let name = named(&mut section_names, title);
-        let bytes = if title == b".shstrtab" { section_names.clone() } else { bytes };
-        sections.push(section((name, elf::SHT_STRTAB, 0), (0, end, bytes.len() as u64), (0, 0, 1, 0)));
-        tail.push((end, bytes));
-        end = tail.last().map_or(end, |(at, bytes)| at + bytes.len() as u64);
-    }
+    let of_symbols = (image.symbols.start as u64, own_names - image.symbols.start as u64, count as u32);
+    sections.extend(name_sections(&mut section_names, link, of_symbols, (names_at, names_end - names_at)));
+    tail.extend([(own_symbols, symbols), (own_names, symbol_names)]);
+    let title = titled(&mut section_names, b".shstrtab");
+    let size = section_names.len() as u64;
+    sections.push(section((title, elf::SHT_STRTAB, 0), (0, end, size), (0, 0, 1, 0)));
+    tail.push((end, section_names));
+    end += size;
     end = up(end, 8);
     let mut header = image.header;
     header.e_phoff.set(LE, table);
@@ -893,36 +967,19 @@ fn section(
     }
 }
 
-/// The symbols of the image and the program, how many of them are local, and their names. The program's functions are
-/// written as local ones, after the image's, since nothing links to the program.
-fn symbols(image: &Image, program: &Program<'_>, first: usize) -> Result<(Vec<u8>, u32, Vec<u8>), String> {
-    let size = size_of::<Symbol>();
-    let locals = image.first_global as usize * size;
-    let (local, global) = image.symbols().split_at_checked(locals).ok_or("the image's symbols are cut off")?;
-    let mut written = Vec::with_capacity(image.symbols().len() + 4096 * size);
-    written.extend(local);
-    let mut names = image.names().to_vec();
-    for part in &program.parts {
-        for symbol in part.symbols {
-            if !matches!(symbol.st_type(), elf::STT_FUNC | elf::STT_OBJECT) {
-                continue;
-            }
-            let Some((kind, _)) = part.places.get(symbol.st_shndx(LE) as usize).copied().flatten() else {
-                continue;
-            };
-            let Some(address) = program.own(part, symbol) else { continue };
-            let mut held = *symbol;
-            held.st_name.set(LE, names.len() as u32);
-            held.st_info = symbol.st_type();
-            held.st_shndx.set(LE, (first + loaded_index(kind)) as u16);
-            held.st_value.set(LE, address);
-            names.extend(part.name(symbol));
-            names.push(0);
-            written.extend(bytes_of(&held));
-        }
+/// The symbols of the program, for a debugger and a profiler, and their names, which start `names` into all of them.
+fn symbols(program: &Program<'_>, first: usize, names: u32) -> (Vec<u8>, Vec<u8>) {
+    let (mut written, mut own_names) = (Vec::new(), Vec::new());
+    for (part, symbol, kind) in program.named() {
+        let mut held = *symbol;
+        held.st_name.set(LE, names + own_names.len() as u32);
+        held.st_info = symbol.st_type();
+        held.st_shndx.set(LE, (first + loaded_index(kind)) as u16);
+        held.st_value.set(LE, program.own(part, symbol).unwrap_or_default());
+        own_names.extend(part.name(symbol));
+        own_names.push(0);
+        written.extend(bytes_of(&held));
     }
-    let count = (written.len() / size) as u32;
-    written.extend(global);
 
-    Ok((written, count, names))
+    (written, own_names)
 }

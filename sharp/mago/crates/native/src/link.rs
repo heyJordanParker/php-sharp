@@ -205,6 +205,7 @@ fn image_of(
     // The image takes its name last, as a link that finds it reads its symbols beside it.
     let exported = beside(".symbols");
     std::fs::write(&exported, crate::image::export(&partial, &names)?).map_err(told)?;
+    crate::image::settle(&partial)?;
     std::fs::rename(&exported, crate::image::exports(&path)).map_err(told)?;
     std::fs::rename(&partial, &path).map_err(told)?;
     // The image of an install that is gone has no other owner.
