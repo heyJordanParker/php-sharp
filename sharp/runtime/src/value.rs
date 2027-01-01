@@ -2356,35 +2356,6 @@ const LEAST_BESIDE: usize = 16;
 /// The memory of a list's object, and where the elements after its body start.
 type Room<T> = (NonNull<Object<Elements<T>>>, NonNull<T>);
 
-/// The most elements [`copy`] copies one by one.
-const FEW: usize = 16;
-
-/// Copies the elements to `start`. A few go one by one, because a short list is mostly one an element was just written
-/// to: the processor hands a value it still writes to a read of the same width at once, and waits before a wider one.
-///
-/// # Safety
-///
-/// There is a place for each element at `start`, none is among `elements`, and no element has a holder to count.
-#[inline]
-unsafe fn copy<T>(elements: &[T], start: NonNull<T>) {
-    let from = elements.as_ptr();
-    if elements.len() > FEW || size_of::<T>() < size_of::<u64>() {
-        // SAFETY: the caller's contract above.
-        unsafe { start.as_ptr().copy_from_nonoverlapping(from, elements.len()) };
-        return;
-    }
-    for at in 0..elements.len() {
-        // SAFETY: the element is one of the list's.
-        let element = unsafe { from.add(at) };
-        // SAFETY: as above. A read the compiler joins with no other one keeps its width.
-        let element = unsafe { element.read_volatile() };
-        // SAFETY: the caller's contract above.
-        let place = unsafe { start.add(at) };
-        // SAFETY: as above.
-        unsafe { place.write(element) };
-    }
-}
-
 /// The most bytes of elements a list's own object holds.
 const BESIDE: usize = 1024;
 
@@ -2807,7 +2778,7 @@ impl<T: Element> List<T> {
             && let Some((object, start)) = Self::room_beside(length)
         {
             // SAFETY: there is a place for each element, and none has a holder to count.
-            unsafe { copy(elements, start) };
+            unsafe { start.as_ptr().copy_from_nonoverlapping(elements.as_ptr(), length) };
             let header = Header { holders: Cell::new(1), table: TableCell::new(Object::<Elements<T>>::BESIDE) };
             // SAFETY: the memory is the object's, and nothing else names it.
             unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
@@ -2832,7 +2803,7 @@ impl<T: Element> List<T> {
         let start = unsafe { last.0.body::<Elements<T>>() }.start;
         if !std::mem::needs_drop::<T>() {
             // SAFETY: the list has an element at each place, and nothing else holds it, so `elements` are others.
-            unsafe { copy(elements, start) };
+            unsafe { start.as_ptr().copy_from_nonoverlapping(elements.as_ptr(), elements.len()) };
 
             return Self(last.0.clone(), PhantomData);
         }
