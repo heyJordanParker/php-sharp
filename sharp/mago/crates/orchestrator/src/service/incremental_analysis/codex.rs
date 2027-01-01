@@ -182,7 +182,7 @@ impl LibraryCodex {
 
     /// Each class-like of the library, by its PHP name, with the file the release named as its declaring file.
     pub fn classes(&self) -> impl Iterator<Item = (Word, FileId)> {
-        self.metadata.class_likes.values().map(|class| (class.original_name, class.span.file_id))
+        self.metadata.class_like_rows().values().map(|class| (class.original_name, class.file_id))
     }
 
     /// Keeps `moved`, which names each file the codex's translations name as [`Translation::relocate`] takes it: the

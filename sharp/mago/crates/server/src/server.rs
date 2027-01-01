@@ -395,21 +395,26 @@ impl Server {
         self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
     }
 
-    /// What `output` makes of each PHP# file of `selected`, checked, as
-    /// [`IncrementalAnalysisService::checked_programs`] says.
+    /// Checks each PHP# file of `selected` once and hands `drive` a function that asks every one of them something, as
+    /// [`IncrementalAnalysisService::with_checked_programs`] says.
     ///
     /// # Errors
     ///
     /// Returns [`ServerError`] when no analysis ran yet or when re-analyzing a file fails.
-    pub fn checked_programs<T>(
+    pub fn with_checked_programs<Question, Answer, Driven>(
         &self,
         selected: impl Fn(&File) -> bool,
-        output: impl Fn(&CheckedProgram<'_>, &CodebaseMetadata) -> T + Sync,
-    ) -> Result<Vec<Result<T, IssueCollection>>, ServerError>
+        stack_size: usize,
+        answer: impl Fn(&Question, &CheckedProgram<'_>, &CodebaseMetadata) -> Answer + Sync,
+        drive: impl FnOnce(
+            &mut dyn FnMut(Question) -> Result<Vec<Result<Answer, IssueCollection>>, OrchestratorError>,
+        ) -> Driven,
+    ) -> Result<Driven, ServerError>
     where
-        T: Send,
+        Question: Send + Sync,
+        Answer: Send,
     {
-        self.service.checked_programs(selected, output).map_err(ServerError::from)
+        self.service.with_checked_programs(selected, stack_size, answer, drive).map_err(ServerError::from)
     }
 
     /// Every issue the analysis the server holds keeps, as [`IncrementalAnalysisService::kept_issues`] gives them.

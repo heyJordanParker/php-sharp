@@ -2765,9 +2765,10 @@ pub(crate) fn compile_with_hosts(
     };
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
-    let (outcome, _, loaded, started, mut kept) =
+    let (mut outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
     if !(analysis && hosts.enabled) || outcome.refused {
+        outcome.marker = kept.as_ref().map(|kept| kept.marker);
         write_pending(configuration, kept)?;
 
         return Ok((started, outcome, loaded));
@@ -3405,6 +3406,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),
                     compiled_folder.join(test_store::STORE),
+                    compiled_folder.join("native"),
                 ])
                 .chain(old_generations(&compiled_folder)?)
                 // The program a design-time build generates there is a source of the compile, which it never wrote.
@@ -3696,6 +3698,9 @@ pub(crate) struct Outcome {
     /// The extension host the engine refused to load, which no fix in the project changes, so a fix pass stops.
     #[serde(skip)]
     refused_host: Option<String>,
+    /// The marker of the record that holds the outcome, when the compile kept one.
+    #[serde(skip)]
+    marker: Option<i64>,
 }
 
 impl Outcome {
@@ -3717,7 +3722,17 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None, refused_host: None }
+        Self {
+            issues,
+            issue_files,
+            errors,
+            summary,
+            failed,
+            refused: false,
+            failed_host: None,
+            refused_host: None,
+            marker: None,
+        }
     }
 
     /// Whether the compile refused the project before any analysis, which the run reports alone.
@@ -3779,6 +3794,11 @@ impl Outcome {
     /// The line the compile prints last.
     pub(crate) fn summary(&self) -> &str {
         &self.summary
+    }
+
+    /// The marker of the record that holds the outcome, when the compile kept one.
+    pub(crate) fn marker(&self) -> Option<i64> {
+        self.marker
     }
 
     /// The issues of each file the compile refused, and each other error it found.
@@ -4494,7 +4514,7 @@ struct Found(Status, Option<String>);
 /// threads, the stack size, the version checks, the editor URL and the command-line flags change nothing a compile
 /// writes, since every compile lowers from the analysis without the hosts, and the hosts'
 /// analysis after it only reports, so runs that differ only there share one compile. [`hosts_key`] keys the hosts'.
-fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
+pub(crate) fn configuration_hash(configuration: &Configuration) -> [u8; 16] {
     let Configuration { php_version, source, parser, .. } = configuration;
     let mut source = source.clone();
     source.workspace = PathBuf::new();
@@ -5028,11 +5048,11 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
 /// that declare one name, the map keeps the first.
 fn plain_classes(database: &impl DatabaseReader, codebase: &CodebaseMetadata) -> Vec<(Word, Vec<u8>)> {
     let mut classes: Vec<(Vec<u8>, Word)> = codebase
-        .class_likes
+        .class_like_rows()
         .values()
         .filter(|class| !class.original_name.as_bytes().starts_with(b"{"))
         .filter_map(|class| {
-            let file = database.get_ref(&class.span.file_id).ok()?;
+            let file = database.get_ref(&class.file_id).ok()?;
             let in_shape = file.name.starts_with(b"app/") || file.name.starts_with(b"tests/");
             let plain = file.file_type == FileType::Host && !file.is_standard_library && !Dialect::of(file).is_sharp();
 

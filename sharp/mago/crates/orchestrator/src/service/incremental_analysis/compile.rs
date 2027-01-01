@@ -1,6 +1,8 @@
 //! Compiles each `.sharp` file of the last analysis into the `.sharpc` file the engine runs.
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::hash_map::Entry;
@@ -10,6 +12,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
@@ -1324,8 +1329,9 @@ impl IncrementalAnalysisService {
     pub fn mcp_servers(&self) -> Vec<McpServer> {
         let mut servers: Vec<McpServer> = self
             .codebase
-            .class_like_rows()
-            .values()
+            .class_likes_with_method_marked(word("Sharp\\Net\\McpTool"))
+            .into_iter()
+            .filter_map(|class| self.codebase.class_like_rows().get(&class))
             .filter(|class| class.flags.is_sharp())
             .filter_map(|class| {
                 let metadata = self.codebase.get_class_like(class.name)?;
@@ -3439,33 +3445,126 @@ impl IncrementalAnalysisService {
         files
     }
 
-    /// What `output` makes of each file of `selected`, checked, and of the codebase it was checked in, or the errors
-    /// that refuse the file.
+    /// Checks each file of `selected` once, and hands `drive` a function that asks every one of them something: what
+    /// `answer` makes of the question, the checked file and the codebase it was checked in, or the errors that refuse the
+    /// file. The answers come in the order of the files' names. Each file stays checked until `drive` returns, on the
+    /// thread that checked it, whose stack holds `stack_size` bytes.
     ///
     /// # Errors
     ///
-    /// Returns [`OrchestratorError`] when no analysis ran yet or when re-analyzing a file fails.
-    pub fn checked_programs<T>(
+    /// Returns [`OrchestratorError`] when no analysis ran yet, when a thread can't start, or when re-analyzing a file
+    /// fails.
+    pub fn with_checked_programs<Question, Answer, Driven>(
         &self,
         selected: impl Fn(&File) -> bool,
-        output: impl Fn(&CheckedProgram<'_>, &CodebaseMetadata) -> T + Sync,
-    ) -> Result<Vec<Result<T, IssueCollection>>, OrchestratorError>
+        stack_size: usize,
+        answer: impl Fn(&Question, &CheckedProgram<'_>, &CodebaseMetadata) -> Answer + Sync,
+        drive: impl FnOnce(
+            &mut dyn FnMut(Question) -> Result<Vec<Result<Answer, IssueCollection>>, OrchestratorError>,
+        ) -> Driven,
+    ) -> Result<Driven, OrchestratorError>
     where
-        T: Send,
+        Question: Send + Sync,
+        Answer: Send,
     {
         if !self.initialized {
-            return Err(OrchestratorError::General("analyze() must be called before checked_programs()".to_string()));
+            let message = "analyze() must be called before with_checked_programs()";
+
+            return Err(OrchestratorError::General(message.to_string()));
         }
 
         let sharp = self.sharp_files();
         let files: Vec<&Arc<File>> = sharp.iter().filter(|file| selected(file)).collect();
+        // The longest files first, so no thread starts on one when the others are done.
+        let mut order: Vec<usize> = (0..files.len()).collect();
+        order.sort_by_key(|index| std::cmp::Reverse(files[*index].size));
         let (errors, _) = self.errors(|issues| issues);
         let effects = self.effects_over(self.declarations_name());
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let forms = InlineForms::default();
+        let next = AtomicUsize::new(0);
+        let threads = rayon::current_num_threads().min(files.len()).max(1);
+        let mut kept: Vec<Held> = (0..files.len()).map(|_| Held::default()).collect();
+        // Each file's place, which the one thread that checks the file takes.
+        let places: Vec<Mutex<Option<&mut Held>>> = kept.iter_mut().map(|held| Mutex::new(Some(held))).collect();
+        let take = || {
+            let index = *order.get(next.fetch_add(1, Ordering::Relaxed))?;
+            let held: &Held = places[index].lock().unwrap_or_else(PoisonError::into_inner).take()?;
 
-        self.checked_all(&files, &forms, &errors, effects, session.as_ref(), |checked, _, _| {
-            output(checked, &self.codebase)
+            Some((index, held))
+        };
+
+        std::thread::scope(|scope| {
+            let (answering, answers) = mpsc::channel();
+            let mut asking = Vec::with_capacity(threads);
+            for index in 0..threads {
+                let (sender, questions) = mpsc::channel::<Arc<Question>>();
+                asking.push(sender);
+                let answering = answering.clone();
+                let (files, errors, forms, take, answer) = (&files, &errors, &forms, &take, &answer);
+                let session = session.as_ref();
+                let work = move || {
+                    let mut checked: Vec<(usize, Result<CheckedProgram<'_>, IssueCollection>)> = Vec::new();
+                    let mut is_first = true;
+                    while let Ok(question) = questions.recv() {
+                        let respond = |index: usize, checked: &Result<CheckedProgram<'_>, IssueCollection>| {
+                            let answered = match checked {
+                                Ok(checked) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    answer(&question, checked, &self.codebase)
+                                }))
+                                .map_err(|panic| {
+                                    IssueCollection::from(vec![internal_compiler_error(files[index], panic.as_ref())])
+                                }),
+                                Err(issues) => Err(issues.clone()),
+                            };
+                            // The driver stops listening only when it failed.
+                            let _ = answering.send((index, Ok(answered)));
+                        };
+                        if is_first {
+                            is_first = false;
+                            while let Some((index, held)) = take() {
+                                match self.checked_in(held, files[index], forms, errors, effects, session) {
+                                    Ok(program) => {
+                                        respond(index, &program);
+                                        checked.push((index, program));
+                                    }
+                                    Err(error) => {
+                                        let _ = answering.send((index, Err(error)));
+                                    }
+                                }
+                            }
+                        } else {
+                            for (index, program) in &checked {
+                                respond(*index, program);
+                            }
+                        }
+                    }
+                };
+                std::thread::Builder::new()
+                    .name(format!("checked-{index}"))
+                    .stack_size(stack_size)
+                    .spawn_scoped(scope, work)
+                    .map_err(|error| OrchestratorError::General(format!("a thread can't start: {error}")))?;
+            }
+            drop(answering);
+            let mut ask = |question: Question| {
+                let question = Arc::new(question);
+                for sender in &asking {
+                    // A thread ends before the last question only when it panicked, which leaves its files unanswered.
+                    let _ = sender.send(Arc::clone(&question));
+                }
+                let mut given: Vec<Option<Result<Answer, IssueCollection>>> = (0..files.len()).map(|_| None).collect();
+                for _ in 0..files.len() {
+                    let (index, answered) = answers
+                        .recv()
+                        .map_err(|_| OrchestratorError::General("a file's check ended early".to_string()))?;
+                    given[index] = Some(answered?);
+                }
+
+                Ok(given.into_iter().flatten().collect())
+            };
+
+            Ok(drive(&mut ask))
         })
     }
 
@@ -3561,57 +3660,87 @@ impl IncrementalAnalysisService {
         files
             .par_iter()
             .map(|file| {
-                let issues: Vec<Issue> =
-                    errors.get(&file.id).map(|issues| issues.iter().cloned().collect()).unwrap_or_default();
-                let arena = LocalArena::new();
-                let program = parse_file_with_settings(&arena, file, self.parser_settings);
-                let names = NameResolver::new(&arena).resolve_in(
-                    program,
-                    &self.namespace_classes,
-                    &self.changing_members,
-                    &self.extern_namespaces,
-                );
-                let mut namespace_classes: Vec<Word> = names.namespace_classes().map(mago_word::word).collect();
-                namespace_classes.sort();
-                let kept = self
-                    .file_states
-                    .get(&file.id)
-                    .and_then(|state| Some((state.lowering_input.as_ref()?, state.reaches_extension)));
-                let analyzed;
-                let (input, reaches_extension) = match kept {
-                    Some(kept) => kept,
-                    None if issues.is_empty() && program.errors.is_empty() => {
-                        self.count(|work| {
-                            work.analyzed_to_lower.insert(file.id);
-                        });
-                        // This analysis of the one file records exactly what its code reaches, unlike the references
-                        // the warm path keeps from a method it analyzed before.
-                        let mut result = AnalysisResult::new(SymbolReferences::new());
-                        let artifacts = self
-                            .file_analyzer(&arena, file, &names, session)
-                            .analyze_with_artifacts(program, &mut result)?;
-                        analyzed = (
-                            artifacts.into_lowering_input(),
-                            super::reaches_extension(&self.codebase, &result.symbol_references),
-                        );
-                        (&analyzed.0, analyzed.1)
-                    }
-                    None => {
-                        analyzed = (LoweringInput::default(), false);
-                        (&analyzed.0, analyzed.1)
-                    }
+                let held = Held::default();
+                let checked = self.checked_in(&held, file, forms, errors, effects, session)?;
+                let Ok(checked) = checked else {
+                    return Ok(checked.map(|_| unreachable!("a refused file is checked")));
                 };
+                let (namespace_classes, reaches_extension) = held.reads();
 
-                Ok(match check(file, program, names, input, &self.codebase, effects, forms, &issues) {
-                    Ok(checked) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        output(&checked, namespace_classes, reaches_extension)
-                    }))
-                    .map_err(|panic| IssueCollection::from(vec![internal_compiler_error(file, panic.as_ref())])),
-                    Err(Refusal::Parse(errors)) => Err(errors.iter().map(Issue::from).collect()),
-                    Err(Refusal::Compile(errors)) => Err(IssueCollection::from(errors)),
-                })
+                Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    output(&checked, namespace_classes, reaches_extension)
+                }))
+                .map_err(|panic| IssueCollection::from(vec![internal_compiler_error(file, panic.as_ref())])))
             })
             .collect()
+    }
+
+    /// Checks `file` for its lowering, into what `held` keeps of it, or gives the errors that refuse it.
+    fn checked_in<'held>(
+        &'held self,
+        held: &'held Held,
+        file: &'held Arc<File>,
+        forms: &'held InlineForms,
+        errors: &HashMap<FileId, IssueCollection>,
+        effects: &'held Effects,
+        session: Option<&ExternalAnalysisSession>,
+    ) -> Result<Result<CheckedProgram<'held>, IssueCollection>, OrchestratorError> {
+        let arena = &held.arena;
+        let issues: Vec<Issue> =
+            errors.get(&file.id).map(|issues| issues.iter().cloned().collect()).unwrap_or_default();
+        let program = parse_file_with_settings(arena, file, self.parser_settings);
+        let names = NameResolver::new(arena).resolve_in(
+            program,
+            &self.namespace_classes,
+            &self.changing_members,
+            &self.extern_namespaces,
+        );
+        let mut namespace_classes: Vec<Word> = names.namespace_classes().map(mago_word::word).collect();
+        namespace_classes.sort();
+        let kept = self
+            .file_states
+            .get(&file.id)
+            .and_then(|state| Some((state.lowering_input.as_ref()?, state.reaches_extension)));
+        let (input, reaches_extension) = match kept {
+            Some(kept) => kept,
+            None if issues.is_empty() && program.errors.is_empty() => {
+                self.count(|work| {
+                    work.analyzed_to_lower.insert(file.id);
+                });
+                // This analysis of the one file records exactly what its code reaches, unlike the references
+                // the warm path keeps from a method it analyzed before.
+                let mut result = AnalysisResult::new(SymbolReferences::new());
+                let artifacts =
+                    self.file_analyzer(arena, file, &names, session).analyze_with_artifacts(program, &mut result)?;
+                let reaches = super::reaches_extension(&self.codebase, &result.symbol_references);
+
+                (held.input.get_or_init(|| artifacts.into_lowering_input()), reaches)
+            }
+            None => (held.input.get_or_init(LoweringInput::default), false),
+        };
+        held.reads.set((namespace_classes, reaches_extension));
+
+        Ok(match check(file, program, names, input, &self.codebase, effects, forms, &issues) {
+            Ok(checked) => Ok(checked),
+            Err(Refusal::Parse(errors)) => Err(errors.iter().map(Issue::from).collect()),
+            Err(Refusal::Compile(errors)) => Err(IssueCollection::from(errors)),
+        })
+    }
+}
+
+/// What a checked program reads: the arena its tree lies in, and the analysis its lowering reads when the last analysis
+/// kept none.
+#[derive(Default)]
+struct Held {
+    arena: LocalArena,
+    input: OnceCell<LoweringInput>,
+    /// The class-likes of its own namespace the file names, and whether its code reaches an extension.
+    reads: Cell<(Vec<Word>, bool)>,
+}
+
+impl Held {
+    fn reads(&self) -> (Vec<Word>, bool) {
+        self.reads.take()
     }
 }
 

@@ -1,15 +1,18 @@
 //! Writes a middle form program as the objects of its units for this machine, in one archive.
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::path::Path;
+use std::path::PathBuf;
 
 use inkwell::AddressSpace;
 use inkwell::AtomicOrdering;
 use inkwell::AtomicRMWBinOp;
 use inkwell::FloatPredicate;
+use inkwell::GlobalVisibility;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
 use inkwell::attributes::Attribute;
@@ -40,6 +43,7 @@ use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
+use inkwell::values::GlobalValue;
 use inkwell::values::IntValue;
 use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
@@ -69,9 +73,10 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::parts::Parts;
 
 mod any;
-mod borrow;
+pub(crate) mod borrow;
 mod coroutine;
 mod cycles;
 mod declared;
@@ -81,7 +86,7 @@ mod keys;
 mod layouts;
 mod parse;
 mod trace;
-mod units;
+pub(crate) mod units;
 mod web;
 
 pub use layouts::Measured;
@@ -114,8 +119,8 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
-    write(program, None, object)
+pub fn write_object(program: &Program, effort: Effort<'_>, object: &Path) -> Result<Vec<PathBuf>, String> {
+    write(program, None, effort, object)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -123,15 +128,48 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
-    write(program, Some(settings), object)
+pub fn write_web_object(
+    program: &Program,
+    settings: &[u8],
+    effort: Effort<'_>,
+    object: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    write(program, Some(settings), effort, object)
+}
+
+/// How much of the compiler's time goes into the speed of the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort<'build> {
+    /// A program its author is about to run once. LLVM writes the code of a few files at a time, each with its light
+    /// passes, and what an earlier build of the same `compiler` left of them in the folder `objects` stays as it is.
+    Build { objects: &'build Path, compiler: &'build [u8] },
+    /// A program that is published, which LLVM writes in few large units, each with every pass it has.
+    Publish,
+}
+
+impl Effort<'_> {
+    /// LLVM's passes over a unit.
+    const fn passes(self) -> &'static str {
+        match self {
+            Self::Build { .. } => "default<O1>",
+            Self::Publish => "default<O2>",
+        }
+    }
+
+    /// How LLVM picks a unit's instructions and registers.
+    const fn level(self) -> OptimizationLevel {
+        match self {
+            Self::Build { .. } => OptimizationLevel::Less,
+            Self::Publish => OptimizationLevel::Default,
+        }
+    }
 }
 
 /// The machine the executable runs on, and its target triple.
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine() -> Result<(TargetTriple, TargetMachine), String> {
+fn machine(effort: Effort<'_>) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -148,28 +186,39 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
         TargetTriple::create(&format!("{}-unknown-linux-musl", std::env::consts::ARCH))
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
-    let level = OptimizationLevel::Default;
     let machine = target
-        .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
+        .create_target_machine(&triple, "generic", "", effort.level(), RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
     Ok((triple, machine))
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
-    let (triple, machine) = machine()?;
+fn write(
+    program: &Program,
+    settings: Option<&[u8]>,
+    effort: Effort<'_>,
+    object: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    if let Effort::Build { objects, compiler } = effort
+        && let Some(parts) = Parts::of(program, settings, compiler)
+    {
+        return units::write_parts(program, settings, &parts, effort, objects);
+    }
+    let (triple, machine) = machine(effort)?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    let traces = emit(&context, &module, program, settings, &Holds::All).map_err(|failure| failure.0)?;
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
     }
 
-    units::write(module, &traces.into_listed(), object)
+    units::write(module, &traces.into_listed(), effort, object)?;
+
+    Ok(vec![object.to_path_buf()])
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
@@ -327,7 +376,10 @@ fn emit<'context>(
     module: &Module<'context>,
     program: &Program,
     settings: Option<&[u8]>,
+    holds: &Holds<'_>,
 ) -> Result<trace::Traces<'context>, Failure> {
+    let shares_program = !matches!(holds, Holds::Code { .. });
+    let symbols = holds.symbols();
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -416,32 +468,81 @@ fn emit<'context>(
             None,
         ),
     };
-    let wrappers = declared::wrappers(program);
-    let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
+    // Only what the parts share tells plain PHP of the program.
+    let wrappers = if shares_program { declared::wrappers(program) } else { Vec::new() };
+    let classes_told = if shares_program { program.classes.len() } else { 0 };
+    let readers: Vec<_> = (0..classes_told).map(|class| declared::readers(program, class)).collect();
     let counting = Counting::new(context, module, &runtime, false)?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
-    let mut classes = program
-        .classes
-        .iter()
-        .map(|class| {
-            let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
-            let name = String::from_utf8_lossy(&class.name);
-            counting.class(&name, header, class)
+    let header = |class: &Class| {
+        if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) }
+    };
+    let mut classes = if let (Holds::Code { .. }, Some(symbols)) = (holds, symbols) {
+        // A part lays out the classes its own code names, and finds their tables and cases in what the parts share.
+        let counting = &counting;
+        Each::new(program.classes.len(), move |index| {
+            let (class, symbol) = (&program.classes[index], &symbols.classes[index]);
+            let mut layout = counting.layout(header(class), class);
+            layout.late.clone_from(&class.late);
+            layout.shared = settings.is_some() && class.shared;
+            layout.table = module.add_global(pointer, None, &table_symbol(symbol)).as_pointer_value();
+            for case in 0..class.cases.len() {
+                let held = module.add_global(layout.object, None, &case_symbol(symbol, case));
+                layout.cases.push(held.as_pointer_value());
+            }
+
+            layout
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let functions: Vec<_> = program.functions.iter().map(|function| declare(context, module, function)).collect();
+    } else {
+        let class = |class: &Class| counting.class(&String::from_utf8_lossy(&class.name), header(class), class);
+
+        Each::of(program.classes.iter().map(class).collect::<Result<Vec<_>, _>>()?)
+    };
+    let mut written = vec![shares_program && symbols.is_none(); program.functions.len()];
+    if let Holds::Code { functions, .. } = holds {
+        for id in *functions {
+            written[*id] = true;
+        }
+    }
+    let made = |id: usize| {
+        let function = &program.functions[id];
+        match symbols {
+            None => declare(context, module, function),
+            Some(symbols) => declare_as(context, module, function, &symbols.functions[id], written[id]),
+        }
+    };
+    let functions = match holds {
+        Holds::Code { .. } => Each::new(program.functions.len(), made),
+        _ => Each::of((0..program.functions.len()).map(made).collect()),
+    };
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
     // part in no cycle, what `Json.encode` writes for it, or null, how it is compared as a key, or null, its class
     // value, or null, the function that frees it
     // while its holders are counted atomically, then the method of each interface slot, and in a program that runs a
     // `parallel()` the copy of each.
-    let literal = literal_table(context, module)?;
-    let facts = facts::write(context, module, literal, &program.facts);
+    let literal = if shares_program {
+        let table = literal_table(context, module)?;
+        share(module, symbols, table, LITERALS);
+
+        table
+    } else {
+        module.add_global(pointer, None, LITERALS).as_pointer_value()
+    };
+    let facts = if shares_program {
+        let facts = facts::write(context, module, literal, &program.facts);
+        share(module, symbols, facts, FACTS);
+
+        facts
+    } else {
+        module.add_global(pointer, None, FACTS).as_pointer_value()
+    };
     let mut described = Vec::with_capacity(program.classes.len());
     // Where each description names the one `Json.encode` reads while a `parallel()` runs, and its class.
     let mut descriptions = Vec::new();
-    for (index, (class, layout)) in program.classes.iter().zip(&mut classes).enumerate() {
+    for (index, (class, layout)) in program.classes.iter().zip(classes.iter_mut()).enumerate().take(classes_told) {
+        layout.late.clone_from(&class.late);
+        layout.shared = settings.is_some() && class.shared;
         let json = match (&class.json, class.writes) {
             (None, None) => pointer.const_null(),
             (json, writes) => {
@@ -458,12 +559,10 @@ fn emit<'context>(
             .as_ref()
             .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
         let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
-        let drop_entry = layout.drop.as_global_value().as_pointer_value();
+        let drop_entry = layout.drop;
         // The table is written once the copy is, and takes the place of this one.
         layout.table = module.add_global(pointer, None, "table").as_pointer_value();
         described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
-        layout.late.clone_from(&class.late);
-        layout.shared = settings.is_some() && class.shared;
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
             let count = context.i64_type().const_int(1 << 62, false);
@@ -481,21 +580,37 @@ fn emit<'context>(
             let case = module.add_global(layout.object, None, "case");
             case.set_initializer(&layout.object.const_named_struct(&fields));
             case.set_linkage(Linkage::Private);
+            if let Some(symbols) = symbols {
+                share_as(case, &case_symbol(&symbols.classes[index], layout.cases.len()));
+            }
             layout.cases.push(case.as_pointer_value());
         }
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
-    let exception = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
+    let exception = if shares_program {
+        let layout = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
+        share(module, symbols, layout.table, EXCEPTIONS);
+
+        layout
+    } else {
+        ExceptionLayout::elsewhere(context, module)
+    };
     // Only a paused body's `finally` and a `__destruct` run as an object is released, so only a program with one looks
     // for what it threw.
-    let closes = program.classes.iter().any(|class| class.destructs)
-        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    let closes = closes(program);
     let copies = Copies::new(context, module, program);
-    let constructors = borrow::constructors(program);
-    let written_fields = borrow::written(program, &constructors);
-    let traces = trace::Traces::new(module);
-    for (function, value) in program.functions.iter().zip(&functions) {
-        traces.declare(context, *value, function);
+    // Only the copies that a `parallel()` runs ask what a function writes, and a program in parts has none.
+    let (constructors, written_fields) = if symbols.is_none() {
+        let constructors = borrow::constructors(program);
+        let written = borrow::written(program, &constructors);
+
+        (constructors, written)
+    } else {
+        (BTreeSet::new(), vec![BTreeSet::new(); program.functions.len()])
+    };
+    let traces = trace::Traces::new(module, holds.table());
+    for (id, function) in program.functions.iter().enumerate().filter(|(id, _)| written[*id]) {
+        traces.declare(context, functions[id], function);
     }
     let writer = |value| Writer {
         copies: &copies,
@@ -532,12 +647,17 @@ fn emit<'context>(
         closing: false,
         unwinds: Cell::new(None),
     };
-    for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
+    for (id, function) in program.functions.iter().enumerate().filter(|(id, _)| written[*id]) {
         let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
-        let written = Writer { lender, ..writer(*value) };
+        let writing = Writer { lender, ..writer(functions[id]) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
-        written.located(0);
-        written.write(function)?;
+        writing.located(0);
+        writing.write(function)?;
+    }
+    if !shares_program {
+        traces.finish();
+
+        return Ok(traces);
     }
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
@@ -545,53 +665,7 @@ fn emit<'context>(
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
     let mut names_declared = None;
-    let by_name = [
-        "sharp_eval",
-        "sharp_include",
-        "sharp_include_global",
-        "sharp_require",
-        "sharp_call_method",
-        "sharp_call_static",
-        "sharp_new_built_in",
-        "sharp_offset_get",
-        "sharp_offset_isset",
-        "sharp_offset_set",
-        "sharp_object_offset_set",
-        "sharp_iterator",
-        "sharp_offset_push",
-        "sharp_offset_unset",
-        "sharp_offset_count",
-        "sharp_offset_count_mode",
-        "sharp_call_value",
-        "sharp_call_spread",
-        "sharp_new_spread",
-        "sharp_spread",
-        "sharp_method_target",
-        "sharp_property",
-        "sharp_property_isset",
-        "sharp_new_of",
-        "sharp_load_class",
-        "sharp_constant_of",
-        "sharp_clone_object",
-        "sharp_generator",
-        "sharp_suspend",
-        "sharp_suspend_pair",
-        "sharp_suspend_from",
-        "sharp_callable",
-        "sharp_callable_method",
-        "sharp_callable_value",
-        "sharp_property_set",
-        "sharp_property_write",
-        "sharp_unpack",
-        "sharp_library_row",
-        "sharp_variable",
-        "sharp_look_step",
-    ];
-    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
-        let held = module.get_function(name);
-        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
-    });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+    if holds.calls_by_name() || calls_by_name(module) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let mut declaring = Declarations::new(context);
         let names = writer(constructor);
@@ -662,7 +736,8 @@ fn emit<'context>(
         let two = [pointer.into(), pointer.into()];
         let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
         let declare_uses = module.add_function("sharp_declare_uses", nothing.fn_type(&two, false), None);
-        for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
+        for (index, class) in program.classes.iter().enumerate() {
+            let layout = &classes[index];
             let name = names.literal(&class.name);
             if class.interface {
                 let above = names.literal(&class.above.join(&b'|'));
@@ -885,7 +960,9 @@ fn emit<'context>(
         let [plain, atomically] = exception.drops;
         atomically.replace_all_uses_with(plain);
     }
-    for ((class, layout), described) in program.classes.iter().zip(&mut classes).zip(described) {
+    for (index, ((class, layout), described)) in
+        program.classes.iter().zip(classes.iter_mut()).zip(described).enumerate()
+    {
         let drop = if shares {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
             let name = String::from_utf8_lossy(&class.name);
@@ -894,7 +971,7 @@ fn emit<'context>(
             layout.drop
         };
         let mut entries = described.to_vec();
-        entries.push(drop.as_global_value().as_pointer_value());
+        entries.push(drop);
         let method = |values: &dyn Fn(FunctionId) -> Option<PointerValue<'context>>, slot: usize| {
             let method = class.methods.get(slot).copied().flatten().and_then(values);
 
@@ -912,6 +989,9 @@ fn emit<'context>(
         global.set_initializer(&table);
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
+        if let Some(symbols) = symbols {
+            share_as(global, &table_symbol(&symbols.classes[index]));
+        }
         let placeholder = layout.table;
         // Nothing reads the placeholder after this, and a global nothing reads is in no object file.
         placeholder.replace_all_uses_with(global.as_pointer_value());
@@ -1004,6 +1084,165 @@ fn keep_arguments<'context>(
     Ok(())
 }
 
+/// What a module declares of each class or function of a program, by its number, made once the code asks for it.
+struct Each<'making, T> {
+    made: Vec<OnceCell<T>>,
+    make: Box<dyn Fn(usize) -> T + 'making>,
+}
+
+impl<'making, T> Each<'making, T> {
+    fn new(count: usize, make: impl Fn(usize) -> T + 'making) -> Self {
+        Self { made: std::iter::repeat_with(OnceCell::new).take(count).collect(), make: Box::new(make) }
+    }
+
+    /// Every one of them, already made.
+    fn of(all: Vec<T>) -> Self {
+        let count = all.len();
+        let made = all.into_iter().map(OnceCell::from).collect();
+
+        Self { made, make: Box::new(move |index| unreachable!("the program has {count} of them, and no {index}")) }
+    }
+
+    /// Those that are made.
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.made.iter_mut().filter_map(OnceCell::get_mut)
+    }
+}
+
+impl<T> std::ops::Index<usize> for Each<'_, T> {
+    type Output = T;
+
+    fn index(&self, index: usize) -> &T {
+        self.made[index].get_or_init(|| (self.make)(index))
+    }
+}
+
+/// What of a program a module holds.
+enum Holds<'parts> {
+    /// All of it.
+    All,
+    /// The code of these functions, over what another module shares.
+    Code { parts: &'parts Parts, functions: &'parts [usize] },
+    /// What the code of every function shares, and no such code. `by_name` says whether any of it calls by a name.
+    Shared { parts: &'parts Parts, by_name: bool },
+}
+
+impl<'parts> Holds<'parts> {
+    /// The symbols the modules of a program in parts find each other's functions and classes by.
+    fn symbols(&self) -> Option<&'parts Parts> {
+        match self {
+            Self::All => None,
+            Self::Code { parts, .. } | Self::Shared { parts, .. } => Some(parts),
+        }
+    }
+
+    /// Whether the module gives the trace table its first value, or only loads it, or has no use for it.
+    fn table(&self) -> trace::Table {
+        match self {
+            Self::All => trace::Table::Given,
+            Self::Code { .. } => trace::Table::Unused,
+            Self::Shared { .. } => trace::Table::Loaded,
+        }
+    }
+
+    fn calls_by_name(&self) -> bool {
+        matches!(self, Self::Shared { by_name: true, .. })
+    }
+}
+
+/// The symbols of what every part of a program shares.
+const LITERALS: &str = "table@literal";
+const FACTS: &str = "facts@";
+const EXCEPTIONS: &str = "table@exception";
+
+fn table_symbol(class: &str) -> String {
+    format!("table@{class}")
+}
+
+fn case_symbol(class: &str, case: usize) -> String {
+    format!("case@{class}.{case}")
+}
+
+/// Gives `global` the symbol the other parts of the program find it by.
+fn share_as(global: GlobalValue<'_>, symbol: &str) {
+    global.set_name(symbol);
+    global.set_linkage(Linkage::External);
+    global.set_visibility(GlobalVisibility::Hidden);
+}
+
+/// [`share_as`] of the global at `value`, in a program in parts.
+fn share<'context>(module: &Module<'context>, symbols: Option<&Parts>, value: PointerValue<'context>, symbol: &str) {
+    let global = module.get_global(&value.get_name().to_string_lossy());
+    if let (Some(_), Some(global)) = (symbols, global) {
+        share_as(global, symbol);
+    }
+}
+
+/// The functions of sharp/runtime that find what they run by its name.
+const BY_NAME: &[&str] = &[
+    "sharp_eval",
+    "sharp_include",
+    "sharp_include_global",
+    "sharp_require",
+    "sharp_call_method",
+    "sharp_call_static",
+    "sharp_new_built_in",
+    "sharp_offset_get",
+    "sharp_offset_isset",
+    "sharp_offset_set",
+    "sharp_object_offset_set",
+    "sharp_iterator",
+    "sharp_offset_push",
+    "sharp_offset_unset",
+    "sharp_offset_count",
+    "sharp_offset_count_mode",
+    "sharp_call_value",
+    "sharp_call_spread",
+    "sharp_new_spread",
+    "sharp_spread",
+    "sharp_method_target",
+    "sharp_property",
+    "sharp_property_isset",
+    "sharp_new_of",
+    "sharp_load_class",
+    "sharp_constant_of",
+    "sharp_clone_object",
+    "sharp_generator",
+    "sharp_suspend",
+    "sharp_suspend_pair",
+    "sharp_suspend_from",
+    "sharp_callable",
+    "sharp_callable_method",
+    "sharp_callable_value",
+    "sharp_property_set",
+    "sharp_property_write",
+    "sharp_unpack",
+    "sharp_library_row",
+    "sharp_variable",
+    "sharp_look_step",
+];
+
+/// The name of the module that holds one part of a program.
+const PART: &str = "part";
+
+/// Whether the module calls a function of sharp/runtime that finds what it runs by its name.
+fn calls_by_name(module: &Module<'_>) -> bool {
+    let used = |name: &&str| {
+        let held = module.get_function(name);
+        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
+    };
+
+    ["sharp_check_classes", "sharp_instance_of_named"].iter().any(used)
+        || BY_NAME.iter().any(|name| module.get_function(name).is_some())
+}
+
+/// Whether the program looks for what an object threw as it was released: only a paused body's `finally` and a
+/// `__destruct` run then.
+pub(crate) fn closes(program: &Program) -> bool {
+    program.classes.iter().any(|class| class.destructs)
+        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body))
+}
+
 /// Whether a `try` among the statements has a `finally`.
 fn has_finally(statements: &[Statement]) -> bool {
     statements.iter().any(|statement| match statement {
@@ -1074,6 +1313,18 @@ impl<'context> ExceptionLayout<'context> {
         let drops = [drop_entry, shared_drop];
 
         Ok(Self { object, table: table.as_pointer_value(), drops })
+    }
+
+    /// The layout of the exceptions whose table another module of the program holds.
+    fn elsewhere(context: &'context Context, module: &Module<'context>) -> Self {
+        let pointer = context.ptr_type(AddressSpace::default());
+        let table = module.add_global(pointer, None, EXCEPTIONS).as_pointer_value();
+
+        Self {
+            object: context.struct_type(&layouts::exception(context), false),
+            table,
+            drops: [pointer.const_null(); 2],
+        }
     }
 
     /// The function that frees an exception.
@@ -1204,7 +1455,13 @@ fn literal_object<'context>(
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, &name);
     global.set_initializer(&object);
-    global.set_linkage(Linkage::Private);
+    // The parts of a program each hold the literals they name, and the linker keeps one of each.
+    if text.len() <= 64 && module.get_name().to_bytes() == PART.as_bytes() {
+        global.set_linkage(Linkage::LinkOnceODR);
+        global.set_visibility(GlobalVisibility::Hidden);
+    } else {
+        global.set_linkage(Linkage::Private);
+    }
 
     global.as_pointer_value()
 }
@@ -1247,6 +1504,28 @@ fn declare<'context>(
     let signature = signature(context, returns, &parameters);
     let declared = module.add_function(&name, signature, Some(Linkage::Internal));
     if stops {
+        coroutine::mark(context, declared);
+    }
+
+    declared
+}
+
+/// [`declare`] of a function of a program in parts, by the `symbol` every part finds it by. `written` says whether this
+/// module holds its code.
+fn declare_as<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    function: &Function,
+    symbol: &str,
+    written: bool,
+) -> FunctionValue<'context> {
+    let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+        function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
+    let stops = function.asynchronous || function.yields.is_some();
+    let returns = if stops { Some(Type::Async) } else { function.returns };
+    let declared = module.add_function(symbol, signature(context, returns, &parameters), Some(Linkage::External));
+    declared.as_global_value().set_visibility(GlobalVisibility::Hidden);
+    if stops && written {
         coroutine::mark(context, declared);
     }
 
@@ -1442,7 +1721,8 @@ struct Layout<'context> {
     fields: Vec<Type>,
     /// [`mir::Class::late`].
     late: Vec<Unset>,
-    drop: FunctionValue<'context>,
+    /// The function that frees an object, or null where another module holds it.
+    drop: PointerValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
     /// Whether each object takes PHP's number.
@@ -1589,9 +1869,9 @@ impl<'context, 'module> Counting<'context, 'module> {
         Ok(())
     }
 
-    /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(&self, name: &str, before: u32, class: &Class) -> Result<Layout<'context>, Failure> {
-        let (fields, cyclic, numbered) = (class.fields.as_slice(), class.cyclic, class.numbered);
+    /// The layout of a class's objects.
+    fn layout(&self, before: u32, class: &Class) -> Layout<'context> {
+        let (fields, numbered) = (class.fields.as_slice(), class.numbered);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
             layouts::exception(self.context)
@@ -1603,7 +1883,27 @@ impl<'context, 'module> Counting<'context, 'module> {
         };
         let slots: Vec<BasicTypeEnum<'context>> =
             header.into_iter().chain(fields.iter().map(|kind| value_type(self.context, *kind))).collect();
-        let object = self.context.struct_type(&slots, false);
+
+        Layout {
+            object: self.context.struct_type(&slots, false),
+            header: before,
+            fields: fields.to_vec(),
+            late: Vec::new(),
+            drop: pointer.const_null(),
+            visit: pointer.const_null(),
+            numbered,
+            shared: false,
+            table: pointer.const_null(),
+            cases: Vec::new(),
+        }
+    }
+
+    /// The layout of a class's objects, and the function that releases its object fields and frees one.
+    fn class(&self, name: &str, before: u32, class: &Class) -> Result<Layout<'context>, Failure> {
+        let (fields, cyclic) = (class.fields.as_slice(), class.cyclic);
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = self.layout(before, class);
+        let object = layout.object;
         let signature = self.context.void_type().fn_type(&[pointer.into()], false);
         let drop = self.module.add_function(&format!("drop.{name}"), signature, Some(Linkage::Internal));
         let builder = self.context.create_builder();
@@ -1653,18 +1953,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.build_call(self.free, &[held.into()], "")?;
         builder.build_return(None)?;
 
-        Ok(Layout {
-            object,
-            header: before,
-            fields: fields.to_vec(),
-            late: Vec::new(),
-            drop,
-            visit,
-            numbered,
-            shared: false,
-            table: pointer.const_null(),
-            cases: Vec::new(),
-        })
+        Ok(Layout { drop: drop.as_global_value().as_pointer_value(), visit, ..layout })
     }
 }
 
@@ -1826,12 +2115,12 @@ struct Writer<'context, 'program, 'body> {
     builder: Builder<'context>,
     function: FunctionValue<'context>,
     runtime: Runtime<'context>,
-    functions: &'program [FunctionValue<'context>],
+    functions: &'program Each<'program, FunctionValue<'context>>,
     counting: &'program Counting<'context, 'program>,
     copies: &'program Copies<'context, 'program>,
     /// Whether it writes a copy.
     shared: bool,
-    classes: &'program [Layout<'context>],
+    classes: &'program Each<'program, Layout<'context>>,
     declared: &'program [Class],
     /// The locals that hold an object, with the type of each, which each return releases.
     objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
@@ -2976,7 +3265,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Whether the threads of an app share anything in the program.
     fn shares(&self) -> bool {
-        self.classes.iter().any(|class| class.shared)
+        self.served && self.declared.iter().any(|class| class.shared)
     }
 
     /// Makes app state of the objects the value holds, where the object it was written into is app state. No holder

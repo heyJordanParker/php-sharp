@@ -1067,6 +1067,11 @@ pub struct Tables {
     layouts: Vec<mir::Class>,
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
+    /// The instances of each class and interface, and what the functions of each take, as a file's lowering asks for
+    /// those of the classes it declares.
+    by_class: HashMap<Vec<u8>, OfClass>,
+    /// The number of each function that gives a `T?` held with whether it is there.
+    gives_maybe: HashSet<usize>,
     interfaces: HashMap<Vec<u8>, Declared>,
     /// The function that gives each initial value that runs code, by its class and its member's name, where the program
     /// reads initial values.
@@ -1102,6 +1107,33 @@ pub struct Tables {
     plain: HashMap<Vec<u8>, Plain>,
     /// The function that reads each constant of an interface for plain PHP, by the interface's key.
     interface_reads: HashMap<Vec<u8>, Vec<(Vec<u8>, mir::FunctionId)>>,
+}
+
+/// What [`Tables`] holds of one class: each of its instances, and each function of them with its method's name, in the
+/// order of their numbers.
+#[derive(Debug, Default)]
+struct OfClass {
+    instances: Vec<(Instance, Arc<ClassInfo>)>,
+    functions: Vec<(Instance, Vec<u8>, Arc<Signature>)>,
+}
+
+impl OfClass {
+    fn all(classes: &HashMap<Instance, Arc<ClassInfo>>, signatures: &Signatures) -> HashMap<Vec<u8>, Self> {
+        let mut all: HashMap<Vec<u8>, Self> = HashMap::default();
+        for (instance, info) in classes {
+            all.entry(instance.class.clone()).or_default().instances.push((instance.clone(), Arc::clone(info)));
+        }
+        for ((instance, name, _), signature) in signatures {
+            let held = all.entry(instance.class.clone()).or_default();
+            held.functions.push((instance.clone(), name.clone(), Arc::clone(signature)));
+        }
+        for held in all.values_mut() {
+            held.instances.sort_by_key(|(_, info)| info.id.0);
+            held.functions.sort_by_key(|(_, _, signature)| signature.id.0);
+        }
+
+        all
+    }
 }
 
 /// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
@@ -2864,6 +2896,8 @@ impl Tables {
             classes,
             layouts,
             signatures,
+            by_class: HashMap::default(),
+            gives_maybe: HashSet::default(),
             interfaces,
             slots,
             initials,
@@ -2885,6 +2919,11 @@ impl Tables {
         tables.add_struct_equalities(&structs);
         tables.key_classes();
         tables.widen_slots(&widened);
+        tables.by_class = OfClass::all(&tables.classes, &tables.signatures);
+        tables.gives_maybe = (tables.signatures.values())
+            .filter(|signature| signature.returns.is_some_and(Type::is_maybe))
+            .map(|signature| signature.id.0)
+            .collect();
 
         Ok(tables)
     }
@@ -3060,13 +3099,20 @@ impl Tables {
         root.implements.iter().find_map(|(base, _)| self.plain.get(base))
     }
 
-    /// The program of the functions [`lower`] wrote for each file.
+    /// The program of the functions [`lower`] wrote for each file, with the numbers of its functions in what plain PHP
+    /// is told of it.
     #[must_use]
-    pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
+    pub fn program(
+        &self,
+        mut functions: Vec<(mir::FunctionId, mir::Function)>,
+        told: (&mut [PlainChild], &mut [PlainMade]),
+    ) -> mir::Program {
         functions.extend(self.equality_functions.iter().cloned());
+        functions.sort_by_key(|(id, _)| id.0);
+        let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
         let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
         // A body refused part way leaves the lambdas it numbered unwritten, which nothing calls.
-        let lambdas = added.functions.iter().enumerate().map(|(index, function)| {
+        let lambdas = added.functions.iter().map(|function| {
             let unwritten = || mir::Function {
                 name: b"unwritten".to_vec(),
                 parameters: 0,
@@ -3077,21 +3123,20 @@ impl Tables {
                 body: vec![throw_uncompiled("A lambda", b"a refused method")],
             };
 
-            (mir::FunctionId(self.first_added_function + index), function.clone().unwrap_or_else(unwritten))
+            function.clone().unwrap_or_else(unwritten)
         });
-        functions.extend(lambdas);
-        functions.sort_by_key(|(id, _)| id.0);
-        let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
+        // Each file is lowered on a thread of its own, so what they add is numbered as it came.
+        let mut classes = self.layouts.clone();
+        let mut ends = vec![self.start.clone()];
+        ends.extend(self.worker.iter().flat_map(|(_, building, ending)| [building.clone(), ending.clone()]));
+        crate::order::add(&mut classes, &mut functions, &mut ends, told, (added.classes.clone(), lambdas.collect()));
         let main = mir::FunctionId(functions.len());
-        functions.push(self.start.clone());
-        let worker = self.worker.as_ref().map(|(kept, building, ending)| {
-            let start = mir::FunctionId(functions.len());
-            functions.extend([building.clone(), ending.clone()]);
+        functions.extend(ends);
+        let worker = self.worker.as_ref().map(|(kept, ..)| {
+            let start = mir::FunctionId(main.0 + 1);
 
             mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
         });
-
-        let classes = self.layouts.iter().chain(&added.classes).cloned().collect();
 
         mir::Program { classes, functions, main, worker, facts: self.facts.clone() }
     }
@@ -4624,10 +4669,10 @@ pub fn lower(
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
-        let mut instances: Vec<(&Instance, &Arc<ClassInfo>)> =
-            tables.classes.iter().filter(|(instance, _)| instance.class == key).collect();
-        instances.sort_by_key(|(_, info)| info.id.0);
-        for (instance, info) in instances {
+        let Some(held) = tables.by_class.get(&key) else {
+            continue;
+        };
+        for (instance, info) in &held.instances {
             if let Some(statics) = &info.statics {
                 functions.extend(front.statics(tables, class, instance, info, statics)?);
                 // Plain PHP reads a static property by a function of its own name, as `static$name`.
@@ -4662,14 +4707,7 @@ pub fn lower(
                 functions.push(front.iterator_read(tables, class, instance, info, function));
             }
             functions.extend(front.initials(tables, class, instance, info)?);
-            let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
-                .signatures
-                .iter()
-                .filter(|((class, _, _), _)| class == instance)
-                .map(|((_, name, _), signature)| (name, signature))
-                .collect();
-            copies.sort_by_key(|(_, signature)| signature.id.0);
-            for (name, signature) in copies {
+            for (_, name, signature) in held.functions.iter().filter(|(class, ..)| class == instance) {
                 if name == CONSTRUCTOR {
                     functions.push(front.constructor(tables, class, instance, signature)?);
                     continue;
@@ -4701,14 +4739,8 @@ pub fn lower(
             .collect();
         below.sort_by_key(|(_, info)| info.id.0);
         for (instance, _) in below {
-            let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
-                .signatures
-                .iter()
-                .filter(|((held, name, _), _)| held == instance && late.contains(name))
-                .map(|((_, name, _), signature)| (name, signature))
-                .collect();
-            copies.sort_by_key(|(_, signature)| signature.id.0);
-            for (name, signature) in copies {
+            let held = tables.by_class.get(&instance.class).into_iter().flat_map(|held| &held.functions);
+            for (_, name, signature) in held.filter(|(held, name, _)| held == instance && late.contains(name)) {
                 front.late_self.replace(Some(instance.clone()));
                 for method in methods_of(class).filter(|method| method.is_named(name)) {
                     let owner = class.name.value;
@@ -4733,14 +4765,8 @@ pub fn lower(
         for case in cases {
             let name = case.item.name().value;
             let key = [front.key(class).as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
-            let mut copies: Vec<(&Instance, &Vec<u8>, &Arc<Signature>)> = tables
-                .signatures
-                .iter()
-                .filter(|((instance, method, _), _)| instance.class == key && method != CONSTRUCTOR)
-                .map(|((instance, method, _), signature)| (instance, method, signature))
-                .collect();
-            copies.sort_by_key(|(_, _, signature)| signature.id.0);
-            for (instance, method, signature) in copies {
+            let held = tables.by_class.get(&key).into_iter().flat_map(|held| &held.functions);
+            for (instance, method, signature) in held.filter(|(_, method, _)| method != CONSTRUCTOR) {
                 // The method of the case's block, and else the one of the machine's body.
                 let found = moves_of(class, case)
                     .find_map(|(_, members)| runs_of(members, class.name.value).find(|runs| runs.is_named(method)));
@@ -4760,14 +4786,7 @@ pub fn lower(
             let owner = (&interface.name, &interface.members);
             functions.push(front.constant_read(tables, owner, None, name, *read)?);
         }
-        let mut copies: Vec<(&Instance, &Vec<u8>, &Arc<Signature>)> = tables
-            .signatures
-            .iter()
-            .filter(|((instance, _, _), _)| instance.class == key)
-            .map(|((instance, name, _), signature)| (instance, name, signature))
-            .collect();
-        copies.sort_by_key(|(_, _, signature)| signature.id.0);
-        for (instance, name, signature) in copies {
+        for (instance, name, signature) in tables.by_class.get(&key).into_iter().flat_map(|held| &held.functions) {
             let given = runs_of(&interface.members, interface.name.value)
                 .filter(|method| declared.defaults.contains(name) && method.is_named(name));
             for method in given {
@@ -16438,11 +16457,7 @@ fn gives_maybe(body: &Body<'_>, value: &mir::Expression) -> bool {
     match value {
         mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
         mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
-        mir::Expression::Call(id, _) => body
-            .tables
-            .signatures
-            .values()
-            .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
+        mir::Expression::Call(id, _) => body.tables.gives_maybe.contains(&id.0),
         _ => false,
     }
 }

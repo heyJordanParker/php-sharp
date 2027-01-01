@@ -35,6 +35,27 @@ pub struct Offsets<'links> {
     pub count: usize,
     /// The functions of the packages, which a call the program of PHP# writes by name is joined to.
     pub links: Option<&'links [Linked]>,
+    /// What gives each class and each function another number, in place of moving them all as far.
+    pub(crate) numbers: Option<&'links dyn Numbers>,
+}
+
+/// Gives a class and a function the number that stands for it elsewhere.
+pub(crate) trait Numbers {
+    fn class(&self, class: usize) -> usize;
+    fn function(&self, function: usize) -> usize;
+}
+
+impl<'links> Offsets<'links> {
+    /// Renumbers each of the program's `count` classes, and each function, by `numbers`.
+    pub(crate) fn by(numbers: &'links dyn Numbers, count: usize) -> Self {
+        Self { classes: 0, functions: 0, slots: 0, count, links: None, numbers: Some(numbers) }
+    }
+}
+
+impl std::fmt::Debug for dyn Numbers + '_ {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Numbers")
+    }
 }
 
 /// A function of a package that a program of PHP# calls.
@@ -55,7 +76,7 @@ pub struct Linked {
 
 impl Offsets<'_> {
     fn class(self, class: &mut ClassId) {
-        class.0 += self.classes;
+        class.0 = self.numbers.map_or_else(|| class.0 + self.classes, |numbers| numbers.class(class.0));
     }
 
     fn classes(self, classes: &mut [ClassId]) {
@@ -64,15 +85,17 @@ impl Offsets<'_> {
         }
     }
 
-    fn function(self, function: &mut FunctionId) {
-        function.0 += self.functions;
+    pub(crate) fn function(self, function: &mut FunctionId) {
+        function.0 = self.numbers.map_or_else(|| function.0 + self.functions, |numbers| numbers.function(function.0));
     }
 
     /// A tag of an exception class of the program, which the built-in ones come before.
     fn tag(self, tag: &mut u64) {
         let first = Exception::ALL.len() as u64;
         if (first..first + self.count as u64).contains(tag) {
-            *tag += self.classes as u64;
+            let mut class = ClassId((*tag - first) as usize);
+            self.class(&mut class);
+            *tag = Exception::tag_of(class);
         }
     }
 }
@@ -87,7 +110,7 @@ pub fn shift(classes: &mut [Class], functions: &mut [Function], offsets: Offsets
     }
 }
 
-fn shift_class(class: &mut Class, offsets: Offsets<'_>) {
+pub(crate) fn shift_class(class: &mut Class, offsets: Offsets<'_>) {
     let mut methods = vec![None; offsets.slots];
     methods.append(&mut class.methods);
     class.methods = methods;
@@ -131,16 +154,19 @@ fn shift_json(json: &mut Json<JsonRead>, offsets: Offsets<'_>) {
     }
 }
 
-fn shift_taken(taken: &mut Taken, offsets: Offsets<'_>) {
+pub(crate) fn shift_taken(taken: &mut Taken, offsets: Offsets<'_>) {
     if let Some(default) = &mut taken.default {
         expression(default, offsets);
     }
     if let Some(ClassCheck { classes, .. }) = &mut taken.object {
         offsets.classes(classes);
     }
+    if let Some(convert) = &mut taken.convert {
+        offsets.function(convert);
+    }
 }
 
-fn statements(list: &mut [Statement], offsets: Offsets<'_>) {
+pub(crate) fn statements(list: &mut [Statement], offsets: Offsets<'_>) {
     for found in list {
         statement(found, offsets);
     }
@@ -558,6 +584,7 @@ pub fn join(
         slots: program.classes.iter().map(|class| class.methods.len()).max().unwrap_or(0),
         count: classes.len(),
         links: None,
+        numbers: None,
     };
     shift(&mut classes, &mut functions, base);
     let signed: std::collections::BTreeMap<usize, &Vec<Taken>> =
@@ -583,7 +610,7 @@ pub fn join(
     let mut links = with_inherited(links, &classes);
     settle(&mut links, &below, children);
     let links = with_children(links, children);
-    let linking = Offsets { classes: 0, functions: 0, slots: 0, count: 0, links: Some(&links) };
+    let linking = Offsets { classes: 0, functions: 0, slots: 0, count: 0, links: Some(&links), numbers: None };
     for function in &mut program.functions {
         statements(&mut function.body, linking);
     }

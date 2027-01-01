@@ -2644,10 +2644,13 @@ dependencies = [
  "mago-syntax",
  "mago-word",
  "object 0.37.3",
+ "rayon",
  "sharp-runtime",
  "stacker",
  "tempfile",
+ "tracing",
  "workspace-hack",
+ "xxhash-rust",
 ]
 
 [[package]]

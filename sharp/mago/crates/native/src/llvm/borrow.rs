@@ -258,6 +258,14 @@ enum Node<'body> {
     Expression(&'body Expression),
 }
 
+/// Whether an expression of the statements, at any depth, is one that `asks` holds for.
+pub(crate) fn holds(statements: &[Statement], asks: &dyn Fn(&Expression) -> bool) -> bool {
+    let mut held = false;
+    each_in(statements, &mut |node| held = held || matches!(node, Node::Expression(expression) if asks(expression)));
+
+    held
+}
+
 /// Calls `found` on each statement and each expression of the statements, at any depth.
 fn each_in<'body>(statements: &'body [Statement], found: &mut dyn FnMut(Node<'body>)) {
     for statement in statements {

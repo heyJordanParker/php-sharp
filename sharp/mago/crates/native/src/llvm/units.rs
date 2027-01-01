@@ -4,23 +4,42 @@
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::c_void;
 use std::path::Path;
-use std::thread::Scope;
-use std::thread::ScopedJoinHandle;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
+use inkwell::AddressSpace;
 use inkwell::GlobalVisibility;
+use inkwell::builder::BuilderError;
 use inkwell::context::Context;
+use inkwell::llvm_sys::prelude::LLVMContextRef;
 use inkwell::llvm_sys::prelude::LLVMModuleRef;
 use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
+use inkwell::targets::TargetMachine;
+use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValue;
 use mago_hash::HashMap;
 
+use super::Effort;
+use super::Holds;
+use super::PART;
+use super::calls_by_name;
+use super::emit;
 use super::machine;
 use super::trace;
+use crate::mir::Program;
+use crate::parts::Parts;
+
+/// A module split into units, which split.cpp holds.
+#[repr(C)]
+struct Split {
+    _held: [u8; 0],
+}
 
 unsafe extern "C" {
     fn sharp_split(
@@ -28,9 +47,10 @@ unsafe extern "C" {
         most: usize,
         least: usize,
         outside: *const c_char,
-        ready: unsafe extern "C" fn(*mut c_void, usize, *const c_char, usize),
-        user: *mut c_void,
-    ) -> usize;
+        count: *mut usize,
+    ) -> *mut Split;
+    fn sharp_split_unit(split: *const Split, unit: usize, into: LLVMContextRef) -> LLVMModuleRef;
+    fn sharp_split_free(split: *mut Split);
     fn sharp_archive(
         path: *const c_char,
         names: *const *const c_char,
@@ -53,43 +73,53 @@ struct Written {
     functions: Vec<trace::Sampled>,
 }
 
-/// The threads of the units, as the split starts them.
-struct Starting<'scope, 'env> {
-    scope: &'scope Scope<'scope, 'env>,
-    running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
-    failed: Option<String>,
-}
+/// The split of a module, which each unit's thread reads its own part of.
+struct Units(*mut Split);
 
-unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char, length: usize) {
-    // SAFETY: `user` is the `Starting` that `write` hands the split, which nothing else holds while the split runs.
-    let starting = unsafe { &mut *user.cast::<Starting<'_, '_>>() };
-    // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
-    let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
-    let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode)) {
-        Ok(handle) => starting.running.push(handle),
-        Err(error) => starting.failed = Some(error.to_string()),
+// SAFETY: a split never changes once it is made, and a read of it writes only into the reader's own context.
+unsafe impl Sync for Units {}
+
+impl Drop for Units {
+    fn drop(&mut self) {
+        // SAFETY: `sharp_split` made the split, and nothing reads it once its one owner goes.
+        unsafe { sharp_split_free(self.0) };
     }
 }
 
-/// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8]) -> Result<Written, String> {
-    let (_, machine) = machine()?;
+/// Optimizes the unit `index`, and writes its object.
+fn compile(units: &Units, index: usize, effort: Effort<'_>) -> Result<Written, String> {
+    let (_, machine) = machine(effort)?;
     let context = Context::create();
-    let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
-    let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
-    module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+    // SAFETY: the split outlives every unit's thread, and the module joins the context it was read into.
+    let module = unsafe {
+        let read = sharp_split_unit(units.0, index, context.raw());
+        if read.is_null() {
+            return Err(format!("LLVM can't read the unit {index}."));
+        }
+
+        Module::new(read)
+    };
+
+    finished(&module, &machine, effort, true)
+}
+
+/// Optimizes the module, and writes its object. `shows` says whether each of its functions gets a symbol, as the table
+/// of another object names it by.
+fn finished(module: &Module<'_>, machine: &TargetMachine, effort: Effort<'_>, shows: bool) -> Result<Written, String> {
+    module.run_passes(effort.passes(), machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     // The table of another object names each function that stays by its symbol.
-    for function in module.get_functions() {
+    for function in module.get_functions().filter(|_| shows) {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
             function.set_linkage(Linkage::External);
             function.as_global_value().set_visibility(GlobalVisibility::Hidden);
         }
     }
-    let object = machine.write_to_memory_buffer(&module, FileType::Object).map_err(|message| message.to_string())?;
+    let object = machine.write_to_memory_buffer(module, FileType::Object).map_err(|message| message.to_string())?;
     // The object's own labels, such as the one that starts its code, are no function of the module.
     let held = |function: &trace::Sampled| {
-        module.get_function(&function.name).is_some_and(|held| held.count_basic_blocks() > 0)
+        module
+            .get_function(&function.name)
+            .is_some_and(|held| held.count_basic_blocks() > 0 && held.get_linkage() == Linkage::External)
     };
     let functions = trace::read(object.as_slice())?.into_iter().filter(held).collect();
 
@@ -98,39 +128,41 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
 
 /// Writes `module`, which holds no table of the code, as the archive `object`. The units split off it are written on a
 /// thread each, and one more object holds the table, which says where the code of each is.
-pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
+pub(super) fn write(
+    module: Module<'_>,
+    listed: &HashMap<String, trace::Listed>,
+    effort: Effort<'_>,
+    object: &Path,
+) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
+    let mut count = 0;
+    // SAFETY: the module is whole and nothing else reads it while it splits.
+    let units = Units(unsafe { sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), &raw mut count) });
+    if units.0.is_null() {
+        return Err("LLVM can't split the module into units.".to_owned());
+    }
+    // Each unit reads its own copy, and the whole module is let go beside them.
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, running: Vec::new(), failed: None };
-        // SAFETY: the module is whole and nothing else reads it while it splits.
-        let units = unsafe {
-            sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
-        };
-        // Each unit holds its own copy, so the module's memory is free for the units to use.
-        drop(module);
-        if units == 0 {
-            return Err("LLVM can't split the module into units.".to_owned());
-        }
-        if let Some(failed) = starting.failed {
-            return Err(failed);
-        }
-        starting
-            .running
-            .into_iter()
-            .map(|handle| handle.join().map_err(|_| "a unit's thread panicked".to_owned())?)
-            .collect()
-    })?;
+        let running = (0..count)
+            .map(|index| {
+                let units = &units;
 
-    let (triple, machine) = machine()?;
-    let context = Context::create();
-    let table = context.create_module("trace");
-    table.set_triple(&triple);
-    table.set_data_layout(&machine.get_target_data().get_data_layout());
+                std::thread::Builder::new()
+                    .name(format!("native-unit-{index}"))
+                    .spawn_scoped(scope, move || compile(units, index, effort))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        drop(module);
+
+        running.into_iter().map(|handle| handle.join().map_err(|_| "a unit's thread panicked".to_owned())?).collect()
+    })?;
+    drop(units);
+
     let functions: Vec<trace::Sampled> =
         written.iter_mut().flat_map(|unit| std::mem::take(&mut unit.functions)).collect();
-    trace::write(listed, &context, &table, &functions)?;
-    let table = machine.write_to_memory_buffer(&table, FileType::Object).map_err(|message| message.to_string())?;
+    let table = table(listed, &functions, effort)?;
 
     let mut members: Vec<(CString, &[u8])> = Vec::new();
     for (index, unit) in written.iter().enumerate() {
@@ -157,4 +189,211 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
     }
 
     Ok(())
+}
+
+/// The object of the runtime's image that starts a program: a `main` that calls the one whose address the slot holds.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn start_object(slot: &str) -> Result<Vec<u8>, String> {
+    let (triple, machine) = machine(Effort::Publish)?;
+    let context = Context::create();
+    let module = context.create_module("start");
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let pointer = context.ptr_type(AddressSpace::default());
+    let status = context.i32_type();
+    let held = module.add_global(context.i64_type(), None, slot);
+    // A value other than zero, so the slot has a place in the file.
+    held.set_initializer(&context.i64_type().const_int(1, false));
+    let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(main, "entry"));
+    let called = || -> Result<(), BuilderError> {
+        let found = builder.build_load(pointer, held.as_pointer_value(), "")?.into_pointer_value();
+        let arguments: Vec<BasicMetadataValueEnum<'_>> = main.get_param_iter().map(Into::into).collect();
+        let given = builder.build_indirect_call(main.get_type(), found, &arguments, "")?;
+        let given = given.try_as_basic_value().basic();
+        builder.build_return(given.as_ref().map(|given| given as &dyn BasicValue<'_>))?;
+
+        Ok(())
+    };
+    called().map_err(|error| error.to_string())?;
+    let object = machine.write_to_memory_buffer(&module, FileType::Object).map_err(|message| message.to_string())?;
+
+    Ok(object.as_slice().to_vec())
+}
+
+/// The object of the table of `functions`.
+fn table(
+    listed: &HashMap<String, trace::Listed>,
+    functions: &[trace::Sampled],
+    effort: Effort<'_>,
+) -> Result<MemoryBuffer<'static>, String> {
+    let (triple, machine) = machine(effort)?;
+    let context = Context::create();
+    let table = context.create_module("trace");
+    table.set_triple(&triple);
+    table.set_data_layout(&machine.get_target_data().get_data_layout());
+    trace::write(listed, &context, &table, functions)?;
+
+    machine.write_to_memory_buffer(&table, FileType::Object).map_err(|message| message.to_string())
+}
+
+/// A part of a program as its object's folder keeps it beside the object: whether it calls anything by its name, then
+/// what its debug information says of each function.
+struct Kept {
+    object: PathBuf,
+    by_name: bool,
+    functions: Vec<trace::Sampled>,
+    listed: Vec<(String, trace::Listed)>,
+}
+
+/// How many objects the folder keeps for each that a build links, so the builds of a few programs of one project, and a
+/// change that is taken back, find theirs.
+const KEPT: usize = 4;
+
+/// The paths of the object and of what is kept beside it of the part with this key.
+fn paths(folder: &Path, key: &[u8]) -> (PathBuf, PathBuf) {
+    let name: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+
+    (folder.join(format!("{name}.o")), folder.join(format!("{name}.said")))
+}
+
+/// The part an earlier build left in `folder` under `key`.
+fn kept(folder: &Path, key: &[u8]) -> Option<Kept> {
+    let (object, beside) = paths(folder, key);
+    let bytes = std::fs::read(beside).ok()?;
+    let (by_name, rest) = bytes.split_first()?;
+    let (functions, listed) = trace::said(rest)?;
+
+    object.is_file().then_some(Kept { object, by_name: *by_name != 0, functions, listed })
+}
+
+/// Writes `bytes` to `path` in one step, so a build that is stopped leaves no half of a file.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let partial = path.with_extension(format!("{}.partial", std::process::id()));
+    std::fs::write(&partial, bytes)
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|error| format!("{} could not be written: {error}.", path.display()))
+}
+
+/// Writes the module of what `holds` says of the program, and keeps its object in `folder` under `key`.
+fn write_part(
+    program: &Program,
+    settings: Option<&[u8]>,
+    holds: &Holds<'_>,
+    effort: Effort<'_>,
+    (folder, key): (&Path, &[u8]),
+) -> Result<Kept, String> {
+    let (triple, machine) = machine(effort)?;
+    let context = Context::create();
+    let module = context.create_module(PART);
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let traces = emit(&context, &module, program, settings, holds).map_err(|failure| failure.0)?;
+    if cfg!(debug_assertions) {
+        module.verify().map_err(|message| message.to_string())?;
+    }
+    let by_name = calls_by_name(&module);
+    let listed = traces.into_listed();
+    let written = finished(&module, &machine, effort, false)?;
+    let (object, beside) = paths(folder, key);
+    write_whole(&object, &written.object)?;
+    let mut bytes = vec![u8::from(by_name)];
+    trace::say(&written.functions, &listed, &mut bytes);
+    write_whole(&beside, &bytes)?;
+
+    Ok(Kept { object, by_name, functions: written.functions, listed: listed.into_iter().collect() })
+}
+
+/// Writes the object of each part whose key `folder` holds none for, and gives the objects of the whole program.
+pub(super) fn write_parts(
+    program: &Program,
+    settings: Option<&[u8]>,
+    parts: &Parts,
+    effort: Effort<'_>,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(folder).map_err(|error| format!("{} could not be made: {error}.", folder.display()))?;
+    let mut all: Vec<Option<Kept>> = parts.parts.iter().map(|(_, key)| kept(folder, key)).collect();
+    // The longest first, so no thread starts on one when the others are done.
+    let mut missing: Vec<usize> = (0..all.len()).filter(|index| all[*index].is_none()).collect();
+    missing.sort_by_key(|index| std::cmp::Reverse(parts.parts[*index].0.len()));
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let work = || -> Result<Vec<(usize, Kept)>, String> {
+        let mut written = Vec::new();
+        while let Some(&index) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (functions, key) = &parts.parts[index];
+            let holds = Holds::Code { parts, functions };
+            written.push((index, write_part(program, settings, &holds, effort, (folder, key))?));
+        }
+
+        Ok(written)
+    };
+    std::thread::scope(|scope| -> Result<(), String> {
+        let running = (1..cores.min(missing.len()))
+            .map(|index| std::thread::Builder::new().name(format!("native-part-{index}")).spawn_scoped(scope, work))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let mut written = work()?;
+        for thread in running {
+            written.extend(thread.join().map_err(|_| "A part's compile ended early.".to_owned())??);
+        }
+        for (index, part) in written {
+            all[index] = Some(part);
+        }
+
+        Ok(())
+    })?;
+    let mut all: Vec<Kept> = all.into_iter().flatten().collect();
+
+    // What the parts share holds the names of the program where any of them calls by one.
+    let by_name = all.iter().any(|part| part.by_name);
+    let key = [parts.shared.as_slice(), &[u8::from(by_name)]].concat();
+    all.push(match kept(folder, &key) {
+        Some(shared) => shared,
+        None => write_part(program, settings, &Holds::Shared { parts, by_name }, effort, (folder, &key))?,
+    });
+    let mut objects: Vec<PathBuf> = all.iter().map(|part| part.object.clone()).collect();
+    objects.push(write_table(&mut all, effort, folder)?);
+    forget(folder, &objects);
+
+    Ok(objects)
+}
+
+/// Writes the object of the trace table of all the parts.
+fn write_table(all: &mut [Kept], effort: Effort<'_>, folder: &Path) -> Result<PathBuf, String> {
+    let mut said = Vec::new();
+    for part in all.iter() {
+        said.extend(part.object.as_os_str().as_encoded_bytes());
+    }
+    let (path, _) = paths(folder, &xxhash_rust::xxh3::xxh3_128(&said).to_be_bytes());
+    if path.is_file() {
+        return Ok(path);
+    }
+    let functions: Vec<trace::Sampled> = all.iter_mut().flat_map(|part| std::mem::take(&mut part.functions)).collect();
+    let listed: HashMap<String, trace::Listed> =
+        all.iter_mut().flat_map(|part| std::mem::take(&mut part.listed)).collect();
+    write_whole(&path, table(&listed, &functions, effort)?.as_slice())?;
+
+    Ok(path)
+}
+
+/// Deletes the objects no build used for the longest, once the folder holds [`KEPT`] for each of `linked`.
+fn forget(folder: &Path, linked: &[PathBuf]) {
+    let held: Vec<PathBuf> =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    if held.len() <= linked.len() * 2 * KEPT {
+        return;
+    }
+    let mut old: Vec<(std::time::SystemTime, PathBuf)> = held
+        .into_iter()
+        .filter(|path| !linked.contains(&path.with_extension("o")))
+        .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+        .collect();
+    old.sort();
+    // One that can't be deleted stays for the next build.
+    for (_, path) in old.iter().take(old.len().saturating_sub(linked.len() * 2)) {
+        let _ = std::fs::remove_file(path);
+    }
 }

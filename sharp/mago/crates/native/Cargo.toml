@@ -16,7 +16,7 @@ workspace = true
 
 [features]
 # LLVM and lld, which sharp/llvm/build installs and LLVM_SYS_231_PREFIX names. No released binary takes it.
-llvm = ["dep:inkwell", "dep:cc", "dep:addr2line", "dep:object"]
+llvm = ["dep:inkwell", "dep:cc", "dep:addr2line", "dep:object", "dep:rayon", "dep:tracing", "dep:xxhash-rust"]
 # The interpreter, which holds PHP's values as sharp/runtime does. No `mago` takes it: the runtime is the native
 # program's own, with an allocator of its own.
 interpret = ["dep:sharp-runtime", "dep:stacker"]
@@ -58,6 +58,9 @@ mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true }
 mago-syntax = { workspace = true, features = ["serde"] }
 mago-word = { workspace = true }
+rayon = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+xxhash-rust = { workspace = true, optional = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 sharp-runtime = { path = "../../../runtime", optional = true }
 stacker = { workspace = true, optional = true }

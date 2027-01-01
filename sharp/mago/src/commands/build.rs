@@ -5,11 +5,15 @@ use std::process::ExitCode;
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_database::file::FileType;
+
 use mago_reporting::ReportingFormat;
+use mago_syntax::dialect::Dialect;
 
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
+use crate::commands::built::Built;
 use crate::commands::changes::Changes;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
@@ -117,6 +121,28 @@ impl BuildCommand {
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
+        if let Some(built) = outcome.carries.built.take() {
+            tracing::info!("No issues found.");
+            tracing::info!("No files found to lint.");
+            outcome.carries.tests = tests;
+            #[cfg(feature = "native")]
+            if writes {
+                outcome.exit_code = write_executable_again(&built, configuration, color_choice)?;
+
+                return Ok(outcome);
+            }
+            if let Some(summary) = summary {
+                tracing::info!("{summary}");
+            }
+
+            return Ok(outcome);
+        }
+        // The linter reads the plain PHP files alone, and what it says of one is no part of what a build keeps.
+        let clean = outcome.carries.clean.take().filter(|_| {
+            files.as_ref().is_some_and(|files| {
+                files.iter().all(|file| file.file_type != FileType::Host || Dialect::of(file).is_sharp())
+            })
+        });
 
         let lint = LintCommand {
             path: path.clone(),
@@ -143,10 +169,18 @@ impl BuildCommand {
         } else if outcome.exit_code == ExitCode::SUCCESS {
             #[cfg(feature = "native")]
             {
-                outcome.exit_code = write_executable(server.map(|kept| kept.0), configuration, color_choice)?;
+                let server = server.map(|kept| kept.0);
+                outcome.exit_code = write_executable(server, configuration.clone(), color_choice)?;
             }
         } else {
             server.into_iter().for_each(|kept| kept.0.leak());
+        }
+        if let Some((marker, tests)) = clean.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
+            #[cfg(feature = "native")]
+            let program = if writes { crate::commands::native::stamp(&configuration) } else { Vec::new() };
+            #[cfg(not(feature = "native"))]
+            let program = Vec::new();
+            Built { tests, program }.write(&configuration, marker);
         }
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS && !writes) {
             tracing::info!("{summary}");
@@ -175,6 +209,22 @@ pub(crate) fn watch(
 /// This command line without its `--watch`, which each save runs.
 pub(crate) fn without_watch() -> Vec<OsString> {
     std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
+}
+
+/// Says what the last build wrote, when `built` says the executable is the one it wrote, and else writes it again.
+#[cfg(feature = "native")]
+fn write_executable_again(
+    built: &Built,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let stamp = crate::commands::native::stamp(&configuration);
+    if configuration.publishing || stamp.is_empty() || stamp != built.program {
+        return write_executable(None, configuration, color_choice);
+    }
+    crate::commands::native::say_built(&configuration.source.workspace);
+
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Compiles the console project into its one executable, from the analysis this build holds.

@@ -1788,6 +1788,21 @@ impl CodebaseMetadata {
         })
     }
 
+    /// The key of each class-like with a method marked `attribute`, its own or one of a type above it, so a walk of them
+    /// decodes no other class-like.
+    #[must_use]
+    pub fn class_likes_with_method_marked(&self, attribute: Word) -> WordSet {
+        let mut marked = WordSet::default();
+        for method in self.methods_with_attribute(attribute).into_iter().flatten() {
+            let class = method.get_class_name();
+            if marked.insert(class) {
+                marked.extend(self.all_class_like_descendants.get(&class).into_iter().flatten().copied());
+            }
+        }
+
+        marked
+    }
+
     /// Whether the file `file_id` is one of an application's own, of a folder whose nearest `composer.json` does not say
     /// `"type": "library"`.
     #[inline]

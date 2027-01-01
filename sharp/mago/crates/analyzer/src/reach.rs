@@ -118,7 +118,7 @@ pub struct Unbound {
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
 /// The attribute that marks a method as a test.
-const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+const TEST_ATTRIBUTE: &str = "Sharp\\Testing\\Test";
 
 /// What the walk of each test of a codebase found.
 #[derive(Debug, Default)]
@@ -145,9 +145,9 @@ pub struct TestHash {
 #[must_use]
 pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
     let classes: Vec<&ClassLikeMetadata> = codebase
-        .class_likes
-        .keys()
-        .filter_map(|class| codebase.get_class_like(*class))
+        .class_likes_with_method_marked(word(TEST_ATTRIBUTE))
+        .into_iter()
+        .filter_map(|class| codebase.get_class_like(class))
         .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
         .collect();
     if classes.is_empty() {
@@ -169,7 +169,7 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
                     let test = metadata
                         .attributes
                         .iter()
-                        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
+                        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE.as_bytes()))?;
 
                     let (test, refusals) =
                         test_of(graph, &services, class, *method, metadata, !test.arguments.is_empty());

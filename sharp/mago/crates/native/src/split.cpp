@@ -2,6 +2,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
@@ -10,7 +11,6 @@
 #include "llvm/Object/ArchiveWriter.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
-#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <cstdint>
 #include <string>
@@ -63,15 +63,26 @@ bool isDefinition(const GlobalValue &value) {
 
 } // namespace
 
-// Writes the bitcode of each unit to `ready`, one after the other, and gives how many units there are: as many as
-// there are `least` instructions in the module, and `most` at the most. A unit holds the definitions of its
-// functions, and of the globals that its functions use first. The one global named `outside`, which another module
-// defines, is a declaration in each. Gives 0 when it can't: when the module holds an alias.
-extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, const char *outside,
-                              void (*ready)(void *, size_t, const char *, size_t), void *user) {
+// How a module splits: the bitcode of the whole of it, and the unit of each of its functions and globals, in the order
+// the module holds them, which its bitcode keeps.
+struct Split {
+  SmallVector<char, 0> bitcode;
+  std::vector<uint8_t> functions;
+  std::vector<uint8_t> globals;
+  size_t units;
+};
+
+// The unit of a declaration, and of the one global another module defines, which is a declaration in every unit.
+constexpr uint8_t Nowhere = 0xff;
+constexpr uint8_t Outside = 0xfe;
+
+// Splits the module into as many units as there are `least` instructions in it, and `most` at the most. A unit holds
+// the definitions of its functions, and of the globals that its functions use first. The one global named `outside`,
+// which another module defines, is a declaration in each. Gives null when it can't: when the module holds an alias.
+extern "C" Split *sharp_split(LLVMModuleRef source, size_t most, size_t least, const char *outside, size_t *count) {
   Module &module = *unwrap(source);
   if (most == 0 || most > 64 || least == 0 || !module.alias_empty() || !module.ifunc_empty()) {
-    return 0;
+    return nullptr;
   }
   StringRef except(outside);
 
@@ -125,40 +136,72 @@ extern "C" size_t sharp_split(LLVMModuleRef source, size_t most, size_t least, c
     promote(variable);
   }
 
-  for (size_t unit = 0; unit < units; unit++) {
-    ValueToValueMapTy map;
-    std::unique_ptr<Module> part = CloneModule(module, map, [&](const GlobalValue *value) {
-      auto at = home.find(value);
-      return at != home.end() && at->second == unit;
-    });
-    // What the unit declares and never uses is left out, with the information of the code it would name.
-    for (Function &function : make_early_inc_range(*part)) {
-      if (!function.isDeclaration()) {
-        continue;
-      }
-      if (function.use_empty() && !function.isIntrinsic()) {
-        function.eraseFromParent();
-      } else {
-        function.clearMetadata();
-      }
-    }
-    for (GlobalVariable &variable : make_early_inc_range(part->globals())) {
-      if (!variable.isDeclaration()) {
-        continue;
-      }
-      if (variable.use_empty()) {
-        variable.eraseFromParent();
-      } else {
-        variable.clearMetadata();
-      }
-    }
-    SmallVector<char, 0> bytes;
-    raw_svector_ostream stream(bytes);
-    WriteBitcodeToFile(*part, stream);
-    ready(user, unit, bytes.data(), bytes.size());
+  auto *split = new Split();
+  split->units = units;
+  auto unit = [&](const GlobalValue &value) {
+    auto at = home.find(&value);
+    return at == home.end() ? Nowhere : uint8_t(at->second);
+  };
+  for (const Function &function : module) {
+    split->functions.push_back(unit(function));
   }
-  return units;
+  for (const GlobalVariable &variable : module.globals()) {
+    split->globals.push_back(variable.getName() == except ? Outside : unit(variable));
+  }
+  raw_svector_ostream stream(split->bitcode);
+  WriteBitcodeToFile(module, stream);
+  *count = units;
+  return split;
 }
+
+// Reads `unit` of the split into `into`: the code of its functions alone, which the bitcode of every other function is
+// passed over for. Several threads read one split at once, each into a context of its own. Gives null when the
+// bitcode can't be read.
+extern "C" LLVMModuleRef sharp_split_unit(const Split *split, size_t unit, LLVMContextRef into) {
+  MemoryBufferRef bytes(StringRef(split->bitcode.data(), split->bitcode.size()), "unit");
+  Expected<std::unique_ptr<Module>> read = getLazyBitcodeModule(bytes, *unwrap(into));
+  if (!read) {
+    errs() << "could not read a unit: " << toString(read.takeError()) << "\n";
+    return nullptr;
+  }
+  std::unique_ptr<Module> part = std::move(*read);
+  size_t at = 0;
+  for (Function &function : *part) {
+    uint8_t home = split->functions[at++];
+    if (home != Nowhere && home != unit) {
+      function.deleteBody();
+      function.setComdat(nullptr);
+    }
+  }
+  at = 0;
+  for (GlobalVariable &variable : part->globals()) {
+    uint8_t home = split->globals[at++];
+    if (home != Nowhere && home != unit) {
+      variable.setInitializer(nullptr);
+      variable.setLinkage(GlobalValue::ExternalLinkage);
+      variable.setComdat(nullptr);
+      variable.clearMetadata();
+    }
+  }
+  if (Error failed = part->materializeAll()) {
+    errs() << "could not read a unit's code: " << toString(std::move(failed)) << "\n";
+    return nullptr;
+  }
+  // What the unit declares and never uses is left out.
+  for (GlobalVariable &variable : make_early_inc_range(part->globals())) {
+    if (variable.isDeclaration() && variable.use_empty()) {
+      variable.eraseFromParent();
+    }
+  }
+  for (Function &function : make_early_inc_range(*part)) {
+    if (function.isDeclaration() && function.use_empty() && !function.isIntrinsic()) {
+      function.eraseFromParent();
+    }
+  }
+  return wrap(part.release());
+}
+
+extern "C" void sharp_split_free(Split *split) { delete split; }
 
 // Writes the archive at `path` of the objects, each as its name, its bytes and its length. Returns 0, or 1 when it
 // can't.

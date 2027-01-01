@@ -74,6 +74,7 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
+use crate::commands::built::Built;
 use crate::commands::compile::Loaded;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
@@ -307,6 +308,7 @@ impl AnalyzeCommand {
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
         // files or standard input compiles only the hosts' folder.
         let mut compile_summary = None;
+        let mut marker = None;
         let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
             let extension_hosts = compile_for_hosts(&configuration)?.0;
             let external_analyzer = start_external_analyzer(
@@ -336,6 +338,22 @@ impl AnalyzeCommand {
                 return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
             }
             compile_summary = Some(outcome.summary().to_owned());
+            marker = outcome.marker().filter(|_| {
+                self.keeps_hosts_run
+                    && !self.reporting.fix
+                    && !configuration.extension_hosts.values().any(|host| host.enabled)
+            });
+            // Nothing changed since a build that found nothing, so there is nothing to find.
+            if let (Loaded::Unchanged(_), Some(marker)) = (&loaded, marker)
+                && let Some(mut built) = Built::read(&configuration, marker)
+            {
+                let mut outcome = CommandOutcome::from(ExitCode::SUCCESS);
+                outcome.summary = compile_summary;
+                outcome.carries.tests = self.hashes_tests.then(|| std::mem::take(&mut built.tests));
+                outcome.carries.built = Some(built);
+
+                return Ok(outcome);
+            }
             (external_analyzer, Some(outcome.into_parts()), loaded)
         };
 
@@ -532,6 +550,7 @@ impl AnalyzeCommand {
             &configuration.source.workspace,
         );
 
+        let clean = issues.is_empty();
         let (mut exit_code, mut changed_file_ids) = processor.process_issues(&orchestrator, database, issues)?;
         for file in awaited_files {
             if !changed_file_ids.contains(&file) {
@@ -555,6 +574,9 @@ impl AnalyzeCommand {
         if self.keeps_hosts_run {
             outcome.carries.files =
                 compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
+        }
+        if let Some(marker) = marker.filter(|_| clean && exit_code == ExitCode::SUCCESS) {
+            outcome.carries.clean = Some((marker, tests.clone()));
         }
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
             outcome.carries.tests = Some(tests);

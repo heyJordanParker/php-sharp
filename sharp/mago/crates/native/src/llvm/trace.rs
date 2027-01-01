@@ -34,6 +34,16 @@ use crate::mir;
 /// The global `main` hands to the runtime, which holds the table once the code is written.
 const TABLE: &str = "sharp.trace";
 
+/// What a module has of the global the table is read from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Table {
+    /// Its first value, which the object of the table takes the place of.
+    Given,
+    /// Only what loads it.
+    Loaded,
+    Unused,
+}
+
 /// What the table says of each function a trace lists.
 pub(super) struct Traces<'context> {
     builder: DebugInfoBuilder<'context>,
@@ -41,7 +51,7 @@ pub(super) struct Traces<'context> {
     listed: RefCell<HashMap<String, Listed>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Listed {
     name: Vec<u8>,
     file: String,
@@ -49,7 +59,7 @@ pub(super) struct Listed {
 }
 
 impl<'context> Traces<'context> {
-    pub(super) fn new(module: &Module<'context>) -> Self {
+    pub(super) fn new(module: &Module<'context>, table: Table) -> Self {
         let version = module.get_context().i32_type().const_int(3, false);
         module.add_basic_value_flag("Debug Info Version", FlagBehavior::Warning, version);
         let (builder, unit) = module.create_debug_info_builder(
@@ -71,7 +81,13 @@ impl<'context> Traces<'context> {
             "",
         );
         let pointer = module.get_context().ptr_type(AddressSpace::default());
-        module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null());
+        match table {
+            Table::Given => module.add_global(pointer, None, TABLE).set_initializer(&pointer.const_null()),
+            Table::Loaded => {
+                module.add_global(pointer, None, TABLE);
+            }
+            Table::Unused => {}
+        }
 
         Self { builder, unit, listed: RefCell::default() }
     }
@@ -118,6 +134,7 @@ impl<'context> Traces<'context> {
 }
 
 /// A function of an object as its debug information says: its name, its length, and the lines of its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sampled {
     pub(super) name: String,
     length: u64,
@@ -140,6 +157,77 @@ pub(super) fn read(object: &[u8]) -> Result<Vec<Sampled>, String> {
             Ok(Sampled { name: name.clone(), length: *length, rows: code.rows(*start, *length)? })
         })
         .collect()
+}
+
+/// Appends the bytes [`said`] reads back.
+pub(super) fn say(functions: &[Sampled], listed: &HashMap<String, Listed>, bytes: &mut Vec<u8>) {
+    let number = |bytes: &mut Vec<u8>, value: u64| bytes.extend(value.to_le_bytes());
+    let text = |bytes: &mut Vec<u8>, value: &[u8]| {
+        bytes.extend((value.len() as u64).to_le_bytes());
+        bytes.extend(value);
+    };
+    number(bytes, listed.len() as u64);
+    for (symbol, held) in listed {
+        text(bytes, symbol.as_bytes());
+        text(bytes, &held.name);
+        text(bytes, held.file.as_bytes());
+        number(bytes, held.instance.into());
+    }
+    number(bytes, functions.len() as u64);
+    for function in functions {
+        text(bytes, function.name.as_bytes());
+        number(bytes, function.length);
+        number(bytes, function.rows.len() as u64);
+        for (offset, levels) in &function.rows {
+            number(bytes, *offset);
+            number(bytes, levels.len() as u64);
+            for (name, line) in levels {
+                text(bytes, name.as_bytes());
+                number(bytes, (*line).into());
+            }
+        }
+    }
+}
+
+/// What [`say`] wrote: each function, and what the table says of it. None for bytes it did not write.
+pub(super) fn said(bytes: &[u8]) -> Option<(Vec<Sampled>, Vec<(String, Listed)>)> {
+    let rest = std::cell::Cell::new(bytes);
+    let number = || {
+        let (value, after) = rest.get().split_first_chunk::<8>()?;
+        rest.set(after);
+
+        Some(u64::from_le_bytes(*value))
+    };
+    let bytes = || {
+        let length = usize::try_from(number()?).ok()?;
+        let (value, after) = rest.get().split_at_checked(length)?;
+        rest.set(after);
+
+        Some(value.to_vec())
+    };
+    let text = || String::from_utf8(bytes()?).ok();
+    let listed = (0..number()?)
+        .map(|_| Some((text()?, Listed { name: bytes()?, file: text()?, instance: number()? != 0 })))
+        .collect::<Option<_>>()?;
+    let functions = (0..number()?)
+        .map(|_| {
+            let (name, length) = (text()?, number()?);
+            let rows = (0..number()?)
+                .map(|_| {
+                    let offset = number()?;
+                    let levels = (0..number()?)
+                        .map(|_| Some((text()?, u32::try_from(number()?).ok()?)))
+                        .collect::<Option<_>>()?;
+
+                    Some((offset, levels))
+                })
+                .collect::<Option<_>>()?;
+
+            Some(Sampled { name, length, rows })
+        })
+        .collect::<Option<_>>()?;
+
+    Some((functions, listed))
 }
 
 /// Writes the table of the functions `samples` hold into `module`, which defines the global `main` loads it from.
