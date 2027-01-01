@@ -165,6 +165,9 @@ fn run_test_case_inner(config: TestCase) {
         );
     }
 
+    let today: Vec<_> = analysis_result.issues.iter().chain(&metadata.clone().take_issues(true)).cloned().collect();
+    crate::new_check::compare(&[source_file], &today);
+
     verify_reported_issues(config.name, config.content, analysis_result, metadata);
 }
 

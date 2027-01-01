@@ -388,10 +388,15 @@ fn analyze_refined(
         .analyze_with_artifacts(program, &mut result)
         .expect("analysis succeeds");
     let analyzer_issues = drop_follow_on_issues(file, program.errors, &semantic_issues, result.issues);
-    let codebase_issues = metadata
+    let codebase_issues: Vec<Issue> = metadata
         .take_issues(true)
         .into_iter()
-        .filter(|issue| issue.primary_span().is_some_and(|span| span.file_id == file.id));
+        .filter(|issue| issue.primary_span().is_some_and(|span| span.file_id == file.id))
+        .collect();
+    let today: Vec<Issue> = analyzer_issues.iter().chain(&codebase_issues).cloned().collect();
+    let beside = programs.iter().map(|(file, _, _)| *file);
+    let library_files: Vec<File> = library.files.iter().map(|(name, code)| loaded_file(name, code)).collect();
+    crate::new_check::compare(&beside.chain(&library_files).collect::<Vec<_>>(), &today);
 
     // The analyzed file's parse errors, then its semantic issues, then the analyzer's issues without the follow-ons of
     // a refusal, then the codebase's issues in it, as `mago analyze` and `mago compile` report them.

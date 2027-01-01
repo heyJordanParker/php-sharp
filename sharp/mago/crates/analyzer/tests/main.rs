@@ -16,6 +16,7 @@ mod crate_root;
 mod expression;
 mod formula;
 mod framework;
+mod new_check;
 mod plugin;
 // `framework` and `sharp` both populate their prelude with it, and clippy refuses a file loaded as two modules.
 #[path = "../../../tests/support/prelude_population.rs"]
