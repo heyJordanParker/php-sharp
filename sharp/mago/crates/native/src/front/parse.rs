@@ -1155,6 +1155,7 @@ impl Front<'_, '_> {
         let made = mir::Expression::New(info.id, taken.id, vec![unboxed]);
         let message = mir::Expression::ExceptionMessage(Box::new(local(thrown)));
         let caught = mir::Catch {
+            plain: Vec::new(),
             types: Vec::new(),
             local: Some(thrown),
             body: vec![errors.note(WALK, local(PATH), message), none()],
