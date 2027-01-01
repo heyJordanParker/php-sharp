@@ -3422,4 +3422,33 @@ mod tests {
         let second = vec![PathBuf::from("generations/2")];
         assert_eq!(seen, [vec![], vec![], second.clone(), second]);
     }
+
+    #[test]
+    fn a_published_build_is_taken_when_it_is_published() {
+        let folder = std::env::temp_dir().join(format!("php-http-builds-at-once-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let generations = folder.join("generations");
+        std::fs::create_dir_all(&generations).expect("the generations folder");
+        publish(&generations, 1, &"1".repeat(64));
+        let taken: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build();
+        let runtime = runtime.expect("a runtime on a paused clock");
+
+        let seen = runtime.block_on(async {
+            let taking = Arc::clone(&taken);
+            tokio::spawn(follow_builds(generations.clone(), Some(1), move |build: PathBuf| {
+                taking.lock().expect("the builds taken").push(build);
+                std::future::ready(())
+            }));
+            tokio::time::advance(Duration::ZERO).await;
+            tokio::task::yield_now().await;
+            publish(&generations, 2, &"2".repeat(64));
+            tokio::time::advance(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+            taken.lock().expect("the builds taken").clone()
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+
+        assert_eq!(seen, [PathBuf::from("generations/2")]);
+    }
 }
