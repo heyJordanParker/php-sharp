@@ -12,6 +12,7 @@ use strum::IntoEnumIterator;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
+use mago_database::markup::is_sharp_name;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
@@ -325,6 +326,12 @@ impl Tables {
     }
 
     /// What the name of the file just read says of it.
+    /// Whether the file `file` is one of these and written in plain PHP, which has none of PHP#'s own rules.
+    #[must_use]
+    pub fn plain(&self, file: u32) -> bool {
+        self.paths.get(file as usize).is_some_and(|path| !is_sharp_name(path))
+    }
+
     fn place(&mut self, name: &[u8]) {
         self.places.push(Place::of(name));
         self.paths.push(name.into());

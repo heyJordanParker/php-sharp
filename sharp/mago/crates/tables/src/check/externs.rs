@@ -74,7 +74,7 @@ impl Checker<'_> {
             return;
         };
         let class = !declared.0.is_empty() && self.lined.contains(&(declared.0.clone(), Vec::new()));
-        if !class && !self.lined.contains(declared) {
+        if !class && !self.lined.contains(declared) && !self.tables.plain(at.file) {
             self.found_once("missing-extern", at);
         }
     }
@@ -85,7 +85,11 @@ impl Checker<'_> {
             let full = self.text(self.declarations.classes[class as usize].name).to_ascii_lowercase();
             let whole = (full, Vec::new());
             let own = (whole.0.clone(), b"__construct".to_vec());
-            if !whole.0.starts_with(b"sharp\\") && !self.lined.contains(&whole) && !self.lined.contains(&own) {
+            if !self.tables.plain(at.file)
+                && !whole.0.starts_with(b"sharp\\")
+                && !self.lined.contains(&whole)
+                && !self.lined.contains(&own)
+            {
                 self.found_once("missing-extern", at);
             }
         }

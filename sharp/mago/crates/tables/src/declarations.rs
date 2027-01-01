@@ -217,9 +217,14 @@ impl Declarations {
                     self.walk(tables, one, namespace);
                 }
                 NodeKind::Use => self.import(tables, one),
-                NodeKind::Function if namespace == 0 => {
+                NodeKind::Function if namespace == 0 || tables.plain(one.file) => {
                     let member = self.method(tables, one, 0);
-                    self.functions.entry(self.members[member as usize].name).or_insert(member);
+                    let mut called = self.members[member as usize].name;
+                    if namespace != 0 {
+                        let full = [tables.names.text(namespace), b"\\", tables.names.text(called)].concat();
+                        called = tables.names.intern(&full);
+                    }
+                    self.functions.entry(called).or_insert(member);
                 }
                 _ => {}
             }

@@ -54,7 +54,8 @@ impl Checker<'_> {
             if short != full && self.declarations.by_name.contains_key(&full) {
                 continue;
             }
-            if HOST_EXCEPTIONS.iter().any(|(host, _)| host.as_bytes() == self.text(short)) {
+            let host = HOST_EXCEPTIONS.iter().any(|(host, _)| host.as_bytes() == self.text(short));
+            if host && !self.tables.plain(named.file) {
                 self.found("php-exception-name", named);
             }
         }

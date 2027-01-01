@@ -5809,6 +5809,15 @@ impl Checker<'_> {
 
             return self.applied(value, arguments, at);
         }
+        if self.tables.plain(at.file) && self.kind(named) == NodeKind::Identifier {
+            // A name no function of its namespace has is the global one's.
+            let called = match self.outside_global(full) {
+                Some(_) => full,
+                None => short,
+            };
+
+            return self.native_call(called, b"", arguments, at);
+        }
         self.loose(arguments);
         // PHP# code names no function on its own.
         if !self.library(named.file) {

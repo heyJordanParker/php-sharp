@@ -137,7 +137,7 @@ impl Checker<'_> {
         if !self.sharp(declared.class) {
             return self.outside_closed(member);
         }
-        if declared.sort == Sort::Constant {
+        if declared.sort == Sort::Constant || self.tables.plain(declared.at.file) {
             return self.declares(member, b"final");
         }
 
@@ -377,7 +377,7 @@ impl Checker<'_> {
         let implements = self.of_interface(replaced) && (sort == Sort::Property || self.bodiless(replaced));
         // A closed method's replacement is refused already, which `override` can't fix.
         let unfixable = sort == Sort::Method && closed;
-        if sort != Sort::Constant && !overrides && !implements && !unfixable {
+        if sort != Sort::Constant && !overrides && !implements && !unfixable && !self.tables.plain(at.file) {
             self.found("missing-override-attribute", at);
         }
         let [mine, theirs] = [member, replaced].map(|one| self.declarations.members[one as usize].is_static);
