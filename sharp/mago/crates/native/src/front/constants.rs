@@ -1,5 +1,7 @@
 //! `Class<T>.constants()` and `Constant.value()`: the constants a class declares and inherits, spec section 25.
 
+use std::sync::PoisonError;
+
 use super::any::any_shape;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::ClassLikeMember;
@@ -22,11 +24,15 @@ use super::Written;
 use super::members::classes;
 use super::members::declared_text;
 use super::members::thrown;
+use super::ordering::bare;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
+
+use crate::walk::Node as Part;
+use crate::walk::each_in;
 
 const CONSTANTS: &str = "constants";
 const VALUE: &str = "constantValue";
@@ -57,13 +63,73 @@ enum Value {
 }
 
 impl Constant {
-    /// A new `List` or `Map` of what a constant every caller reads holds.
-    pub(super) fn held(&self, name: &[u8]) -> Option<mir::Expression> {
+    /// A new `List` or `Map` of what a constant every caller reads holds, and its type.
+    pub(super) fn held(&self, name: &[u8]) -> Option<(Type, mir::Expression)> {
         let (_, value @ (Value::List(_) | Value::Map(_))) = self.value.as_ref()? else {
             return None;
         };
 
-        (self.name == name).then(|| collection(&self.written.as_ref()?.with(&[])?, value))?
+        (self.name == name).then(|| {
+            let written = self.written.as_ref()?.with(&[])?;
+
+            Some((written.kind(), collection(&written, value)?))
+        })?
+    }
+}
+
+impl Tables {
+    /// The collection that the constant of the class is, which its first read makes and each one after it shares.
+    ///
+    /// A list of numbers or texts is part of the executable, so each read writes that one.
+    pub(super) fn held_once(&self, class: &[u8], name: &[u8], kind: Type, value: mir::Expression) -> mir::Expression {
+        let is_plain = |value: &mir::Expression| {
+            let value = bare(value);
+
+            matches!(value, mir::Expression::Int(_) | mir::Expression::Float(_) | mir::Expression::Bool(_))
+                || matches!(value, mir::Expression::Text(_))
+        };
+        let (mut is_one, mut reads) = (false, false);
+        if let mir::Expression::List(_, values) = bare(&value) {
+            is_one = values.iter().all(is_plain);
+        }
+        each_in(&[mir::Statement::Evaluate(value.clone())], &mut |node| {
+            reads |= matches!(node, Part::Expression(mir::Expression::Local(_)));
+        });
+        if is_one || reads {
+            return value;
+        }
+        let constant = format!("{}::{}", String::from_utf8_lossy(class).to_lowercase(), String::from_utf8_lossy(name));
+        if let Some(function) = self.reflection(&constant) {
+            return mir::Expression::Call(function, Vec::new());
+        }
+        let holder = self.add_class(constant.as_bytes(), vec![kind], None);
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).classes[holder.0 - self.layouts.len()].cases =
+            vec![Vec::new()];
+        let object = || Box::new(mir::Expression::Statics(holder));
+        let (made, read) = (mir::Local(0), || mir::Expression::Field(object(), holder, 0));
+        // Threads that run at once each make one, because only one of them could write it.
+        let alone = mir::Expression::Runtime("sharp_parallel_running", Type::Bool, Vec::new());
+        let held = mir::Expression::SetField(object(), holder, 0, Box::new(mir::Expression::Local(made)));
+        let body = vec![
+            mir::Statement::If {
+                condition: mir::Expression::IsNull(Box::new(read())),
+                then: vec![
+                    mir::Statement::Set(made, value),
+                    mir::Statement::If {
+                        condition: mir::Expression::Unary(mir::Unary::Not, Box::new(alone)),
+                        then: vec![mir::Statement::Evaluate(held)],
+                        otherwise: Vec::new(),
+                    },
+                    mir::Statement::Return(Some(mir::Expression::Local(made))),
+                ],
+                otherwise: Vec::new(),
+            },
+            mir::Statement::Return(Some(read())),
+        ];
+        let function = self.written("constant", 0, vec![kind], kind, body);
+        self.keep_reflection(constant, function);
+
+        mir::Expression::Call(function, Vec::new())
     }
 }
 

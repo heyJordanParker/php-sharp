@@ -5951,12 +5951,16 @@ impl<'program, 'check> Front<'program, 'check> {
                 let float = declared.constants.iter().find(|(held, _)| held == read.value);
                 let collection = || declared.reflected_constants.iter().find_map(|held| held.held(read.value));
 
-                float.map(|(_, value)| mir::Expression::Float(*value)).or_else(collection)
+                float.map(|(_, value)| mir::Expression::Float(*value)).or_else(|| {
+                    let (kind, value) = collection()?;
+
+                    Some(body.tables.held_once(&class, read.value, kind, value))
+                })
             })
     }
 
-    /// A read of a constant of this file whose value is a string put together from other constants: it is put
-    /// together where it is read.
+    /// A read of a constant of this file whose value is a collection, or a string put together from other constants: it
+    /// is put together where it is read.
     fn built_constant(
         &self,
         body: &mut Body<'_>,
@@ -5982,10 +5986,24 @@ impl<'program, 'check> Front<'program, 'check> {
             };
             let item = constant.items.iter().find(|item| item.name.value == read.value)?;
 
-            matches!(item.value, Expression::CompositeString(_) | Expression::Binary(_)).then_some(item.value)
+            Some((constant.hint.as_ref(), item.value))
         });
         match value {
-            Some(value) if self.type_of(body, value)? == Type::Text => self.expression(body, value).map(Some),
+            Some((Some(hint), value @ Expression::Array(_))) => {
+                let kind = self.written(hint, &[]).ok().and_then(|written| written.with(&[]));
+
+                let Some(kind) = kind.map(|kind| kind.kind()) else {
+                    return Ok(None);
+                };
+                let value = self.expression_as(body, value, Some(kind))?;
+
+                Ok(Some(body.tables.held_once(class, read.value, kind, value)))
+            }
+            Some((_, value @ (Expression::CompositeString(_) | Expression::Binary(_))))
+                if self.type_of(body, value)? == Type::Text =>
+            {
+                self.expression(body, value).map(Some)
+            }
             _ => Ok(None),
         }
     }

@@ -320,7 +320,7 @@ fn is_mark(statement: &mir::Statement) -> bool {
 }
 
 /// The expression with no place in the source around it.
-fn bare(expression: &mir::Expression) -> &mir::Expression {
+pub(super) fn bare(expression: &mir::Expression) -> &mir::Expression {
     match expression {
         mir::Expression::At(_, inner) => bare(inner),
         _ => expression,
