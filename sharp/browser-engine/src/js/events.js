@@ -99,7 +99,11 @@ class Event {
   set returnValue(value) { if (!value) this.preventDefault(); }
   get cancelBubble() { return this._stop; }
   set cancelBubble(value) { if (value) this._stop = true; }
-  composedPath() { return this._path && this._on ? [...this._path] : []; }
+  composedPath() {
+    if (!this._path || !this._on) return [];
+    // What stands in a closed tree is there only for who stands in it too.
+    return shadowed ? this._path.filter((one) => { if (one._i === undefined) return true; const root = rootOf(one); return !(root instanceof ShadowRoot) || root.mode === "open" || seenFrom(one, this._current?._i === undefined ? document : this._current) === one; }) : [...this._path];
+  }
   stopPropagation() { this._stop = true; }
   stopImmediatePropagation() { this._stop = this._stopNow = true; }
   preventDefault() { if (this._cancelable && !this._passive) this._canceled = true; }
@@ -223,34 +227,58 @@ function handler(target, event) {
   }
 }
 
+// Who an event's target is to each place on its way, where the way leads through shadow trees: to who stands outside of
+// one, its host. A way ends where the target and what the event tells of beside it are one.
+function throughShadows(target, event, path) {
+  const beside = event.relatedTarget, seen = [];
+  const own = rootOf(target);
+  path.length = 0;
+  for (let node = target; node; node = node === own && own instanceof ShadowRoot && !event._composed ? null : above(node)) {
+    const to = seenFrom(target, node);
+    if (beside?._i !== undefined && beside !== target && seenFrom(beside, node) === to) break;
+    path.push(node);
+    seen.push(to);
+  }
+  return seen;
+}
+
 function dispatch(target, event) {
   event._target = target;
   event._on = true;
   const path = [target];
+  let seen = null;
   if (target === window && document._i !== undefined && document.body) readHandlers(document.body, event._type);
   if (target._i !== undefined) {
     readHandlers(target, event._type);
-    let node = target;
-    while ((node = node.parentNode ?? node._host)) path.push(node);
-    if (path.at(-1) === document && event._type !== "load") path.push(window);
+    if (shadowed) seen = throughShadows(target, event, path);
+    else for (let node = target; (node = node.parentNode);) path.push(node);
+    if (path.at(-1) === document && event._type !== "load") { path.push(window); seen?.push(seen.at(-1)); }
   }
   event._path = path;
   const activation = event._type === "click" && event instanceof events.MouseEvent ? activate(path) : null;
   const before = window.event;
   window.event = event;
+  // A host stands where the target does, as its tree is hidden.
+  const isAt = (at) => seen !== null && seen[at] === path[at];
+  const beside = seen && event._relatedTarget?._i !== undefined ? event._relatedTarget : null;
+  const step = (at) => { if (seen) { event._target = seen[at]; if (beside) event._relatedTarget = path[at]._i === undefined ? seenFrom(beside, document) : seenFrom(beside, path[at]); } };
   for (let at = path.length - 1; at > 0 && !event._stop; at -= 1) {
-    event._phase = 1;
+    event._phase = isAt(at) ? 2 : 1;
+    step(at);
     call(path[at], event, true);
   }
+  if (path.length) step(0);
   if (!event._stop) {
     event._phase = 2;
     call(target, event, true);
     if (!event._stopNow) handler(target, event);
     if (!event._stopNow) call(target, event, false);
   }
-  if (event._bubbles) {
+  if (event._bubbles || seen) {
     for (let at = 1; at < path.length && !event._stop; at += 1) {
-      event._phase = 3;
+      if (!event._bubbles && !isAt(at)) continue;
+      event._phase = isAt(at) ? 2 : 3;
+      step(at);
       handler(path[at], event);
       if (!event._stopNow) call(path[at], event, false);
     }

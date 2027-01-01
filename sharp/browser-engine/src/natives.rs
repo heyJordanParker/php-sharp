@@ -57,7 +57,9 @@ natives! {
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
     "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving,
     "now" => now, "touch" => touch, "nextScript" => next_script, "frame" => frame, "closeFrame" => close_frame,
-    "frameBox" => frame_box, "worker" => worker, "adopt" => adopt,
+    "frameBox" => frame_box, "worker" => worker, "adopt" => adopt, "attachShadow" => attach_shadow, "shadowed" => shadowed, "shadowRoot" => shadow_root, "host" => host,
+    "isClosed" => is_closed, "slotOf" => slot_of, "assigned" => assigned, "changedSlots" => changed_slots,
+    "adoptSheets" => adopt_sheets, "makeSheet" => make_sheet, "customs" => customs, "pierce" => pierce,
 }
 
 // ---- Values in and out
@@ -190,20 +192,20 @@ fn space(scope: Scope, args: Args, mut give: Give) {
 }
 
 fn parent(scope: Scope, args: Args, mut give: Give) {
-    give_node(&mut give, read(scope, &args).parent);
+    give_node(&mut give, read(scope, &args).dom_parent());
 }
 
 fn first(scope: Scope, args: Args, mut give: Give) {
-    give_node(&mut give, read(scope, &args).children.first().copied());
+    give_node(&mut give, read(scope, &args).dom_kids().first().copied());
 }
 
 fn last(scope: Scope, args: Args, mut give: Give) {
-    give_node(&mut give, read(scope, &args).children.last().copied());
+    give_node(&mut give, read(scope, &args).dom_kids().last().copied());
 }
 
 fn beside(scope: &v8::PinScope, args: &Args, by: isize) -> Option<NodeId> {
     let node = read(scope, args);
-    let siblings = &document().get_node(node.parent?)?.children;
+    let siblings = document().get_node(node.dom_parent()?)?.dom_kids();
     let at = siblings.iter().position(|one| *one == node.id)?;
     siblings.get(at.checked_add_signed(by)?).copied()
 }
@@ -217,18 +219,19 @@ fn previous(scope: Scope, args: Args, mut give: Give) {
 }
 
 fn children(scope: Scope, args: Args, mut give: Give) {
-    give_nodes(scope, &mut give, read(scope, &args).children.iter().copied());
+    give_nodes(scope, &mut give, read(scope, &args).dom_kids().iter().copied());
 }
 
 fn connected(scope: Scope, args: Args, mut give: Give) {
     let node = read(scope, &args);
-    give.set_bool(node.flags.contains(NodeFlags::IS_IN_DOCUMENT) || matches!(node.data, NodeData::Document(_)));
+    let flagged = node.flags.contains(NodeFlags::IS_IN_DOCUMENT) || matches!(node.data, NodeData::Document(_));
+    give.set_bool(flagged || blitz_dom::has_shadows() && node.is_dom_connected());
 }
 
 fn path(id: NodeId) -> Vec<NodeId> {
     let document = document();
     let mut path = vec![id];
-    while let Some(up) = path.last().and_then(|last| document.get_node(*last)).and_then(|node| node.parent) {
+    while let Some(up) = path.last().and_then(|last| document.get_node(*last)).and_then(Node::dom_parent) {
         path.push(up);
     }
     path.reverse();
@@ -243,7 +246,7 @@ fn contains(scope: Scope, args: Args, mut give: Give) {
         if id == holder {
             return give.set_bool(true);
         }
-        at = document.get_node(id).and_then(|node| node.parent);
+        at = document.get_node(id).and_then(Node::dom_parent);
     }
     give.set_bool(false);
 }
@@ -259,7 +262,7 @@ fn position(scope: Scope, args: Args, mut give: Give) {
         (None, Some(_)) => 16 | 4,
         (Some(_), None) => 8 | 2,
         (Some(a), Some(b)) => {
-            let siblings = &document().get_node(one[same - 1]).expect("a parent is in the tree").children;
+            let siblings = &document().get_node(one[same - 1]).expect("a parent is in the tree").dom_kids();
             let place = |id: &NodeId| siblings.iter().position(|one| one == id);
             if place(a) < place(b) { 4 } else { 2 }
         }
@@ -364,6 +367,12 @@ fn after_attribute(id: NodeId, name: &str, before: &[String]) {
     if is_fieldset {
         document().hold_restyle(id);
     }
+    if blitz_dom::has_shadows() {
+        if matches!(name, "slot" | "name") {
+            document().slot_changed(id);
+        }
+        document().shadow_around_changed(id);
+    }
     if MARKING.contains(&name) {
         mark(page(), id);
     }
@@ -442,7 +451,7 @@ fn content(scope: Scope, args: Args, mut give: Give) {
 /// Copies a node, and the content of each template in it.
 fn copy(document: &mut BaseDocument, id: NodeId, deep: bool) -> NodeId {
     let node = document.get_node(id).expect("a numbered node is in the tree");
-    let children: Vec<NodeId> = if deep { node.children.iter().copied().collect() } else { Vec::new() };
+    let children: Vec<NodeId> = if deep { node.dom_kids().to_vec() } else { Vec::new() };
     let mut inside = None;
     let made = match &node.data {
         NodeData::Text(text) => {
@@ -487,7 +496,8 @@ fn holds(root: NodeId) -> i32 {
     let mut rest = vec![root];
     while let Some(id) = rest.pop() {
         let Some(node) = page.document.get_node(id) else { continue };
-        rest.extend(node.children.iter().copied());
+        rest.extend(node.dom_kids().iter().copied());
+        rest.extend(node.shadow_root_id());
         let Some(element) = node.element_data() else { continue };
         match element.name.local {
             local_name!("script") => found |= SCRIPT,
@@ -511,10 +521,7 @@ fn insert(scope: Scope, args: Args, mut give: Give) {
     let (parent, child) = (node(scope, &args, 0), node(scope, &args, 1));
     let before = page().node(whole(scope, &args, 2));
     changed(child);
-    match before {
-        Some(before) => document().mutate().insert_nodes_before(before, &[child]),
-        None => document().mutate().append_children(parent, &[child]),
-    }
+    document().dom_insert(parent, child, before);
     changed(child);
     document().moves_inside(child);
     give.set_int32(holds(child));
@@ -524,7 +531,7 @@ fn remove(scope: Scope, args: Args, _: Give) {
     let id = node(scope, &args, 0);
     changed(id);
     document().moves_inside(id);
-    document().mutate().remove_node(id);
+    document().dom_remove(id);
 }
 
 const EMPTY: [&str; 14] =
@@ -584,7 +591,7 @@ pub fn write_html(document: &BaseDocument, id: NodeId, outer: bool, out: &mut St
                 }
             }
             let from = element.template_contents.and_then(|inside| document.get_node(inside)).unwrap_or(node);
-            for child in &from.children {
+            for child in from.dom_kids() {
                 write_html(document, *child, true, out);
             }
             if tagged {
@@ -594,7 +601,7 @@ pub fn write_html(document: &BaseDocument, id: NodeId, outer: bool, out: &mut St
             }
         }
         NodeData::Document(_) | NodeData::AnonymousBlock(_) => {
-            for child in &node.children {
+            for child in node.dom_kids() {
                 write_html(document, *child, true, out);
             }
         }
@@ -610,13 +617,13 @@ fn html(scope: Scope, args: Args, mut give: Give) {
 fn set_html(scope: Scope, args: Args, mut give: Give) {
     let (target, context) = (node(scope, &args, 0), node(scope, &args, 1));
     let html = string(scope, &args, 2);
-    let old: Vec<NodeId> = read(scope, &args).children.to_vec();
+    let old: Vec<NodeId> = read(scope, &args).dom_kids().to_vec();
     for child in old {
         // A script may hold the old children, so they only leave the tree.
         document().moves_inside(child);
-        document().mutate().remove_node(child);
+        document().dom_remove(child);
     }
-    parse::into_fragment(document(), target, Some(context), &html);
+    parse::into_fragment(document(), target, Some(context), &html, flag(scope, &args, 3));
     document().moves_inside(target);
     changed(target);
     give.set_int32(holds(target));
@@ -625,7 +632,7 @@ fn set_html(scope: Scope, args: Args, mut give: Give) {
 fn set_document(scope: Scope, args: Args, _: Give) {
     let id = node(scope, &args, 0);
     let html = string(scope, &args, 1);
-    parse::into_fragment(document(), id, None, &html);
+    parse::into_fragment(document(), id, None, &html, false);
 }
 
 // ---- Finding
@@ -650,11 +657,11 @@ fn query(scope: Scope, args: Args, mut give: Give) {
 fn elements(root: NodeId) -> Vec<NodeId> {
     let document = document();
     let mut found = Vec::new();
-    let mut rest: Vec<NodeId> = document.get_node(root).map(|node| node.children.iter().rev().copied().collect()).unwrap_or_default();
+    let mut rest: Vec<NodeId> = document.get_node(root).map(|node| node.dom_kids().iter().rev().copied().collect()).unwrap_or_default();
     while let Some(id) = rest.pop() {
         let Some(node) = document.get_node(id).filter(|node| node.is_element()) else { continue };
         found.push(id);
-        rest.extend(node.children.iter().rev().copied());
+        rest.extend(node.dom_kids().iter().rev().copied());
     }
     found
 }
@@ -692,7 +699,7 @@ fn handlers(scope: Scope, args: Args, mut give: Give) {
         if one.element_data().is_some_and(|element| element.attrs().iter().any(|each| *each.name.local == *name)) {
             found.push(one.id);
         }
-        at = one.parent;
+        at = one.assigned_slot_id().or_else(|| one.dom_parent()).or_else(|| one.shadow_host_id());
     }
     give_nodes(scope, &mut give, found);
 }
@@ -1228,6 +1235,8 @@ fn insert_rule(scope: Scope, args: Args, mut give: Give) {
     let id = node(scope, &args, 0);
     let at = usize::try_from(whole(scope, &args, 2)).unwrap_or_default();
     let error = document().stylesheet_insert_rule(id, &[], &string(scope, &args, 1), at).err();
+    document().sheet_changed(id);
+    page().version += 1;
     give_rule_error(scope, &mut give, id, error);
 }
 
@@ -1235,6 +1244,8 @@ fn delete_rule(scope: Scope, args: Args, mut give: Give) {
     let id = node(scope, &args, 0);
     let at = usize::try_from(whole(scope, &args, 1)).unwrap_or_default();
     let error = document().stylesheet_delete_rule(id, &[], at).err();
+    document().sheet_changed(id);
+    page().version += 1;
     give_rule_error(scope, &mut give, id, error);
 }
 
@@ -1738,4 +1749,83 @@ fn copy_over(from: &BaseDocument, id: NodeId, to: &mut BaseDocument, parent: Opt
     for child in &node.children {
         copy_over(from, *child, to, Some(new), made);
     }
+}
+
+// ---- Shadow trees
+
+fn attach_shadow(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    changed(id);
+    give_new(&mut give, document().attach_shadow(id, flag(scope, &args, 1)));
+}
+
+fn shadowed(_: Scope, _: Args, mut give: Give) {
+    give.set_bool(blitz_dom::has_shadows());
+}
+
+fn shadow_root(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).shadow_root_id());
+}
+
+fn host(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).shadow_host_id());
+}
+
+fn is_closed(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(read(scope, &args).is_closed_root());
+}
+
+fn slot_of(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).assigned_slot_id());
+}
+
+fn assigned(scope: Scope, args: Args, mut give: Give) {
+    give_nodes(scope, &mut give, read(scope, &args).assigned().iter().copied());
+}
+
+fn changed_slots(scope: Scope, _: Args, mut give: Give) {
+    let slots = document().take_changed_slots();
+    give_nodes(scope, &mut give, slots);
+}
+
+fn numbers(scope: &v8::PinScope, args: &Args, at: i32) -> Vec<NodeId> {
+    let Ok(all) = v8::Local::<v8::Array>::try_from(args.get(at)) else { return Vec::new() };
+    let page = page();
+    (0..all.length()).filter_map(|one| page.node(all.get_index(scope, one)?.int32_value(scope)?)).collect()
+}
+
+/// Gives the document or a shadow root the sheets that scripts made.
+fn adopt_sheets(scope: Scope, args: Args, _: Give) {
+    let root = node(scope, &args, 0);
+    document().adopt_sheets(root, numbers(scope, &args, 1));
+    page().version += 1;
+}
+
+fn make_sheet(scope: Scope, args: Args, _: Give) {
+    document().make_apart(node(scope, &args, 0));
+    page().version += 1;
+}
+
+/// The custom elements in a subtree, also in its shadow trees, each after the one it stands in.
+fn customs(scope: Scope, args: Args, mut give: Give) {
+    let document = document();
+    let mut found = Vec::new();
+    let mut rest = vec![node(scope, &args, 0)];
+    while let Some(id) = rest.pop() {
+        let Some(node) = document.get_node(id) else { continue };
+        if let Some(element) = node.element_data()
+            && (element.name.local.contains('-') && &*element.name.local != FRAGMENT || element.attrs().iter().any(|one| &*one.name.local == "is"))
+        {
+            found.push(id);
+        }
+        rest.extend(node.dom_kids().iter().rev().copied());
+        rest.extend(node.shadow_root_id());
+    }
+    give_nodes(scope, &mut give, found);
+}
+
+/// The elements under a node that fit a selector as a person meets them, also in shadow trees.
+fn pierce(scope: Scope, args: Args, mut give: Give) {
+    let (id, selector) = (node(scope, &args, 0), string(scope, &args, 1));
+    give_nodes(scope, &mut give, document().query_piercing(id, &selector).unwrap_or_default());
 }

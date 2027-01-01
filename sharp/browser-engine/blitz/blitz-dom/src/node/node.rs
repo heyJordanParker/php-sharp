@@ -141,6 +141,8 @@ pub struct Node {
     /// [`DocumentData`]. Access the moved fields through the forwarding methods
     /// on [`Node`] (e.g. [`Node::primary_styles`], [`Node::final_layout`]).
     pub data: NodeData,
+    /// Where the node stands in the DOM, when a shadow tree puts it elsewhere.
+    pub(crate) aside: Option<Box<crate::shadow::Aside>>,
 }
 
 unsafe impl Send for Node {}
@@ -483,6 +485,7 @@ impl Node {
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
             data,
+            aside: None,
         }
     }
 
@@ -1381,7 +1384,7 @@ impl Node {
                 out.push_str(&data.content);
             }
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for child_id in self.children.iter() {
+                for child_id in self.dom_kids().iter() {
                     self.with(*child_id).write_text_content(out);
                 }
             }

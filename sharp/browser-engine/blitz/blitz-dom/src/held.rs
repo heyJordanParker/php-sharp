@@ -431,6 +431,7 @@ thread_local! {
 pub(crate) fn forget_subsets() {
     SUBSETS.take();
     FONTS.take();
+    SUBSETS.take();
 }
 
 thread_local! {
@@ -476,6 +477,12 @@ pub(crate) fn lays_out(text: &str) {
             }
         }
     });
+}
+
+/// Forgets what the pages of another visitor left on this thread.
+pub fn start_anew() {
+    forget_subsets();
+    crate::shadow::start_anew();
 }
 
 /// Loads each font that laid out text asks for, and says whether there was one.

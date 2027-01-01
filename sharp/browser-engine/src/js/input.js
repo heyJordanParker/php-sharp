@@ -10,7 +10,7 @@ function both(target, name, { count = 0, ...more } = {}, cancelable = true) {
   const { button = 0, ...rest } = more;
   return { allowed, mouse: () => dispatch(target, trusted("MouseEvent", "mouse" + name, where({ bubbles: true, cancelable, button: Math.max(button, 0), detail: count, ...rest }))) };
 }
-const ancestors = (node) => { const path = []; while (node && isElement(node)) { path.push(node); node = node.parentNode; } return path; };
+const ancestors = (node) => { const path = []; for (; node; node = above(node)) if (isElement(node)) path.push(node); return path; };
 
 // A frame's page under the pointer, and where its corner is. What a person does there is done in that page.
 const under = (x, y) => { const target = at(native.hit(x, y)[0] ?? -1), inner = target && inFrame(target); return inner ? { inner, box: native.frameBox(target._i) } : null; };
@@ -308,13 +308,14 @@ function execCommand(name, value) {
 }
 function nextInTurn(element, back) {
   const scope = modals.at(-1) ?? document;
-  const able = [...scope.querySelectorAll(FOCUSABLE)].filter((one) => one.tabIndex >= 0 && native.focusable(one._i, true) && !(one.type === "radio" && !one.checked && group(one).some((other) => other.checked)));
+  const able = pierced(scope, FOCUSABLE).filter((one) => one.tabIndex >= 0 && native.focusable(one._i, true) && !(one.type === "radio" && !one.checked && group(one).some((other) => other.checked)));
   const order = [...able.filter((one) => one.tabIndex > 0).sort((a, b) => a.tabIndex - b.tabIndex), ...able.filter((one) => one.tabIndex === 0)];
   if (!order.length) return null;
   const at = order.indexOf(element);
   // After the last one the focus leaves the page.
   if (at >= 0) return order[at + (back ? -1 : 1)] ?? null;
-  const after = order.findIndex((one) => element.compareDocumentPosition(one) & 4);
+  const places = shadowed ? pierced(scope, "*") : null, here = places?.indexOf(element);
+  const after = order.findIndex((one) => places ? places.indexOf(one) > here : element.compareDocumentPosition(one) & 4);
   return back ? order[(after <= 0 ? order.length : after) - 1] : order[Math.max(after, 0)];
 }
 Object.assign(page, { input });

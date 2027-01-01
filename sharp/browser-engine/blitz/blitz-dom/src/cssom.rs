@@ -289,7 +289,9 @@ impl BaseDocument {
     /// created while parsing (and is the order the stylist uses too, see
     /// `add_stylesheet_for_node`).
     pub fn stylesheet_owner_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.nodes_to_stylesheet.keys().copied()
+        let document = self.root_node_id;
+        // Those of a shadow tree are its root's, and those that scripts gave are in no list.
+        self.nodes_to_stylesheet.keys().copied().filter(move |id| self.sheet_place(*id).is_some() && !self.is_adopted(document, *id))
     }
 
     /// Whether `node_id` currently owns a stylesheet

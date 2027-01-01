@@ -103,6 +103,7 @@ impl BaseDocument {
         self.flush_pending_device_changes();
 
         // we need to resolve stylist first since it will need to drive our layout bits
+        self.flush_shadow_styles();
         self.resolve_stylist(current_time_for_animations);
         timer.record_time("style");
 

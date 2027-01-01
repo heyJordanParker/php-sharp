@@ -269,7 +269,15 @@ impl ToCss for CSSPixelLength {
     where
         W: Write,
     {
-        self.0.to_css(dest)?;
+        // Six digits, and a last one that lies in the middle goes to the even side, as browsers write it.
+        let value = f64::from(self.0);
+        let digits = value.abs().max(1.0).log10() as usize + 1;
+        let shown = if value.fract() == 0.0 || digits > 6 {
+            self.0
+        } else {
+            format!("{value:.*}", 6 - digits).parse().unwrap_or(self.0)
+        };
+        shown.to_css(dest)?;
         dest.write_str("px")
     }
 }

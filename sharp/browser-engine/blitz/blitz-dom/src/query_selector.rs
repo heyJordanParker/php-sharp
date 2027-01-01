@@ -15,6 +15,12 @@ impl BaseDocument {
     /// Find the node with the specified id attribute (if one exists).
     /// If multiple nodes have the same id, the first in tree order is returned.
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
+        if crate::has_shadows() {
+            // Each shadow tree has names of its own.
+            let all = self.nodes_to_id.get(id)?.iter().copied();
+            let own: Vec<NodeId> = all.filter(|one| self.nodes[*one].containing_root().is_none()).collect();
+            return if own.len() > 1 { self.first_in_tree_order(&own) } else { own.first().copied() };
+        }
         match self.nodes_to_id.get(id)?.as_slice() {
             [] => None,
             [node_id] => Some(*node_id),

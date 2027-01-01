@@ -68,6 +68,10 @@ impl<'doc> Finder<'doc> {
         found
     }
 
+    fn elements_of(&self, root: NodeId) -> Vec<NodeId> {
+        self.document.dom_elements(root, false)
+    }
+
     /// Every element that fits, in the order of the page.
     pub fn find(&self, steps: &[Step]) -> Result<Vec<NodeId>, String> {
         self.find_in(self.document.root_node().id, steps)
@@ -116,6 +120,7 @@ impl<'doc> Finder<'doc> {
             all
         };
         Ok(match step {
+            Step::Css { selector } if blitz_dom::has_shadows() => self.document.query_piercing(scope, selector)?,
             Step::Css { selector } => self
                 .document
                 .query_selector_all_in(scope, selector)
@@ -242,7 +247,10 @@ impl<'doc> Finder<'doc> {
         let ids = attribute(node, "aria-labelledby")?;
         let texts: Vec<String> = ids
             .split_whitespace()
-            .filter_map(|id| self.document.get_element_by_id(id))
+            .filter_map(|id| match node.containing_root() {
+                Some(root) => self.elements_of(root.id).into_iter().find(|one| attribute(self.node(*one), "id") == Some(id)),
+                None => self.document.get_element_by_id(id),
+            })
             .map(|id| attribute(self.node(id), "aria-label").map_or_else(|| self.content_name(id, 0), ToOwned::to_owned))
             .collect();
         (!texts.is_empty()).then(|| squeezed(&texts.join(" ")))

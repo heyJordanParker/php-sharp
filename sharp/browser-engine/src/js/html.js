@@ -50,7 +50,7 @@ class HTMLElement extends Element {
   click() { clickOn(this, false); }
   focus(options) { focusOn(this, !options?.preventScroll); }
   blur() { if (focus === this) focusOn(null); }
-  attachInternals() { return { setFormValue() {}, setValidity() {}, states: new Set(), form: this.closest("form"), shadowRoot: null, role: null, ariaLabel: null }; }
+  attachInternals() { return { setFormValue() {}, setValidity() {}, states: new Set(), form: this.closest("form"), shadowRoot: this._shadow, role: null, ariaLabel: null }; }
 }
 const MEDIA = ["abort", "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "loadstart", "pause", "play", "playing", "progress", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting"];
 const HANDLED = ["animationcancel", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "error", "focus", "formdata", "gotpointercapture", "input", "invalid", "keydown", "keypress", "keyup", "load", "lostpointercapture", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "selectstart", "submit", "toggle", "touchcancel", "touchend", "touchmove", "touchstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart", "wheel", ...MEDIA];
@@ -139,7 +139,17 @@ define("HTMLStyleElement", { get sheet() { return sheetOf(this); }, get disabled
 define("HTMLBaseElement", { get href() { return address(this.getAttribute("href") ?? ""); } });
 define("HTMLTemplateElement", { get content() { return this._content ??= at(native.content(this._i)); } });
 define("HTMLTitleElement", { get text() { return this.textContent; }, set text(value) { this.textContent = value; } });
-define("HTMLSlotElement", { assignedNodes() { return []; }, assignedElements() { return []; } });
+define("HTMLSlotElement", {
+  assignedNodes(options) {
+    const own = all(native.assigned(this._i));
+    if (!options?.flatten) return own;
+    // A slot in a slot gives what it got, and one with nothing what it holds itself.
+    return (own.length ? own : [...this.childNodes].filter((one) => isElement(one) || one.nodeType === 3)).flatMap((one) => one.localName === "slot" && rootOf(one) instanceof ShadowRoot ? one.assignedNodes(options) : [one]);
+  },
+  assignedElements(options) { return this.assignedNodes(options).filter(isElement); },
+  assign() { return lack("HTMLSlotElement.assign"); },
+});
+handlers(interfaces.HTMLSlotElement, ["slotchange"]);
 
 // ---- Images and media, which load but never play
 
@@ -721,6 +731,7 @@ function follow(link, event) {
 const FOCUSABLE = "a[href],area[href],button,input,select,textarea,summary,iframe,[tabindex],[contenteditable],audio[controls],video[controls]";
 let focus = null, byKeyboard = false;
 function focusOn(element, scroll = true) {
+  if (element && shadowed && element._shadow?.delegatesFocus) { if (focus && seenFrom(focus, element) === element) return; element = pierced(element, FOCUSABLE).find((one) => native.focusable(one._i, true)) ?? element; }
   if (element && !native.focusable(element._i, true)) return;
   if (element === focus) return;
   const old = focus;

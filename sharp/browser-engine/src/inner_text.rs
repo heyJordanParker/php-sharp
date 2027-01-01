@@ -3,7 +3,7 @@
 //! From Blitz's own scripting package.
 
 use blitz_dom::CopyStyleGetters;
-use blitz_dom::node::{ListItemLayoutPosition, Marker, TextBrush, TextLayout};
+use blitz_dom::node::{Affinity, ListItemLayoutPosition, Marker, TextBrush, TextLayout};
 use blitz_dom::{Node, NodeId};
 use markup5ever::local_name;
 use style::computed_values::visibility::T as Visibility;
@@ -99,6 +99,15 @@ fn is_inclusive_descendant_of(node: &Node, ancestor: NodeId) -> bool {
     false
 }
 
+/// Whether `target` has the node in the DOM, and doesn't only show it in its shadow tree or in a slot.
+fn holds(target: NodeId, node: &Node) -> bool {
+    if !blitz_dom::has_shadows() {
+        return true;
+    }
+    let start = (!node.is_anonymous()).then_some(node);
+    std::iter::successors(start, |node| node.dom_parent().map(|id| node.with(id))).any(|node| node.id == target)
+}
+
 /// Implements the rendered text collection steps, merging required line breaks as it goes.
 struct InnerTextCollector {
     target: NodeId,
@@ -140,8 +149,9 @@ impl InnerTextCollector {
         let is_visible = node
             .primary_styles()
             .is_some_and(|s| s.clone_visibility() == Visibility::Visible);
+        let is_inside = holds(self.target, node);
         let line_breaks = match (display.outside(), display.inside()) {
-            _ if !is_visible => 0,
+            _ if !is_visible || !is_inside => 0,
             _ if node.data.is_element_with_tag_name(&local_name!("p")) => 2,
             (DisplayOutside::Block | DisplayOutside::TableCaption, _) => 1,
             (_, DisplayInside::TableRow) => 1,
@@ -149,7 +159,7 @@ impl InnerTextCollector {
         };
         self.require_line_breaks(line_breaks);
 
-        if node.data.is_element_with_tag_name(&local_name!("select")) {
+        if is_inside && node.data.is_element_with_tag_name(&local_name!("select")) {
             for option in options(node) {
                 self.require_line_breaks(1);
                 self.push_str(&option);
@@ -173,6 +183,7 @@ impl InnerTextCollector {
 
         if display.inside() == DisplayInside::TableCell
             && is_visible
+            && is_inside
             && node.id != self.target
             && !is_last_table_cell(node)
         {
@@ -197,6 +208,12 @@ impl InnerTextCollector {
         let marker_len = inside_marker_len(root, text);
 
         let mut cached_brush: Option<(NodeId, bool)> = None;
+        // Text in a slot has the slot's look, so what it belongs to is asked of the text itself.
+        let target = self.target;
+        let is_held = |at: usize| {
+            !blitz_dom::has_shadows()
+                || layout.offset_map.source_position(at, Affinity::Downstream).is_none_or(|(id, _)| holds(target, root.with(NodeId::from_u64(id))))
+        };
         let mut include = |brush: &TextBrush| -> bool {
             if let Some((id, included)) = cached_brush {
                 if id == brush.id {
@@ -228,8 +245,9 @@ impl InnerTextCollector {
                         self.visit_inline_box(root, id, filter);
                     }
                     if range.start >= marker_len
-                        && !layout.is_inline_box_char(range.start)
+                        && !layout.is_stand_in(range.start)
                         && include(&cluster.style().brush)
+                        && is_held(range.start)
                     {
                         self.push_str(&text[range]);
                     }

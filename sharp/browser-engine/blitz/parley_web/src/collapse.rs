@@ -11,7 +11,7 @@ use parley::{
     WhiteSpaceCollapse,
 };
 
-use super::INLINE_BOX_CHAR;
+use super::{EDGE_JOINER, INLINE_BOX_CHAR};
 use super::offset_map::{TextOffsetMap, TextOffsetMapBuilder, UnitKind};
 
 /// Whether `c` is a segment break (CSS Text §4.1.1).
@@ -215,10 +215,10 @@ impl Collapser {
         let after_space = self.pending.is_some() || self.ends_with_break;
         self.flush(runs);
         let start = self.text.len();
-        self.text.push('\u{2060}');
+        self.text.push(EDGE_JOINER);
         let index = self.text.len();
         self.text.push(INLINE_BOX_CHAR);
-        self.text.push('\u{2060}');
+        self.text.push(EDGE_JOINER);
         runs.push_style_run(style.style, start..self.text.len());
         runs.push_inline_box(InlineBox { index, ..inline_box });
         self.ends_with_break = after_space;

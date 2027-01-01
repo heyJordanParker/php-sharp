@@ -46,6 +46,7 @@ mod debug;
 mod events;
 mod form;
 mod held;
+mod shadow;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
@@ -73,7 +74,8 @@ mod tree;
 mod url;
 
 pub use cssom::{CssRuleInfo, CssomError};
-pub use held::{is_in_disabled_fieldset, load_fonts};
+pub use shadow::has_shadows;
+pub use held::{is_in_disabled_fieldset, load_fonts, start_anew};
 pub use resolved_style::{
     style_shorthand_names,
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,

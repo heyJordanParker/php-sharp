@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Shadow trees</title>
+<script src="/page.js"></script>
+<style>
+  body { margin: 8px; font: 16px/20px "Liberation Mono" }
+  button { padding: 0; border: 1px solid red; font: inherit }
+  p { margin: 0; color: rgb(0, 0, 255) }
+  x-card { display: block; width: 300px; --ink: rgb(9, 8, 7) }
+  x-card::part(title) { color: rgb(0, 128, 0) }
+  x-card::part(inner) { background: rgb(1, 1, 1) }
+  x-card > p { padding-left: 10px }
+  x-card p + p { padding-left: 30px }
+  #declared { display: block }
+</style>
+<div id="declared"><template shadowrootmode="open"><style>:host { border: 2px solid rgb(5, 5, 5); } ::slotted(em) { color: rgb(50, 60, 70) }</style><b>Before </b><slot></slot></template><em>slotted</em> text</div>
+<script>
+  class Card extends HTMLElement {
+    static observedAttributes = ["label"];
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: "open" });
+      root.innerHTML = `<style>
+        :host { padding: 5px; color: var(--ink) }
+        :host([wide]) { width: 400px }
+        :host(.dark) h2 { color: white }
+        h2 { margin: 0; font-size: 20px; line-height: 30px }
+        ::slotted(p) { font-weight: bold; color: red }
+        slot[name=foot]::slotted(*) { letter-spacing: 2px }
+        button { border: 3px solid rgb(7, 7, 7); width: 100px }
+        .row { display: flex; gap: 10px }
+      </style><h2 part="title">Title</h2><slot></slot><div class="row"><button id="ok">Ok</button><x-tag exportparts="deep: inner">tag</x-tag></div><slot name="foot">No foot</slot>`;
+      root.querySelector("#ok").addEventListener("click", (event) => { log("inside", event.target.id, event.currentTarget.id, event.composedPath().length); });
+      root.addEventListener("click", (event) => log("root", event.target.id || event.target.localName, event.eventPhase));
+      root.querySelector("slot").addEventListener("slotchange", ({ target }) => log("slotchange", target.assignedNodes().length, target.assignedElements().length));
+    }
+    connectedCallback() { log("card connected", this.id, this.isConnected); }
+    disconnectedCallback() { log("card left", this.id); }
+    attributeChangedCallback(name, old, now) { this.shadowRoot.querySelector("h2").textContent = now; }
+  }
+  customElements.define("x-tag", class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: "closed" }).innerHTML = "<style>span { padding: 4px }</style><span part=deep><slot></slot></span><input>"; }
+    connectedCallback() { log("tag connected", this.isConnected, this.shadowRoot); }
+  });
+  customElements.define("x-card", Card);
+</script>
+<x-card id="one" label="First"><p>A</p><p>B</p> loose <i slot="foot">foot</i></x-card>
+<x-card id="two"></x-card>
+<button id="out">Out</button>
+<script>
+  const one = document.querySelector("#one"), two = document.querySelector("#two"), root = one.shadowRoot;
+  const style = (element, ...names) => log(element.localName, element.id, ...names.map((name) => getComputedStyle(element)[name]));
+  const size = (element) => { const { x, y, width, height } = element.getBoundingClientRect(); log(element.localName, element.id, [x, y, width, height].map((side) => Math.round(side))); };
+  addEventListener("load", () => {
+    log("roots", root.host === one, root.mode, root.nodeType, root.parentNode, root.getRootNode() === root, one.getRootNode() === document, root.querySelector("h2").getRootNode({ composed: true }) === document);
+    log("light", one.childNodes.length, one.children.length, one.innerHTML, one.textContent);
+    log("find", document.querySelector("h2"), document.querySelectorAll("button").length, root.querySelectorAll("button").length, document.getElementById("ok"), root.getElementById("ok").id, root.querySelector("p"), one.querySelector("p").textContent);
+    log("parents", one.firstChild.parentNode === one, root.firstChild.parentNode === root, root.firstChild.parentElement, one.firstChild.nextSibling.textContent, root.querySelector("slot").previousSibling.localName);
+    log("slots", one.firstChild.assignedSlot === root.querySelector("slot"), one.querySelector("i").assignedSlot.name, two.shadowRoot.querySelector("slot[name=foot]").assignedNodes().length, two.shadowRoot.querySelector("slot[name=foot]").assignedNodes({ flatten: true })[0].data);
+    log("contains", one.contains(root.querySelector("h2")), root.contains(root.querySelector("h2")), document.contains(root), root.querySelector("h2").isConnected, root.isConnected);
+    log("matches", one.querySelector("p").matches("x-card > p"), root.querySelector("h2").matches("x-card h2"), root.querySelector("button").closest("x-card"));
+    style(one, "width", "color", "paddingLeft"); style(root.querySelector("h2"), "color", "fontSize"); style(root.querySelector("button"), "borderTopWidth", "width");
+    style(one.querySelector("p"), "fontWeight", "color", "paddingLeft"); style(one.querySelectorAll("p")[1], "paddingLeft"); style(one.querySelector("i"), "letterSpacing");
+    style(document.querySelector("#out"), "borderTopWidth"); style(document.querySelector("#declared"), "borderTopWidth"); style(document.querySelector("#declared em"), "color");
+    for (const element of [document.querySelector("#declared"), one, root.querySelector("h2"), ...one.children, root.querySelector("button"), root.querySelector("x-tag"), two, two.shadowRoot.querySelector("button"), document.querySelector("#out")]) size(element);
+    const { x, y } = root.querySelector("button").getBoundingClientRect();
+    log("point", document.elementFromPoint(x + 5, y + 5).id, root.elementFromPoint(x + 5, y + 5).id);
+    log("text", one.innerText.replace(/\s+/g, " "), "|", document.querySelector("#declared").innerText);
+    document.addEventListener("click", (event) => log("document", event.target.id, event.composedPath()[0].id));
+    one.addEventListener("click", (event) => log("host", event.target.id, event.eventPhase));
+    one.addEventListener("custom", () => log("host heard custom"));
+    root.addEventListener("custom", () => log("root heard custom"));
+    one.addEventListener("focus", () => log("host focus"));
+    one.addEventListener("focusin", ({ target, relatedTarget }) => log("host focusin", target.id, relatedTarget?.id ?? null));
+  });
+  const act = {
+    custom() { root.querySelector("h2").dispatchEvent(new CustomEvent("custom", { bubbles: true })); root.querySelector("h2").dispatchEvent(new CustomEvent("custom", { bubbles: true, composed: true })); },
+    move() { two.append(one.querySelector("p")); two.append(Object.assign(document.createElement("b"), { slot: "foot", textContent: "bold" })); },
+    after() { log(two.innerHTML); style(two.querySelector("p"), "color", "paddingLeft"); size(two); size(one); two.querySelector("b").slot = ""; log(two.shadowRoot.querySelector("slot").assignedElements().length, two.shadowRoot.querySelector("slot[name=foot]").assignedNodes().length); },
+    look() { one.setAttribute("wide", ""); one.className = "dark"; style(one, "width"); style(root.querySelector("h2"), "color"); one.setAttribute("label", "Changed"); log(root.querySelector("h2").textContent); },
+    adopt() {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync("h2 { text-indent: 7px } button { width: 120px } #out { text-indent: 9px }");
+      root.adoptedStyleSheets = [sheet]; two.shadowRoot.adoptedStyleSheets.push(sheet); document.adoptedStyleSheets = [sheet];
+      style(root.querySelector("h2"), "textIndent"); style(root.querySelector("button"), "width"); style(document.querySelector("#out"), "textIndent", "width");
+      sheet.insertRule("h2 { text-align: center }"); style(root.querySelector("h2"), "textAlign");
+      sheet.replaceSync("h2 { text-indent: 3px }"); style(root.querySelector("h2"), "textIndent", "textAlign"); style(document.querySelector("#out"), "textIndent");
+      log(document.styleSheets.length, root.styleSheets.length, root.adoptedStyleSheets.length, root.styleSheets[0].cssRules.length);
+    },
+    leave() { one.remove(); log(root.isConnected, document.querySelectorAll("x-card").length); document.body.append(one); size(root.querySelector("button")); },
+    empty() { two.replaceChildren(); log(two.shadowRoot.querySelector("slot[name=foot]").assignedNodes().length); size(two); root.querySelector("slot").remove(); size(one); log(one.querySelector("p").assignedSlot, one.querySelector("p").getBoundingClientRect().width); },
+    focus() { log(document.activeElement.id, root.activeElement?.id ?? null); },
+  };
+</script>
+<script type="application/steps">[
+  ["click", "#one #ok"], ["log", "act.focus() ?? ''"], ["click", "#one > p:first-child"], ["click", "#out"],
+  ["press", "Shift+Tab"], ["log", "act.focus() ?? ''"], ["log", "act.custom() ?? ''"],
+  ["log", "act.move() ?? ''"], ["log", "act.after() ?? ''"], ["log", "act.look() ?? ''"], ["log", "act.adopt() ?? ''"], ["log", "act.leave() ?? ''"], ["log", "act.empty() ?? ''"]
+]</script>

@@ -22,6 +22,9 @@ struct Sink {
     script_line: Cell<u64>,
     /// The elements the browser marks or waits for.
     marked: RefCell<Vec<NodeId>>,
+    /// Whether a `<template shadowrootmode>` makes a shadow tree, and the root each one made.
+    makes_shadows: bool,
+    shadows: RefCell<Vec<(NodeId, NodeId)>>,
 }
 
 impl Sink {
@@ -34,6 +37,8 @@ impl Sink {
             line: Cell::new(1),
             script_line: Cell::new(1),
             marked: RefCell::default(),
+            makes_shadows: false,
+            shadows: RefCell::default(),
         }
     }
 
@@ -112,7 +117,7 @@ impl TreeSink for Sink {
                 NodeOrText::AppendText(text) => Self::text_into(mutator, mutator.last_child_id(*parent), &text),
             };
             if let Some(added) = added {
-                mutator.append_children(*parent, &[added]);
+                mutator.dom_append(*parent, added);
             }
         });
     }
@@ -142,7 +147,25 @@ impl TreeSink for Sink {
     fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
+        if let Some((_, root)) = self.shadows.borrow().iter().find(|(template, _)| template == target) {
+            return *root;
+        }
         self.with(|mutator| mutator.template_contents(*target))
+    }
+
+    fn allow_declarative_shadow_roots(&self, _: &NodeId) -> bool {
+        self.makes_shadows
+    }
+
+    fn attach_declarative_shadow(&self, host: &NodeId, template: &NodeId, given: &[html5ever::Attribute]) -> bool {
+        // SAFETY: as in `with`.
+        if unsafe { &*self.document }.get_node(*host).is_none_or(|node| node.shadow_root_id().is_some()) {
+            return false;
+        }
+        let is_closed = given.iter().any(|one| &*one.name.local == "shadowrootmode" && one.value.as_ref() == "closed");
+        let root = self.with(|mutator| mutator.attach_shadow(*host, is_closed));
+        self.shadows.borrow_mut().push((*template, root));
+        true
     }
 
     fn same_node(&self, one: &NodeId, other: &NodeId) -> bool {
@@ -186,7 +209,8 @@ impl Parser {
     /// `document` outlives the parser, and nothing borrows it while `next_script` runs.
     pub unsafe fn new(document: *mut BaseDocument, html: &str) -> Self {
         // SAFETY: the caller's contract above.
-        let sink = Sink::new(document, unsafe { &*document }.root_node().id);
+        let mut sink = Sink::new(document, unsafe { &*document }.root_node().id);
+        sink.makes_shadows = true;
         let tokenizer = Tokenizer::new(TreeBuilder::new(sink, options()), TokenizerOpts::default());
         let input = BufferQueue::default();
         input.push_back(StrTendril::from_slice(html.strip_prefix('\u{feff}').unwrap_or(html)));
@@ -238,9 +262,10 @@ pub fn fragment(mutator: &mut DocumentMutator) -> NodeId {
 }
 
 /// Reads `html` into the children of `parent`, as the content of `context`, or as a whole page when there is none.
-pub fn into_fragment(document: &mut BaseDocument, parent: NodeId, context: Option<NodeId>, html: &str) {
+pub fn into_fragment(document: &mut BaseDocument, parent: NodeId, context: Option<NodeId>, html: &str, makes_shadows: bool) {
     let holder = fragment(&mut document.mutate());
-    let sink = Sink::new(document, holder);
+    let mut sink = Sink::new(document, holder);
+    sink.makes_shadows = makes_shadows;
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(html));
     let builder = match context {
@@ -264,7 +289,15 @@ pub fn into_fragment(document: &mut BaseDocument, parent: NodeId, context: Optio
     };
     if let Some(from) = from {
         let made = mutator.child_ids(from);
-        mutator.append_children(parent, &made);
+        drop(mutator);
+        if blitz_dom::has_shadows() {
+            for id in made {
+                document.dom_insert(parent, id, None);
+            }
+        } else {
+            document.mutate().append_children(parent, &made);
+        }
+        mutator = document.mutate();
     }
     mutator.remove_and_drop_node(holder);
 }

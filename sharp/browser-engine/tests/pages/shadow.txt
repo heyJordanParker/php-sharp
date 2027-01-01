@@ -1,0 +1,87 @@
+card connected one true
+tag connected true null
+slotchange 3 2
+card connected two true
+tag connected true null
+roots true open 11 null true true true
+light 4 3 <p>A</p><p>B</p> loose <i slot="foot">foot</i> AB loose foot
+find null 1 1 null ok null A
+parents true true null B h2
+slots true foot 0 No foot
+contains false true false true true
+matches true false null
+x-card one 300px rgb(9, 8, 7) 5px
+h2  rgb(0, 128, 0) 20px
+button ok 3px 91.4062px
+p  700 rgb(0, 0, 255) 10px
+p  30px
+i  2px
+button out 1px
+div declared 2px
+em  rgb(50, 60, 70)
+div declared [8,8,1264,24]
+x-card one [8,32,310,161]
+h2  [13,37,300,30]
+p  [13,67,300,20]
+p  [13,87,300,20]
+i  [13,169,46,18]
+button ok [13,127,91,41]
+x-tag  [114,127,199,41]
+x-card two [8,193,310,101]
+button ok [13,228,91,41]
+button out [8,294,31,22]
+point one ok
+text A B loosefoot | slotted text
+host focus
+host focusin one null
+inside ok ok 8
+root ok 3
+host one 2
+document one ok
+one ok
+
+root p 3
+host  3
+document  
+document out out
+two null
+
+root heard custom
+root heard custom
+host heard custom
+
+
+slotchange 2 1
+slotchange 1 1
+<p>A</p><b slot="foot">bold</b>
+p  rgb(0, 0, 255) 10px
+x-card two [8,173,310,121]
+x-card one [8,32,310,141]
+2 0
+
+slotchange 2 2
+x-card one 300px
+h2  rgb(0, 128, 0)
+Changed
+
+h2  7px
+button ok 103.672px
+button out 9px 120px
+h2  center
+h2  3px start
+button out 0px
+1 1 1 8
+
+card left one
+false 1
+card connected one true
+tag connected true null
+button ok [13,270,91,41]
+
+0
+x-card two [8,32,310,101]
+x-card one [8,155,310,101]
+null 0
+
+slotchange 0 0
+slotchange 0 0

@@ -99,7 +99,7 @@ public final class TestBrowserTests
         await card.getByLabel("Card").fill("4242");
         await card.getByRole(Role.Button, "Pay now").click();
 
-        await page.getByText("Paid with 4242 by https://pay.example.com").waitFor();
+        Expect.that(await page.getByText("Paid with 4242 by https://pay.example.com").count() == 1);
     }
 
     [Test]

@@ -27,7 +27,7 @@ class Document extends Node {
   get hidden() { return false; }
   get visibilityState() { return "visible"; }
   get currentScript() { return this._script ?? null; }
-  get activeElement() { return focus ?? this.body; }
+  get activeElement() { return focus ? shadowed ? seenFrom(focus, this) : focus : this.body; }
   get scrollingElement() { return this.documentElement; }
   get fullscreenElement() { return null; }
   get fullscreenEnabled() { return false; }
@@ -46,8 +46,8 @@ class Document extends Node {
   get anchors() { return live(() => all(native.query(0, "a[name]", true))); }
   get all() { return live(() => all(native.query(0, "*", true))); }
   get styleSheets() { return fixed(native.sheets().map((id) => sheetOf(at(id))), StyleSheetList); }
-  get adoptedStyleSheets() { return this._adopted ?? []; }
-  set adoptedStyleSheets(sheets) { for (const one of this._adopted ?? []) one._owner?.remove(); this._adopted = [...sheets]; for (const one of this._adopted) one._adopt(); }
+  get adoptedStyleSheets() { return this._adopted ??= sheetList(this); }
+  set adoptedStyleSheets(sheets) { this._adopted = sheetList(this, sheets); }
   get fonts() { return fonts; }
   get timeline() { return { currentTime: clock.now - clock.origin }; }
   get implementation() { return { createHTMLDocument: (title = "") => inert(`<title>${title}</title>`), createDocument: () => inert(""), createDocumentType: (name) => ({ name, nodeType: 10 }), hasFeature: () => true }; }
@@ -73,8 +73,8 @@ class Document extends Node {
   createNodeIterator(root, show = -1, filter = null) { return new NodeIterator(root, show, filter); }
   importNode(node, deep) { const copy = node.cloneNode(deep); if (copy._world !== world) adopt(copy); return copy; }
   adoptNode(node) { if (node._world !== world) adopt(node); else remove(node); return node; }
-  elementFromPoint(x, y) { return at(native.hit(x, y)[0] ?? -1); }
-  elementsFromPoint(x, y) { return all(native.hit(x, y)); }
+  elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
+  elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
   hasFocus() { return true; }
   getAnimations() { return [...playing]; }
@@ -132,9 +132,10 @@ class StyleSheet {}
 class CSSRule {}
 class CSSStyleRule extends CSSRule {}
 class CSSStyleSheet extends StyleSheet {
-  constructor() { super(); this._text = ""; this._rules = []; }
+  // Its text stands in a `<style>` of no document, which the engine reads.
+  constructor(options = {}) { super(); this._made = true; this._element = document.createElement("style"); native.makeSheet(this._element._i); if (options.media) this._element.setAttribute("media", typeof options.media === "string" ? options.media : options.media.mediaText); if (options.disabled) this.disabled = true; }
   get type() { return "text/css"; }
-  get ownerNode() { return this._element ?? null; }
+  get ownerNode() { return this._made ? null : this._element ?? null; }
   get href() { return this._element?.localName === "link" ? this._element.href : null; }
   get disabled() { return !!this._off; }
   set disabled(value) { this._off = !!value; if (this._element) native.sheetOff(this._element._i, !!value); }
@@ -152,9 +153,12 @@ class CSSStyleSheet extends StyleSheet {
   deleteRule(index) { const wrong = native.deleteRule(this._element._i, index); if (wrong) throw new DOMException("The index provided is larger than the maximum index.", wrong); changes += 1; }
   addRule(selector, text) { this.insertRule(`${selector} {${text}}`, this.cssRules.length); return -1; }
   removeRule(index = 0) { this.deleteRule(index); }
-  replaceSync(text) { this._text = String(text); if (this._owner) this._owner.textContent = this._text; }
+  replaceSync(text) {
+    if (!this._made) throw new DOMException("Can't call replaceSync on non-constructed CSSStyleSheets.", "NotAllowedError");
+    this._element.textContent = String(text);
+    native.makeSheet(this._element._i);
+  }
   replace(text) { this.replaceSync(text); return Promise.resolve(this); }
-  _adopt() { const style = this._owner = this._element = document.createElement("style"); style.textContent = this._text; (document.body ?? document.documentElement).appendChild(style); }
 }
 function sheetOf(element) {
   if (!native.hasSheet(element._i)) return null;
@@ -514,13 +518,14 @@ const customElements = {
     if (registry.has(name)) throw new DOMException(`the name "${name}" has already been used with this registry`, "NotSupportedError");
     if (!/^[a-z][^A-Z\s]*-[^A-Z\s]*$/.test(name)) throw new DOMException(`"${name}" is not a valid custom element name`, "SyntaxError");
     registry.set(name, { type, extends: options?.extends, watched: [...type.observedAttributes ?? []] });
-    for (const element of document.querySelectorAll(options?.extends ? `${options.extends}[is="${name}"]` : name)) { if (options?.extends) element._is = name; upgrade(element); connected(element); }
+    const made = options?.extends ? `${options.extends}[is="${name}"]` : name;
+    for (const element of shadowed ? customs(document).filter((one) => one.matches(made)) : document.querySelectorAll(made)) { if (options?.extends) element._is = name; upgrade(element); connected(element); }
     waiting.get(name)?.resolve(type);
   },
   get: (name) => registry.get(name)?.type,
   getName: (type) => [...registry].find(([, one]) => one.type === type)?.[0] ?? null,
   whenDefined(name) { if (registry.has(name)) return Promise.resolve(registry.get(name).type); let one = waiting.get(name); if (!one) { one = {}; one.promise = new Promise((resolve) => { one.resolve = resolve; }); waiting.set(name, one); } return one.promise; },
-  upgrade(root) { for (const element of within(root, "*")) if (element.localName.includes("-")) { upgrade(element); connected(element); } },
+  upgrade(root) { for (const element of customs(root)) { upgrade(element); connected(element); } },
 };
 const waiting = new Map();
 
@@ -654,7 +659,7 @@ const page = {
     fonts.ready = Promise.resolve(fonts);
     parsing = true;
   },
-  script(id) { changes += 1; loads(); runScript(at(id), true); checkpoint(); },
+  script(id) { changes += 1; shadowed ||= native.shadowed(); wake(); loads(); runScript(at(id), true); checkpoint(); },
   // Reads the page, and runs each script where it stands.
   read() { for (let id = native.nextScript(); id >= 0 && !world.leaving; id = native.nextScript()) this.script(id); },
   // The parser read the whole page.
@@ -665,7 +670,8 @@ const page = {
     loads();
     document._ready = "interactive";
     dispatch(document, trusted("Event", "readystatechange"));
-    if (registry.size) for (const element of document.querySelectorAll("*")) if (element.localName.includes("-")) { upgrade(element); connected(element); }
+    shadowed ||= native.shadowed();
+    wake();
     const ready = () => { dispatch(document, trusted("Event", "DOMContentLoaded", { bubbles: true })); task(loadedAll); };
     const next = () => { const start = deferred.shift(); if (!start) { ready(); return; } attempt(start); task(next); };
     task(next);

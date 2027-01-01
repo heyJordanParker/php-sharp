@@ -658,6 +658,7 @@ impl Page {
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.document.set_viewport(Viewport::new(width, height, 1.0, ColorScheme::Light));
+        self.document.shadows_changed();
         self.version += 1;
     }
 

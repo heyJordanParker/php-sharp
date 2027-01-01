@@ -407,6 +407,7 @@ pub struct BaseDocument {
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
     /// Nodes that contain sub documents
     pub(crate) sub_document_nodes: HashSet<NodeId>,
+    pub(crate) shadows: crate::shadow::Shadows,
     /// Load state (abort controller and in-flight request id) for each
     /// `<iframe>` element whose sub-document is loaded automatically
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
@@ -607,6 +608,7 @@ impl BaseDocument {
             subdoc_is_animating: false,
             has_canvas: false,
             sub_document_nodes: HashSet::new(),
+            shadows: Default::default(),
             iframe_loads: HashMap::new(),
 
             #[cfg(feature = "custom-widget")]
@@ -1614,6 +1616,10 @@ impl BaseDocument {
     }
 
     pub fn process_style_element(&mut self, target_id: NodeId) {
+        // Outside of the page it styles nothing. Coming into it, it is read again.
+        if !self.nodes[target_id].flags.is_in_document() {
+            return;
+        }
         // The document parser already supplies the style element's text.
         // HTML raw text and XML CDATA must retain literal entity spellings.
         let css = self.nodes[target_id].text_content();
@@ -1693,8 +1699,9 @@ impl BaseDocument {
         }
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
         self.stylesheet_generation += 1;
+        let in_shadow = self.styles_shadow(node_id);
 
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|_| !in_shadow) {
             self.stylist.remove_stylesheet(old, &self.guard.read())
         }
 
@@ -1713,13 +1720,16 @@ impl BaseDocument {
         // Store data on element
         let element = &mut self.nodes[node_id].element_data_mut().unwrap();
         element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
+        if in_shadow {
+            return;
+        }
 
         // Sheets apply in the order of their elements in the page, whenever each came.
         let place = self.tree_place(node_id);
         let insertion_point = self
             .nodes_to_stylesheet
             .iter()
-            .map(|(id, sheet)| (self.tree_place(*id), sheet))
+            .filter_map(|(id, sheet)| Some((self.sheet_place(*id)?, sheet)))
             .filter(|(other, _)| *other > place)
             .min_by(|(one, _), (other, _)| one.cmp(other))
             .map(|(_, sheet)| sheet);
@@ -3618,7 +3628,7 @@ impl BaseDocument {
             };
             let mut chars = text
                 .char_indices()
-                .filter(|&(i, _)| !inline_layout.is_inline_box_char(start + i))
+                .filter(|&(i, _)| !inline_layout.is_stand_in(start + i))
                 .map(|(_, c)| c)
                 .peekable();
             if chars.peek().is_none() {

@@ -1030,6 +1030,11 @@ impl Stylist {
         )
     }
 
+    /// Forgets what the sheets of shadow trees said, after a script changed one in place.
+    pub fn forget_author_data(&mut self) {
+        self.author_data_cache = CascadeDataCache::new();
+    }
+
     /// Iterate over the extra data in origin order.
     #[inline]
     pub fn iter_extra_data_origins(&self) -> ExtraStyleDataIterator<'_> {

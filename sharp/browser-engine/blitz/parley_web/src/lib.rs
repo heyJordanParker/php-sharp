@@ -37,3 +37,6 @@ pub use text_transform::{
 
 /// The character Parley places in the text for each in-flow inline box.
 pub const INLINE_BOX_CHAR: char = '\u{FFFC}';
+
+/// Stands on both sides of the character of an element's edge, so that no line breaks there.
+pub const EDGE_JOINER: char = '\u{2060}';

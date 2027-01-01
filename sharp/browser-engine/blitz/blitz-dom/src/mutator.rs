@@ -1466,14 +1466,16 @@ impl<'doc> DocumentMutator<'doc> {
             }
         };
 
+        self.doc.nodes_to_stylesheet.remove(&node_id);
+        self.doc.stylesheet_generation += 1;
+        if self.doc.styles_shadow(node_id) {
+            return;
+        }
         let guard = self.doc.guard.read();
         self.doc.stylist.remove_stylesheet(stylesheet, &guard);
         self.doc
             .stylist
             .force_stylesheet_origins_dirty(Origin::Author.into());
-
-        self.doc.nodes_to_stylesheet.remove(&node_id);
-        self.doc.stylesheet_generation += 1;
     }
 
     /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,

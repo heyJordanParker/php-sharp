@@ -13,7 +13,7 @@ function at(id) {
   const known = nodes[id];
   if (known) return known;
   const kind = native.kind(id);
-  const type = kind === 1 ? elementClass(native.space(id), native.name(id)) : kind === 3 ? Text : kind === 8 ? Comment : kind === 11 ? DocumentFragment : Document;
+  const type = kind === 1 ? elementClass(native.space(id), native.name(id)) : kind === 3 ? Text : kind === 8 ? Comment : kind === 11 ? native.host(id) < 0 ? DocumentFragment : ShadowRoot : Document;
   const node = Object.create(type.prototype);
   node._i = id;
   nodes[id] = node;
@@ -147,13 +147,14 @@ function insert(parent, child, before) {
   }
   if (observers.size && added.length) record("childList", parent, { addedNodes: fixed(added), previousSibling: leading === child ? null : leading, nextSibling: following });
   for (const one of arrivals) arrived(...one);
+  if (shadowed) tellSlots();
   return child;
 }
 
 // What a subtree that came into the document starts: its custom elements, its scripts and its loads.
 function arrived(node, holds, wasConnected) {
   if (!node.isConnected) return;
-  if (holds & CUSTOM && registry.size) for (const element of within(node, "*")) if (element.localName.includes("-")) { if (wasConnected) left(element); upgrade(element); connected(element); }
+  if (holds & CUSTOM && registry.size && !isOf(parsed, node)) for (const element of customs(node)) { if (wasConnected) left(element); upgrade(element); connected(element); }
   if (holds & LOADS) loads();
   if (holds & SCRIPT) for (const script of within(node, "script")) runScript(script);
 }
@@ -166,7 +167,7 @@ function remove(node) {
   const parent = node.parentNode;
   if (!parent) return;
   const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
-  const custom = registry.size > 0 && node.isConnected ? within(node, "*").filter((element) => element.localName.includes("-")) : NONE;
+  const custom = registry.size > 0 && node.isConnected ? customs(node) : NONE;
   const focused = focus && (focus === node || node.contains(focus));
   native.remove(node._i);
   changes += 1;
@@ -174,6 +175,28 @@ function remove(node) {
   closeLost();
   if (observers.size) record("childList", parent, { removedNodes: fixed([node]), previousSibling: previous, nextSibling: next });
   for (const element of custom) left(element);
+  if (shadowed) tellSlots();
+}
+// The custom elements of a subtree, also those in its shadow trees.
+const customs = (node) => all(native.customs(node._i));
+
+// The element that the parser makes now. What its constructor gives it starts once the element itself is in the page.
+let parsed = null;
+function isOf(element, node) {
+  if (element) for (let one = node; one; one = above(one)) if (one === element) return true;
+  return false;
+}
+// Starts the custom elements that the parser read since.
+function wake() {
+  if (registry.size) for (const element of customs(document)) {
+    if (!element._custom) {
+      native.microtasks();
+      parsed = element;
+      try { upgrade(element); } finally { parsed = null; }
+      connected(element);
+      if (shadowed) for (const inner of customs(element)) if (rootOf(inner) !== rootOf(element)) { upgrade(inner); connected(inner); }
+    } else connected(element);
+  }
 }
 
 function left(element) {
@@ -214,18 +237,20 @@ function together(items) {
   return fragment;
 }
 
-function parseInto(target, context, html) {
+function parseInto(target, context, html, makesShadows = false) {
   const removed = observers.size ? [...target.childNodes] : NONE;
-  const custom = registry.size ? within(target, "*").filter((element) => element !== target && element._custom) : NONE;
+  const custom = registry.size ? customs(target).filter((element) => element !== target && element._custom) : NONE;
   const focused = focus && target.contains(focus) && focus !== target;
-  const holds = native.setHtml(target._i, context._i, String(html));
+  const holds = native.setHtml(target._i, context._i, String(html), makesShadows);
   changes += 1;
   if (focused) focus = null;
   closeLost();
   for (const element of custom) left(element);
   if (holds & SCRIPT) for (const script of within(target, "script")) started.add(script);
   if (observers.size) record("childList", target, { addedNodes: target.childNodes, removedNodes: fixed(removed) });
+  if (makesShadows) shadowed = true;
   if (holds & ~SCRIPT) arrived(target, holds & ~SCRIPT, false);
+  if (shadowed) tellSlots();
 }
 
 class Node extends EventTarget {
@@ -257,7 +282,7 @@ class Node extends EventTarget {
   get childNodes() { return this._childNodes ??= live(() => all(native.children(this._i)), NodeList); }
   get ownerDocument() { return document; }
   get isConnected() { return native.connected(this._i); }
-  getRootNode() { let node = this, up; while ((up = node.parentNode)) node = up; return node; }
+  getRootNode(options) { const root = rootOf(this); return options?.composed && root instanceof ShadowRoot ? root.host.getRootNode(options) : root; }
   hasChildNodes() { return native.first(this._i) >= 0; }
   appendChild(child) { return insert(this, child, null); }
   insertBefore(child, before) { return insert(this, child, before ?? null); }
@@ -294,7 +319,7 @@ class Node extends EventTarget {
   }
   cloneNode(deep = false) {
     const copy = at(native.clone(this._i, !!deep));
-    if (registry.size) for (const element of within(copy, "*")) if (element.localName.includes("-")) upgrade(element);
+    if (registry.size) for (const element of customs(copy)) upgrade(element);
     const from = deep ? within(this, "input,textarea,select,option") : [this], to = deep ? within(copy, "input,textarea,select,option") : [copy];
     from.forEach((one, i) => { for (const name of ["_value", "_checked", "_selected"]) if (one[name] !== undefined) to[i][name] = one[name]; });
     return copy;
@@ -364,6 +389,7 @@ mix(CharacterData, childNode, sibling);
 class Text extends CharacterData {
   constructor(text = "") { return document.createTextNode(text); }
   get nodeName() { return "#text"; }
+  get assignedSlot() { const slot = at(native.slotOf(this._i)); return slot && rootOf(slot).mode === "open" ? slot : null; }
   get wholeText() { let node = this, text = ""; while (node.previousSibling?.nodeType === 3) node = node.previousSibling; while (node?.nodeType === 3) { text += node.data; node = node.nextSibling; } return text; }
   splitText(from) { const rest = document.createTextNode(this.data.slice(from)); this.data = this.data.slice(0, from); if (this.parentNode) insert(this.parentNode, rest, this.nextSibling); return rest; }
 }
@@ -376,17 +402,65 @@ class DocumentFragment extends Node {
   get nodeName() { return "#document-fragment"; }
   getElementById(id) { return this.querySelector("#" + CSS.escape(String(id))); }
 }
-class ShadowRoot extends DocumentFragment {
-  get host() { return this._host; }
-  get mode() { return this._mode; }
-  get activeElement() { return null; }
-  get styleSheets() { return fixed(NONE); }
-  get adoptedStyleSheets() { return this._sheets ?? []; }
-  set adoptedStyleSheets(sheets) { this._sheets = sheets; }
-  get innerHTML() { return native.html(this._i, false); }
-  set innerHTML(html) { parseInto(this, this._host, html); }
-}
 mix(DocumentFragment, parentNode);
+class ShadowRoot extends DocumentFragment {
+  get host() { return at(native.host(this._i)); }
+  get mode() { return native.isClosed(this._i) ? "closed" : "open"; }
+  get delegatesFocus() { return !!this._options?.delegatesFocus; }
+  get slotAssignment() { return "named"; }
+  get clonable() { return !!this._options?.clonable; }
+  get serializable() { return !!this._options?.serializable; }
+  get activeElement() { const found = focus && seenFrom(focus, this); return found && rootOf(found) === this ? found : null; }
+  get fullscreenElement() { return null; }
+  get pointerLockElement() { return null; }
+  get styleSheets() { return fixed(all(native.query(this._i, "style,link", true)).map(sheetOf).filter(Boolean), StyleSheetList); }
+  get adoptedStyleSheets() { return this._sheets ??= sheetList(this); }
+  set adoptedStyleSheets(sheets) { this._sheets = sheetList(this, sheets); }
+  get innerHTML() { return native.html(this._i, false); }
+  set innerHTML(html) { parseInto(this, this.host, html ?? ""); }
+  setHTMLUnsafe(html) { parseInto(this, this.host, html, true); }
+  getHTML() { return this.innerHTML; }
+  elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
+  elementsFromPoint(x, y) { return seenAt(x, y, this); }
+  getSelection() { return selection; }
+  getAnimations() { return [...playing]; }
+}
+
+// ---- Shadow trees
+
+// Whether the page has one yet. Most pages have none, and take the shorter way.
+let shadowed = false;
+function rootOf(node) { let up; while ((up = node.parentNode)) node = up; return node; }
+// The node above this one as a person sees the page: its slot, its parent or the host of its tree.
+const above = (node) => shadowed ? at(native.slotOf(node._i)) ?? node.parentNode ?? at(native.host(node._i)) : node.parentNode;
+// The node that stands for `node` where `viewer` is: itself, or the host of the tree that hides it.
+function seenFrom(node, viewer) {
+  for (;;) {
+    const root = rootOf(node);
+    if (!(root instanceof ShadowRoot)) return node;
+    for (let one = viewer; one; one = one instanceof ShadowRoot ? one.host : null) { one = rootOf(one); if (one === root) return node; }
+    node = root.host;
+  }
+}
+const seenAt = (x, y, viewer) => { const found = all(native.hit(x, y)); return shadowed ? [...new Set(found.map((one) => seenFrom(one, viewer)))].filter((one) => rootOf(one) === rootOf(viewer)) : found; };
+// Tells each slot whose nodes changed.
+const toTell = new Set();
+function tellSlots() {
+  for (const slot of all(native.changedSlots())) {
+    if (!toTell.size) queueMicrotask(() => { const slots = [...toTell]; toTell.clear(); for (const one of slots) dispatch(one, trusted("Event", "slotchange", { bubbles: true })); });
+    toTell.add(slot);
+  }
+}
+// The sheets a script gave a document or a shadow root, which it may add to in place.
+function sheetList(root, sheets = []) {
+  const put = (all) => { for (const one of all) if (!(one instanceof CSSStyleSheet) || !one._made) throw new DOMException("Can't adopt non-constructed stylesheets.", "NotAllowedError"); native.adoptSheets(root._i, all.map((one) => one._element._i)); };
+  const list = [...sheets];
+  put(list);
+  let waits = false;
+  return new Proxy(list, { set(target, key, value) { target[key] = value; if (!waits) { waits = true; Promise.resolve().then(() => { waits = false; put([...target].filter(Boolean)); }); } return true; } });
+}
+// Each element under this one that fits, in the order of the page, also in shadow trees.
+const pierced = (node, selector) => all(shadowed ? native.pierce(node._i, selector) : native.query(node._i, selector, true));
 
 class DOMTokenList {
   constructor(element, name) { this._element = element; this._name = name; }
@@ -516,7 +590,9 @@ class Element extends Node {
     changes += 1;
     if (watched) this._attributeChanged(name.toLowerCase(), old, value);
     if (name === "src" && this.localName === "script" && this.isConnected) runScript(this);
-    else if (name === "src" || name === "href" || name === "srcset" || name === "rel" || name === "srcdoc") { if (this.localName === "iframe") placeOf(this).from = undefined; loads(); }
+    if (shadowed && (name === "slot" || name === "name")) tellSlots();
+    if (name === "src" && this.localName === "script") return;
+    if (name === "src" || name === "href" || name === "srcset" || name === "rel" || name === "srcdoc") { if (this.localName === "iframe") placeOf(this).from = undefined; loads(); }
   }
   setAttributeNS(_space, name, value) { this.setAttribute(name, value); }
   removeAttribute(name) {
@@ -526,6 +602,7 @@ class Element extends Node {
     native.removeAttribute(this._i, name);
     changes += 1;
     if (observers.size || this._custom) this._attributeChanged(name.toLowerCase(), old, null);
+    if (shadowed && (name === "slot" || name === "name")) tellSlots();
   }
   removeAttributeNS(_space, name) { this.removeAttribute(name); }
   _attributeChanged(name, old, value) {
@@ -546,22 +623,31 @@ class Element extends Node {
   get part() { return this._part ??= new DOMTokenList(this, "part"); }
   get slot() { return this.getAttribute("slot") ?? ""; }
   set slot(value) { this.setAttribute("slot", value); }
-  // What stands in a shadow tree is there for the page's scripts, and isn't drawn.
-  attachShadow(options = {}) {
-    if (this._shadow) throw new DOMException("Shadow root cannot be created on a host which already hosts a shadow tree.", "NotSupportedError");
-    const shadow = document.createDocumentFragment();
-    Object.setPrototypeOf(shadow, ShadowRoot.prototype);
-    shadow._host = this;
-    shadow._mode = options.mode ?? "open";
-    native.gap(`The page draws <${this.localName}> in a shadow tree, which PHP#'s browser doesn't show.`);
-    return this._shadow = shadow;
+  get assignedSlot() { const slot = at(native.slotOf(this._i)); return slot && rootOf(slot).mode === "open" ? slot : null; }
+  attachShadow(options) {
+    if (options?.mode !== "open" && options?.mode !== "closed") throw new TypeError("Failed to execute 'attachShadow' on 'Element': The provided value is not a valid enum value of type ShadowRootMode.");
+    if (!this.localName.includes("-") && !/^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(this.localName)) throw new DOMException("Failed to execute 'attachShadow' on 'Element': This element does not support attachShadow", "NotSupportedError");
+    const old = this._shadow;
+    if (old) {
+      // What the page's HTML made waits for the element's own script.
+      if (old._options) throw new DOMException("Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.", "NotSupportedError");
+      old.replaceChildren();
+      old._options = options;
+      return old;
+    }
+    shadowed = true;
+    const shadow = at(native.attachShadow(this._i, options.mode === "closed"));
+    shadow._options = options;
+    changes += 1;
+    return shadow;
   }
-  get shadowRoot() { return this._shadow?._mode === "open" ? this._shadow : null; }
+  get _shadow() { return shadowed ? at(native.shadowRoot(this._i)) : null; }
+  get shadowRoot() { const shadow = this._shadow; return shadow?.mode === "open" ? shadow : null; }
   get innerHTML() { return native.html((this._content ?? this)._i, false); }
   set innerHTML(html) { const target = this.localName === "template" ? this.content : this; parseInto(target, this, html ?? ""); }
   get outerHTML() { return native.html(this._i, true); }
   set outerHTML(html) { const parent = this.parentNode; if (!parent) return; const fragment = document.createDocumentFragment(); parseInto(fragment, parent.nodeType === 1 ? parent : this, html); const next = this.nextSibling; remove(this); insert(parent, fragment, next); }
-  setHTMLUnsafe(html) { this.innerHTML = html; }
+  setHTMLUnsafe(html) { parseInto(this.localName === "template" ? this.content : this, this, html, true); }
   getHTML() { return this.innerHTML; }
   insertAdjacentHTML(where, html) {
     const place = String(where).toLowerCase(), outside = place === "beforebegin" || place === "afterend";
@@ -608,7 +694,6 @@ class Element extends Node {
   computedStyleMap() { const style = getComputedStyle(this); return { get: (name) => ({ toString: () => style.getPropertyValue(name), value: style.getPropertyValue(name) }) }; }
   animate(keyframes, options) { return animate(this, keyframes, options); }
   getAnimations() { return [...playing].filter((one) => one.effect.target === this); }
-  get assignedSlot() { return null; }
 }
 mix(Element, childNode, sibling, parentNode, byName);
 let captured = null;
