@@ -225,9 +225,8 @@ impl<'program> Front<'_, 'program> {
         let list = Type::List(Element::Counted);
         let locals = vec![Type::Text, list, list, Type::Int];
         let function = tables.written(TUPLE_ELEMENTS, 1, locals, list, body);
-        tables.keep_reflection(TUPLE_ELEMENTS.to_owned(), function);
 
-        Ok(function)
+        Ok(tables.keep_reflection(TUPLE_ELEMENTS.to_owned(), function))
     }
 
     /// The class value of the generic type `of` holds with the class values `given` holds as its type arguments.

@@ -374,8 +374,8 @@ impl Front<'_, '_> {
         written.body.push(when(sound, vec![give(mir::Expression::New(ok.id, ok_made.id, vec![local(out)]))]));
         written.body.push(give(mir::Expression::New(err.id, err_made.id, vec![local(problems)])));
         let function = tables.number_function();
-        tables.keep_reflection(name, function);
         tables.write_reflection("parse", function, taken, written.locals, Type::Object, written.body);
+        let function = tables.keep_reflection(name, function);
 
         Ok(call(function, class, value))
     }
@@ -449,7 +449,10 @@ impl Front<'_, '_> {
         }
         // The number is kept before the body is written, so a class that holds its own kind reads itself.
         let function = tables.number_function();
-        tables.keep_reflection(name, function);
+        let kept = tables.keep_reflection(name, function);
+        if kept != function {
+            return Ok(kept);
+        }
         let kind = if nullable { read.kind().maybe() } else { read.kind() };
         let parameters = vec![Type::Mixed, Type::Text, Type::Object, Type::Object];
         let mut written = Written { locals: parameters, body: Vec::new() };
@@ -1068,10 +1071,9 @@ impl Front<'_, '_> {
         }
         written.refuse(errors, &expected, nothing(kind));
         let function = tables.number_function();
-        tables.keep_reflection(name, function);
         tables.write_reflection("read", function, 4, written.locals, kind, written.body);
 
-        Ok(function)
+        Ok(tables.keep_reflection(name, function))
     }
 
     /// Reads a value through the `parse` the type declares, whose problems stand under the path of the value.

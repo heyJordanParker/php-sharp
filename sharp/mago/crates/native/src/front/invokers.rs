@@ -282,9 +282,8 @@ impl<'program> Front<'program, '_> {
             mir::Statement::Return(Some(found)),
         ];
         let function = tables.written(wanted.member(), 3, locals, wanted.kind, body);
-        tables.keep_reflection(what, function);
 
-        function
+        tables.keep_reflection(what, function)
     }
 
     /// The invoker of the type `wanted` of the `get`, or the `set`, of the property `member` of the class `declaring`,

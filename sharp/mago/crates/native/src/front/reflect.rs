@@ -329,9 +329,12 @@ impl Tables {
         self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.get(what).copied()
     }
 
-    /// Keeps the number of the function that reads `what`, so each later read of it calls that function.
-    pub(super) fn keep_reflection(&self, what: String, function: mir::FunctionId) {
-        self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.insert(what, function);
+    /// Keeps the number of the function that reads `what`, and gives the number each read of it calls: that of the
+    /// function another thread kept first, while this one wrote its own, which nothing then calls.
+    pub(super) fn keep_reflection(&self, what: String, function: mir::FunctionId) -> mir::FunctionId {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+
+        *added.reflections.entry(what).or_insert(function)
     }
 
     /// Writes the function of the number, which [`Self::number_function`] gave.
@@ -361,9 +364,8 @@ impl Tables {
     ) -> mir::FunctionId {
         let body = vec![mir::Statement::Return(Some(found))];
         let function = self.written(what, parameters, locals, returns, body);
-        self.keep_reflection(what.to_owned(), function);
 
-        function
+        self.keep_reflection(what.to_owned(), function)
     }
 }
 

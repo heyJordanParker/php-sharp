@@ -1179,7 +1179,7 @@ impl HeldEffects {
 
             methods.iter().all(|(name, held)| {
                 let name = word(name);
-                if codebase.get_method(key, name).is_none() {
+                if codebase.method_file(key, name).is_none() {
                     return true;
                 }
                 let solved = effects.function_effects(codebase, &FunctionLikeIdentifier::Method(key, name));
@@ -3973,7 +3973,13 @@ impl Tables {
             return found;
         }
         let number = self.number_function();
-        self.added.lock().unwrap_or_else(PoisonError::into_inner).enum_equalities.insert(instance.clone(), number);
+        let kept = {
+            let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+            *added.enum_equalities.entry(instance.clone()).or_insert(number)
+        };
+        if kept != number {
+            return Some(kept);
+        }
         let [left, right] = [0, 1].map(mir::Local);
         let mut body = Vec::new();
         for (tag, case) in case_classes(&self.templates, &instance) {

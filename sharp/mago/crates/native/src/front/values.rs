@@ -155,9 +155,8 @@ impl<'program> Front<'program, '_> {
             Some(function) => function,
             None => {
                 let function = self.field_function(tables, writes, caller);
-                tables.keep_reflection(what, function);
 
-                function
+                tables.keep_reflection(what, function)
             }
         };
 
@@ -364,9 +363,8 @@ impl<'program> Front<'program, '_> {
             Some(function) => function,
             None => {
                 let function = self.access_function(tables, writes, false, Some(caller.as_slice()));
-                tables.keep_reflection(what, function);
 
-                function
+                tables.keep_reflection(what, function)
             }
         };
         let used = mir::Expression::Call(function, values);
