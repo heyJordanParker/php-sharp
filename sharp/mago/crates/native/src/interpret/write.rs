@@ -608,6 +608,9 @@ impl Writer<'_> {
                 | "sharp_property_share"
                 | "sharp_spread"
                 | "sharp_new_of"
+                | "sharp_arguments_take"
+                | "sharp_arguments_all"
+                | "sharp_arguments_at"
                 | "sharp_yield"
                 | "sharp_yield_from"
                 | "sharp_trace"
@@ -719,6 +722,42 @@ impl Writer<'_> {
         self.call_out(Instruction::CallNamed { to, name, by, first, count })?;
 
         Ok(())
+    }
+
+    /// A call of the runtime on the arguments a function is given, whose ints and bools it takes boxed.
+    fn asked(&mut self, symbol: &str, passed: &[Expression], to: Register) -> Result<(), String> {
+        let (by, kinds, result): (By, &[Type], Type) = match symbol {
+            "sharp_arguments_give" => (By::GiveArguments, &[Type::Int, Type::Array], Type::Bool),
+            "sharp_arguments_give_named" => (By::GiveNamedArguments, &[Type::Int], Type::Bool),
+            "sharp_arguments_give_spread" => {
+                (By::GiveSpreadArguments, &[Type::Array, Type::Mixed, Type::Int, Type::Bool], Type::Bool)
+            }
+            "sharp_arguments_take" => (By::TakeArguments, &[Type::Int], Type::Array),
+            "sharp_arguments_count" => (By::CountArguments, &[Type::Array], Type::Int),
+            "sharp_arguments_all" => (By::AllArguments, &[Type::Array, Type::Array], Type::Array),
+            _ => (By::ArgumentAt, &[Type::Array, Type::Array, Type::Int], Type::Mixed),
+        };
+        let boxed: Vec<Expression> = passed
+            .iter()
+            .zip(kinds)
+            .map(|(value, &kind)| match kind {
+                Type::Int | Type::Bool => Expression::Boxed(kind, Box::new(value.clone())),
+                _ => value.clone(),
+            })
+            .collect();
+        match result {
+            Type::Int | Type::Bool => {
+                let held = self.take(File::Value)?;
+                self.call_named(std::iter::empty(), by, &boxed, held)?;
+                self.instructions.push(match result {
+                    Type::Int => Instruction::CastInt { to, from: held },
+                    _ => Instruction::CastBool { to, from: held },
+                });
+
+                Ok(())
+            }
+            _ => self.call_named(std::iter::empty(), by, &boxed, to),
+        }
     }
 
     fn allocate(&mut self, class: ClassId, to: Register) -> Result<(), String> {
@@ -2038,6 +2077,17 @@ impl Writer<'_> {
                 }
             }
             // The interpreter's calls are on no stack a trace is read from, so its exceptions keep none.
+            Expression::Runtime(
+                symbol @ ("sharp_arguments_give"
+                | "sharp_arguments_give_named"
+                | "sharp_arguments_give_spread"
+                | "sharp_arguments_take"
+                | "sharp_arguments_count"
+                | "sharp_arguments_all"
+                | "sharp_arguments_at"),
+                _,
+                passed,
+            ) => self.asked(symbol, passed, to)?,
             Expression::Runtime("sharp_trace", ..) => self.write_to(&Expression::ArrayOf(Vec::new()), into)?,
             Expression::Runtime("sharp_trace_text", ..) => {
                 self.write_to(&Expression::Text(b"#0 {main}".to_vec()), into)?;

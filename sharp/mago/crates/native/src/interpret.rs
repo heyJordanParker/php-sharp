@@ -26,6 +26,7 @@ use sharp_runtime::ini;
 use sharp_runtime::library;
 use sharp_runtime::library::Interpreted;
 use sharp_runtime::library::Running;
+use sharp_runtime::library::arguments;
 use sharp_runtime::library::interpreting;
 use sharp_runtime::listed;
 use sharp_runtime::mixed::Array;
@@ -972,6 +973,20 @@ enum By {
     Silence,
     /// PHP's `exit`.
     Exit,
+    /// Says how many arguments the call that follows gives, and those past the parameters.
+    GiveArguments,
+    /// Says it for a call by name.
+    GiveNamedArguments,
+    /// Says it for a call that spreads an array.
+    GiveSpreadArguments,
+    /// What the call of the running function gave.
+    TakeArguments,
+    /// PHP's `func_num_args`.
+    CountArguments,
+    /// PHP's `func_get_args`.
+    AllArguments,
+    /// PHP's `func_get_arg`.
+    ArgumentAt,
     /// Has a new object run its `__destruct` as it ends.
     Arm,
     /// Ends the `@` that gave the first value.
@@ -2144,6 +2159,56 @@ fn turns<const WINDOW: usize>(
                             }
                             Mixed::Null
                         }
+                        (By::GiveArguments, _) => match given.as_slice() {
+                            [Mixed::Int(count), Mixed::Array(past)] => {
+                                Mixed::Bool(arguments::sharp_arguments_give(*count, lent(past)))
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::GiveNamedArguments, _) => match given.as_slice() {
+                            [Mixed::Int(count)] => Mixed::Bool(arguments::sharp_arguments_give_named(*count)),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::GiveSpreadArguments, _) => match given.as_slice() {
+                            [Mixed::Array(spread), ordered, Mixed::Int(fixed), Mixed::Bool(variadic)] => {
+                                let ordered = Words::new(ordered.clone());
+                                // SAFETY: `ordered` is what `sharp_spread` gave, held until after the call.
+                                let told = unsafe {
+                                    arguments::sharp_arguments_give_spread(
+                                        lent(spread),
+                                        &raw const ordered,
+                                        *fixed,
+                                        *variadic,
+                                    )
+                                };
+                                // SAFETY: the words hold the one holder `new` gave them.
+                                drop(unsafe { ordered.take() });
+                                Mixed::Bool(told)
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::TakeArguments, _) => match given.as_slice() {
+                            [Mixed::Int(parameters)] => Mixed::Array(arguments::sharp_arguments_take(*parameters)),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::CountArguments, _) => match given.as_slice() {
+                            [Mixed::Array(told)] => Mixed::Int(arguments::sharp_arguments_count(lent(told))),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::AllArguments, _) => match given.as_slice() {
+                            [Mixed::Array(told), Mixed::Array(parameters)] => {
+                                Mixed::Array(arguments::sharp_arguments_all(lent(told), lent(parameters)))
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::ArgumentAt, _) => match given.as_slice() {
+                            [Mixed::Array(told), Mixed::Array(parameters), Mixed::Int(position)] => {
+                                let found = arguments::sharp_arguments_at(lent(told), lent(parameters), *position);
+                                // SAFETY: the call gives one holder of its result.
+                                unsafe { found.take() }
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Exit, _) => {
                             sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null));
                             return Err(Fault::Ended);
@@ -2797,6 +2862,12 @@ fn is_aggregate(value: &Mixed) -> bool {
         let class = names::class_of(value, b"");
         !names::has_method(&class, b"rewind") && names::has_method(&class, b"getIterator")
     }
+}
+
+/// The array lent to a call of the runtime, which drops no holder of it.
+fn lent(array: &Array) -> ManuallyDrop<Array> {
+    // SAFETY: the copy is never dropped, so the holder stays the array's, which outlives the call.
+    ManuallyDrop::new(unsafe { std::ptr::read(array) })
 }
 
 #[inline]

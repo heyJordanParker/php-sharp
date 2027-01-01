@@ -1,6 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
-pub(crate) mod arguments;
+pub mod arguments;
 mod contexts;
 pub(crate) mod curl;
 mod dates;

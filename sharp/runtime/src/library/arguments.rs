@@ -110,6 +110,10 @@ pub extern "C" fn sharp_arguments_all(told: ManuallyDrop<Array>, parameters: Man
 }
 
 /// PHP's `func_get_arg`. A position it refuses is thrown, and the result is null.
+///
+/// # Panics
+///
+/// Where the program holds no `ValueError` to throw.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_arguments_at(
     told: ManuallyDrop<Array>,
