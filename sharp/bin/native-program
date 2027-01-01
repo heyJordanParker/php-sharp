@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8301,6 +8301,125 @@ PriorityQueue.dequeue: the queue is empty
 no such index
 OUTPUT
 echo "native matches over all cases, lengths of texts and queues"
+}
+
+divides_at_once() {
+# Checks of several divisions that are asked at once, where one fails, an object stands in a list twice, or a division uses what another wrote
+cd "$project"
+"$sharp" new console divides-at-once-app
+cd divides-at-once-app
+cat > app/Body.sharp <<'SHARP'
+namespace App;
+
+internal class Body
+{
+    public Body(
+        internal float place { get; set; },
+        internal float speed { get; set; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.DivideByZeroException;
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    /** Each pair pulls on each other, and a pair at one place divides by zero. */
+    private void pull(List<Body> bodies)
+    {
+        const count = bodies.count();
+        for (let i = 0; i < count; i++) {
+            const one = bodies[i];
+            for (let j = i + 1; j < count; j++) {
+                const other = bodies[j];
+                const apart = one.place - other.place;
+                const pull = 1.0 / (apart * Math.sqrt(apart * apart));
+                one.speed -= pull;
+                other.speed += pull;
+            }
+        }
+    }
+
+    private void show(float first, float second, float third, float fourth, bool twice)
+    {
+        const shared = new Body(second, 0.0);
+        const bodies = [new Body(first, 0.0), shared, new Body(third, 0.0), twice ? shared : new Body(fourth, 0.0)];
+        try {
+            this.pull(bodies);
+        } catch (DivideByZeroException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        for (const body of bodies) {
+            this.console.write(`${body.speed.round(4)} `);
+        }
+        this.console.writeLine("");
+    }
+
+    /** Each division uses what the one before it wrote. */
+    private float chain(Body body, Body other)
+    {
+        body.speed = 8.0 / body.place;
+        other.speed = body.speed / other.place;
+        body.place = other.speed - 2.0;
+        other.place = other.speed / body.place;
+
+        return body.place + other.place;
+    }
+
+    public ExitCode main()
+    {
+        this.show(1.0, 2.0, 4.0, 8.0, false);
+        this.show(1.0, 2.0, 4.0, 2.0, false);
+        this.show(3.0, 3.0, 4.0, 2.0, false);
+        this.show(1.0, 2.0, 4.0, 4.0, false);
+        this.show(1.0, 5.0, 4.0, 5.0, true);
+        for (const place of [4.0, 2.0, 0.0]) {
+            const body = new Body(place, 0.0);
+            const other = new Body(2.0, 0.0);
+            try {
+                this.console.writeLine(`${this.chain(body, other)}`);
+            } catch (DivideByZeroException failure) {
+                this.console.writeLine(failure.getMessage());
+            }
+            this.console.writeLine(`${body.place} ${body.speed} ${other.place} ${other.speed}`);
+        }
+        const same = new Body(4.0, 0.0);
+        this.console.writeLine(`${this.chain(same, same).round(4)} ${same.place.round(4)} ${same.speed}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/divides-at-once" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/divides-at-once" > divides-at-once.out
+diff - divides-at-once.out <<'OUTPUT'
+1.1315 -0.7222 -0.2986 -0.1107 
+Division by zero
+2.1111 -0.75 -0.3611 -1 
+Division by zero
+0 0 0 0 
+Division by zero
+1.2222 -0.5 -0.3611 -0.3611 
+Division by zero
+0.2361 -1.125 0.8889 -1.125 
+-2
+-1 2 -1 1
+Division by zero
+0 4 2 2
+Division by zero
+0 0 2 0
+-0.6667 -0.3333 0.5
+OUTPUT
+echo "Divisions whose checks are asked at once fail where they always did"
 }
 
 cut_texts() {

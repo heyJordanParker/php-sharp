@@ -522,8 +522,10 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     // A processor reads code in rows of bytes, so a block that only jumps lead to starts at a multiple of 16, as gcc has
     // it. Else a `match` in a loop waits for the code of each case.
     bool aligned = give("align-all-nofallthru-blocks", "4");
+    // Numbers that are put together and taken apart again take more registers than there are.
+    bool worthy = give("slp-threshold", "1");
     // A loop that fills a list with the room for it gets a copy that never asks for more.
-    return give("unswitch-threshold", "500") && ordered && alone && aligned;
+    return give("unswitch-threshold", "500") && ordered && alone && aligned && worthy;
   }();
   (void)set;
   PipelineTuningOptions tuning;
@@ -552,6 +554,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(JumpThreadingPass());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
+      cleans.addPass(EarlyChecks());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
       passes.addPass(WideLoops());
     });

@@ -8,6 +8,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/divisions.cpp");
     println!("cargo::rerun-if-changed=src/loops.cpp");
     println!("cargo::rerun-if-changed=src/forwards.cpp");
+    println!("cargo::rerun-if-changed=src/fronts.cpp");
     println!("cargo::rerun-if-changed=src/merges.cpp");
     println!("cargo::rerun-if-changed=src/bools.cpp");
     println!("cargo::rerun-if-changed=src/cases.cpp");
@@ -40,6 +41,7 @@ fn lld() {
         .file("src/bitcode.cpp")
         .file("src/loops.cpp")
         .file("src/forwards.cpp")
+        .file("src/fronts.cpp")
         .file("src/merges.cpp")
         .file("src/bools.cpp")
         .file("src/cases.cpp")

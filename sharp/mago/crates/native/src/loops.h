@@ -64,6 +64,11 @@ struct SplitExits : llvm::PassInfoMixin<SplitExits> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has code that divides several times ask for a zero once, before all of it.
+struct EarlyChecks : llvm::PassInfoMixin<EarlyChecks> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Takes out the check of a negation that can't fail, since the number is a difference.
 struct SureSigns : llvm::PassInfoMixin<SureSigns> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
