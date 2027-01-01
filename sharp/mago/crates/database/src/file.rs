@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use crate::error::DatabaseError;
+use crate::markup::Components;
 use crate::markup::Lowered;
 use crate::markup::LoweringError;
 use crate::markup::is_markup_name;
@@ -416,9 +417,45 @@ impl File {
                     _ => None,
                 };
 
-                Some(Box::new(lower(self.contents(), &class_name, namespace)))
+                Some(Box::new(lower(self.contents(), &class_name, namespace, &self.components())))
             })
             .as_deref()
+    }
+
+    /// What the files of the components a `.sharphtml` file shows say of each. A file with no path has none.
+    #[must_use]
+    pub fn components(&self) -> Components {
+        let name = String::from_utf8_lossy(&self.name);
+        let root = self.path.as_deref().and_then(|path| {
+            let depth = name.split('/').count();
+
+            path.ends_with(&*name).then(|| path.ancestors().nth(depth)).flatten()
+        });
+        let (Some(root), Some(FolderNamespace::Namespace(namespace))) = (root, &self.folder_namespace) else {
+            return Components::default();
+        };
+        // The folder and the namespace of the package, which this file's own share the end of.
+        let mut folders: Vec<&str> = name.split('/').rev().skip(1).collect();
+        folders.reverse();
+        let mut names: Vec<&str> = namespace.split('.').collect();
+        while let (Some(folder), Some(last)) = (folders.last(), names.last())
+            && folder == last
+        {
+            folders.pop();
+            names.pop();
+        }
+
+        Components::of(self.contents(), Some(namespace), |class| {
+            let parts: Vec<&str> = class.split('.').collect();
+            let inside = parts.strip_prefix(names.as_slice()).map(|rest| [folders.as_slice(), rest].concat());
+            let package = [&["vendor", "npm"], parts.as_slice()].concat();
+
+            inside.map(|parts| (parts, false)).into_iter().chain([(package, true)]).find_map(|(parts, is_package)| {
+                let view = root.join(format!("{}.sharphtml", parts.join("/")));
+
+                Some((std::fs::read(view).ok()?, is_package))
+            })
+        })
     }
 
     /// The PHP# the parser reads: the class a `.sharphtml` file lowers to, or the contents of any other file.

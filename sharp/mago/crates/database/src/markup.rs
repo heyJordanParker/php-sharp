@@ -8,13 +8,19 @@
 //! wrote at a place of the file, so [`Lowered::source_offset`] gives the file's offset of any offset of the source, and
 //! every error the compiler finds in the lowered class points at the line and column of the `.sharphtml` file.
 
+pub use self::components::Components;
+pub use self::components::first_event;
+use self::components::takes_attributes;
 use self::elements::Attribute;
 use self::elements::attribute_kind;
 use self::elements::element;
+pub use self::page::Drawn;
 pub use self::page::Facts;
+pub use self::page::Form;
 pub use self::page::Handler;
 pub use self::page::Printed;
 
+mod components;
 mod elements;
 mod page;
 mod tidy;
@@ -77,10 +83,20 @@ pub struct Lowered {
 }
 
 impl Lowered {
+    /// The offset that stands for `source`, an offset in the file, which is exact where the lowered source is not.
+    #[must_use]
+    pub fn past_source(&self, source: u32) -> u32 {
+        self.text.len() as u32 + 1 + source
+    }
+
     /// The offset in the file of `generated`, an offset in the lowered source. `end` says the offset ends a span, which
-    /// belongs to the run before it when the offset starts the next.
+    /// belongs to the run before it when the offset starts the next. An offset past the source is one that
+    /// [`Self::past_source`] gave.
     #[must_use]
     pub fn source_offset(&self, generated: u32, end: bool) -> u32 {
+        if let Some(source) = generated.checked_sub(self.text.len() as u32 + 1) {
+            return source;
+        }
         let index = self.segments.partition_point(|segment| {
             if end && generated > 0 { segment.generated < generated } else { segment.generated <= generated }
         });
@@ -100,20 +116,28 @@ impl Lowered {
 ///
 /// `facts` is what the compiler knows of each expression of the file, from the class [`lower`] gives.
 #[must_use]
-pub fn lower_page(source: &[u8], class_name: &str, namespace: Option<&str>, facts: &Facts) -> Vec<u8> {
+pub fn lower_page(
+    source: &[u8],
+    class_name: &str,
+    namespace: Option<&str>,
+    facts: &Facts,
+    components: &Components,
+) -> Drawn {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = tidy::tidied(parser.nodes(&mut Vec::new()));
 
-    page::written(source, class_name, namespace, &nodes, facts)
+    page::written(source, class_name, namespace, &nodes, facts, components)
 }
 
-/// Lowers the markup of a file named `class_name`, in `namespace`, to a PHP# class.
+/// Lowers the markup of a file named `class_name`, in `namespace`, to a PHP# class. `components` is what the files of
+/// the components it shows say of each.
 #[must_use]
-pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
+pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>, components: &Components) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = tidy::tidied(parser.nodes(&mut Vec::new()));
     let mut emitter = Emitter {
         source,
+        components,
         text: Vec::new(),
         segments: Vec::new(),
         errors: Vec::new(),
@@ -794,6 +818,12 @@ impl Parser<'_> {
                     Value::None
                 }
             },
+            Some(b'@') if self.peek(1) == Some(b'`') => {
+                let begin = self.position + 1;
+                let end = self.string_end(begin).map_or(self.source.len(), |end| end + 1);
+                self.position = end;
+                Value::Expression((begin, end))
+            }
             Some(b'@') => {
                 let begin = self.position + 1;
                 let end = self.implicit_expression(self.name_end(begin));
@@ -837,6 +867,7 @@ fn element_is_void(name: &[u8]) -> bool {
 
 struct Emitter<'source> {
     source: &'source [u8],
+    components: &'source Components,
     text: Vec<u8>,
     segments: Vec<Segment>,
     errors: Vec<LoweringError>,
@@ -891,6 +922,11 @@ impl Emitter<'_> {
         self.scaffold(0, IMPORTS);
         for node in nodes {
             if let Node::Import((start, end)) = node {
+                // Every view has these, and it may name one all the same.
+                let line = [b"import ", &self.source[*start..*end], b";\n"].concat();
+                if find(IMPORTS.as_bytes(), 0, &line).is_some() {
+                    continue;
+                }
                 self.scaffold(*start, "import ");
                 self.copy(*start, *end);
                 self.scaffold(*end, ";\n");
@@ -958,18 +994,25 @@ impl Emitter<'_> {
     }
 
     fn constructor(&mut self, class_name: &str, parameters: &[Parameter]) {
-        let Some(first) = parameters.first() else {
+        let takes_attributes = takes_attributes(self.source);
+        if parameters.is_empty() && !takes_attributes {
             return;
-        };
+        }
 
-        let anchor = first.declaration.0;
+        let anchor = parameters.first().map_or(0, |first| first.declaration.0);
         self.scaffold(anchor, &format!("\n    public {class_name}(\n"));
         let required = parameters.iter().filter(|parameter| parameter.default.is_none());
         let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
 
         for parameter in required.chain(optional) {
             self.scaffold(parameter.declaration.0, "        ");
-            self.copy(parameter.declaration.0, parameter.declaration.1);
+            let (start, end) = parameter.declaration;
+            let name = keyword(&self.source[start..end]).map_or(start, |at| start + at);
+            self.copy(start, name);
+            if name > start {
+                self.scaffold(name, "@");
+            }
+            self.copy(name, end);
             if let Some((start, end)) = parameter.default {
                 self.scaffold(start, " = ");
                 self.copy(start, end);
@@ -977,6 +1020,9 @@ impl Emitter<'_> {
             self.scaffold(parameter.declaration.1, ",\n");
         }
 
+        if takes_attributes {
+            self.scaffold(anchor, "        public Html? attributes { get; init; } = null,\n");
+        }
         self.scaffold(anchor, "    ) {}\n");
     }
 
@@ -1137,7 +1183,10 @@ impl Emitter<'_> {
         }
 
         self.literal(element.at, format!("<{name}").as_bytes());
-        for attribute in &element.attributes {
+        // A browser takes the first of two attributes of one name, and the caller's goes before the component's own.
+        let (given, own): (Vec<&Attr>, Vec<&Attr>) =
+            element.attributes.iter().partition(|attribute| self.is_attributes(attribute));
+        for attribute in given.into_iter().chain(own) {
             self.html_attribute(&name, attribute, builder);
         }
         self.literal(element.at, b">");
@@ -1151,12 +1200,23 @@ impl Emitter<'_> {
         let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
         let at = attribute.name.0;
 
+        if self.is_attributes(attribute) {
+            self.flush(builder);
+            self.scaffold(at, &format!("        {builder}.attributes(this.attributes);\n"));
+            return;
+        }
         if name.starts_with('@') {
             self.directive(&name, attribute, builder);
             return;
         }
 
-        let Some(kind) = attribute_kind(element, &name) else {
+        // A component hands on what its element takes, which its own file says.
+        let kind = if element.is_empty() {
+            Some(elements::attribute_kind_of_any(&name))
+        } else {
+            attribute_kind(element, &name)
+        };
+        let Some(kind) = kind else {
             self.error(
                 at,
                 format!(
@@ -1276,12 +1336,39 @@ impl Emitter<'_> {
         false
     }
 
+    /// Whether the attribute is `@attributes`, which stands for those the component was given.
+    fn is_attributes(&self, attribute: &Attr) -> bool {
+        self.source[attribute.name.0..attribute.name.1] == *b"@attributes" && matches!(attribute.value, Value::None)
+    }
+
     fn component(&mut self, element: &Element, name: &str, builder: &str) {
         self.flush(builder);
+        let mut handed = Vec::new();
         for attribute in &element.attributes {
-            let directive = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
-            if directive.starts_with('@') {
-                self.directive(&directive, attribute, builder);
+            let written = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+            if written == "@key" {
+                self.directive(&written, attribute, builder);
+            } else if written == "@attach" {
+                self.error(
+                    attribute.name.0,
+                    "`@attach` takes an element of HTML: write it on one in the component.".into(),
+                );
+            } else if self.components.hands_on(name, &written) {
+                handed.push(attribute);
+            } else if written.starts_with('@') && self.components.is_package(name) {
+                let event = written.trim_start_matches("@on");
+                let message = format!(
+                    "`<{name}>` is a component of a package, which takes its own props: write `on{}=@…` in place of `{written}`.",
+                    capitalized(event)
+                );
+                self.error(attribute.name.0, message);
+            } else if written.starts_with('@') && self.components.keeps(name) {
+                let message = format!(
+                    "`<{name}>` hands no `{written}` on: write `@attributes` on the element of it that takes what a tag of it gives."
+                );
+                self.error(attribute.name.0, message);
+            } else if written.starts_with('@') {
+                self.directive(&written, attribute, builder);
             }
         }
 
@@ -1296,12 +1383,22 @@ impl Emitter<'_> {
             self.flush(&child);
             contents.push((name, child));
         }
+        if !handed.is_empty() {
+            self.builders += 1;
+            let child = format!("child{}", self.builders);
+            self.scaffold(element.at, &format!("        const {child} = new Markup();\n"));
+            for attribute in &handed {
+                self.html_attribute("", attribute, &child);
+            }
+            self.flush(&child);
+            contents.push(("attributes", child));
+        }
 
         self.scaffold(element.at, &format!("        {builder}.component(new {name}("));
         let mut first = true;
         for attribute in &element.attributes {
             let argument = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
-            if argument.starts_with('@') {
+            if argument.starts_with('@') || self.components.hands_on(name, &argument) {
                 continue;
             }
             if !first {
@@ -1327,6 +1424,18 @@ impl Emitter<'_> {
         }
         self.scaffold(element.at, "));\n");
     }
+}
+
+/// The attributes of HTML whose names are keywords, which a parameter of PHP# takes with an `@` before them.
+const KEYWORDS: [&[u8]; 5] = [b"class", b"for", b"default", b"async", b"is"];
+
+/// Where the name of the declared property starts, if it is one of [`KEYWORDS`].
+fn keyword(declaration: &[u8]) -> Option<usize> {
+    let end = declaration.iter().rposition(|byte| *byte == b'{').unwrap_or(declaration.len());
+    let declared = declaration[..end].trim_ascii_end();
+    let start = declared.iter().rposition(|byte| !is_name_part(*byte))? + 1;
+
+    (declared[start - 1] != b'@' && KEYWORDS.contains(&&declared[start..])).then_some(start)
 }
 
 fn capitalized(name: &str) -> String {

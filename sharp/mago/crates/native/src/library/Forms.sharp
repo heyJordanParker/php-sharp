@@ -1,0 +1,49 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+import Sharp.Encoding.Query;
+import Sharp.Internal.ParsesTypeArgument;
+import Sharp.ParseError;
+import Sharp.Result;
+
+public static class Forms
+{
+    private static string last { get; set; } = "";
+
+    [ParsesTypeArgument]
+    public static void send<TForm : Object>(Function<void(TForm)> run)
+    {
+        if (Forms.read<TForm>() is TForm form) {
+            run(form);
+            Dom.read(`form ${Forms.last}`);
+        }
+    }
+
+    [ParsesTypeArgument]
+    public static void start<TForm : Object>(Function<Async<void>(TForm)> run)
+    {
+        if (Forms.read<TForm>() is TForm form) {
+            Dom.start(Forms.sent(Forms.last, run(form)));
+        }
+    }
+
+    private static async void sent(string form, Async<void> call)
+    {
+        await call;
+        Dom.read(`form ${form}`);
+    }
+
+    [ParsesTypeArgument]
+    private static TForm? read<TForm : Object>()
+    {
+        const text = Dom.read("form");
+        const at = text.indexOf("\n") ?? 0;
+        Forms.last = text.substring(0, at);
+        const form = Query.parse<TForm>(text.substring(at + 1));
+        if (form is Result.Err(ParseError error)) {
+            Dom.read(`form ${Forms.last} ${Dom.json(error.fields)}`);
+        }
+
+        return form.ok();
+    }
+}

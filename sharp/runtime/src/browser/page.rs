@@ -110,6 +110,8 @@ enum Kind {
     Region,
     /// What is done with an element once it stands in the page.
     Attach,
+    /// The attributes and the events that a component hands on to one of its elements.
+    Given,
 }
 
 /// What a slot of a template is.
@@ -157,6 +159,8 @@ enum Slot {
     Region(u32),
     /// What runs when the element leaves.
     Leaves(Reference),
+    /// The attributes that were handed on, each with its name.
+    Given(Vec<(u32, Self)>),
 }
 
 /// A template in the page.
@@ -304,6 +308,10 @@ struct Page {
     drawings: Vec<Drawing>,
     /// The blocks and the slots of the handlers an event asks for, and what the drawing gave of them.
     wanted: Vec<(u32, u32)>,
+    /// The name of that event.
+    event: u32,
+    /// The slot of the open block that takes what is handed on now.
+    given: u32,
     found: Vec<Option<Reference>>,
     /// The nodes stand in the page the server sent, so the first drawing makes none.
     adopting: bool,
@@ -336,6 +344,8 @@ thread_local! {
         region: NONE,
         drawings: Vec::new(),
         wanted: Vec::new(),
+        event: 0,
+        given: 0,
         found: Vec::new(),
         adopting: false,
         late: Vec::new(),
@@ -394,16 +404,15 @@ impl Page {
                 let (node, rest) = if let [b'^', rest @ ..] = slot { (OUTSIDE, rest) } else { number(slot) };
                 match rest {
                     [b'!', name @ ..] => {
-                        let name = self.name(name);
-                        if !self.heard.contains(&name) {
-                            self.heard.push(name);
-                            self.changes.extend([changes::LISTEN, name]);
-                        }
+                        let name = self.hear(name);
 
                         Spec { kind: Kind::Event, node, name, before: Before::End, alone: false, empty: false }
                     }
                     [b'*', ..] => {
                         Spec { kind: Kind::Attach, node, name: 0, before: Before::End, alone: false, empty: false }
+                    }
+                    [b'&', ..] => {
+                        Spec { kind: Kind::Given, node, name: 0, before: Before::End, alone: false, empty: false }
                     }
                     [b':', name @ ..] => {
                         let (empty, name) = (name == b"class", self.name(name));
@@ -443,6 +452,63 @@ impl Page {
         self.names.push(Text::copied(name));
 
         self.names.len() as u32 - 1
+    }
+
+    /// The number of the name of an event, which the page listens to from now on.
+    fn hear(&mut self, name: &[u8]) -> u32 {
+        let name = self.name(name);
+        if !self.heard.contains(&name) {
+            self.heard.push(name);
+            self.changes.extend([changes::LISTEN, name]);
+        }
+
+        name
+    }
+
+    /// Where the element that is handed attributes keeps the one of the name, with the element and the name's number.
+    fn handed(&mut self, name: &[u8]) -> Option<(&mut Slot, u32, u32)> {
+        let name = self.name(name);
+        let (held, node, _) = self.slot(self.given)?;
+        if !matches!(held, Slot::Given(_)) {
+            *held = Slot::Given(Vec::new());
+        }
+        let Slot::Given(attributes) = held else {
+            return None;
+        };
+        let at = attributes.iter().position(|(held, _)| *held == name).unwrap_or_else(|| {
+            attributes.push((name, Slot::Fresh));
+
+            attributes.len() - 1
+        });
+
+        Some((&mut attributes[at].1, node, name))
+    }
+
+    /// Hands the text on, as an attribute or as a property.
+    fn hand_text(&mut self, name: &[u8], text: &Text, kind: u32) {
+        let Some((held, node, name)) = self.handed(name) else {
+            return;
+        };
+        if matches!(held, Slot::Text(held) if **held == **text) {
+            return;
+        }
+        *held = Slot::Text(text.clone());
+        if !self.adopting {
+            let change = [kind, node, name, self.say(text)];
+            self.changes.extend(change);
+        }
+    }
+
+    /// Hands the flag on, as an attribute or as a property.
+    fn hand_flag(&mut self, name: &[u8], on: bool, kind: u32) {
+        let Some((held, node, name)) = self.handed(name) else {
+            return;
+        };
+        if matches!(held, Slot::Bool(held) if *held == on) || !on && matches!(held, Slot::Fresh) {
+            return;
+        }
+        *held = Slot::Bool(on);
+        self.change(&[kind, node, name, u32::from(on)]);
     }
 
     /// Adds the text to what the changes say, and gives its length as JavaScript counts it.
@@ -1181,6 +1247,61 @@ pub extern "C" fn sharp_page_on(slot: i64, handler: ManuallyDrop<Reference>) {
     });
 }
 
+/// Hands what follows on to the element of the slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand(slot: i64) {
+    page(|page| page.given = slot as u32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_attribute(name: ManuallyDrop<Text>, text: ManuallyDrop<Text>) {
+    page(|page| page.hand_text(&name, &text, changes::ATTRIBUTE));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_property(name: ManuallyDrop<Text>, text: ManuallyDrop<Text>) {
+    page(|page| page.hand_text(&name, &text, changes::PROPERTY));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_flag(name: ManuallyDrop<Text>, on: bool) {
+    page(|page| page.hand_flag(&name, on, changes::FLAG));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_switch(name: ManuallyDrop<Text>, on: bool) {
+    page(|page| page.hand_flag(&name, on, changes::SWITCH));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_none(name: ManuallyDrop<Text>) {
+    page(|page| {
+        let Some((held, node, name)) = page.handed(&name) else {
+            return;
+        };
+        if !matches!(held, Slot::Fresh | Slot::Absent) {
+            *held = Slot::Absent;
+            page.change(&[changes::REMOVE_ATTRIBUTE, node, name]);
+        }
+    });
+}
+
+/// Whether the element that is handed on to is asked for its handler of the event.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_wants(name: ManuallyDrop<Text>) -> bool {
+    page(|page| {
+        let name = page.hear(&name);
+
+        page.event == name && page.wanted.contains(&(page.block, page.given))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hand_on(handler: ManuallyDrop<Reference>) {
+    let given = page(|page| page.given);
+    sharp_page_on(i64::from(given), handler);
+}
+
 /// The region `slot` shows the HTML.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_html(slot: i64, html: ManuallyDrop<Text>) {
@@ -1310,17 +1431,27 @@ pub(crate) fn clear() {
 pub(crate) fn handlers(nodes: impl Iterator<Item = u32>, event: u32, draw: impl FnOnce()) -> Vec<Reference> {
     page(|page| {
         // Events are few, so each looks through the blocks.
-        let wanted = nodes.filter_map(|node| {
-            page.blocks.values.iter().zip(1..).find_map(|(block, number)| {
+        let mut wanted = Vec::new();
+        for node in nodes {
+            let held = page.blocks.values.iter().zip(1..).find_map(|(block, number)| {
                 let block = block.as_ref()?;
                 let template = &page.templates[block.template as usize];
                 let node = node.checked_sub(block.nodes).filter(|&node| node < template.nodes)?;
-                let asked = |spec: &Spec| spec.kind == Kind::Event && spec.node == node && spec.name == event;
 
-                Some((number, template.slots.iter().position(asked)? as u32))
-            })
-        });
-        page.wanted = wanted.collect();
+                Some((number, template, node))
+            });
+            let Some((number, template, node)) = held else {
+                continue;
+            };
+            for (spec, slot) in template.slots.iter().zip(0..) {
+                let asked = spec.kind == Kind::Event && spec.name == event || spec.kind == Kind::Given;
+                if asked && spec.node == node {
+                    wanted.push((number, slot));
+                }
+            }
+        }
+        page.wanted = wanted;
+        page.event = event;
         page.found = vec![None; page.wanted.len()];
     });
     draw();

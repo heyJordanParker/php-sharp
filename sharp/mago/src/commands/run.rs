@@ -311,7 +311,8 @@ impl RunCommand {
         }
         if !self.no_build {
             let writes_executable = app.executable().is_some();
-            let outcome = BuildCommand { writes_executable, ..BuildCommand::default() }.execute(configuration, color_choice)?;
+            let outcome =
+                BuildCommand { writes_executable, ..BuildCommand::default() }.execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }

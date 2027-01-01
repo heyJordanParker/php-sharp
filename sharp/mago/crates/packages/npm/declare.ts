@@ -570,7 +570,7 @@ export class Declarer {
     }
     if (holds) fields.push("    [Parameter] public Html? content { get; init; } = null;");
     const text = [
-      `<sharp-island kit="${kit}" name="${full}" @props=@this.given()>`,
+      `<sharp-island kit="${kit}" name="${full}" @props=@this.given()${given.has("attributes") ? "" : " @attributes"}>`,
       ...parts,
       "</sharp-island>",
       "",

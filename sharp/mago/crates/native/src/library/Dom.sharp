@@ -47,6 +47,22 @@ public static class Dom
 
     public static extern void on(int slot, Function<void()> handler);
 
+    private static extern void hand(int slot);
+
+    public static extern void handAttribute(string name, string value);
+
+    public static extern void handProperty(string name, string value);
+
+    public static extern void handFlag(string name, bool on);
+
+    public static extern void handToggle(string name, bool on);
+
+    public static extern void handNone(string name);
+
+    public static extern bool handWants(string name);
+
+    public static extern void handOn(Function<void()> handler);
+
     public static extern void start(Async<void> call);
 
     public static extern Object? load(int slot);
@@ -116,6 +132,19 @@ public static class Dom
             Dom.run(draw);
         } else {
             Dom.markup(slot, html.markup);
+        }
+    }
+
+    public static void attributes(int slot, Html? given)
+    {
+        Dom.hand(slot);
+        Dom.handAll(given);
+    }
+
+    public static void handAll(Html? given)
+    {
+        if (given?.draw is Object draw) {
+            Dom.run(draw);
         }
     }
 

@@ -104,8 +104,23 @@ export const bridge = (modules, kits) => (page) => {
     if (!component) throw new Error(`${name} is not in the package`);
     return component;
   };
+  // The attributes its tag has beside the component's own props, which a component hands on to its element.
+  const handed = (island) => {
+    const props = {};
+    for (const { name, value } of [...island.attributes]) {
+      if (/^(kit|name|style|ssr|id)$/.test(name)) continue;
+      props[name] = value;
+    }
+    // Two elements would have the one id.
+    if (island.id) {
+      island.handedId = island.id;
+      island.removeAttribute('id');
+    }
+    if (island.handedId) props.id = island.handedId;
+    return props;
+  };
   const filled = (island) => {
-    const props = { ...island.held };
+    const props = { ...handed(island), ...island.held };
     for (const part of parts(island)) {
       const name = part.getAttribute('name');
       props[name === 'default' ? 'children' : name] = inside(island, part);
@@ -123,7 +138,7 @@ export const bridge = (modules, kits) => (page) => {
     for (const part of parts(island)) {
       slots[part.getAttribute('name')] = `<sharp-part data-of="${hold(part)}"></sharp-part>`;
     }
-    island.show(component, { ...island.held }, slots, { client: 'only' });
+    island.show(component, { ...handed(island), ...island.held }, slots, { client: 'only' });
   };
   const Host = (props) => props.tree();
 
@@ -215,6 +230,7 @@ export const bridge = (modules, kits) => (page) => {
           if (!this.show) {
             this.setAttribute('ssr', '');
             this.show = this.kit.draw(this);
+            this.given = JSON.stringify(handed(this));
             shown.add(this);
           }
           draw(this);
@@ -260,7 +276,11 @@ export const bridge = (modules, kits) => (page) => {
     // What stands in a component of a framework changed with the page.
     changed: () => {
       for (const island of shown) {
-        if (island.parts.some((part) => islands(part, island.kit)) || island.held.asChild) island.update();
+        const given = JSON.stringify(handed(island));
+        if (given !== island.given || island.parts.some((part) => islands(part, island.kit)) || island.held.asChild) {
+          island.given = given;
+          island.update();
+        }
       }
     },
     imports: {

@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,11 +14,18 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::markup::Drawn;
+use mago_database::markup::first_event;
 use mago_database::markup::is_markup_name;
 use mago_database::markup::lower_page;
 use mago_hash::HashMap;
 use mago_native::front;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
+use mago_reporting::IssueCollection;
 use mago_server::Server;
+use mago_span::Position;
+use mago_span::Span;
 
 use crate::commands::native::declared_classes;
 use crate::commands::native::is_compiled;
@@ -43,7 +51,12 @@ struct Browsed {
 
 /// Leaves of the app what its pages run in the browser, with the class the browser runs in place of each view, which
 /// the analysis of `server` has the types of, and writes each into the folder `sources`. Gives the file of the class whose `main` shows the first page.
-pub(crate) fn draw_views(server: &mut Server, sources: Option<&Path>) -> Result<String, Error> {
+///
+/// Gives the mistakes of the views in place of it where there are any.
+pub(crate) fn draw_views(
+    server: &mut Server,
+    sources: Option<&Path>,
+) -> Result<Result<String, IssueCollection>, Error> {
     let app: Vec<Arc<File>> = server.database().files().filter(|file| is_compiled(file, false)).collect();
     let web = app.iter().find(|file| file.name.as_ref() == WEB);
     let browsed = web.map_or_else(|| one_page(&app), |web| routed(&app, web));
@@ -52,17 +65,28 @@ pub(crate) fn draw_views(server: &mut Server, sources: Option<&Path>) -> Result<
         |checked, codebase| {
             let file = checked.file();
             let facts = front::view_facts(checked, codebase);
-            let source = lower_page(file.contents(), &class_name(file), namespace(file).as_deref(), &facts);
+            let Drawn { source, problems } =
+                lower_page(file.contents(), &class_name(file), namespace(file).as_deref(), &facts, &file.components());
             let name = file.name.strip_suffix(b"html").unwrap_or(&file.name).to_vec();
+            let issues = problems.into_iter().map(|(place, message)| mistake(file, place, message));
 
-            like(file, name, source)
+            (like(file, name, source), IssueCollection::from(issues.collect::<Vec<_>>()))
         },
     )?;
+    let (mut views, mut mistakes) = (Vec::new(), IssueCollection::new());
+    mistakes.extend(unheard(app.iter().filter(|file| !browsed.views.contains(&file.id))));
+    for (view, issues) in drawn.into_iter().flatten() {
+        views.push(view);
+        mistakes.extend(issues);
+    }
+    if !mistakes.is_empty() {
+        return Ok(Err(mistakes));
+    }
     let database = server.database_mut();
     for file in &app {
         database.delete(file.id);
     }
-    for file in browsed.files.into_values().chain(drawn.into_iter().flatten()) {
+    for file in browsed.files.into_values().chain(views) {
         // Its parts are the app's, which the build of the whole app checks: here each may have lost what used it. The
         // analysis knows a file by its contents, so these are another's.
         let mut file = like(&file, file.name.to_vec(), [file.contents(), b"\n"].concat());
@@ -77,7 +101,36 @@ pub(crate) fn draw_views(server: &mut Server, sources: Option<&Path>) -> Result<
         database.add(file);
     }
 
-    Ok(PROGRAM.to_owned())
+    Ok(Ok(PROGRAM.to_owned()))
+}
+
+/// The mistake at a place of the view.
+fn mistake(view: &File, place: Range<usize>, message: String) -> Issue {
+    let at = |offset: usize| {
+        let offset = offset as u32;
+
+        Position::new(view.lowered().map_or(offset, |lowered| lowered.past_source(offset)))
+    };
+
+    Issue::error(message).with_annotation(Annotation::primary(Span::new(view.id, at(place.start), at(place.end))))
+}
+
+/// The events of the views that no page in the browser shows, which would never be heard.
+pub(crate) fn unheard<'file>(views: impl Iterator<Item = &'file Arc<File>>) -> Vec<Issue> {
+    let heard = |file: &&Arc<File>| is_markup_name(&file.name) && file.name.starts_with(b"app/");
+
+    views
+        .filter(heard)
+        .filter_map(|view| {
+            let place = first_event(view.contents())?;
+            let event = String::from_utf8_lossy(&view.contents()[place.clone()]).into_owned();
+            let message = format!(
+                "No page that runs in the browser shows this view, so its `{event}` is never heard: start the page that shows it with `@rendermode InteractiveWebAssembly`."
+            );
+
+            Some(mistake(view, place, message))
+        })
+        .collect()
 }
 
 /// A file with other contents, as `file` is in the project.

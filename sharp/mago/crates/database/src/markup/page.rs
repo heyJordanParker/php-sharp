@@ -11,9 +11,11 @@
 use std::fmt::Write;
 
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 
 use super::Attr;
 use super::Await;
+use super::Components;
 use super::Element;
 use super::Node;
 use super::Range;
@@ -52,7 +54,28 @@ pub struct Handler {
 #[derive(Debug, Default, Clone)]
 pub struct Facts {
     pub printed: HashMap<usize, Printed>,
+    /// The values that may be null, where an element has no such attribute.
+    pub nullable: HashSet<usize>,
     pub handlers: HashMap<usize, Handler>,
+    /// What each form is read as, by the place of the function that takes it.
+    pub forms: HashMap<usize, Form>,
+}
+
+/// The type a form is read as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Form {
+    /// The name of the type, without its namespace.
+    pub name: String,
+    /// Each field, and whether the type needs it.
+    pub fields: Vec<(String, bool)>,
+}
+
+/// The class a view runs as in the browser.
+#[derive(Debug)]
+pub struct Drawn {
+    pub source: Vec<u8>,
+    /// The mistakes only the types of the view's values show, each with the bytes of the file it is about.
+    pub problems: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// Writes at the end of a `String`, which never fails.
@@ -62,7 +85,7 @@ macro_rules! put {
     };
 }
 
-const IMPORTS: &str = "import Sharp.Browser.Dom;\nimport Sharp.Browser.Loads;\nimport Sharp.Encoding.Json;\nimport Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\n";
+const IMPORTS: &str = "import Sharp.Browser.Dom;\nimport Sharp.Browser.Forms;\nimport Sharp.Browser.Loads;\nimport Sharp.Encoding.Json;\nimport Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\n";
 
 /// The source of the class.
 pub(super) fn written(
@@ -71,8 +94,9 @@ pub(super) fn written(
     namespace: Option<&str>,
     nodes: &[Node],
     facts: &Facts,
-) -> Vec<u8> {
-    let mut writer = Writer { source, facts, names: 0 };
+    components: &Components,
+) -> Drawn {
+    let mut writer = Writer { source, facts, components, names: 0, problems: Vec::new() };
     let mut text = String::new();
     if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
         put!(text, "namespace {namespace};\n\n");
@@ -93,7 +117,7 @@ pub(super) fn written(
     let block = writer.block(nodes, false);
     put!(text, "        Dom.open({});\n{}        Dom.close();\n    }}\n}}\n", block.template(), block.code);
 
-    text.into_bytes()
+    Drawn { source: text.into_bytes(), problems: writer.problems }
 }
 
 /// A node of a template, as the structure writes it.
@@ -217,7 +241,43 @@ enum Part<'nodes> {
     Value(Range),
 }
 
+/// The inputs of a form.
+#[derive(Default)]
+struct Inputs {
+    /// Where each name is written, and the field it names.
+    named: Vec<(Range, String)>,
+    /// A part of the form may hold others, which its own file or its caller writes.
+    more: bool,
+}
+
+/// What takes the value of an attribute.
+enum Target {
+    /// The slot of a template.
+    Slot(usize),
+    /// The element that a component hands the attribute of the name on to.
+    Handed(String),
+}
+
+impl Target {
+    /// The call of the method of `Dom` that gives the value.
+    fn call(&self, method: &str, value: &str) -> String {
+        match self {
+            Self::Slot(slot) => format!("Dom.{method}({slot}, {value})"),
+            Self::Handed(name) => format!("Dom.hand{}(\"{name}\", {value})", super::capitalized(method)),
+        }
+    }
+
+    fn none(&self) -> String {
+        match self {
+            Self::Slot(slot) => format!("Dom.noAttribute({slot})"),
+            Self::Handed(name) => format!("Dom.handNone(\"{name}\")"),
+        }
+    }
+}
+
 struct Writer<'source> {
+    problems: Vec<(std::ops::Range<usize>, String)>,
+    components: &'source Components,
     source: &'source [u8],
     facts: &'source Facts,
     /// How many names the class's code has.
@@ -251,6 +311,9 @@ impl Writer<'_> {
     fn members(&self, code: Option<Range>, class_name: &str, text: &mut String) {
         let mut parameters: Vec<(String, Option<String>)> = Vec::new();
         let (mut index, end) = code.unwrap_or_default();
+        if super::takes_attributes(self.source) {
+            parameters.push(("public Html? attributes { get; set; }".to_owned(), Some("null".to_owned())));
+        }
         while index < end {
             if self.source[index].is_ascii_whitespace() {
                 index += 1;
@@ -261,6 +324,9 @@ impl Writer<'_> {
                 let begin = self.start((after - declared.len(), after));
                 let (declaration, default) = split_default(self.source, begin, after);
                 let mut written = self.copied((begin, declaration));
+                if let Some(at) = super::keyword(written.as_bytes()) {
+                    written.insert(at, '@');
+                }
                 if accessors_are_get_init(written.as_bytes())
                     && let Some(open) = written.rfind('{')
                 {
@@ -282,8 +348,9 @@ impl Writer<'_> {
             let parameter = parameter.rsplit_once('{').map_or(parameter, |(parameter, _)| parameter).trim();
             let name = parameter.rsplit(char::is_whitespace).next().unwrap_or_default();
             put!(takes, ", {parameter}{default}");
-            put!(sets, "            standing.{name} = {name};\n");
-            gives.push(format!("{name}: {name}"));
+            let member = name.trim_start_matches('@');
+            put!(sets, "            standing.{member} = {name};\n");
+            gives.push(format!("{member}: {name}"));
         }
         if !parameters.is_empty() {
             put!(text, "\n    public {class_name}(\n");
@@ -454,13 +521,16 @@ impl Writer<'_> {
 
     fn element(&mut self, block: &mut Block, element: &Element, numbered: bool, drawing: bool) -> Shape {
         let name = element.name.as_str();
+        if name == "form" {
+            self.check_form(element);
+        }
         let drawing = drawing || name == "svg";
         let items = self.items(&element.children);
         let has_region = items.iter().any(|item| matches!(item, Item::Region(_)));
-        let has_value = element
-            .attributes
-            .iter()
-            .any(|attribute| matches!(attribute.value, Value::Expression(_)) && self.copied(attribute.name) != "@key");
+        let has_value = element.attributes.iter().any(|attribute| match self.copied(attribute.name).as_str() {
+            "@attributes" => true,
+            name => matches!(attribute.value, Value::Expression(_)) && name != "@key",
+        });
         let node = (numbered || has_region || has_value).then(|| block.number());
 
         put!(block.html, "<{name}");
@@ -478,9 +548,90 @@ impl Writer<'_> {
         Shape::Element { numbered: node.is_some(), marked, children }
     }
 
+    /// Checks that the form has an input for each field its function needs, and none for a field there isn't.
+    fn check_form(&mut self, element: &Element) {
+        let form = element.attributes.iter().find_map(|attribute| match attribute.value {
+            Value::Expression(range) if self.copied(attribute.name) == "@onsubmit" => {
+                self.facts.forms.get(&self.start(range))
+            }
+            _ => None,
+        });
+        let Some(Form { name, fields }) = form else {
+            return;
+        };
+        let mut inputs = Inputs::default();
+        self.inputs(&element.children, &mut inputs);
+        let listed: Vec<String> = fields.iter().map(|(field, _)| format!("`{field}`")).collect();
+        for ((start, end), input) in &inputs.named {
+            if !fields.iter().any(|(field, _)| field == input) {
+                let message = format!("`{name}` has no field `{input}`. Its fields are {}.", listed.join(", "));
+                self.problems.push((*start..*end, message));
+            }
+        }
+        if inputs.more {
+            return;
+        }
+        for (field, needed) in fields {
+            if *needed && !inputs.named.iter().any(|(_, input)| input == field) {
+                let message = format!(
+                    "The form has no input for `{field}`, which `{name}` needs: write one, as `<input name=\"{field}\">`."
+                );
+                self.problems.push((element.at..element.at + "<form".len(), message));
+            }
+        }
+    }
+
+    /// Gathers the names of the inputs among the nodes.
+    fn inputs(&self, nodes: &[Node], inputs: &mut Inputs) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => {
+                    let name = element
+                        .attributes
+                        .iter()
+                        .find(|attribute| self.source[attribute.name.0..attribute.name.1] == *b"name");
+                    match name.map(|name| &name.value) {
+                        Some(Value::Literal((start, end))) => {
+                            let name = self.copied((*start, *end));
+                            let name = name.split(['.', '[']).next().unwrap_or_default().to_owned();
+                            inputs.named.push(((*start, *end), name));
+                        }
+                        Some(Value::Expression(_)) => inputs.more = true,
+                        _ => inputs.more |= self.components.names_fields(&element.name),
+                    }
+                    self.inputs(&element.children, inputs);
+                    for (_, nodes) in &element.slots {
+                        self.inputs(nodes, inputs);
+                    }
+                }
+                Node::If { branches, otherwise, .. } => {
+                    for (_, nodes) in branches {
+                        self.inputs(nodes, inputs);
+                    }
+                    self.inputs(otherwise.as_deref().unwrap_or_default(), inputs);
+                }
+                Node::For { body, .. } => self.inputs(body, inputs),
+                Node::Match { arms, .. } => {
+                    for (_, nodes) in arms {
+                        self.inputs(nodes, inputs);
+                    }
+                }
+                Node::Await(waited) => self.inputs(&waited.body, inputs),
+                Node::Expression(range) => inputs.more |= self.printed(*range) == Printed::Html,
+                _ => {}
+            }
+        }
+    }
+
     /// Writes an attribute of the element of the number, and gives whether it is an event.
-    fn attribute(&self, block: &mut Block, element: &str, attribute: &Attr, node: usize) -> bool {
+    fn attribute(&mut self, block: &mut Block, element: &str, attribute: &Attr, node: usize) -> bool {
         let name = self.copied(attribute.name);
+        if name == "@attributes" {
+            let slot = block.place(format!("{node}&"));
+            put!(block.code, "        Dom.attributes({slot}, this.attributes);\n");
+
+            return true;
+        }
         let range = match attribute.value {
             Value::None => {
                 put!(block.html, " {name}");
@@ -520,68 +671,138 @@ impl Writer<'_> {
         }
         if let Some(event) = name.strip_prefix("@on") {
             let slot = block.place(format!("{node}!{event}"));
-            let handler = self.handler(range);
+            let handler = self.handler(event, range);
             put!(block.code, "        if (Dom.wants({slot})) {{ Dom.on({slot}, {handler}); }}\n");
 
             return true;
         }
         let kind = attribute_kind(element, &name).unwrap_or(Attribute::Text);
-        // What a visitor changes in a field is its property. The attribute is what it starts with.
-        let property = matches!(
-            (element, name.as_str()),
-            ("input" | "textarea" | "select", "value")
-                | ("input", "checked")
-                | ("option", "selected")
-                | ("audio" | "video", "muted")
-        );
         if name == "class" {
             // Most are empty at first, and a copy of the template has the empty one already.
             block.html += " class=\"\"";
         }
-        let slot = block.place(format!("{node}:{name}"));
-        let text = || match self.printed(range) {
-            Printed::String => value.clone(),
-            _ => format!("`${{{value}}}`"),
-        };
-        let call = match (kind, property) {
-            (Attribute::Flag, true) => format!("toggle({slot}, {value})"),
-            (Attribute::Flag, false) => format!("flag({slot}, {value})"),
-            (Attribute::Url, _) => format!("attribute({slot}, ({value}).value)"),
-            (Attribute::Text, true) => format!("property({slot}, {})", text()),
-            (Attribute::Text, false) => format!("attribute({slot}, {})", text()),
-        };
-        put!(block.code, "        Dom.{call};\n");
+        let target = Target::Slot(block.place(format!("{node}:{name}")));
+        let set = self.set(&target, element, &name, kind, range);
+        block.code += &set;
 
         false
     }
 
-    /// Ties what a field of the page holds to a field of the class.
-    fn bound(&self, block: &mut Block, element: &str, range: Range, node: usize) {
+    /// The statement that gives the attribute its value.
+    fn set(&mut self, target: &Target, element: &str, name: &str, kind: Attribute, range: Range) -> String {
+        // What a visitor changes in a field is its property. The attribute is what it starts with.
+        let property = matches!(
+            (element, name),
+            ("input" | "textarea" | "select" | "", "value")
+                | ("input" | "", "checked")
+                | ("option", "selected")
+                | ("audio" | "video", "muted")
+        );
+        let printed = self.printed(range);
+        let text = |value: &str| match printed {
+            Printed::String => value.to_owned(),
+            _ => format!("`${{{value}}}`"),
+        };
+        let call = |value: &str| match (kind, property) {
+            (Attribute::Flag, true) => target.call("toggle", value),
+            (Attribute::Flag, false) => target.call("flag", value),
+            (Attribute::Url, _) => target.call("attribute", &format!("({value}).value")),
+            (Attribute::Text, true) => target.call("property", &text(value)),
+            (Attribute::Text, false) => target.call("attribute", &text(value)),
+        };
         let value = self.copied(range);
-        let event = if element == "select" { "change" } else { "input" };
-        let (property, show, read) = match self.printed(range) {
-            Printed::Bool => ("checked", format!("toggle(SLOT, {value})"), format!("{value} = Dom.checked();")),
+        if !self.facts.nullable.contains(&self.start(range)) {
+            return format!("        {};\n", call(&value));
+        }
+        let held = self.name("held");
+
+        format!(
+            "        const {held} = {value};\n        if ({held} is null) {{\n            {};\n        }} else {{\n            {};\n        }}\n",
+            target.none(),
+            call(&held),
+        )
+    }
+
+    /// The name of the property of a field that is tied to a value of the class, what shows the value, and what takes
+    /// what the visitor typed.
+    fn tied(&self, range: Range) -> (&'static str, &'static str, String, String) {
+        let value = self.copied(range);
+        match self.printed(range) {
+            Printed::Bool => ("checked", "toggle", value.clone(), format!("{value} = Dom.checked();")),
             Printed::Int => (
                 "value",
-                format!("property(SLOT, `${{{value}}}`)"),
+                "property",
+                format!("`${{{value}}}`"),
                 format!("if (Dom.typedInt() is int typed) {{ {value} = typed; }}"),
             ),
-            _ => ("value", format!("property(SLOT, {value})"), format!("{value} = Dom.typed();")),
-        };
-        let slot = block.place(format!("{node}:{property}"));
+            _ => ("value", "property", value.clone(), format!("{value} = Dom.typed();")),
+        }
+    }
+
+    /// Ties what a field of the page holds to a field of the class.
+    fn bound(&self, block: &mut Block, element: &str, range: Range, node: usize) {
+        let event = if element == "select" { "change" } else { "input" };
+        let (property, show, value, read) = self.tied(range);
         // A `<select>` holds no value before its options do, so its own is written once they stand.
-        let show = format!("        Dom.{};\n", show.replace("SLOT", &slot.to_string()));
+        let show = Target::Slot(block.place(format!("{node}:{property}"))).call(show, &value);
         let slot = block.place(format!("{node}!{event}"));
-        block.code += &show;
+        put!(block.code, "        {show};\n");
         put!(block.code, "        if (Dom.wants({slot})) {{ Dom.on({slot}, () => {{ {read} }}); }}\n");
     }
 
+    /// The statements that hand the attributes on to the element a component names.
+    fn handed(&mut self, attributes: &[&Attr]) -> String {
+        let mut code = String::new();
+        for attribute in attributes {
+            let name = self.copied(attribute.name);
+            let kind = elements::attribute_kind_of_any(&name);
+            let target = Target::Handed(name.clone());
+            match attribute.value {
+                Value::None if name == "@attributes" => {
+                    code += "        Dom.handAll(this.attributes);\n";
+                }
+                Value::None if kind == Attribute::Flag => put!(code, "        {};\n", target.call("flag", "true")),
+                Value::None => put!(code, "        {};\n", target.call("attribute", "\"\"")),
+                Value::Literal((start, end)) => {
+                    let text = format!("\"{}\"", escape(decoded(&self.source[start..end]).as_bytes()));
+                    put!(code, "        {};\n", target.call("attribute", &text));
+                }
+                Value::Expression(range) if name == "@bind" => {
+                    let (property, show, value, read) = self.tied(range);
+                    let show = Target::Handed(property.to_owned()).call(show, &value);
+                    put!(
+                        code,
+                        "        {show};\n        if (Dom.handWants(\"input\")) {{ Dom.handOn(() => {{ {read} }}); }}\n"
+                    );
+                }
+                Value::Expression(range) => {
+                    if let Some(event) = name.strip_prefix("@on") {
+                        let handler = self.handler(event, range);
+                        put!(code, "        if (Dom.handWants(\"{event}\")) {{ Dom.handOn({handler}); }}\n");
+                    } else {
+                        code += &self.set(&target, "", &name, kind, range);
+                    }
+                }
+            }
+        }
+
+        code
+    }
+
     /// The function without parameters the event calls.
-    fn handler(&self, range: Range) -> String {
+    fn handler(&self, event: &str, range: Range) -> String {
         let value = self.copied(range);
         let Some(Handler { takes, waits, .. }) = self.facts.handlers.get(&self.start(range)) else {
             return value;
         };
+        // A form's function takes what the visitor wrote in the form, once it is what the type holds.
+        if let (Some(form), "submit") = (takes, event)
+            && !form.starts_with("Sharp.Browser.")
+        {
+            let send = if *waits { "start" } else { "send" };
+
+            return format!("() => Forms.{send}({value})");
+        }
         let event = takes.as_ref().map_or_else(String::new, |class| format!("new {class}()"));
         match (takes, waits) {
             (None, false) => value,
@@ -705,7 +926,18 @@ impl Writer<'_> {
     /// Draws a component in the region.
     fn component(&mut self, block: &mut Block, slot: usize, element: &Element, drawing: bool) {
         let mut values = Vec::new();
-        for attribute in &element.attributes {
+        let (handed, taken): (Vec<&Attr>, Vec<&Attr>) = element.attributes.iter().partition(|attribute| {
+            let name = self.copied(attribute.name);
+
+            name != "@key" && self.components.hands_on(&element.name, &name)
+        });
+        if !handed.is_empty() {
+            let code = self.handed(&handed);
+            let given = self.name("given");
+            put!(block.code, "        const {given} = Html.drawn(Dom.keep(() => {{\n{code}        }}));\n");
+            values.push(("attributes".to_owned(), given));
+        }
+        for attribute in taken {
             let name = self.copied(attribute.name);
             if name.starts_with('@') {
                 continue;

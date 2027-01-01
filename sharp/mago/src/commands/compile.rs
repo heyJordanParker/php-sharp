@@ -1359,6 +1359,40 @@ fn write_hosts_folder(
     Ok((reach, changed, hashes.record))
 }
 
+/// Prints the checker's report of the issues, with `configuration`'s editor links and in `color_choice`, its lines read
+/// from `database`.
+///
+/// # Errors
+///
+/// Returns the error of printing the report.
+pub(crate) fn report(
+    issues: IssueCollection,
+    database: ReadDatabase,
+    configuration: &Configuration,
+    color_choice: ColorChoice,
+) -> Result<(), Error> {
+    Reporter::new(
+        database,
+        ReporterConfig {
+            target: Default::default(),
+            format: default_reporting_format(),
+            color_choice: match color_choice {
+                ColorChoice::Auto => ReportingColorChoice::Auto,
+                ColorChoice::Always => ReportingColorChoice::Always,
+                ColorChoice::Never => ReportingColorChoice::Never,
+            },
+            filter_fixable: false,
+            sort: false,
+            minimum_report_level: None,
+            editor_url: configuration.editor_url.clone(),
+            tool_version: VERSION,
+        },
+    )
+    .report(issues)?;
+
+    Ok(())
+}
+
 /// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
 /// point into, as a compiled folder's [`REPORT`] holds it.
 ///
@@ -3862,24 +3896,7 @@ impl Outcome {
         color_choice: ColorChoice,
     ) -> Result<CommandOutcome, Error> {
         if !self.issues.is_empty() {
-            let reporter = Reporter::new(
-                database,
-                ReporterConfig {
-                    target: Default::default(),
-                    format: default_reporting_format(),
-                    color_choice: match color_choice {
-                        ColorChoice::Auto => ReportingColorChoice::Auto,
-                        ColorChoice::Always => ReportingColorChoice::Always,
-                        ColorChoice::Never => ReportingColorChoice::Never,
-                    },
-                    filter_fixable: false,
-                    sort: false,
-                    minimum_report_level: None,
-                    editor_url: configuration.editor_url.clone(),
-                    tool_version: VERSION,
-                },
-            );
-            reporter.report(self.issues)?;
+            report(self.issues, database, configuration, color_choice)?;
         }
         for error in &self.errors {
             tracing::error!("{error}");

@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 
+use mago_database::markup::first_event;
 use mago_server::Server;
 
 use crate::commands::changes::WATCH;
@@ -30,7 +31,7 @@ const NPM: &str = "npm/npm.ts";
 /// What the script of a page ends with in an app with no package from npm.
 const START: &str = "start(fetch('/_sharp/app.wasm'));\n";
 
-/// Whether the project has a page that runs in the browser.
+/// Whether the project has a page that runs in the browser, or a view that needs one.
 pub(crate) fn has_pages(root: &Path) -> bool {
     fn any(folder: &Path) -> bool {
         std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
@@ -40,7 +41,7 @@ pub(crate) fn has_pages(root: &Path) -> bool {
             }
 
             path.extension() == Some(OsStr::new("sharphtml"))
-                && std::fs::read(&path).is_ok_and(|view| view.starts_with(RENDER_MODE))
+                && std::fs::read(&path).is_ok_and(|view| view.starts_with(RENDER_MODE) || first_event(&view).is_some())
         })
     }
 
@@ -116,7 +117,8 @@ pub(crate) fn write(
     let written = if bundles { pack(&root) } else { write_script(&folder) };
     let script = folder.join("app.js");
     let reloads = written.and_then(|()| {
-        let held = std::fs::read_to_string(&script).map_err(|error| format!("{} can't be read: {error}.", script.display()))?;
+        let held = std::fs::read_to_string(&script)
+            .map_err(|error| format!("{} can't be read: {error}.", script.display()))?;
         let bare = held.strip_suffix(RELOAD).unwrap_or(&held);
         let wanted = if std::env::var_os(WATCH).is_some() { format!("{bare}{RELOAD}") } else { bare.to_owned() };
         if wanted == held {
@@ -206,8 +208,7 @@ fn write_script(folder: &Path) -> Result<(), String> {
 /// `packs` is false it leaves no packed file that an earlier build wrote of other contents.
 fn compress(folder: &Path, packs: bool) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("{} could not be written: {error}.", folder.display());
-    let files: Vec<PathBuf> =
-        std::fs::read_dir(folder).map_err(failed)?.flatten().map(|entry| entry.path()).collect();
+    let files: Vec<PathBuf> = std::fs::read_dir(folder).map_err(failed)?.flatten().map(|entry| entry.path()).collect();
     for file in files {
         let kinds = ["js", "css", "wasm"];
         if !file.extension().is_some_and(|extension| kinds.iter().any(|kind| extension == *kind)) {

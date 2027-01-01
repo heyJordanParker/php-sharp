@@ -62,6 +62,7 @@ pub struct BuildCommand {
     /// Writes the project's one executable under `bin/` when the project has one: a console app, and a web app
     /// with a page that runs in the browser.
     #[arg(skip = true)]
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub writes_executable: bool,
 }
 
@@ -103,9 +104,8 @@ impl BuildCommand {
         #[cfg(not(feature = "native"))]
         let writes = false;
         #[cfg(feature = "native")]
-        let pages = whole_project
-            && !self.hashes_tests
-            && crate::commands::browser::has_pages(&configuration.source.workspace);
+        let pages =
+            whole_project && !self.hashes_tests && crate::commands::browser::has_pages(&configuration.source.workspace);
         #[cfg(feature = "native")]
         if whole_project && let Err(message) = crate::commands::browser::declare(&configuration.source.workspace) {
             eprintln!("error: {message}");
@@ -165,8 +165,7 @@ impl BuildCommand {
             // This machine serves each file as it is, which saves the time it takes to pack it.
             let packs = configuration.publishing;
             let server = server.map(|kept| kept.0);
-            outcome.exit_code =
-                crate::commands::browser::write(server, packs, configuration.clone(), color_choice)?;
+            outcome.exit_code = crate::commands::browser::write(server, packs, configuration.clone(), color_choice)?;
             if outcome.exit_code == ExitCode::SUCCESS && writes {
                 outcome.exit_code = write_executable(None, configuration, color_choice)?;
             }

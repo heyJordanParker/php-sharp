@@ -9,6 +9,8 @@ mod args;
 pub mod add;
 pub mod analyze;
 pub mod auth;
+#[cfg(feature = "native")]
+mod browser;
 pub mod build;
 mod changes;
 pub mod compile;
@@ -30,8 +32,6 @@ pub mod list_files;
 pub mod machine;
 pub mod members;
 pub mod r#move;
-#[cfg(feature = "native")]
-mod browser;
 #[cfg(feature = "native")]
 pub mod native;
 mod outcome;

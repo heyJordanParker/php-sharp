@@ -756,6 +756,26 @@ fn view_errors(name: &str, view: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a build says of the view `given`, which shows the component that the file `name` holds.
+fn component_errors(name: &str, component: &str, given: &str) -> Vec<String> {
+    let directory = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
+    // A view finds the components beside it by the namespace of its folder.
+    write(
+        directory.path(),
+        "composer.json",
+        r#"{"name": "acme/app", "type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#,
+    );
+    write(directory.path(), &format!("src/App/{name}"), component);
+    write(directory.path(), "src/App/Shown.sharphtml", given);
+    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(".sharphtml:"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A project that holds three views: `OrderRow.sharphtml`, which names `Order` of its own namespace bare;
 /// `Badge.sharphtml`, which `Shelf.sharp` beside it names bare; and `OrderPage.sharphtml`, which imports `Order` and
 /// `OrderRow` from their namespace, as `Receipt.sharp` does.
@@ -969,15 +989,39 @@ fn a_view_refuses_an_element_closed_before_the_element_inside_it() {
 }
 
 #[test]
-fn a_view_refuses_an_event_handler() {
-    let errors = view_errors("Button.sharphtml", "<button @onclick=@this.more>x</button>\n");
+fn a_view_checks_what_an_event_calls() {
+    let view = "<button @onclick=@this.more>x</button>\n\n@code {\n    private void more(int count) {}\n}\n";
+    let errors = view_errors("Button.sharphtml", view);
 
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("src/App/Button.sharphtml:1:"), "{errors:?}");
-    assert!(
-        errors[0].contains("an event handler runs in the browser, which PHP# does not compile for yet (#2472)"),
-        "{errors:?}"
-    );
+    assert!(errors[0].contains("MouseEvent"), "{errors:?}");
+}
+
+/// A component takes as a parameter what it declares, and hands the rest on to the element that has `@attributes`.
+#[test]
+fn a_component_hands_on_the_attributes_it_declares_no_parameter_for() {
+    let view = "<input class=@this.look @attributes>\n\n@code {\n    [Parameter] public string look { get; init; } = \"\";\n}\n";
+    let given = "<Input look=\"wide\" id=\"search\" aria-label=\"Search\" disabled=@true />\n";
+
+    assert_eq!(component_errors("Input.sharphtml", view, given), Vec::<String>::new());
+}
+
+#[test]
+fn a_component_that_hands_nothing_on_refuses_an_event() {
+    let errors = component_errors("Card.sharphtml", "<p>x</p>\n", "<Card @onclick=@(() => {}) />\n");
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Shown.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("`<Card>` hands no `@onclick` on: write `@attributes`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_leaves_out_an_attribute_that_is_null() {
+    let view =
+        "<p title=@this.title>x</p>\n\n@code {\n    [Parameter] public string? title { get; init; } = null;\n}\n";
+
+    assert_eq!(view_errors("Hint.sharphtml", view), Vec::<String>::new());
 }
 
 #[test]

@@ -130,9 +130,10 @@ pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFe
 
 /// The files of the standard library a page's program compiles in place of the library's own, each by the end of its
 /// path: views draw the page there, and print none.
-pub const PAGE: [(&[u8], &[u8]); 11] = [
+pub const PAGE: [(&[u8], &[u8]); 12] = [
     (b"/Sharp/Browser/Dom.sharp", include_bytes!("library/Dom.sharp")),
     (b"/Sharp/Browser/Changes.sharp", include_bytes!("library/Changes.sharp")),
+    (b"/Sharp/Browser/Forms.sharp", include_bytes!("library/Forms.sharp")),
     (b"/Sharp/Browser/Loads.sharp", include_bytes!("library/Loads.sharp")),
     (b"/Sharp/Browser/Load.sharp", include_bytes!("library/Load.sharp")),
     (b"/Sharp/Browser/PageHost.sharp", include_bytes!("library/PageHost.sharp")),

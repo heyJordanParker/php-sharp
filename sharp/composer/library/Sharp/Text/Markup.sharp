@@ -25,21 +25,33 @@ public final class Markup
         }
     }
 
-    public void attribute(Html name, string|int|float value)
+    public void attribute(Html name, (string|int|float)? value)
     {
+        if (value is null) {
+            return;
+        }
         this.page += ` ${name.markup}="${Html.escape(value is string text ? text : `${value}`)}"`;
     }
 
-    public void flag(Html name, bool on)
+    public void flag(Html name, bool? on)
     {
-        if (on) {
+        if (on == true) {
             this.page += ` ${name.markup}`;
         }
     }
 
-    public void url(Html name, Url value)
+    public void url(Html name, Url? value)
     {
-        this.page += ` ${name.markup}="${Html.escape(value.value)}"`;
+        if (value is Url url) {
+            this.page += ` ${name.markup}="${Html.escape(url.value)}"`;
+        }
+    }
+
+    public void attributes(Html? given)
+    {
+        if (given is Html attributes) {
+            this.page += attributes.markup;
+        }
     }
 
     public void component(Component view)

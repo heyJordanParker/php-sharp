@@ -402,6 +402,88 @@ export const start = async (module, root = document, extend = undefined) => {
     return made;
   };
 
+  const forms = [];
+  const told = new WeakSet();
+  // What the visitor wrote in the form, as a query. A checkbox with no value of its own is true or false, and a number
+  // or a date that was left out is missing.
+  const written = (form, submitter) => {
+    const fields = [...form.elements].filter((one) => one.name);
+    const several = (name) => fields.filter((one) => one.name === name && one.type !== 'radio').length > 1;
+    const flag = (one) => one?.type === 'checkbox' && !one.hasAttribute('value');
+    const query = new URLSearchParams();
+    for (const [name, value] of new FormData(form, submitter)) {
+      const field = fields.find((one) => one.name === name);
+      if (value === '' && /^(number|range|date|datetime-local|time|month|week)$/.test(field?.type)) continue;
+      query.append(field?.multiple || several(name) ? `${name}[]` : name, flag(field) ? 'true' : value);
+    }
+    for (const one of fields) if (flag(one) && !one.checked) query.append(one.name, 'false');
+    return query;
+  };
+  const words = (problem) =>
+    /^missing|got (null|string '')/.test(problem)
+      ? 'Fill this in.'
+      : /^expected int/.test(problem)
+        ? 'Write a whole number.'
+        : /^expected (float|decimal)/i.test(problem)
+          ? 'Write a number.'
+          : /^expected /.test(problem)
+            ? 'This does not fit here.'
+            : problem;
+  const clear = (field) => {
+    if (!field.$error) return;
+    if (field.$error === true) field.setCustomValidity('');
+    else {
+      field.$error.textContent = '';
+      field.removeAttribute('aria-describedby');
+    }
+    field.removeAttribute('aria-invalid');
+    field.$error = undefined;
+  };
+  // Shows each problem where the view says, and as the browser shows its own where the view doesn't say.
+  const tell = (form, problems) => {
+    const fields = [...form.elements].filter((one) => one.name);
+    const before = (one, other) => one.compareDocumentPosition(other) & 4;
+    fields.forEach(clear);
+    const whole = form.querySelector('[data-form-error]');
+    if (whole) whole.textContent = '';
+    if (!told.has(form)) form.addEventListener('input', (event) => clear(event.target));
+    told.add(form);
+    let first;
+    for (const [path, problem] of Object.entries(problems)) {
+      const field = fields.find((one) => one.name === path.split(/[.[]/)[0]);
+      const text = words(problem);
+      if (!field && whole) {
+        whole.textContent = text;
+        continue;
+      }
+      const shown = field ?? fields[0];
+      if (!shown) continue;
+      const next = fields.find((one) => before(shown, one) && one.name !== shown.name);
+      const place = [...form.querySelectorAll('[data-field-error]')].find(
+        (one) => before(shown, one) && (!next || before(one, next)),
+      );
+      shown.setAttribute('aria-invalid', 'true');
+      if (place) {
+        place.id ||= `error-${forms.length}-${shown.name}`;
+        place.textContent = text;
+        shown.setAttribute('aria-describedby', place.id);
+      } else shown.setCustomValidity(text);
+      shown.$error = place ?? true;
+      first ??= shown;
+    }
+    first?.focus();
+    if (first?.$error === true) first.reportValidity();
+  };
+  // Empties a form that was sent, and tells the fields that are tied to a value of the page.
+  const empty = (form) => {
+    tell(form, {});
+    const held = [...form.elements].map((one) => [one, one.type === 'checkbox' ? one.checked : one.value]);
+    form.reset();
+    for (const [one, value] of held) {
+      if ((one.type === 'checkbox' ? one.checked : one.value) !== value) one.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+
   const fail = (at, length) => console.error(read(at, length));
   const imports = {
     change,
@@ -469,6 +551,16 @@ export const start = async (module, root = document, extend = undefined) => {
       const name = read(at, length);
       if (name === 'prevent') {
         current.preventDefault();
+        return give(new Uint8Array());
+      }
+      if (name === 'form') {
+        return give(encoder.encode(`${forms.push(current.target) - 1}\n${written(current.target, current.submitter)}`));
+      }
+      if (name.startsWith('form ')) {
+        const [, number, problems] = name.match(/^form (\d+) ?(.*)$/s);
+        if (problems) tell(forms[number], JSON.parse(problems));
+        // The page is drawn before its form is emptied.
+        else queueMicrotask(() => empty(forms[number]));
         return give(new Uint8Array());
       }
       const value = name.startsWith('target.') ? current.target[name.slice(7)] : current[name];

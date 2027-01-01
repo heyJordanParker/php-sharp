@@ -1715,13 +1715,7 @@ fn file_parts(file: &Path, content_type: &str, asked: &Asked) -> Option<(StatusC
 
 /// A file's HTTP/1.1 response, with its bytes unless `request` is a HEAD. None when the file can't be read, which the
 /// front controller then answers.
-fn file_response(
-    file: &Path,
-    content_type: &str,
-    asked: &Asked,
-    request: &Head,
-    head_only: bool,
-) -> Option<Vec<u8>> {
+fn file_response(file: &Path, content_type: &str, asked: &Asked, request: &Head, head_only: bool) -> Option<Vec<u8>> {
     let (status, headers, bytes) = file_parts(file, content_type, asked)?;
     let mut writing = Writing::new(request.old, head_only, request.keep_alive);
     let framing = if bodiless(status) { Framing::None } else { Framing::Length(bytes.len()) };

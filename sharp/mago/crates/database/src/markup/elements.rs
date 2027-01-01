@@ -1150,6 +1150,18 @@ pub fn element(name: &[u8]) -> Option<&'static Element> {
     ELEMENTS.iter().find(|element| element.name.as_bytes() == name)
 }
 
+/// What the attribute holds on the elements that take it.
+#[must_use]
+pub fn attribute_kind_of_any(attribute: &str) -> Attribute {
+    if FLAGS.contains(&attribute) {
+        Attribute::Flag
+    } else if LINKS.contains(&attribute) {
+        Attribute::Url
+    } else {
+        Attribute::Text
+    }
+}
+
 /// What the attribute `attribute` of the element `element` holds, or `None` when the element takes no such attribute.
 /// `data-*` and `aria-*` take text on any element.
 #[must_use]
@@ -1163,11 +1175,5 @@ pub fn attribute_kind(element: &str, attribute: &str) -> Option<Attribute> {
         return None;
     }
 
-    if FLAGS.contains(&attribute) {
-        Some(Attribute::Flag)
-    } else if LINKS.contains(&attribute) {
-        Some(Attribute::Url)
-    } else {
-        Some(Attribute::Text)
-    }
+    Some(attribute_kind_of_any(attribute))
 }

@@ -44,6 +44,7 @@ use sha2::Sha256;
 
 use crate::commands::browser::has_pages;
 use crate::commands::compile::NATIVE;
+use crate::commands::compile::report;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::page::draw_views;
@@ -126,9 +127,17 @@ impl NativeCommand {
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
         if self.browser {
-            self.program = Some(draw_views(&mut server, self.sources.as_deref())?);
+            match draw_views(&mut server, self.sources.as_deref())? {
+                Ok(program) => self.program = Some(program),
+                Err(mistakes) => {
+                    report(mistakes, server.database().read_only(), &configuration, color_choice)?;
+
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
         }
-        let record = self.record.take().map(|record| (record, inputs(server.database(), &self.runtime, &configuration)));
+        let record =
+            self.record.take().map(|record| (record, inputs(server.database(), &self.runtime, &configuration)));
         if let Some((record, inputs)) = &record {
             if self.executable.is_file() && std::fs::read(record).is_ok_and(|held| held == *inputs) {
                 server.leak();

@@ -9,6 +9,7 @@ use clap::Parser;
 
 use mago_extension_api::ForegroundProcess;
 
+#[cfg(feature = "native")]
 use crate::commands::browser;
 use crate::commands::changes::Changes;
 use crate::commands::run::App;
@@ -57,6 +58,7 @@ impl WatchCommand {
             .collect();
         let mut changes = Changes::of(&configuration, |_| {}, build, &served(&root))?;
         let mut running: Option<ForegroundProcess> = None;
+        #[cfg(feature = "native")]
         let mut builds = 0_u32;
         loop {
             if changes.build()? {
@@ -64,8 +66,11 @@ impl WatchCommand {
                 drop(running.take());
                 running = match ForegroundProcess::spawn(&mut app.command()) {
                     Ok(app) => {
-                        builds += 1;
-                        browser::mark_build(&root, builds);
+                        #[cfg(feature = "native")]
+                        {
+                            builds += 1;
+                            browser::mark_build(&root, builds);
+                        }
 
                         Some(app)
                     }
