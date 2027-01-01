@@ -1,0 +1,36 @@
+namespace Sharp.Security.Jwt;
+
+public enum JwtError : Error
+{
+    case InvalidToken(string problem);
+    case InvalidAlgorithm;
+    case InvalidSignature;
+    case MissingRequiredClaim(string claim);
+    case InvalidClaimFormat(string claim);
+    case ExpiredSignature;
+    case ImmatureSignature;
+    case IssuedInFuture;
+    case InvalidIssuer;
+    case InvalidAudience;
+    case InvalidSubject;
+    case InvalidId;
+    case InvalidKeySet(string problem);
+    case UnknownKey(string keyId);
+
+    public string message => match (this) {
+        JwtError.InvalidToken(string problem) => `the text is no signed JWT: ${problem}`,
+        JwtError.InvalidAlgorithm => "the token's `alg` is not the algorithm its key is for",
+        JwtError.InvalidSignature => "the key did not sign the token",
+        JwtError.MissingRequiredClaim(string claim) => `the token has no \`${claim}\``,
+        JwtError.InvalidClaimFormat(string claim) => `the token's \`${claim}\` is not of the type RFC 7519 gives it`,
+        JwtError.ExpiredSignature => "the token's `exp` has passed",
+        JwtError.ImmatureSignature => "the token's `nbf` has not come yet",
+        JwtError.IssuedInFuture => "the token's `iat` has not come yet",
+        JwtError.InvalidIssuer => "the token's `iss` is not the expected issuer",
+        JwtError.InvalidAudience => "the token's `aud` does not name the expected audience",
+        JwtError.InvalidSubject => "the token's `sub` is not the expected subject",
+        JwtError.InvalidId => "the token's `jti` is not the expected id",
+        JwtError.InvalidKeySet(string problem) => `the text is no JSON Web Key Set: ${problem}`,
+        JwtError.UnknownKey(string keyId) => `the key set has no key "${keyId}" that verifies a signature`,
+    };
+}

@@ -1,0 +1,88 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Encoding.Base64;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+public static class Jwt
+{
+    public static string sign(Map<string, Any?> claims, SigningKey key, JwtHeader? header = null)
+    {
+        if (header?.algorithm is JwtAlgorithm algorithm && algorithm != key.algorithm) {
+            throw new ArgumentException(
+                `Jwt.sign: the header names ${algorithm.value}, and the key signs with ${key.algorithm.value}.`,
+            );
+        }
+        const described = header ?? new JwtHeader();
+        const message = `${described.encode(key.algorithm)}.${Compact.encode(Jwt.dated(claims))}`;
+
+        return `${message}.${Base64.encode(key.sign(message), urlSafe: true)}`;
+    }
+
+    // What the token says of itself before any key verified it, which names the key to verify it with.
+    public static Result<JwtHeader, JwtError> header(string token) => JwtHeader.decode((try Jwt.parts(token))[0]);
+
+    public static Result<JwtToken, JwtError> verify(
+        string token,
+        VerifyingKey key,
+        JwtValidation validation,
+        Clock? clock = null,
+    ) {
+        const parts = try Jwt.parts(token);
+        const header = try JwtHeader.decode(parts[0]);
+        if (header.algorithm != key.algorithm || !validation.accepts(key.algorithm)) {
+            return Result.Err(JwtError.InvalidAlgorithm);
+        }
+        if (Compact.decode(parts[2]) is not Bytes signature) {
+            return Result.Err(JwtError.InvalidToken("its signature is not in base64url"));
+        }
+        if (!key.verifies(`${parts[0]}.${parts[1]}`, signature)) {
+            return Result.Err(JwtError.InvalidSignature);
+        }
+        if (Compact.fields(parts[1]) is not Map<string, Any?> claims) {
+            return Result.Err(JwtError.InvalidToken("its claims are no JSON object in base64url"));
+        }
+
+        return validation.problem(claims, Jwt.now(clock)) is JwtError problem
+            ? Result.Err(problem)
+            : Result.Ok(new JwtToken(header, claims));
+    }
+
+    // Only a module creates a `SystemClock`, so a call that names no clock reads the system's time itself, to the second.
+    private static Instant now(Clock? clock)
+    {
+        if (clock == null) {
+            return new Instant(global.time());
+        }
+
+        return clock.now();
+    }
+
+    private static Result<List<string>, JwtError> parts(string token)
+    {
+        const parts = token.split(".");
+
+        return parts.count() == 3
+            ? Result.Ok(parts)
+            : Result.Err(JwtError.InvalidToken("it is not three parts with a dot between"));
+    }
+
+    // A claim that is a date is a number of seconds, RFC 7519, so an `Instant` is written as its seconds.
+    private static Map<string, Any?> dated(Map<string, Any?> claims)
+    {
+        let written = claims;
+        for (const claim of ["exp", "nbf", "iat"]) {
+            if (!claims.has(claim)) {
+                continue;
+            }
+            const date = claims.get(claim);
+            if (date is Instant instant) {
+                written[claim] = instant.epochSeconds;
+            } else if (date is not int|float) {
+                throw new ArgumentException(`Jwt.sign: \`${claim}\` is an \`Instant\` or a number of seconds.`);
+            }
+        }
+
+        return written;
+    }
+}

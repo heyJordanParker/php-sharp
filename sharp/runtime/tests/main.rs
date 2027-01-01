@@ -47,6 +47,7 @@ mod rows;
 mod scan;
 mod scope;
 mod shared;
+mod signature;
 mod stream;
 mod string;
 mod string_members;

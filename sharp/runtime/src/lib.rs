@@ -84,6 +84,7 @@ pub mod scan;
 pub mod secret;
 pub mod shared;
 pub mod signal;
+pub mod signature;
 pub mod socket;
 pub mod sort;
 pub mod spread;

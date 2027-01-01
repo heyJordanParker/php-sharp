@@ -1,0 +1,31 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Json;
+
+// The parts of a token, each of which is base64url text with no padding, RFC 7515.
+internal static class Compact
+{
+    internal static string encode(Map<string, Any?> fields) =>
+        Base64.encode(Json.encode(fields, escapeHtml: false).toBytes(), urlSafe: true);
+
+    // One text alone gives each value, so a token has no second spelling.
+    internal static Bytes? decode(string part) =>
+        Base64.decode(part, urlSafe: true).ok() is Bytes bytes && Base64.encode(bytes, urlSafe: true) == part
+            ? bytes
+            : null;
+
+    internal static Map<string, Any?>? fields(string part)
+    {
+        if (Compact.decode(part) is not Bytes bytes) {
+            return null;
+        }
+        const json = bytes.toText();
+        // `Json.parse` reads an empty list as an empty `Map` too, and a part is an object alone.
+        if (json.toBytes() != bytes || !json.trimStart().startsWith("{")) {
+            return null;
+        }
+
+        return Json.parse<Map<string, Any?>>(json).ok();
+    }
+}

@@ -1,0 +1,36 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Encoding.Json;
+
+public final class Jwks
+{
+    private Jwks(
+        private Map<string, VerifyingKey> keys,
+    ) {}
+
+    public static Result<Jwks, JwtError> fromJson(string json)
+    {
+        if (Json.parse<Map<string, Any?>>(json).ok() is not Map<string, Any?> set) {
+            return Result.Err(JwtError.InvalidKeySet("it is no JSON object"));
+        }
+        if (set.get("keys") is not List<Any?> listed) {
+            return Result.Err(JwtError.InvalidKeySet("it has no list `keys`"));
+        }
+        Map<string, VerifyingKey> keys = [:];
+        for (const jwk of listed) {
+            if (
+                jwk is Map<string, Any?> members
+                && members.get("kid") is string keyId
+                && !keys.has(keyId)
+                && Jwk.read(members) is VerifyingKey key
+            ) {
+                keys[keyId] = key;
+            }
+        }
+
+        return Result.Ok(new Jwks(keys));
+    }
+
+    public Result<VerifyingKey, JwtError> keyFor(string kid) =>
+        this.keys.get(kid) is VerifyingKey key ? Result.Ok(key) : Result.Err(JwtError.UnknownKey(kid));
+}

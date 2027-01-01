@@ -1,0 +1,81 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Internal;
+
+extern Internal.rsaVerifyingKey uses none;
+
+// A JSON Web Key, RFC 7517, whose members RFC 7518 and RFC 8037 name.
+internal static class Jwk
+{
+    private const int COORDINATE = 32;
+
+    // The first byte of an elliptic curve's point whose two coordinates follow it whole.
+    private const string UNCOMPRESSED = "\u{4}";
+
+    // The key, or null for one that verifies no signature here, which a set may hold beside those that do.
+    internal static VerifyingKey? read(Map<string, Any?> jwk)
+    {
+        if (!Jwk.verifies(jwk)) {
+            return null;
+        }
+
+        return match (jwk.get("kty")) {
+            "RSA" => Jwk.rsa(jwk),
+            "EC" => Jwk.p256(jwk),
+            "OKP" => Jwk.ed25519(jwk),
+            "oct" => Jwk.secret(jwk),
+            default => null,
+        };
+    }
+
+    private static bool verifies(Map<string, Any?> jwk) =>
+        Jwk.isOrLacks(jwk, "use", "sig")
+            && (jwk.get("key_ops") is not List<Any?> operations || operations.any(operation => operation == "verify"));
+
+    private static VerifyingKey? rsa(Map<string, Any?> jwk) =>
+        Jwk.isOrLacks(jwk, "alg", JwtAlgorithm.RS256.value)
+            && Jwk.bytes(jwk, "n") is Bytes modulus
+            && Jwk.bytes(jwk, "e") is Bytes exponent
+            && Internal.rsaVerifyingKey(modulus.data, exponent.data) is string key
+                ? VerifyingKey.held(JwtAlgorithm.RS256, Bytes.held(key))
+                : null;
+
+    private static VerifyingKey? p256(Map<string, Any?> jwk) =>
+        Jwk.isOrLacks(jwk, "alg", JwtAlgorithm.ES256.value)
+            && jwk.get("crv") == "P-256"
+            && Jwk.bytes(jwk, "x") is Bytes x
+            && Jwk.bytes(jwk, "y") is Bytes y
+            && x.length() == Jwk.COORDINATE
+            && y.length() == Jwk.COORDINATE
+                ? VerifyingKey.held(JwtAlgorithm.ES256, Jwk.UNCOMPRESSED.toBytes() + x + y)
+                : null;
+
+    private static VerifyingKey? ed25519(Map<string, Any?> jwk) =>
+        Jwk.isOrLacks(jwk, "alg", JwtAlgorithm.EdDSA.value)
+            && jwk.get("crv") == "Ed25519"
+            && Jwk.bytes(jwk, "x") is Bytes x
+            && x.length() == Jwk.COORDINATE
+                ? VerifyingKey.held(JwtAlgorithm.EdDSA, x)
+                : null;
+
+    // A secret says nothing of its algorithm, so the key names it.
+    private static VerifyingKey? secret(Map<string, Any?> jwk)
+    {
+        const algorithm = match (jwk.get("alg")) {
+                "HS256" => JwtAlgorithm.HS256,
+                "HS384" => JwtAlgorithm.HS384,
+                "HS512" => JwtAlgorithm.HS512,
+                default => null,
+            };
+
+        return algorithm is JwtAlgorithm named && Jwk.bytes(jwk, "k") is Bytes key && Mac.takes(named, key)
+            ? VerifyingKey.held(named, key)
+            : null;
+    }
+
+    private static bool isOrLacks(Map<string, Any?> jwk, string member, string expected) =>
+        !jwk.has(member) || jwk.get(member) == expected;
+
+    private static Bytes? bytes(Map<string, Any?> jwk, string member) =>
+        jwk.get(member) is string text ? Compact.decode(text) : null;
+}
