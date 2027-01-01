@@ -306,7 +306,9 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
         }
     }
 
-    std::fs::write(&kept, key).map_err(|error| failed(&kept, error))
+    std::fs::create_dir_all(kept.parent().unwrap_or(workspace))
+        .and_then(|()| std::fs::write(&kept, key))
+        .map_err(|error| failed(&kept, error))
 }
 
 /// A hash of all [`pack`] writes the pages' files from: the modules, what the app uses of JavaScript, its packages, and

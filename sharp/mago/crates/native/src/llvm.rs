@@ -121,14 +121,14 @@ fn shown_file(site: &mir::Site) -> &str {
     inside.map_or(&site.file, |(_, inside)| inside)
 }
 
-/// Writes `program` to `object`, an archive of the objects of its units, each optimized at `-O2`. The archive's
+/// Writes `program` to `object`, an archive of the objects of its units, each optimized as `level` says. The archive's
 /// `main` calls the program's and returns its exit code.
 ///
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
-    write(program, None, object)
+pub fn write_object(program: &Program, level: Level, object: &Path) -> Result<(), String> {
+    write(program, None, level, object)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -136,15 +136,24 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
-    write(program, Some(settings), object)
+pub fn write_web_object(program: &Program, settings: &[u8], level: Level, object: &Path) -> Result<(), String> {
+    write(program, Some(settings), level, object)
 }
 
-/// The machine the executable runs on, and its target triple.
+/// How much LLVM works on the code it writes. Both give a program that does the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// What is compiled soonest, for a program a developer waits for, such as a test's.
+    Quick,
+    /// What runs fastest.
+    Full,
+}
+
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine() -> Result<(TargetTriple, TargetMachine), String> {
+/// The machine the executable runs on, and its target triple.
+fn machine(level: Level) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -161,7 +170,10 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
         TargetTriple::create(&format!("{}-unknown-linux-musl", std::env::consts::ARCH))
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
-    let level = OptimizationLevel::Default;
+    let level = match level {
+        Level::Quick => OptimizationLevel::None,
+        Level::Full => OptimizationLevel::Default,
+    };
     let machine = target
         .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
@@ -169,8 +181,8 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
-    let (triple, machine) = machine()?;
+fn write(program: &Program, settings: Option<&[u8]>, level: Level, object: &Path) -> Result<(), String> {
+    let (triple, machine) = machine(level)?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
@@ -182,7 +194,7 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
         module.verify().map_err(|message| message.to_string())?;
     }
 
-    units::write(module, &traces.into_listed(), object)
+    units::write(module, &traces.into_listed(), level, object)
 }
 
 fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {

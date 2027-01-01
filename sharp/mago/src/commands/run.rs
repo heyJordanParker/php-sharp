@@ -485,6 +485,8 @@ pub fn run_generated(
 
             run_to_the_end(command)
         };
+        // It runs once, so it is compiled soon rather than made fast.
+        configuration.quick = true;
         let code = native_program(&app, file, true, configuration, color_choice)
             .map(|compiled| compiled.map_or_else(|code| code, started));
         remove_generated(&path);

@@ -19,6 +19,7 @@ use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
 use mago_hash::HashMap;
 
+use super::Level;
 use super::machine;
 use super::trace;
 
@@ -56,6 +57,7 @@ struct Written {
 /// The threads of the units, as the split starts them.
 struct Starting<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
+    level: Level,
     running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
     failed: Option<String>,
 }
@@ -65,20 +67,25 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     let starting = unsafe { &mut *user.cast::<Starting<'_, '_>>() };
     // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
     let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
+    let level = starting.level;
     let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode)) {
+    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, level)) {
         Ok(handle) => starting.running.push(handle),
         Err(error) => starting.failed = Some(error.to_string()),
     }
 }
 
 /// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8]) -> Result<Written, String> {
-    let (_, machine) = machine()?;
+fn compile(bitcode: &[u8], level: Level) -> Result<Written, String> {
+    let (_, machine) = machine(level)?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
-    module.run_passes("default<O2>", &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+    let passes = match level {
+        Level::Quick => "default<O0>",
+        Level::Full => "default<O2>",
+    };
+    module.run_passes(passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
@@ -98,11 +105,16 @@ fn compile(bitcode: &[u8]) -> Result<Written, String> {
 
 /// Writes `module`, which holds no table of the code, as the archive `object`. The units split off it are written on a
 /// thread each, and one more object holds the table, which says where the code of each is.
-pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>, object: &Path) -> Result<(), String> {
+pub(super) fn write(
+    module: Module<'_>,
+    listed: &HashMap<String, trace::Listed>,
+    level: Level,
+    object: &Path,
+) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, running: Vec::new(), failed: None };
+        let mut starting = Starting { scope, level, running: Vec::new(), failed: None };
         // SAFETY: the module is whole and nothing else reads it while it splits.
         let units = unsafe {
             sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
@@ -122,7 +134,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
             .collect()
     })?;
 
-    let (triple, machine) = machine()?;
+    let (triple, machine) = machine(level)?;
     let context = Context::create();
     let table = context.create_module("trace");
     table.set_triple(&triple);

@@ -281,6 +281,11 @@ pub struct Configuration {
     #[schemars(skip)]
     pub publishing: bool,
 
+    /// Whether a native program is compiled soon rather than made fast, as `sharp watch` and `sharp test` ask.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub quick: bool,
+
     /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
     #[serde(default)]
     pub server: ServerConfiguration,
@@ -599,6 +604,7 @@ impl Configuration {
             is_sharp_toml_project: false,
             is_standard_library: false,
             publishing: false,
+            quick: false,
             server: ServerConfiguration::default(),
             editor_url: None,
             cli_overrides: CliOverrides::default(),

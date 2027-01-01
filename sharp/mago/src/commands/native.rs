@@ -31,6 +31,7 @@ use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
+use mago_native::llvm::Level;
 use mago_native::llvm::Pages;
 use mago_reporting::IssueCollection;
 use mago_sharp_bridge::CheckedProgram;
@@ -116,6 +117,7 @@ impl NativeCommand {
     ) -> Result<ExitCode, Error> {
         // The tests are sources of the test program alone, as they are of `sharp test` alone.
         if self.tests {
+            configuration.quick = true;
             let tests = std::mem::take(&mut configuration.test_paths);
             configuration.source.paths.extend(tests);
         }
@@ -159,7 +161,11 @@ impl NativeCommand {
         // A page's program is written from the files it holds alone, so an edit of the server's code leaves it as it is.
         let inputs = |file: &File| !self.pages || is_compiled(file) || file.is_standard_library;
         let key = match &self.kept {
-            Some(_) => Some(self.inputs(database, &inputs, &pages, &serde_json::to_vec(&configuration.server)?)),
+            Some(_) => {
+                let settings = serde_json::to_vec(&(&configuration.server, configuration.quick))?;
+
+                Some(self.inputs(database, &inputs, &pages, &settings))
+            }
             None => None,
         };
         let packed = Packed { found: found.as_ref(), pages: &pages, shown: &shown };
@@ -378,10 +384,11 @@ impl NativeCommand {
             System::Musl { libraries: self.system }
         };
         let object = self.executable.with_extension("o");
+        let level = if configuration.quick { Level::Quick } else { Level::Full };
         let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
+            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, level, &object)
         } else {
-            mago_native::llvm::write_object(&program, &object)
+            mago_native::llvm::write_object(&program, level, &object)
         };
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();

@@ -42,6 +42,10 @@ pub struct BuildCommand {
     #[arg(long)]
     pub watch: bool,
 
+    /// Compile the app's own program soon rather than make it fast, for the build of `sharp watch`.
+    #[arg(long, hide = true)]
+    pub quick: bool,
+
     /// Choose the output format for issue reports.
     #[arg(
         long,
@@ -73,6 +77,7 @@ impl Default for BuildCommand {
             staged: false,
             stdin_input: None,
             watch: false,
+            quick: false,
             reporting_format: default_reporting_format(),
             hashes_tests: false,
             keeps_server: false,
@@ -82,7 +87,8 @@ impl Default for BuildCommand {
 }
 
 impl BuildCommand {
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        configuration.quick |= self.quick;
         if self.watch {
             return watch(&configuration, |_| {}, without_watch());
         }

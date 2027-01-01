@@ -49,7 +49,7 @@ impl WatchCommand {
         let build = std::env::args_os()
             .skip(1)
             .take_while(|argument| argument != "watch")
-            .chain([OsString::from("build")])
+            .chain(["build", "--quick"].map(OsString::from))
             .collect();
         let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
         let mut running: Option<ForegroundProcess> = None;

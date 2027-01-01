@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let object = written.with_extension("o");
-    mago_native::llvm::write_object(&program, &object)?;
+    mago_native::llvm::write_object(&program, mago_native::llvm::Level::Full, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
     let archive: PathBuf = env::var("SHARP_EVAL_ARCHIVE")?.into();
