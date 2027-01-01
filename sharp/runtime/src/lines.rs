@@ -182,6 +182,8 @@ fn start() -> bool {
     // SAFETY: the set is what the call above wrote.
     unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, before.as_ptr(), null_mut()) };
     if started {
+        // SAFETY: the function stays for as long as the process.
+        unsafe { libc::atexit(ends) };
         catch_faults();
     }
 
@@ -239,6 +241,14 @@ extern "C" fn turns(_: *mut libc::c_void) -> *mut libc::c_void {
             self::kept().closed = true;
         }
     }
+}
+
+/// Sends on what is kept as the process exits, whichever part of it asked for that. A line that another thread writes
+/// meanwhile is sent on at once.
+extern "C" fn ends() {
+    let mut kept = kept();
+    drop(kept.send());
+    kept.gathers = false;
 }
 
 /// Has a fault that ends the process, such as a stack that is too deep, send on what is kept first.
