@@ -111,6 +111,7 @@ mod parse;
 mod parted;
 mod parts;
 mod patterned;
+mod ranked;
 mod ready;
 mod rooms;
 mod rows;
@@ -560,6 +561,7 @@ fn emit<'context>(
         |program| known::with_copies(&program),
         gotten::with_gotten,
         fused::with_fused,
+        ranked::with_ranked,
         laid::with_laid,
         lanes::with_lanes,
         scattered::with_scattered,

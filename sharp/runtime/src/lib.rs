@@ -64,6 +64,7 @@ pub mod network;
 pub mod normalizer;
 pub mod number;
 pub mod offsets;
+pub mod order;
 pub mod pack;
 pub mod parallel;
 pub mod parse;
