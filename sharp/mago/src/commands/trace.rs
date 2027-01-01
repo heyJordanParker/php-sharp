@@ -57,8 +57,8 @@ const LEFT: usize = 30;
 /// The most methods of one name an answer prints for a name that names no single one.
 const NAMESAKES: usize = 3;
 
-/// A method called, or a class made, in more files than this is a helper of the whole project, unless the project is so large that more
-/// than one in [`HELPER_SHARE`] of its files have to call it.
+/// A method called, or a class made, in more files than this is a helper of the whole project, unless the project is so
+/// large that more than one in [`HELPER_SHARE`] of its files have to use it.
 const HELPER_FILES: usize = 12;
 const HELPER_SHARE: usize = 40;
 
@@ -71,7 +71,9 @@ const HELPER_SHARE: usize = 40;
                   under the fields and constructor of its class. Calls are followed as the compiler resolves them: into \
                   the class a module binds, into each override, and into the listeners of an event. What is left out is \
                   named.\n\n\
-                  A symbol is a name as `sharp show` takes it, as `Checkout.pay`. A class is each of its methods."
+                  A symbol is a class and a method, as `Checkout.pay`, and the class may inherit the method. A class is each \
+                  of its methods. Where a call can run several classes, one that a symbol names is the one that runs, as \
+                  `StripePayments` in `sharp trace Checkout.pay StripePayments.charge`."
 )]
 pub struct TraceCommand {
     /// The names of methods, functions or classes.
@@ -93,30 +95,34 @@ impl TraceCommand {
         let server = analyzed(configuration, color_choice)?;
 
         let mut exit = ExitCode::SUCCESS;
-        let mut trace = Trace::of(&server);
-        let mut shown = String::new();
+        let mut starting: Vec<Start> = Vec::new();
         for symbol in &self.symbols {
-            let (declarations, refused) = starts(&server, symbol);
+            let (starts, refused) = starts(&server, symbol);
             if let Some(refused) = refused {
                 eprintln!("error: {refused}");
-                if declarations.is_empty() {
+                if starts.is_empty() {
                     exit = ExitCode::FAILURE;
                 }
             }
-            for declaration in declarations {
-                trace.start(&declaration);
-                let callers: Vec<String> = uses(&server, &declaration)
-                    .uses
-                    .iter()
-                    .filter(|used| !is_test(&used.path) && !used.within.is_empty())
-                    .map(|used| format!("{} ({}:{})", used.within, used.path, used.line))
-                    .collect();
-                let _ = write!(shown, "# {}", declaration.name);
-                if !callers.is_empty() {
-                    let _ = write!(shown, ", called by {}", first_of(&callers, CALLERS));
-                }
-                shown.push('\n');
+            starting.extend(starts);
+        }
+
+        let mut trace = Trace::of(&server, starting.iter().filter_map(|start| start.class).collect());
+        let mut shown = String::new();
+        for start in &starting {
+            let declaration = &start.declaration;
+            trace.start(declaration);
+            let callers: Vec<String> = uses(&server, declaration)
+                .uses
+                .iter()
+                .filter(|used| !is_test(&used.path) && !used.within.is_empty())
+                .map(|used| format!("{} ({}:{})", used.within, used.path, used.line))
+                .collect();
+            let _ = write!(shown, "# {}", declaration.name);
+            if !callers.is_empty() {
+                let _ = write!(shown, ", called by {}", first_of(&callers, CALLERS));
             }
+            shown.push('\n');
         }
         trace.follow(self.limit.saturating_sub(shown.len() + self.limit / END_SHARE));
         trace.write(&mut shown)?;
@@ -128,13 +134,33 @@ impl TraceCommand {
     }
 }
 
-/// The declaration `symbol` names, or why it names none, then with each method of the project that has its last name when
-/// there are few.
-fn starts(server: &Server, symbol: &str) -> (Vec<Declaration>, Option<String>) {
+/// A declaration to trace, and the class the symbol calls it on.
+struct Start {
+    declaration: Declaration,
+    class: Option<Word>,
+}
+
+impl Start {
+    fn of(declaration: Declaration) -> Self {
+        let class = match declaration.what {
+            What::Callee(FunctionLikeIdentifier::Method(class, _)) | What::Class(class) => Some(class),
+            _ => None,
+        };
+
+        Self { declaration, class }
+    }
+}
+
+/// What `symbol` names, a method its class inherits too. When it names nothing, or several things, why, and each method of
+/// the project that has its last name when there are few.
+fn starts(server: &Server, symbol: &str) -> (Vec<Start>, Option<String>) {
     let refused = match declaration(server, symbol) {
-        Ok(declaration) => return (vec![declaration], None),
+        Ok(declaration) => return (vec![Start::of(declaration)], None),
         Err(refused) => refused,
     };
+    if let Some(inherited) = inherited(server, symbol) {
+        return (vec![inherited], None);
+    }
     let last = symbol.rsplit('.').next().unwrap_or(symbol);
     let mut namesakes = named(server, last);
     namesakes.retain(|declaration| {
@@ -151,7 +177,24 @@ fn starts(server: &Server, symbol: &str) -> (Vec<Declaration>, Option<String>) {
         return (Vec::new(), Some(format!("{refused} `{last}` is a method of {}.", first_of(&names, LEFT))));
     }
 
-    (namesakes, Some(refused))
+    (namesakes.into_iter().map(Start::of).collect(), Some(refused))
+}
+
+/// The method `symbol` names on a class that inherits it, as `RedisLocks.run` is `Locks.run`.
+fn inherited(server: &Server, symbol: &str) -> Option<Start> {
+    let codebase = server.codebase();
+    let (class, method) = symbol.rsplit_once('.')?;
+    let What::Class(class) = declaration(server, class).ok()?.what else {
+        return None;
+    };
+    let declared = codebase.get_declaring_method(class, word(method))?;
+    let parents = codebase.get_class_like(class)?;
+    let parent = parents.all_parent_classes.iter().chain(&parents.all_parent_interfaces).find(|parent| {
+        codebase.get_method(**parent, word(method)).is_some_and(|method| method.span == declared.span)
+    })?;
+    let name = format!("{}.{method}", dotted(codebase.get_class_like(*parent)?.original_name.as_bytes()));
+
+    Some(Start { declaration: declaration(server, &name).ok()?, class: Some(class) })
 }
 
 /// One part of the project a call runs.
@@ -174,6 +217,8 @@ struct Written {
 struct Trace<'s> {
     server: &'s Server,
     heard_by: Vec<(String, Word, String)>,
+    /// The classes the symbols name, each of which runs wherever it is one of several that can.
+    given: HashSet<Word>,
     /// The classes that override or implement each method, by the class and the method they do it for.
     overriders: HashMap<(Word, Word), Vec<Word>>,
     files: HashMap<FileId, Written>,
@@ -202,7 +247,9 @@ struct Trace<'s> {
 }
 
 impl<'s> Trace<'s> {
-    fn of(server: &'s Server) -> Self {
+    fn of(server: &'s Server, given: HashSet<Word>) -> Self {
+        let codebase = server.codebase();
+        let given = given.iter().filter_map(|class| codebase.get_class_like(*class)).map(|class| class.name).collect();
         let mut overriders: HashMap<(Word, Word), Vec<Word>> = HashMap::default();
         for class in server.codebase().class_likes.values().filter(|class| is_printed(server, class)) {
             for (method, overridden) in &class.overridden_method_ids {
@@ -221,6 +268,7 @@ impl<'s> Trace<'s> {
         Self {
             server,
             heard_by: heard_by(server),
+            given,
             overriders,
             files: HashMap::default(),
             queue: BTreeMap::new(),
@@ -261,8 +309,8 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// Reaches the method a call names, and each one that can run in its place: those of the classes a module binds the
-    /// class to, or else every override.
+    /// Reaches the method a call names, and each one that can run in its place: those of the classes the symbols name
+    /// or a module binds the class to, or else every override.
     fn call(&mut self, class: Word, method: Word) {
         let codebase = self.server.codebase();
         let Some(class) = codebase.get_class_like(class).map(|class| class.name) else {
@@ -276,8 +324,10 @@ impl<'s> Trace<'s> {
             .into_iter()
             .filter_map(|class| codebase.get_class_like(class).map(|class| class.name))
             .collect();
-        if overriders.iter().any(|class| bound.contains(class)) {
-            overriders.retain(|class| bound.contains(class));
+        for chosen in [&self.given, &bound] {
+            if overriders.iter().any(|class| chosen.contains(class)) {
+                overriders.retain(|class| chosen.contains(class));
+            }
         }
         // Which of several runs is not known, so each is a step further away than the one that is.
         let further = usize::from(overriders.len() > 1);
