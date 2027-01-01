@@ -38,7 +38,11 @@ pub(super) fn is_empty_list(expression: &Expression) -> bool {
 fn is_written(value: &Expression) -> bool {
     match value {
         Expression::At(_, value) => is_written(value),
-        Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Text(_) => true,
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Case(..) => true,
         _ => false,
     }
 }
@@ -52,10 +56,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(self.empty_list(*element).into());
         }
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let kept = self.module.add_global(pointer, None, "constant");
-        kept.set_initializer(&pointer.const_null());
-        kept.set_linkage(Linkage::Private);
-        kept.set_thread_local(true);
+        // Every table of no entries of a kind is one object.
+        let name = match expression {
+            Expression::Table { key, values, entries } if entries.is_empty() => format!("constant.{key:?}.{values:?}"),
+            _ => String::from("constant"),
+        };
+        let held = self.module.get_global(&name).filter(|_| name != "constant");
+        let kept = held.unwrap_or_else(|| {
+            let kept = self.module.add_global(pointer, None, &name);
+            kept.set_initializer(&pointer.const_null());
+            kept.set_linkage(Linkage::Private);
+            kept.set_thread_local(true);
+
+            kept
+        });
         let kept = kept.as_pointer_value();
         let (makes, made) = (self.block("makes"), self.block("made"));
         let before = self.builder.build_load(pointer, kept, "")?;

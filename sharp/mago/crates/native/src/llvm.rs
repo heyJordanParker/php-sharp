@@ -137,6 +137,7 @@ mod pairs;
 mod parse;
 mod sorted;
 mod stacked;
+mod statics;
 mod steady;
 mod tags;
 mod texts;
@@ -712,6 +713,7 @@ fn emit<'context>(
         })
         .collect();
     let raw = raw(program);
+    let statics = statics::Statics::of(program);
     let matters = matters::Matters::of(program);
     let lets_go = closing::Closing::of(program, &lenders, &matters, closes);
     let writer = |value| Writer {
@@ -757,6 +759,7 @@ fn emit<'context>(
         exception: &exception,
         literal,
         raw,
+        statics: &statics,
         facts,
         coroutine: None,
         lender: None,
@@ -2241,6 +2244,7 @@ struct Writer<'context, 'program, 'body> {
     literal: PointerValue<'context>,
     /// `Html.raw`, and the class of what it gives.
     raw: Option<(FunctionId, ClassId)>,
+    statics: &'program statics::Statics,
     /// The table of each class value's record.
     facts: PointerValue<'context>,
     /// The coroutine of an `async` method.
@@ -2875,6 +2879,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Throws `thrown`: to the innermost `try`, or else to the caller.
+    /// Whether the field is a static that holds its first value for as long as the program runs.
+    fn keeps_first(&self, class: ClassId, index: usize) -> bool {
+        self.statics.keeps(self.declared, class, index)
+    }
+
     /// The object of the class, where it holds statics that other threads change.
     fn shared(&self, class: ClassId) -> Option<PointerValue<'context>> {
         let layout = &self.classes[class.0];
@@ -4605,7 +4614,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let kind = value_type(self.context, self.classes[class.0].fields[*index]);
                 // A counted value takes its holder while no thread can change the slot and release it.
-                let read = self.shared(*class).filter(|_| kind.is_pointer_type() || kind.is_struct_type());
+                let counted = kind.is_pointer_type() || kind.is_struct_type();
+                let read = self.shared(*class).filter(|_| counted && !self.keeps_first(*class, *index));
                 if let Some(statics) = read {
                     self.builder.build_call(self.runtime.statics_read, &[statics.into()], "")?;
                 }
@@ -4769,6 +4779,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Call(id, arguments) => {
                 if let Some(markup) = self.markup(*id, arguments)? {
                     return Ok(Some(markup.into()));
+                }
+                if let Some(class) = self.statics.given_by(*id)
+                    && let Some(statics) = self.ready_statics(class, *id)?
+                {
+                    return Ok(Some(statics.into()));
                 }
                 let mark = self.kept.len();
                 let arguments = self.passed(arguments, &self.taken[id.0])?;
@@ -5037,8 +5052,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// it.
     fn lend(&mut self, expression: &'body Expression) -> Result<(BasicValueEnum<'context>, bool), Failure> {
         // A static may change on another thread, so nothing borrows it.
-        let shared = matches!(expression, Expression::Field(_, class, _) if self.shared(*class).is_some());
-        if shared || !self.lender.as_ref().is_some_and(|lender| lender.lends(expression)) {
+        let (shared, kept) = match placed(expression).1 {
+            Expression::Field(_, class, index) if self.shared(*class).is_some() => {
+                (true, self.keeps_first(*class, *index))
+            }
+            _ => (false, false),
+        };
+        if !kept && (shared || !self.lender.as_ref().is_some_and(|lender| lender.lends(expression))) {
             return Ok((self.value(expression)?, false));
         }
         let value = match expression {
@@ -5138,7 +5158,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mut given = Vec::new();
         for (index, expression) in expressions.iter().enumerate() {
             let is_taken = taken.get(index).copied().unwrap_or_default();
-            let (value, lent) = if is_taken { (self.value(expression)?, false) } else { self.lend(expression)? };
+            let (value, lent) = match placed(expression).1 {
+                // An argument with no entry, as a default of `[:]`, is one object for the thread's life.
+                Expression::Table { entries, .. } if entries.is_empty() && !is_taken => {
+                    (self.constant(placed(expression).1)?, true)
+                }
+                _ if is_taken => (self.value(expression)?, false),
+                _ => self.lend(expression)?,
+            };
             if !lent {
                 let mark = self.kept.len();
                 self.keep(value);
@@ -5164,8 +5191,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Takes a holder of each object that the value holds. An object of the module's own is never freed, and takes none.
     fn retain(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        for object in self.held_by(value)? {
+        for object in self.held_by(value)?.into_iter().filter(|object| !object.is_const()) {
             self.builder.build_call(self.counting.retain, &[object.into()], "")?;
         }
 
@@ -5173,7 +5201,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        for object in self.held_by(value)? {
+        for object in self.held_by(value)?.into_iter().filter(|object| !object.is_const()) {
             self.builder.build_call(self.counting.release, &[object.into()], "")?;
         }
 
@@ -5300,7 +5328,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if matches!(kind, Type::Struct(_)) {
             return self.release(value);
         }
-        if let Some(object) = self.counted(value)? {
+        if let Some(object) = self.counted(value)?.filter(|object| !object.is_const()) {
             self.builder.build_call(self.counting.releases(kind), &[object.into()], "")?;
         }
 
