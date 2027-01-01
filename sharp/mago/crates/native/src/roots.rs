@@ -38,8 +38,8 @@ fn read(bytes: &[u8]) -> object::Result<Member> {
             }
         }
     }
-    let defined = file.symbols().filter(|symbol| symbol.is_global() && !symbol.is_undefined());
-    let defines = defined
+    let own = file.symbols().filter(|symbol| symbol.is_global() && !symbol.is_undefined());
+    let defines = own
         .map(|symbol| Ok((symbol.name_bytes()?.to_vec(), symbol.section_index().map_or(0, |section| section.0))))
         .collect::<object::Result<_>>()?;
 

@@ -340,8 +340,15 @@ fn native_run(
             return Ok(outcome.exit_code);
         }
         let server = outcome.carries.server.take().map(|kept| kept.0);
-        let code =
-            native::compile_into(&app.install, &app.root, &executable, file, server, configuration, color_choice)?;
+        let code = native::compile_into(
+            &app.install,
+            &app.root,
+            &executable,
+            file,
+            (server, None),
+            configuration,
+            color_choice,
+        )?;
         if code != ExitCode::SUCCESS {
             return Ok(code);
         }

@@ -336,9 +336,9 @@ const ORDER: &str = "namespace App;\n\npublic class Order\n{\n    public int tot
 #[test]
 fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
     let database = project(&[("app/Order.sharp", ORDER)]);
-    let mut service = analyzed(&database);
+    let service = analyzed(&database);
     let library = Library { native_fingerprint: [0x2d; 16], version: b"0.3.2".to_vec() };
-    let mut compile = || {
+    let compile = || {
         let folder =
             Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
@@ -1120,7 +1120,7 @@ fn two_compiles_of_the_same_library_write_the_same_codex() {
         .collect();
     let files: Vec<(&str, &str)> = library.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
     let codex = || {
-        let mut service = analyzed(&project(&files));
+        let service = analyzed(&project(&files));
         let codex = service.library_codex(|issues| issues).expect("the library compiles");
 
         codex.encode("1.2.3", [0; 16]).expect("the codex encodes")

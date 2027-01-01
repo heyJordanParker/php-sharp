@@ -22,12 +22,19 @@ mod stored_entries {
     use mago_word::Word;
     use mago_word::word;
 
+    use mago_codex::metadata::flags::MetadataFlags;
     use mago_codex::metadata::shared::*;
 
     static DECODES: AtomicUsize = AtomicUsize::new(0);
 
     #[derive(Debug, PartialEq, serde::Serialize)]
     struct Counted(u32);
+
+    impl Flagged for Counted {
+        fn flags(&self) -> MetadataFlags {
+            if self.0 == 1 { MetadataFlags::POPULATED } else { MetadataFlags::empty() }
+        }
+    }
 
     impl<'de> serde::Deserialize<'de> for Counted {
         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -42,6 +49,8 @@ mod stored_entries {
 
     #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     struct Named(Word);
+
+    impl Flagged for Named {}
 
     fn encode(value: &impl serde::Serialize) -> Vec<u8> {
         bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
@@ -61,7 +70,9 @@ mod stored_entries {
 
         let entries: Vec<Shared<Counted>> = decode(&bytes);
 
-        assert_eq!(DECODES.load(Ordering::SeqCst) - before, 0, "a decode of the part decoded an entry");
+        assert!(Shared::flags(&entries[0]).is_populated());
+        assert!(!Shared::flags(&entries[1]).is_populated());
+        assert_eq!(DECODES.load(Ordering::SeqCst) - before, 0, "a decode of the part, or of a flag, decoded an entry");
         assert_eq!(*entries[0], Counted(1));
         assert_eq!(DECODES.load(Ordering::SeqCst) - before, 1, "the first read didn't decode its entry once");
         assert_eq!(*entries[0], Counted(1));

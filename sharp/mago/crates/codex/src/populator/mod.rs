@@ -22,6 +22,7 @@ use crate::metadata::module::BindingValueMetadata;
 use crate::metadata::module::Lifetime;
 use crate::metadata::module::ModuleKind;
 use crate::metadata::module::populate_service_ids;
+use crate::metadata::shared::Flagged;
 use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
@@ -91,13 +92,15 @@ fn unpopulated_symbols(
 ) -> HashSet<SymbolIdentifier> {
     let mut unpopulated: HashSet<SymbolIdentifier> = HashSet::default();
     for (name, class_like) in &codebase.class_likes {
-        if !class_like.flags.is_populated() || (class_like.flags.is_user_defined() && !safe_symbols.contains(name)) {
+        let flags = Shared::flags(class_like);
+        if !flags.is_populated() || (flags.is_user_defined() && !safe_symbols.contains(name)) {
             unpopulated.insert((*name, empty_word()));
         }
     }
     for (name, function_like) in &codebase.function_likes {
-        let is_safe = is_safe_function_like(name, function_like, safe_symbols, safe_symbol_members);
-        if !function_like.flags.is_populated() || (function_like.flags.is_user_defined() && !is_safe) {
+        let flags = Shared::flags(function_like);
+        let is_safe = || is_safe_function_like(name, function_like, safe_symbols, safe_symbol_members);
+        if !flags.is_populated() || (flags.is_user_defined() && !is_safe()) {
             unpopulated.insert(if name.0.is_empty() { (name.1, empty_word()) } else { *name });
         }
     }
@@ -174,11 +177,13 @@ where
 fn keep_unchanged<K, T>(entries: &mut HashMap<K, Shared<T>>, before: Vec<(K, Shared<T>)>)
 where
     K: Eq + std::hash::Hash,
-    T: PartialEq,
+    T: PartialEq + Flagged,
 {
     for (key, copy) in before {
+        // An entry population filled for the first time has the flag that says so, which tells the two apart at once.
         if let Some(entry) = entries.get_mut(&key)
             && !Shared::ptr_eq(entry, &copy)
+            && Shared::flags(entry) == Shared::flags(&copy)
             && **entry == *copy
         {
             *entry = copy;

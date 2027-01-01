@@ -1,8 +1,11 @@
 //! The table sharp/runtime reads the calls a program is in from: which function and line each part of the code is of.
 //! It is read from the object's own debug information, so a call costs nothing until a program asks.
 
+#![allow(clippy::little_endian_bytes, reason = "the table and what is kept of it are little-endian on each platform")]
+
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::iter::repeat_with;
 
 use addr2line::gimli;
 use addr2line::gimli::Endianity;
@@ -17,12 +20,9 @@ use inkwell::debug_info::DWARFEmissionKind;
 use inkwell::debug_info::DWARFSourceLanguage;
 use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::module::FlagBehavior;
-use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::values::FunctionValue;
 use inkwell::values::GlobalValue;
-use inkwell::values::PointerValue;
-use inkwell::values::StructValue;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use object::Object;
@@ -189,8 +189,11 @@ pub(super) fn say(functions: &[Sampled], listed: &HashMap<String, Listed>, bytes
     }
 }
 
+/// A function that is listed, by its symbol.
+type NamedListed = (String, Listed);
+
 /// What [`say`] wrote: each function, and what the table says of it. None for bytes it did not write.
-pub(super) fn said(bytes: &[u8]) -> Option<(Vec<Sampled>, Vec<(String, Listed)>)> {
+pub(super) fn said(bytes: &[u8]) -> Option<(Vec<Sampled>, Vec<NamedListed>)> {
     let rest = std::cell::Cell::new(bytes);
     let number = || {
         let (value, after) = rest.get().split_first_chunk::<8>()?;
@@ -206,54 +209,67 @@ pub(super) fn said(bytes: &[u8]) -> Option<(Vec<Sampled>, Vec<(String, Listed)>)
         Some(value.to_vec())
     };
     let text = || String::from_utf8(bytes()?).ok();
-    let listed = (0..number()?)
-        .map(|_| Some((text()?, Listed { name: bytes()?, file: text()?, instance: number()? != 0 })))
-        .collect::<Option<_>>()?;
-    let functions = (0..number()?)
-        .map(|_| {
-            let (name, length) = (text()?, number()?);
-            let rows = (0..number()?)
-                .map(|_| {
-                    let offset = number()?;
-                    let levels = (0..number()?)
-                        .map(|_| Some((text()?, u32::try_from(number()?).ok()?)))
-                        .collect::<Option<_>>()?;
+    let count = || usize::try_from(number()?).ok();
+    let site = || Some((text()?, u32::try_from(number()?).ok()?));
+    let row = || Some((number()?, repeat_with(site).take(count()?).collect::<Option<_>>()?));
+    let sampled = || {
+        let (name, length) = (text()?, number()?);
 
-                    Some((offset, levels))
-                })
-                .collect::<Option<_>>()?;
-
-            Some(Sampled { name, length, rows })
-        })
-        .collect::<Option<_>>()?;
+        Some(Sampled { name, length, rows: repeat_with(row).take(count()?).collect::<Option<_>>()? })
+    };
+    let named = || Some((text()?, Listed { name: bytes()?, file: text()?, instance: number()? != 0 }));
+    let listed = repeat_with(named).take(count()?).collect::<Option<_>>()?;
+    let functions = repeat_with(sampled).take(count()?).collect::<Option<_>>()?;
 
     Some((functions, listed))
 }
 
-/// Writes the table of the functions `samples` hold into `module`, which defines the global `main` loads it from.
-pub(super) fn write<'context>(
-    listed: &HashMap<String, Listed>,
-    context: &'context Context,
-    module: &Module<'context>,
-    samples: &[Sampled],
-) -> Result<(), String> {
-    let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
-    let number = |value: u64| integer.const_int(value, false);
-    let global = module.add_global(pointer, None, TABLE);
-    global.set_initializer(&pointer.const_null());
-    let mut texts: HashMap<Vec<u8>, PointerValue<'context>> = HashMap::default();
-    let mut text = |bytes: &[u8]| {
-        *texts.entry(bytes.to_vec()).or_insert_with(|| {
-            let held = context.const_string(bytes, false);
-            private(module, held.get_type().into(), &held).as_pointer_value()
+/// The bytes of a table as they are written, and the address each place in them holds: that of another byte of them, or
+/// of a function.
+#[derive(Default)]
+struct Written<'said> {
+    bytes: Vec<u8>,
+    own: Vec<(usize, usize)>,
+    functions: Vec<(usize, &'said str)>,
+    texts: HashMap<&'said [u8], usize>,
+}
+
+impl<'said> Written<'said> {
+    fn number(&mut self, value: u64) {
+        self.bytes.extend(value.to_le_bytes());
+    }
+
+    /// The address of the byte at `place`, or none.
+    fn address(&mut self, place: Option<usize>) {
+        if let Some(place) = place {
+            self.own.push((self.bytes.len(), place));
+        }
+        self.number(0);
+    }
+
+    fn text(&mut self, text: &'said [u8]) -> usize {
+        *self.texts.entry(text).or_insert_with(|| {
+            let place = self.bytes.len();
+            self.bytes.extend(text);
+
+            place
         })
-    };
-    let mut sites: Vec<StructValue<'context>> = Vec::new();
-    let mut kept: HashMap<(String, u32, u64), u64> = HashMap::default();
-    let mut functions: Vec<StructValue<'context>> = Vec::new();
+    }
+}
+
+/// The object of the table of the functions `samples` hold, which defines the global `main` loads it from. Every field
+/// of `sharp/runtime/src/trace.rs`'s table is eight bytes long.
+pub(super) fn object(listed: &HashMap<String, Listed>, samples: &[Sampled]) -> Result<Vec<u8>, String> {
+    struct Site<'said> {
+        shown: &'said Listed,
+        line: u32,
+        outer: u64,
+    }
+    let mut sites: Vec<Site<'_>> = Vec::new();
+    let mut kept: HashMap<(&str, u32, u64), u64> = HashMap::default();
+    let mut functions: Vec<(&Sampled, Vec<(u64, u64)>)> = Vec::new();
     for sample in samples {
-        let mut rows: Vec<StructValue<'context>> = Vec::new();
+        let mut rows = Vec::new();
         let mut last = None;
         for (offset, levels) in &sample.rows {
             // The outermost first, as each inner site names the one around it.
@@ -262,74 +278,113 @@ pub(super) fn write<'context>(
                 let Some(shown) = listed.get(function) else {
                     continue;
                 };
-                outer = *kept.entry((function.clone(), *line, outer)).or_insert_with(|| {
-                    let (name, file) = (shown.name.as_slice(), shown.file.as_bytes());
-                    let held = [
-                        text(name).into(),
-                        number(name.len() as u64).into(),
-                        text(file).into(),
-                        number(file.len() as u64).into(),
-                        number((*line).into()).into(),
-                        number(shown.instance.into()).into(),
-                        number(outer).into(),
-                    ];
-                    sites.push(context.const_struct(&held, false));
+                outer = *kept.entry((function, *line, outer)).or_insert_with(|| {
+                    sites.push(Site { shown, line: *line, outer });
+
                     sites.len() as u64
                 });
             }
             if last != Some(outer) {
                 last = Some(outer);
-                let held = [number(*offset).into(), number(outer).into()];
-                rows.push(context.const_struct(&held, false));
+                rows.push((*offset, outer));
             }
         }
-        if rows.is_empty() {
-            continue;
+        if !rows.is_empty() {
+            functions.push((sample, rows));
         }
-        let (rows, count) = array(context, module, &rows);
-        let declared = module.add_function(&sample.name, context.void_type().fn_type(&[], false), None);
-        let start = declared.as_global_value().as_pointer_value();
-        let held = [start.into(), number(sample.length).into(), rows.into(), number(count).into()];
-        functions.push(context.const_struct(&held, false));
     }
-    if functions.is_empty() {
-        return Ok(());
-    }
-    let (functions, count) = array(context, module, &functions);
-    let (sites, sites_count) =
-        if sites.is_empty() { (pointer.const_null(), 0) } else { array(context, module, &sites) };
-    let held = [functions.into(), number(count).into(), sites.into(), number(sites_count).into()];
-    let table = context.const_struct(&held, false);
-    let table = private(module, table.get_type().into(), &table);
-    global.set_initializer(&table.as_pointer_value());
 
-    Ok(())
+    // The global comes first, as an address in the object is counted from a symbol, and it is the object's one.
+    let mut written = Written::default();
+    written.number(0);
+    let texts: Vec<(usize, usize)> =
+        sites.iter().map(|site| (written.text(&site.shown.name), written.text(site.shown.file.as_bytes()))).collect();
+    written.bytes.resize(written.bytes.len().next_multiple_of(8), 0);
+    let sites_at = written.bytes.len();
+    for (site, (name, file)) in sites.iter().zip(texts) {
+        written.address(Some(name));
+        written.number(site.shown.name.len() as u64);
+        written.address(Some(file));
+        written.number(site.shown.file.len() as u64);
+        written.number(site.line.into());
+        written.number(site.shown.instance.into());
+        written.number(site.outer);
+    }
+    let mut rows_at = Vec::with_capacity(functions.len());
+    for (_, rows) in &functions {
+        rows_at.push(written.bytes.len());
+        for (offset, site) in rows {
+            written.number(*offset);
+            written.number(*site);
+        }
+    }
+    let functions_at = written.bytes.len();
+    for ((sample, rows), at) in functions.iter().zip(rows_at) {
+        written.functions.push((written.bytes.len(), &sample.name));
+        written.number(0);
+        written.number(sample.length);
+        written.address(Some(at));
+        written.number(rows.len() as u64);
+    }
+    if !functions.is_empty() {
+        written.own.push((0, written.bytes.len()));
+        written.address(Some(functions_at));
+        written.number(functions.len() as u64);
+        written.address((!sites.is_empty()).then_some(sites_at));
+        written.number(sites.len() as u64);
+    }
+
+    in_an_object(&written).map_err(|error| error.to_string())
 }
 
-fn private<'context>(
-    module: &Module<'context>,
-    kind: inkwell::types::BasicTypeEnum<'context>,
-    value: &dyn inkwell::values::BasicValue<'context>,
-) -> GlobalValue<'context> {
-    let global = module.add_global(kind, None, "trace");
-    global.set_initializer(value);
-    global.set_constant(true);
-    global.set_linkage(Linkage::Private);
+/// The object whose one section holds what is `written`.
+fn in_an_object(written: &Written<'_>) -> object::write::Result<Vec<u8>> {
+    use object::SymbolFlags;
+    use object::SymbolKind;
+    use object::SymbolScope;
+    use object::write::StandardSection;
+    use object::write::Symbol;
+    use object::write::SymbolSection;
 
-    global
-}
-
-fn array<'context>(
-    context: &'context Context,
-    module: &Module<'context>,
-    values: &[StructValue<'context>],
-) -> (PointerValue<'context>, u64) {
-    let Some(first) = values.first() else {
-        return (context.ptr_type(AddressSpace::default()).const_null(), 0);
+    let format = if cfg!(target_os = "macos") { object::BinaryFormat::MachO } else { object::BinaryFormat::Elf };
+    let architecture =
+        if cfg!(target_arch = "aarch64") { object::Architecture::Aarch64 } else { object::Architecture::X86_64 };
+    let mut held = object::write::Object::new(format, architecture, object::Endianness::Little);
+    let section = held.section_id(StandardSection::ReadOnlyDataWithRel);
+    let symbol = |name: &str, kind: SymbolKind, section: SymbolSection| Symbol {
+        name: name.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind,
+        scope: if section == SymbolSection::Undefined { SymbolScope::Unknown } else { SymbolScope::Linkage },
+        weak: false,
+        section,
+        flags: SymbolFlags::None,
     };
-    let held = first.get_type().const_array(values);
+    let table = held.add_symbol(symbol(TABLE, SymbolKind::Data, SymbolSection::Undefined));
+    held.add_symbol_data(table, section, &written.bytes, 16);
+    let own = written.own.iter().map(|(at, place)| (*at, table, *place));
+    let mut points: Vec<(usize, object::write::SymbolId, usize)> = own.collect();
+    for (at, name) in &written.functions {
+        points.push((*at, held.add_symbol(symbol(name, SymbolKind::Text, SymbolSection::Undefined)), 0));
+    }
+    for (at, symbol, addend) in points {
+        held.add_relocation(
+            section,
+            object::write::Relocation {
+                offset: at as u64,
+                symbol,
+                addend: addend as i64,
+                flags: object::RelocationFlags::Generic {
+                    kind: object::RelocationKind::Absolute,
+                    encoding: object::RelocationEncoding::Generic,
+                    size: 64,
+                },
+            },
+        )?;
+    }
 
-    (private(module, held.get_type().into(), &held).as_pointer_value(), values.len() as u64)
+    held.write()
 }
 
 /// Where code starts, and the functions and lines it is of.

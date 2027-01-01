@@ -474,7 +474,7 @@ pub(crate) fn extensions_json(
     let vendor = root.join(PACKAGES);
     let (found, kept) = walk.folders(root, installed.is_some().then_some(vendor.as_path()));
     let scanned: Vec<Scanned> =
-        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, started)).collect();
+        found.par_iter().with_min_len(8).map(|folder| scan_folder(&owners, &previous, folder, started)).collect();
     let packages = installed.map(|hash| {
         let uses = match previous.packages {
             Some((held, uses)) if held == hash => uses,

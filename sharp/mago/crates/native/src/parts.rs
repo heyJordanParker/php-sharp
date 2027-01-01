@@ -1,6 +1,9 @@
-//! Splits a program into parts that each compile on their own: the functions of a few files, or what the whole program
-//! shares. Each part has a key that says all its code comes from, so a part whose key an earlier build wrote is that
+//! Splits a program into parts that each compile on their own: the functions of a few files, or what all share.
+//!
+//! Each part has a key that says all its code comes from, so a part whose key an earlier build wrote is that
 //! build's object.
+
+#![allow(clippy::big_endian_bytes, reason = "a key is the bytes of a number, in the order its name is written in")]
 
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -26,7 +29,7 @@ use crate::package::statements;
 
 /// How much code a part of no file of the app holds, as the length of the text that says what it is, and how many of
 /// those parts there are at most.
-const PART: usize = 60_000;
+const PART: usize = 15_000;
 const MOST: usize = 256;
 
 /// The parts of a program.
@@ -36,6 +39,7 @@ pub struct Parts {
     pub(crate) functions: Vec<String>,
     /// The symbol of each class.
     pub(crate) classes: Vec<String>,
+    #[allow(clippy::struct_field_names, reason = "the parts beside what says what they hold")]
     pub(crate) parts: Vec<Part>,
     /// The key of what the parts share.
     pub(crate) shared: [u8; 16],
@@ -116,6 +120,7 @@ impl Hashed {
     }
 }
 
+#[allow(clippy::use_debug, reason = "the derived text says every field, and only its hash stays")]
 fn said(named: Named, held: &dyn std::fmt::Debug) -> Said {
     let mut hashed = Hashed::default();
     // Writing to a hash never fails.
@@ -208,6 +213,8 @@ fn each_once(names: impl Iterator<Item = String>) -> Vec<String> {
 
     names
         .map(|name| {
+            // An object file ends a symbol at its first zero byte, which an anonymous class's name holds.
+            let name = name.replace('\0', "$");
             let before = seen.entry(name.clone()).or_insert(0);
             *before += 1;
             if *before == 1 { name } else { format!("{name}.{}", *before - 1) }

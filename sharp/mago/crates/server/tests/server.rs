@@ -93,3 +93,18 @@ fn an_issue_is_reported_in_its_primary_file_else_its_first_annotated_file() {
     assert_eq!(reported_file(&secondary_only), Some(a));
     assert_eq!(reported_file(&Issue::error("x")), None);
 }
+
+#[test]
+fn a_fork_reports_an_edit_of_its_own_as_a_fresh_server_does_and_leaves_the_first_as_it_was() {
+    let (mut server, _, b) = two_file_server();
+    let before = server.analyze().expect("analysis").issues;
+    let edited = b"<?php\nfunction b(): int { return 1; }\n";
+
+    let mut fork = server.fork();
+    fork.database_mut().update(b, Cow::Borrowed(edited));
+    let issues = fork.analyze_changed().expect("analysis of the edit").issues;
+
+    assert!(issues.iter().all(|issue| reported_file(issue) != Some(b)), "{issues:#?}");
+    assert_eq!(issues.len(), before.iter().filter(|issue| reported_file(issue) != Some(b)).count());
+    assert_eq!(server.analyze_changed().expect("an analysis with no edit").issues.len(), before.len());
+}

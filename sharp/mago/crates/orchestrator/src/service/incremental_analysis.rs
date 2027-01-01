@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +67,7 @@ use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::metadata::module::BindingMetadata;
+use mago_codex::metadata::shared::Flagged;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
@@ -183,7 +185,7 @@ struct FileState {
     /// that analysis ran every method of it. An incremental analysis that asks a file by method gives it none, and the
     /// service's persisted state holds none.
     #[serde(skip)]
-    lowering_input: Option<LoweringInput>,
+    lowering_input: KeptInput,
     /// Whether the code of the file `lowering_input` holds the analysis of reaches a PHP# extension member.
     reaches_extension: bool,
     named_namespace_classes: Vec<mago_word::Word>,
@@ -313,12 +315,80 @@ pub(crate) fn summaries_blob(summaries: &[EffectSummary]) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("The effect summaries don't encode: {error}."))
 }
 
+impl Flagged for FileState {}
+
+impl Flagged for HostedFile {}
+
 impl FileState {
     /// Drops the file's lowering input, keeping the call targets it held as the state's compact copy.
     fn release_lowering_input(&mut self) {
-        if let Some(input) = self.lowering_input.take() {
-            self.call_targets = compact(input.into_call_targets());
+        self.lowering_input.release();
+        if let Some(call_targets) = self.lowering_input.released.take() {
+            self.call_targets = call_targets;
         }
+    }
+
+    /// The call targets the state holds apart from a lowering input, which has its own.
+    fn released_call_targets(&self) -> &CallTargets {
+        self.lowering_input.released.get().unwrap_or(&self.call_targets)
+    }
+}
+
+/// What [`IncrementalAnalysisService::split`] divides a codebase into: what its files share, what no file owns, encoded,
+/// and the entries of each file.
+#[derive(Debug)]
+pub struct Split {
+    shared: CodebaseMetadata,
+    rest: Vec<u8>,
+    entries: Vec<CodebaseEntries>,
+}
+
+/// How many of a store's small blobs a thread reads at the least, which takes longer than the thread takes to wake.
+const READ_TOGETHER: usize = 16;
+
+/// What `mutex` holds, also after a thread that held it panicked.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What an analysis gave the lowering of a file, until the compile that reads it lets it go.
+#[derive(Debug, Default)]
+struct KeptInput {
+    input: Mutex<Option<Arc<LoweringInput>>>,
+    /// The call targets of an input that was let go.
+    released: OnceLock<CallTargets>,
+}
+
+impl KeptInput {
+    fn of(input: LoweringInput) -> Self {
+        Self { input: Mutex::new(Some(Arc::new(input))), released: OnceLock::new() }
+    }
+
+    fn get(&self) -> Option<Arc<LoweringInput>> {
+        self.input.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the state holds an input, or the call targets of one that was let go.
+    fn holds_any(&self) -> bool {
+        self.released.get().is_some() || self.input.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    /// Lets the input go, and keeps the call targets it held.
+    fn release(&self) {
+        let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(input) = input.take() {
+            let call_targets = match Arc::try_unwrap(input) {
+                Ok(input) => input.into_call_targets(),
+                Err(read) => read.call_targets().clone(),
+            };
+            let _ = self.released.set(compact(call_targets));
+        }
+    }
+}
+
+impl Clone for KeptInput {
+    fn clone(&self) -> Self {
+        Self { input: Mutex::new(self.get()), released: self.released.clone() }
     }
 }
 
@@ -554,14 +624,15 @@ impl serde::Serialize for WrittenCallTargets<'_> {
         use serde::ser::SerializeSeq as _;
 
         // A file a law reaches keeps its lowering input past the compile, so its map, sorted here, is still the one copy.
-        let entries: Vec<(&(u32, u32), &[CallTarget])> = match &self.state.lowering_input {
+        let input = self.state.lowering_input.get();
+        let entries: Vec<(&(u32, u32), &[CallTarget])> = match &input {
             Some(input) => {
                 let mut entries: Vec<_> =
                     input.call_targets().iter().map(|(range, targets)| (range, targets.as_slice())).collect();
                 entries.sort_unstable_by_key(|(range, _)| **range);
                 entries
             }
-            None => self.state.call_targets.iter().map(|(range, targets)| (range, &**targets)).collect(),
+            None => self.state.released_call_targets().iter().map(|(range, targets)| (range, &**targets)).collect(),
         };
         let mut sequence = serializer.serialize_seq(Some(entries.len()))?;
         for (range, targets) in entries {
@@ -732,6 +803,11 @@ trait StoredAnswer: Sized {
 }
 
 impl StoredQueries {
+    /// The same answers, over the store opened again.
+    fn again(&self) -> Self {
+        Self { objects: Objects::at(self.objects.folder()), summaries: self.summaries.clone(), ..*self }
+    }
+
     /// The answer `stored`, one of the store's answers by the name of its analysis and its object, when it answers the
     /// analysis named `name`, and it reads.
     fn answer<T>(&self, stored: Option<(ObjectId, ObjectId)>, name: ObjectId) -> Option<T>
@@ -1260,7 +1336,7 @@ pub struct IncrementalAnalysisService {
     /// The [`HOSTED`] blob of the tree [`Self::restore`] took without the extension hosts' key, which it can't decode,
     /// after the state's key, with the files analyses without the hosts changed since, so [`Self::persist`] stores it
     /// again under its own key beside each part that kept the hosts' copy of its file, and those files.
-    kept_hosted: Mutex<Option<(Vec<u8>, HashSet<FileId>)>>,
+    kept_hosted: Mutex<Option<KeptHosted>>,
     /// The files [`Self::restore`] read as changed since the analysis with the hosts it took, which
     /// [`Self::analyze_with_hosts`] analyzes again.
     stale_hosted: HashSet<FileId>,
@@ -1278,6 +1354,9 @@ pub struct IncrementalAnalysisService {
     /// Whether each analysis from scratch keeps what it gives the lowering of each PHP# file, which a compile lowers
     /// the file from without analyzing it again.
     keeps_lowering_inputs: bool,
+    /// What the analysis a [`Self::fork`] started from gave the lowering of each file, which holds for each file no
+    /// analysis of the fork's own ran.
+    lent_inputs: Option<HashMap<FileId, (Arc<LoweringInput>, bool)>>,
     /// Whether each analysis from scratch keeps the first scan of each file it scans, which the next analysis from
     /// scratch in the run takes instead of scanning the file again.
     keeps_scans: bool,
@@ -1288,7 +1367,7 @@ pub struct IncrementalAnalysisService {
     /// The only files [`Self::compile`] lowers, or every PHP# file of the workspace with `None`.
     lowering_files: Option<HashSet<FileId>>,
     /// What [`Self::compile_ahead`] lowered, which the next [`Self::compile`] takes.
-    lowered_ahead: Option<compile::Ahead>,
+    lowered_ahead: Mutex<Option<compile::Ahead>>,
     /// The `.sharp` files under `includes` a compile checks as files of the project, which no extension host analyzes or
     /// reports on, as none does on a `.php` include.
     included_files: HashSet<FileId>,
@@ -1319,15 +1398,15 @@ pub struct IncrementalAnalysisService {
     queries: Mutex<Option<StoredQueries>>,
     /// The law reach the last compile walked or read, which [`Self::persist`] stores.
     #[cfg(not(target_arch = "wasm32"))]
-    reach: Option<Held<Reach>>,
+    reach: Mutex<Option<Held<Reach>>>,
     /// The files the cascade walk reaches from each file, as the last compile walked or read them, which
     /// [`Self::persist`] stores.
     #[cfg(not(target_arch = "wasm32"))]
-    reached_files: Option<Held<compile::ReachedFiles>>,
+    reached_files: Mutex<Option<Held<compile::ReachedFiles>>>,
     /// Each law file's last law check, with its refusals and the files its laws reached, which hold until the file or
     /// one of those is analyzed again.
     #[cfg(not(target_arch = "wasm32"))]
-    checked_laws: compile::LawChecks,
+    checked_laws: Mutex<compile::LawChecks>,
     /// The findings of the too-wide members and of the unused classes the last project-wide pass made or read, which
     /// [`Self::persist`] stores.
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
@@ -1335,6 +1414,178 @@ pub struct IncrementalAnalysisService {
     library_summaries: OnceLock<ObjectId>,
     /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
     work: Option<Mutex<Work>>,
+}
+
+/// The bytes of the analysis with the extension hosts after its key, and the files analyses without the hosts changed
+/// since.
+type KeptHosted = (Vec<u8>, HashSet<FileId>);
+
+/// An analysis [`IncrementalAnalysisService::persist`] stored, read back whole but for the files it was of.
+///
+/// Nothing in it follows from what the project holds now, so a run reads it while it reads the project.
+pub struct StoredAnalysis {
+    objects: Objects,
+    tree: Tree,
+    state: Persisted<'static>,
+    references: ReferenceGraphs<'static>,
+    references_id: ObjectId,
+    hosted_alone: Option<Vec<u8>>,
+    project: Option<HostedProject<'static>>,
+    summaries: (ObjectId, HashSet<ObjectId>),
+    behind: HashSet<FileId>,
+    kept_hosted: Option<KeptHosted>,
+    file_states: HashMap<FileId, Shared<FileState>>,
+    stored: HashMap<Vec<u8>, StoredPart>,
+    hosted_files: HashMap<FileId, Shared<HostedFile>>,
+    hosted_parts: HashMap<FileId, CodebaseMetadata>,
+    prelude_entries: CodebaseEntries,
+    codebase: CodebaseMetadata,
+}
+
+impl std::fmt::Debug for StoredAnalysis {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("StoredAnalysis").field("files", &self.file_states.len()).finish_non_exhaustive()
+    }
+}
+
+impl StoredAnalysis {
+    /// Reads the tree `root` of `objects`. None when the tree or one of its blobs is missing or holds no state, and when
+    /// its state wasn't stored under `key`. With `hosts`, the key of the extension hosts, it also reads the analysis with
+    /// those hosts the tree holds beside that one, when it was stored under `key` and `hosts`.
+    #[must_use]
+    pub fn read(objects: &Objects, root: ObjectId, key: &[u8], hosts: Option<&[u8]>) -> Option<Self> {
+        let tree = objects.read_tree(root).ok()?;
+        let named: Vec<(Vec<u8>, ObjectId)> = tree
+            .iter()
+            .filter(|(name, ..)| {
+                ![
+                    STATE,
+                    REST,
+                    REFERENCES,
+                    HOSTED,
+                    HOSTED_STALE,
+                    EFFECT_SUMMARIES,
+                    EFFECTS,
+                    EFFECT_GROUPS,
+                    REACH,
+                    USE_FINDINGS,
+                    REACHED_FILES,
+                    CHECKED_LAWS,
+                ]
+                .contains(name)
+            })
+            .map(|(name, _, id)| (name.to_vec(), id))
+            .collect();
+        // Each of them takes as long as the rest together, and none needs another.
+        let blob = |name: &[u8]| tree.get(name).and_then(|(_, id)| objects.read_blob(id).ok());
+        let read_state = || {
+            let bytes = blob(STATE)?;
+
+            decode_part::<Persisted<'static>>(bytes.strip_prefix(key)?).ok()
+        };
+        let read_rest = || decode_part::<CodebaseMetadata>(&blob(REST)?).ok();
+        let read_references = || decode_part::<ReferenceGraphs<'static>>(&blob(REFERENCES)?).ok();
+        let read_prelude = || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok();
+        let read_parts = || {
+            named
+                .into_par_iter()
+                .with_min_len(READ_TOGETHER)
+                .map(|(name, id)| {
+                    let bytes = objects.read_blob(id).ok()?;
+                    let blob = decode_part::<PartBlob>(&bytes).ok()?;
+
+                    Some((name, id, blob))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        let ((state, rest), (references, (prelude, parts))) = rayon::join(
+            || rayon::join(read_state, read_rest),
+            || rayon::join(read_references, || rayon::join(read_prelude, read_parts)),
+        );
+        let (Some(mut state), Some(rest), Some(references), Some(prelude), Some(parts)) =
+            (state, rest, references, prelude, parts)
+        else {
+            return None;
+        };
+        let hosted_alone = state.hosted_alone.take().map(Cow::into_owned);
+        if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
+            return None;
+        }
+        let (_, references_id) = tree.get(REFERENCES)?;
+        let project = hosts.and_then(|hosts| {
+            let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
+            let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
+
+            decode_part::<HostedProject<'static>>(encoded).ok()
+        });
+        let summaries = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
+            let named = objects.read_tree(id).ok()?;
+
+            Some((id, named.iter().map(|(_, _, blob)| blob).collect::<HashSet<ObjectId>>()))
+        })?;
+        let mut file_states = HashMap::default();
+        let mut stored = HashMap::default();
+        let mut joined = Vec::with_capacity(parts.len());
+        let mut hosted_files = HashMap::default();
+        let mut hosted_parts = HashMap::default();
+        for (name, id, (file, part, hosted_part)) in parts {
+            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+            let (state, hosted) = match file {
+                Some((file_id, call_targets, mut state, hosted)) => {
+                    state.call_targets = call_targets;
+                    file_states.insert(file_id, Shared::clone(&state));
+                    if let Some(hosted) = &hosted {
+                        hosted_files.insert(file_id, Shared::clone(hosted));
+                    }
+                    if let Some(hosted_part) = hosted_part {
+                        hosted_parts.insert(file_id, hosted_part);
+                    }
+                    (Some(state), hosted)
+                }
+                None => (None, None),
+            };
+            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
+            joined.push(part);
+        }
+        let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
+            Some((_, id)) => {
+                let Some(Ok(behind)) = objects.read_blob(id).ok().map(|bytes| decode_part::<Vec<FileId>>(&bytes))
+                else {
+                    return None;
+                };
+
+                behind.into_iter().collect()
+            }
+            None => HashSet::default(),
+        };
+        let kept_hosted = tree.get(HOSTED).filter(|_| hosts.is_none()).and_then(|(_, id)| {
+            let bytes = objects.read_blob(id).ok()?;
+
+            Some((bytes.strip_prefix(key)?.to_vec(), behind.clone()))
+        });
+        let prelude_entries = prelude.shared_entries();
+        let mut codebase = rest;
+        codebase.join(std::iter::once(prelude).chain(joined));
+
+        Some(Self {
+            objects: Objects::at(objects.folder()),
+            tree,
+            state,
+            references,
+            references_id,
+            hosted_alone,
+            project,
+            summaries,
+            behind,
+            kept_hosted,
+            file_states,
+            stored,
+            hosted_files,
+            hosted_parts,
+            prelude_entries,
+            codebase,
+        })
+    }
 }
 
 #[cfg_attr(test, allow(clippy::missing_fields_in_debug))]
@@ -1381,11 +1632,12 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("extern_namespaces", &self.extern_namespaces)
             .field("use_progress_bars", &self.use_progress_bars)
             .field("keeps_lowering_inputs", &self.keeps_lowering_inputs)
+            .field("lent_inputs", &self.lent_inputs.as_ref().map(HashMap::len))
             .field("keeps_scans", &self.keeps_scans)
             .field("scans", &self.scans)
             .field("node_analysis_files", &self.node_analysis_files.as_ref().map(HashSet::len))
             .field("lowering_files", &self.lowering_files.as_ref().map(HashSet::len))
-            .field("lowered_ahead", &self.lowered_ahead.is_some())
+            .field("lowered_ahead", &locked(&self.lowered_ahead).is_some())
             .field("included_files", &self.included_files.len())
             .field("package_sources_only", &self.package_sources_only)
             .field("autoloader", &self.autoloader.is_some())
@@ -1407,11 +1659,11 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("library_summaries", &self.library_summaries.get())
             .field("recording", &self.work.is_some());
         #[cfg(not(target_arch = "wasm32"))]
-        debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
+        debug.field("reach", &locked(&self.reach).as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
-        debug.field("reached_files", &self.reached_files.as_ref().map(|held| held.declarations));
+        debug.field("reached_files", &locked(&self.reached_files).as_ref().map(|held| held.declarations));
         #[cfg(not(target_arch = "wasm32"))]
-        debug.field("checked_laws", &self.checked_laws.len());
+        debug.field("checked_laws", &locked(&self.checked_laws).len());
         debug.field("use_findings", &self.use_findings.as_ref().map(|held| held.declarations));
 
         debug.finish()
@@ -1530,11 +1782,12 @@ impl IncrementalAnalysisService {
             extern_namespaces: ExternNamespaces::default(),
             use_progress_bars: false,
             keeps_lowering_inputs: false,
+            lent_inputs: None,
             keeps_scans: false,
             scans: Scans::default(),
             node_analysis_files: None,
             lowering_files: None,
-            lowered_ahead: None,
+            lowered_ahead: Mutex::default(),
             included_files: HashSet::default(),
             package_sources_only: false,
             autoloader: None,
@@ -1546,14 +1799,61 @@ impl IncrementalAnalysisService {
             solved_groups: Mutex::new(None),
             queries: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            reach: None,
+            reach: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            reached_files: None,
+            reached_files: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            checked_laws: compile::LawChecks::default(),
+            checked_laws: Mutex::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
             work: None,
+        }
+    }
+
+    /// A service of its own that holds this one's analysis, over `database`, which holds the files of this one's. An
+    /// incremental analysis of it reads files this one compiles without, while this one compiles. It shares each entry
+    /// neither changes, holds no analysis of the extension hosts, and nothing stores it.
+    #[must_use]
+    pub fn fork(&self, database: ReadDatabase) -> Self {
+        let lent = self
+            .file_states
+            .iter()
+            .filter_map(|(file_id, state)| Some((*file_id, (state.lowering_input.get()?, state.reaches_extension))));
+        let queries = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
+        let (settings, plugins) = (self.settings.clone(), Arc::clone(&self.plugin_registry));
+
+        Self {
+            codebase: self.codebase.clone(),
+            native_symbol_references: Shared::clone(&self.native_symbol_references),
+            external_symbol_references: Shared::clone(&self.external_symbol_references),
+            late_symbol_references: Shared::clone(&self.late_symbol_references),
+            file_states: self.file_states.clone(),
+            pass_reads: self.pass_reads.clone(),
+            initialized: self.initialized,
+            codebase_issues: self.codebase_issues.clone(),
+            lifecycle_issues: self.lifecycle_issues.clone(),
+            before_issues: self.before_issues.clone(),
+            analysis_snapshots: self.analysis_snapshots.clone(),
+            codebase_scan_plan: self.codebase_scan_plan.clone(),
+            codebase_scan_files: self.codebase_scan_files.clone(),
+            refinements: self.refinements.clone(),
+            codebase_scan_unsent: self.codebase_scan_unsent,
+            analyzed_files: self.analyzed_files.clone(),
+            namespace_classes: self.namespace_classes.clone(),
+            changing_members: self.changing_members.clone(),
+            extern_namespaces: self.extern_namespaces.clone(),
+            keeps_lowering_inputs: true,
+            lent_inputs: Some(lent.collect()),
+            node_analysis_files: self.node_analysis_files.clone(),
+            included_files: self.included_files.clone(),
+            package_sources_only: self.package_sources_only,
+            autoloader: self.autoloader.clone(),
+            autoloaded: self.autoloaded.clone(),
+            declared_returns: self.declared_returns.clone(),
+            class_logs: self.class_logs.clone(),
+            library: self.library.clone(),
+            queries: Mutex::new(queries.as_ref().map(StoredQueries::again)),
+            ..Self::new(database, self.prelude, settings, self.parser_settings, plugins)
         }
     }
 
@@ -1668,9 +1968,9 @@ impl IncrementalAnalysisService {
         self.effects.take();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.reach = None;
-            self.reached_files = None;
-            self.checked_laws.clear();
+            self.reach = Mutex::default();
+            self.reached_files = Mutex::default();
+            self.checked_laws = Mutex::default();
         }
         self.use_findings = None;
     }
@@ -1712,9 +2012,59 @@ impl IncrementalAnalysisService {
     /// Returns [`OrchestratorError`] when no analysis ran, when a vendor file the autoloader served has no path or no
     /// status to read it again by, when the state does not encode, or when an object can't be written.
     pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, OrchestratorError> {
+        self.persist_split(self.split()?, key, marker, objects)
+    }
+
+    /// The codebase of the analysis the service holds, divided as [`Self::persist_split`] stores it, which takes about as
+    /// long as all else a store does, and which no compile changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when no analysis ran, or when the codebase can't be encoded.
+    pub fn split(&self) -> Result<Split, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General("no analysis ran".to_string()));
         }
+        let plain = self.plain.as_deref();
+        let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
+        let owners = self.owners();
+        let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
+        let parts = codebase.parts(&keys);
+        let ((shared, rest), entries) = rayon::join(
+            || {
+                let mut rest = parts.part(keys.len());
+                let mut shared = rest.split_off_shared_entries();
+                shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
+
+                (shared, encode_part(&rest))
+            },
+            || codebase.file_entries(&keys),
+        );
+
+        Ok(Split { shared, rest: rest?, entries })
+    }
+
+    /// Each file of the analysis without the extension hosts and its state, in the order a store holds them.
+    fn owners(&self) -> Vec<(&FileId, &Shared<FileState>)> {
+        let states = self.plain.as_deref().map_or(&self.file_states, |plain| &plain.file_states);
+        let mut owners: Vec<(&FileId, &Shared<FileState>)> = states.iter().collect();
+        owners.sort_unstable_by_key(|(file_id, _)| **file_id);
+
+        owners
+    }
+
+    /// Stores the analysis as [`Self::persist`] does, whose codebase `split` is, since no pass ran after it was made.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::persist`] returns.
+    pub fn persist_split(
+        &self,
+        split: Split,
+        key: &[u8],
+        marker: i64,
+        objects: &Objects,
+    ) -> Result<ObjectId, OrchestratorError> {
         let plain = self.plain.as_deref();
         let autoloaded = plain.map_or(&self.autoloaded, |plain| &plain.autoloaded);
         let Some(autoloaded) = self.served_files(autoloaded, marker) else {
@@ -1722,16 +2072,11 @@ impl IncrementalAnalysisService {
                 "a vendor file the analysis read has no path or status to read it again by".to_string(),
             ));
         };
-        let mut owners: Vec<(&FileId, &Shared<FileState>)> =
-            plain.map_or(&self.file_states, |plain| &plain.file_states).iter().collect();
-        owners.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let owners = self.owners();
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
         let parts = codebase.parts(&keys);
-        let mut rest = parts.part(keys.len());
-        let mut shared = rest.split_off_shared_entries();
-        shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
-        let mut entries = codebase.file_entries(&keys);
+        let Split { shared, rest: rest_bytes, mut entries } = split;
         entries.truncate(keys.len());
         let left = vec![shared.shared_entries()];
         let (hosted_files, hosted_parts, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
@@ -1874,7 +2219,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let reach = self.stored_answer(
             declarations,
-            self.reach.as_ref(),
+            locked(&self.reach).as_ref(),
             &[],
             references,
             references_id,
@@ -1884,7 +2229,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         let reached_files = self.stored_answer(
             declarations,
-            self.reached_files.as_ref(),
+            locked(&self.reached_files).as_ref(),
             &self.plugin_reads_name(),
             references,
             references_id,
@@ -1892,7 +2237,7 @@ impl IncrementalAnalysisService {
             &batch,
         )?;
         #[cfg(not(target_arch = "wasm32"))]
-        let checked_laws = self.checked_laws.store(&batch, objects)?;
+        let checked_laws = locked(&self.checked_laws).store(&batch, objects)?;
         #[cfg(target_arch = "wasm32")]
         let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
         #[cfg(target_arch = "wasm32")]
@@ -1940,7 +2285,6 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
-        let rest_bytes = encode_part(&rest)?;
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -2090,20 +2434,12 @@ impl IncrementalAnalysisService {
         (files, parts, entries, only)
     }
 
-    /// Takes the state [`Self::persist`] stored in `objects` as the tree `root` as the state its last analysis left:
-    /// the analysis's state, its codebase joined again from its parts, with the database the service was made with and
-    /// each vendor file the autoloader served then, read again, so [`Self::analyze_incremental`] rechecks each file that
-    /// changed since, and gives this process's extension hosts the codebase scan the state holds. Returns whether it took
-    /// it. It takes none, and the service stays as it was, when the tree or one of its blobs is missing or holds no
-    /// state, when its state wasn't stored under `key`, and when a vendor file served then is gone. With `hosts`, the key
-    /// of the extension hosts, it also takes the analysis with those hosts the tree holds beside that one, when it was
-    /// stored under `key` and `hosts`, for [`Self::analyze_with_hosts`] to lay over it. Each vendor file is classified
-    /// with `folders`, the run's real paths.
+    /// Takes the state [`Self::persist`] stored in `objects` as the tree `root`, as [`Self::take_stored`] takes it once
+    /// [`StoredAnalysis::read`] read it. Returns whether it took it.
     ///
     /// # Errors
     ///
-    /// Returns [`OrchestratorError`] when a vendor file served then can't be read, or the extensions' codebase scan
-    /// plan can't be made.
+    /// As [`Self::take_stored`].
     pub fn restore(
         &mut self,
         objects: &Objects,
@@ -2112,80 +2448,46 @@ impl IncrementalAnalysisService {
         hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, OrchestratorError> {
-        let Ok(tree) = objects.read_tree(root) else {
-            return Ok(false);
-        };
-        let named: Vec<(Vec<u8>, ObjectId)> = tree
-            .iter()
-            .filter(|(name, ..)| {
-                ![
-                    STATE,
-                    REST,
-                    REFERENCES,
-                    HOSTED,
-                    HOSTED_STALE,
-                    EFFECT_SUMMARIES,
-                    EFFECTS,
-                    EFFECT_GROUPS,
-                    REACH,
-                    USE_FINDINGS,
-                    REACHED_FILES,
-                    CHECKED_LAWS,
-                ]
-                .contains(name)
-            })
-            .map(|(name, _, id)| (name.to_vec(), id))
-            .collect();
-        // Each of them takes as long as the rest together, and none needs another.
-        let blob = |name: &[u8]| tree.get(name).and_then(|(_, id)| objects.read_blob(id).ok());
-        let read_state = || {
-            let bytes = blob(STATE)?;
-
-            decode_part::<Persisted<'static>>(bytes.strip_prefix(key)?).ok()
-        };
-        let read_rest = || decode_part::<CodebaseMetadata>(&blob(REST)?).ok();
-        let read_references = || decode_part::<ReferenceGraphs<'static>>(&blob(REFERENCES)?).ok();
-        let read_prelude = || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok();
-        let read_parts = || {
-            named
-                .into_par_iter()
-                .map(|(name, id)| {
-                    let bytes = objects.read_blob(id).ok()?;
-                    let blob = decode_part::<PartBlob>(&bytes).ok()?;
-
-                    Some((name, id, blob))
-                })
-                .collect::<Option<Vec<_>>>()
-        };
-        let ((state, rest), (references, (prelude, parts))) = rayon::join(
-            || rayon::join(read_state, read_rest),
-            || rayon::join(read_references, || rayon::join(read_prelude, read_parts)),
-        );
-        let (Some(state), Some(rest), Some(references), Some(prelude), Some(parts)) =
-            (state, rest, references, prelude, parts)
-        else {
-            return Ok(false);
-        };
-        let hosted_alone = state.hosted_alone.map(Cow::into_owned);
-        if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
-            return Ok(false);
+        match StoredAnalysis::read(objects, root, key, hosts) {
+            Some(stored) => self.take_stored(stored, folders),
+            None => Ok(false),
         }
-        let Some((_, references_id)) = tree.get(REFERENCES) else {
-            return Ok(false);
-        };
-        let project = hosts.and_then(|hosts| {
-            let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
-            let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
+    }
 
-            decode_part::<HostedProject<'static>>(encoded).ok()
-        });
-        let Some(summaries) = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
-            let named = objects.read_tree(id).ok()?;
-
-            Some((id, named.iter().map(|(_, _, blob)| blob).collect::<HashSet<ObjectId>>()))
-        }) else {
-            return Ok(false);
-        };
+    /// Takes the `stored` state as the state its last analysis left: the analysis's state and its codebase, with the
+    /// database the service was made with and each vendor file the autoloader served then, read again, so
+    /// [`Self::analyze_incremental`] rechecks each file that changed since, and gives this process's extension hosts the
+    /// codebase scan the state holds. Returns whether it took it. It takes none, and the service stays as it was, when a
+    /// vendor file served then is gone. It also takes the analysis with the extension hosts that was read beside it, for
+    /// [`Self::analyze_with_hosts`] to lay over it. Each vendor file is classified with `folders`, the run's real paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when a vendor file served then can't be read, or the extensions' codebase scan
+    /// plan can't be made.
+    pub fn take_stored(
+        &mut self,
+        stored: StoredAnalysis,
+        folders: &CanonicalFolders,
+    ) -> Result<bool, OrchestratorError> {
+        let StoredAnalysis {
+            objects,
+            tree,
+            state,
+            references,
+            references_id,
+            hosted_alone,
+            project,
+            summaries,
+            behind,
+            kept_hosted,
+            file_states,
+            stored,
+            hosted_files,
+            hosted_parts,
+            prelude_entries,
+            codebase,
+        } = stored;
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let effect_groups = tree.get(EFFECT_GROUPS).map(|(_, blob)| blob);
         let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
@@ -2218,56 +2520,14 @@ impl IncrementalAnalysisService {
         }
         self.database.extend(autoloaded.iter().cloned());
         self.autoloaded = autoloaded;
-        let mut file_states = HashMap::default();
-        let mut stored = HashMap::default();
-        let mut joined = Vec::with_capacity(parts.len());
-        let mut hosted_files = HashMap::default();
-        let mut hosted_parts = HashMap::default();
-        for (name, id, (file, part, hosted_part)) in parts {
-            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
-            let (state, hosted) = match file {
-                Some((file_id, call_targets, mut state, hosted)) => {
-                    state.call_targets = call_targets;
-                    file_states.insert(file_id, Shared::clone(&state));
-                    if let Some(hosted) = &hosted {
-                        hosted_files.insert(file_id, Shared::clone(hosted));
-                    }
-                    if let Some(hosted_part) = hosted_part {
-                        hosted_parts.insert(file_id, hosted_part);
-                    }
-                    (Some(state), hosted)
-                }
-                None => (None, None),
-            };
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
-            joined.push(part);
-        }
-        let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
-            Some((_, id)) => {
-                let Some(Ok(behind)) = objects.read_blob(id).ok().map(|bytes| decode_part::<Vec<FileId>>(&bytes))
-                else {
-                    return Ok(false);
-                };
-
-                behind.into_iter().collect()
-            }
-            None => HashSet::default(),
-        };
-        *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) =
-            tree.get(HOSTED).filter(|_| hosts.is_none()).and_then(|(_, id)| {
-                let bytes = objects.read_blob(id).ok()?;
-
-                Some((bytes.strip_prefix(key)?.to_vec(), behind.clone()))
-            });
+        *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) = kept_hosted;
         self.stale_hosted = if project.is_some() { behind } else { HashSet::default() };
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
         self.last_change = None;
         self.hosted_alone = hosted_alone;
         self.file_states = file_states;
-        self.prelude_entries = prelude.shared_entries();
-        let mut codebase = rest;
-        codebase.join(std::iter::once(prelude).chain(joined));
+        self.prelude_entries = prelude_entries;
         self.codebase = codebase;
         self.effects.take();
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
@@ -2282,11 +2542,12 @@ impl IncrementalAnalysisService {
         self.use_findings = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.reach = None;
-            self.reached_files = None;
-            self.checked_laws = tree.get(CHECKED_LAWS).map_or_else(compile::LawChecks::default, |(_, blob)| {
-                compile::LawChecks::stored(objects, blob, state.checked_laws.map(ObjectId::from_bytes))
-            });
+            self.reach = Mutex::default();
+            self.reached_files = Mutex::default();
+            self.checked_laws =
+                Mutex::new(tree.get(CHECKED_LAWS).map_or_else(compile::LawChecks::default, |(_, blob)| {
+                    compile::LawChecks::stored(&objects, blob, state.checked_laws.map(ObjectId::from_bytes))
+                }));
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
@@ -2450,7 +2711,7 @@ impl IncrementalAnalysisService {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.checked_laws = checked_laws;
-            self.checked_laws.forget(&self.analyzed_files, &again);
+            locked(&self.checked_laws).forget(&self.analyzed_files, &again);
         }
         let result = pass.map(|pass| {
             self.take_project_issues(&plain);
@@ -2666,7 +2927,7 @@ impl IncrementalAnalysisService {
         self.file_states
             .get(&file_id)
             .into_iter()
-            .flat_map(|state| state.call_targets.iter().map(|(range, targets)| (*range, &**targets)))
+            .flat_map(|state| state.released_call_targets().iter().map(|(range, targets)| (*range, &**targets)))
             .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
@@ -3102,7 +3363,7 @@ impl IncrementalAnalysisService {
     fn store_lowering_inputs(&mut self, lowering_inputs: HashMap<FileId, (LoweringInput, bool)>) {
         for (file_id, (input, reaches_extension)) in lowering_inputs {
             if let Some(state) = self.file_states.get_mut(&file_id) {
-                state.lowering_input = Some(input);
+                state.lowering_input = KeptInput::of(input);
                 state.call_targets = CallTargets::default();
                 state.reaches_extension = reaches_extension;
             }
@@ -3142,13 +3403,11 @@ impl IncrementalAnalysisService {
         if held.package_errors != state.package_errors {
             held.package_errors = state.package_errors;
         }
-        match state.lowering_input {
-            Some(input) => {
-                held.lowering_input = Some(input);
-                held.call_targets = CallTargets::default();
-            }
-            None if held.lowering_input.is_some() => held.release_lowering_input(),
-            None => {}
+        if state.lowering_input.get().is_some() {
+            held.lowering_input = state.lowering_input;
+            held.call_targets = CallTargets::default();
+        } else if held.lowering_input.holds_any() {
+            held.release_lowering_input();
         }
         if held.reaches_extension != state.reaches_extension {
             held.reaches_extension = state.reaches_extension;
@@ -3447,7 +3706,7 @@ impl IncrementalAnalysisService {
                     effect_summaries: EffectSummaries::of(Vec::new()),
                     project_issues: IssueCollection::default(),
                     package_errors: IssueCollection::default(),
-                    lowering_input: None,
+                    lowering_input: KeptInput::default(),
                     reaches_extension: false,
                     named_namespace_classes,
                     declared_class_likes,
@@ -3487,7 +3746,9 @@ impl IncrementalAnalysisService {
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = None;
         #[cfg(not(target_arch = "wasm32"))]
-        self.checked_laws.clear();
+        {
+            self.checked_laws = Mutex::default();
+        }
         self.take_pass_reads(pass_reads, true);
         self.class_logs.extend(class_logs);
         self.external_symbol_references =
@@ -3642,8 +3903,8 @@ impl IncrementalAnalysisService {
         }
         let scan_phase = Phase::start("scan");
         // What the last analysis gave the lowering holds for the files it saw, and this one may change any of them.
-        for state in self.file_states.values_mut() {
-            if state.lowering_input.is_some() {
+        for state in self.file_states.values_mut().filter(|_| self.lent_inputs.is_none()) {
+            if state.lowering_input.holds_any() {
                 state.release_lowering_input();
             }
         }
@@ -3710,6 +3971,7 @@ impl IncrementalAnalysisService {
         } else {
             let all_hashes: HashMap<FileId, [u8; 16]> = source_files
                 .par_iter()
+                .with_min_len(READ_TOGETHER)
                 .map(|file| {
                     let hash = file.source_hash();
                     (file.id, hash)
@@ -4421,7 +4683,7 @@ impl IncrementalAnalysisService {
                         effect_summaries: EffectSummaries::of(Vec::new()),
                         project_issues: IssueCollection::default(),
                         package_errors: IssueCollection::default(),
-                        lowering_input: None,
+                        lowering_input: KeptInput::default(),
                         reaches_extension: false,
                         named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                         declared_class_likes: declared_in(&metadata),
@@ -4986,7 +5248,7 @@ impl IncrementalAnalysisService {
                     effect_summaries: EffectSummaries::of(Vec::new()),
                     project_issues: IssueCollection::default(),
                     package_errors: IssueCollection::default(),
-                    lowering_input: None,
+                    lowering_input: KeptInput::default(),
                     reaches_extension: false,
                     named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
                     declared_class_likes: declared_in(&metadata),
@@ -5009,7 +5271,7 @@ impl IncrementalAnalysisService {
     /// The class-likes that win over a default one, spec section 23: the ones the project's files declare, `declared`,
     /// each by its name as written and whether it is PHP#, and the standard library's, from its codex.
     fn namespace_classes_of(&self, declared: impl IntoIterator<Item = (Word, bool)>) -> NamespaceClasses {
-        let library = self.library.iter().flat_map(|library| declared_in(&library.metadata));
+        let library = self.library.iter().flat_map(|library| library.declared());
 
         NamespaceClasses::new(declared.into_iter().chain(library))
     }
@@ -6195,7 +6457,7 @@ pub(crate) fn receiver_changing_members(metadata: &CodebaseMetadata) -> impl Ite
         .function_likes
         .values()
         .filter(|member| {
-            member.flags.is_extension_method()
+            Shared::flags(member).is_extension_method()
                 && member.parameters.first().is_some_and(|receiver| receiver.flags.is_by_reference())
         })
         .map(|member| member.original_name)

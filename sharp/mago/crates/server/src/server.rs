@@ -25,6 +25,8 @@ use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::Split;
+use mago_orchestrator::service::incremental_analysis::StoredAnalysis;
 use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
@@ -229,6 +231,16 @@ impl Server {
         &mut self.database
     }
 
+    /// A server of its own that holds this one's analysis, as [`IncrementalAnalysisService::fork`] says, and reports in
+    /// every file.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        let database = self.database.clone();
+        let service = self.service.fork(database.read_only());
+
+        Self { database, service, scope: None }
+    }
+
     /// Ends a run that exits next: drops what holds processes and files open, and leaks the files and the analysis,
     /// which the process's exit frees at once, where dropping them would walk every file, symbol and type on one
     /// thread.
@@ -269,6 +281,15 @@ impl Server {
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
     }
 
+    /// Takes the analysis [`StoredAnalysis::read`] read, as [`Server::restore`] takes the one it reads itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Server::restore`].
+    pub fn take_stored(&mut self, stored: StoredAnalysis, folders: &CanonicalFolders) -> Result<bool, ServerError> {
+        Ok(self.service.take_stored(stored, folders)?)
+    }
+
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
     /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
     /// analysis for [`Server::persist`] to store beside the hosts'. Each vendor file is classified with `folders`, the
@@ -298,6 +319,30 @@ impl Server {
     /// Returns [`ServerError`] when the analysis can't be kept, as when an object can't be written.
     pub fn persist(&self, key: &[u8], marker: i64, objects: &Objects) -> Result<ObjectId, ServerError> {
         Ok(self.service.persist(key, marker, objects)?)
+    }
+
+    /// The codebase divided as a store holds it, as [`IncrementalAnalysisService::split`] divides it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when no analysis ran, or when the codebase can't be encoded.
+    pub fn split(&self) -> Result<Split, ServerError> {
+        Ok(self.service.split()?)
+    }
+
+    /// Stores the analysis, whose codebase `split` is, as [`IncrementalAnalysisService::persist_split`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Server::persist`] returns.
+    pub fn persist_split(
+        &self,
+        split: Split,
+        key: &[u8],
+        marker: i64,
+        objects: &Objects,
+    ) -> Result<ObjectId, ServerError> {
+        Ok(self.service.persist_split(split, key, marker, objects)?)
     }
 
     /// Recheck each file whose contents changed since the analysis the server holds, hashing every file of the
@@ -355,7 +400,7 @@ impl Server {
     /// fails.
     #[allow(clippy::too_many_arguments)]
     pub fn compile<Written>(
-        &mut self,
+        &self,
         folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: impl FnOnce(
@@ -369,8 +414,6 @@ impl Server {
     where
         Written: Send,
     {
-        self.service.set_lowering_files(None);
-
         self.service.compile(folder, stamp, check, standard_library, refusing).map_err(ServerError::from)
     }
 
@@ -391,8 +434,10 @@ impl Server {
         Written: Send,
     {
         self.service.set_lowering_files(Some(files));
+        let compiled = self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from);
+        self.service.set_lowering_files(None);
 
-        self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
+        compiled
     }
 
     /// The hash of what each of `files` declares, as [`IncrementalAnalysisService::declarations_hashes`] gives it.
@@ -470,7 +515,7 @@ impl Server {
     ///
     /// Returns [`ServerError`] when no analysis ran yet, or when re-analyzing a library file fails.
     pub fn library_codex(
-        &mut self,
+        &self,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<LibraryCodex, ServerError> {
         self.service.library_codex(refusing).map_err(ServerError::from)

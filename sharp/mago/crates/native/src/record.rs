@@ -36,6 +36,9 @@ use crate::package::statements;
 use crate::parts::Parts;
 use crate::parts::exact;
 
+/// How many files a thread reads at the least, which takes longer than the thread takes to wake.
+pub(crate) const READ_TOGETHER: usize = 16;
+
 /// What a program is compiled from.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Inputs {
@@ -125,11 +128,17 @@ mod whole {
     use serde::Deserializer;
     use serde::Serializer;
 
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         serializer.serialize_bytes(bytes)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         <&[u8]>::deserialize(deserializer).map(<[u8]>::to_vec)
     }
 }
@@ -344,7 +353,12 @@ impl Record {
     /// What all the files declare and bind, and the specializations they use.
     #[must_use]
     pub fn declares(&self) -> Option<(Vec<Declared>, Vec<Bound>)> {
-        let all: Vec<_> = self.files.par_iter().map(|file| file.declares.read()).collect::<Option<_>>()?;
+        let all: Vec<_> = self
+            .files
+            .par_iter()
+            .with_min_len(READ_TOGETHER)
+            .map(|file| file.declares.read())
+            .collect::<Option<_>>()?;
         let (declared, bound): (Vec<_>, Vec<_>) = all.into_iter().unzip();
 
         Some((declared.into_iter().flatten().collect(), bound.into_iter().flatten().collect()))

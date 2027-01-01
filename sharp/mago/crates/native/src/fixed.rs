@@ -32,11 +32,17 @@ pub(crate) mod bytes {
         })
     }
 
-    pub(crate) fn serialize<S: Serializer>(text: &FixedBytes, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S>(text: &FixedBytes, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         serializer.serialize_bytes(text)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FixedBytes, D::Error> {
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<FixedBytes, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         <&[u8]>::deserialize(deserializer).map(held)
     }
 }
@@ -52,11 +58,17 @@ pub(crate) mod maybe {
     use super::FixedBytes;
     use super::bytes::held;
 
-    pub(crate) fn serialize<S: Serializer>(text: &Option<FixedBytes>, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S>(text: &Option<FixedBytes>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         text.serialize(serializer)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<FixedBytes>, D::Error> {
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Option<FixedBytes>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         <Option<Vec<u8>>>::deserialize(deserializer).map(|text| text.map(|text| held(&text)))
     }
 }
@@ -72,11 +84,17 @@ pub(crate) mod text {
     use super::FixedText;
     use super::bytes::held;
 
-    pub(crate) fn serialize<S: Serializer>(text: &FixedText, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S>(text: &FixedText, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         serializer.serialize_str(text)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FixedText, D::Error> {
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<FixedText, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         let text = <&str>::deserialize(deserializer)?;
 
         std::str::from_utf8(held(text.as_bytes())).map_err(D::Error::custom)
@@ -95,16 +113,19 @@ pub(crate) mod refused {
     use super::FixedText;
     use super::bytes::held;
 
-    pub(crate) fn serialize<T: Serialize, S: Serializer>(
-        given: &Result<T, FixedText>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<T, S>(given: &Result<T, FixedText>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        T: Serialize,
+        S: Serializer,
+    {
         given.serialize(serializer)
     }
 
-    pub(crate) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Result<T, FixedText>, D::Error> {
+    pub(crate) fn deserialize<'de, T, D>(deserializer: D) -> Result<Result<T, FixedText>, D::Error>
+    where
+        T: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
         Ok(match <Result<T, String>>::deserialize(deserializer)? {
             Ok(given) => Ok(given),
             Err(why) => Err(std::str::from_utf8(held(why.as_bytes())).map_err(D::Error::custom)?),
@@ -123,11 +144,17 @@ pub(crate) mod numbered {
 
     const WHY: &str = "the number of a type is of one run";
 
-    pub(crate) fn serialize<S: Serializer>(_: &u32, _: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S>(_: &u32, _: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         Err(S::Error::custom(WHY))
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(_: D) -> Result<u32, D::Error> {
+    pub(crate) fn deserialize<'de, D>(_: D) -> Result<u32, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         Err(D::Error::custom(WHY))
     }
 }

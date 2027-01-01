@@ -1148,26 +1148,48 @@ impl OfClass {
     }
 }
 
-/// Whether each method of the app that `declared` holds has the effects it holds for it, which the bodies of other files
-/// decide too.
-#[must_use]
-pub fn keeps_effects(declared: &[Declared], codebase: &CodebaseMetadata, effects: &Effects) -> bool {
-    declared.iter().filter(|class| class.file.starts_with(b"app/")).all(|class| {
-        let name: Vec<u8> = class.name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
-        let key = codebase.class_key(word(&name));
+/// The effects of each method of the app, by its class, as its file's declarations hold them.
+#[derive(Debug)]
+pub struct HeldEffects(Vec<(Vec<u8>, Vec<HeldEffect>)>);
 
-        class.reflected_methods.iter().all(|method| {
-            let lowered = word(method.name.to_ascii_lowercase());
-            if codebase.get_method(key, lowered).is_none() {
-                return true;
-            }
-            let solved = effects.function_effects(codebase, &FunctionLikeIdentifier::Method(key, lowered));
-            let solved: Option<Vec<Vec<u8>>> =
-                solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
+/// A method's name in lowercase, and its effects.
+type HeldEffect = (Vec<u8>, Option<Vec<Vec<u8>>>);
 
-            solved == method.effects
+impl HeldEffects {
+    #[must_use]
+    pub fn of(declared: &[Declared]) -> Self {
+        let app = declared.iter().filter(|class| class.file.starts_with(b"app/"));
+
+        Self(
+            app.map(|class| {
+                let name = class.name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
+                let methods = class.reflected_methods.iter();
+
+                (name, methods.map(|method| (method.name.to_ascii_lowercase(), method.effects.clone())).collect())
+            })
+            .collect(),
+        )
+    }
+
+    /// Whether `effects` are still those, which the bodies of other files decide too.
+    #[must_use]
+    pub fn still_hold(&self, codebase: &CodebaseMetadata, effects: &Effects) -> bool {
+        self.0.iter().all(|(class, methods)| {
+            let key = codebase.class_key(word(class));
+
+            methods.iter().all(|(name, held)| {
+                let name = word(name);
+                if codebase.get_method(key, name).is_none() {
+                    return true;
+                }
+                let solved = effects.function_effects(codebase, &FunctionLikeIdentifier::Method(key, name));
+                let solved: Option<Vec<Vec<u8>>> =
+                    solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
+
+                solved == *held
+            })
         })
-    })
+    }
 }
 
 /// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
@@ -2730,21 +2752,22 @@ impl Tables {
             let method = method.ok_or_else(|| unknown(&name))?;
             layouts[class].methods[slot] = Some(method.id);
         }
-        let made = |held: &Instance| {
-            let implements = |instance: &Instance| {
-                inheritance::is_a(&templates, &instance.class, &held.class) && held.arguments.is_empty()
-                    || templates.get(&instance.class).is_some_and(|template| {
-                        bound(&template.type_parameters, &instance.arguments).is_some_and(|arguments| {
-                            closure(&interfaces, &template.implements, &arguments).contains(held)
-                        })
-                    })
-            };
-            classes
-                .keys()
-                .filter(|instance| *instance == held || implements(instance))
-                .map(|instance| classes[instance].id.0)
-                .collect()
-        };
+        // The classes an object of each type can be of: the class itself, and each that extends or implements it.
+        let mut made_of: HashMap<Instance, Vec<usize>> = HashMap::default();
+        for (instance, class) in &classes {
+            let mut types = vec![instance.clone()];
+            let above = inheritance::lineage(&templates, &instance.class);
+            types.extend(above.iter().map(|above| Instance { class: above.key.clone(), arguments: Vec::new() }));
+            if let Some(template) = templates.get(&instance.class)
+                && let Some(arguments) = bound(&template.type_parameters, &instance.arguments)
+            {
+                types.extend(closure(&interfaces, &template.implements, &arguments));
+            }
+            for kind in types {
+                made_of.entry(kind).or_default().push(class.id.0);
+            }
+        }
+        let made = |held: &Instance| made_of.get(held).map_or(&[][..], Vec::as_slice);
         for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
             layout.cyclic = cyclic;
         }

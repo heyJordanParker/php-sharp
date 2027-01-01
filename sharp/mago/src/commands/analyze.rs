@@ -37,6 +37,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::ColorChoice;
@@ -75,6 +76,7 @@ use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::built::Built;
+use crate::commands::compile::Beside;
 use crate::commands::compile::Loaded;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
@@ -150,6 +152,10 @@ pub struct AnalyzeCommand {
     /// native compile.
     #[arg(skip)]
     pub keeps_server: bool,
+
+    /// What a build does beside the compile of the whole project.
+    #[arg(skip)]
+    pub(crate) beside: Option<Arc<dyn Beside>>,
 
     /// List all available analyzer issue codes in JSON format.
     ///
@@ -322,7 +328,7 @@ impl AnalyzeCommand {
         } else {
             let analysis = !self.no_stubs;
             let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run, self.beside.as_ref())?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));

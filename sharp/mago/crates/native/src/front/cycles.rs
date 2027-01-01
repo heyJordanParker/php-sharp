@@ -7,7 +7,10 @@ use crate::mir::Type;
 
 /// Whether each class can reach itself. `holds` gives the types of each class's fields, and `made` the classes an object
 /// of a type can be of. A function value can have captured any object, so a class that reaches one takes part too.
-pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instance) -> Vec<usize>) -> Vec<bool> {
+pub(super) fn reaching_themselves<'made>(
+    holds: &[Vec<Concrete>],
+    made: impl Fn(&Instance) -> &'made [usize],
+) -> Vec<bool> {
     let mut edges = Vec::with_capacity(holds.len());
     for fields in holds {
         let (mut held, mut function) = (Vec::new(), false);

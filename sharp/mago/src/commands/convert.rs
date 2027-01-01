@@ -468,7 +468,7 @@ impl<'configuration> Prover<'configuration> {
     ) -> Result<Option<(Self, Session<'configuration>)>, Error> {
         let (orchestrator, database) = load(configuration, color_choice)?;
         let (standard_library, codex) = match standard_library(&root, &database)
-            .and_then(|library| Ok((library, library_codex(&root, &database)?)))
+            .and_then(|library| Ok((library, library_codex(&root, &database, None)?)))
         {
             Ok(library) => library,
             Err(reason) => {

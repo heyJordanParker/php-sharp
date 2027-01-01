@@ -92,4 +92,9 @@ pub fn main() {
     );
     println!("cargo:rustc-env=MAGO_RELEASE={release}");
     println!("cargo:rerun-if-env-changed=MAGO_RELEASE");
+    // An executable at a fixed address, as Go writes its own. One at any address has a quarter of a million pointers to
+    // fill in before its first line runs, which takes a tenth of an edit's whole build.
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|system| system == "linux") {
+        println!("cargo:rustc-link-arg-bin=sharp=-no-pie");
+    }
 }

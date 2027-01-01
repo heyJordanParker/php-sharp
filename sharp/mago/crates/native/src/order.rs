@@ -1,6 +1,8 @@
 //! Numbers what the lowering of each file added in the order the program uses it, which is the same each time the
 //! program is compiled, whichever thread came first.
 
+#![allow(clippy::big_endian_bytes, reason = "a hash takes the bytes of a number in any one order")]
+
 use std::cell::Cell;
 use std::cell::RefCell;
 

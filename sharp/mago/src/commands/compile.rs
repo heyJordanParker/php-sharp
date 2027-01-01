@@ -32,11 +32,13 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
 
 use clap::ColorChoice;
 use clap::Parser;
+use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use serde::Deserialize;
@@ -91,6 +93,8 @@ use mago_orchestrator::Autoloader;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::Split;
+use mago_orchestrator::service::incremental_analysis::StoredAnalysis;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LIBRARY_CODEX;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
@@ -104,6 +108,7 @@ use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
+use mago_orchestrator::service::incremental_analysis::compile::STAMPED_TOGETHER;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
@@ -408,13 +413,13 @@ fn store_analysis(
     root: &Path,
     compiled_folder: &Path,
     marker: i64,
-    stored: Option<ObjectId>,
+    (split, stored): (Option<Split>, Option<ObjectId>),
 ) -> Result<bool, Error> {
     make_hosts_folder(hosts_folder, root);
     let sources_folder = sources_folder(configuration, compiled_folder);
     let key = analysis_key(configuration, marker);
 
-    write_analysis(server, &sources_folder, compiled_folder, &key, marker, stored, || {
+    write_analysis(server, &sources_folder, compiled_folder, &key, marker, (split, stored), || {
         sources_refs(compiled_folder, ANALYSIS).collect()
     })
 }
@@ -427,12 +432,16 @@ fn write_analysis(
     store_folder: &Path,
     key: &[u8],
     marker: i64,
-    stored: Option<ObjectId>,
+    (split, stored): (Option<Split>, Option<ObjectId>),
     reached: impl FnOnce() -> Vec<ObjectId>,
 ) -> Result<bool, Error> {
     let path = ref_folder.join(ANALYSIS);
     let objects = objects(store_folder);
-    let root = match server.persist(key, marker, &objects) {
+    let written = match split {
+        Some(split) => server.persist_split(split, key, marker, &objects),
+        None => server.persist(key, marker, &objects),
+    };
+    let root = match written {
         Ok(root) => root,
         Err(error) => {
             tracing::warn!(
@@ -885,7 +894,7 @@ fn compile_into(
         with_packages(orchestrator.load_listed(&configuration.source.workspace, listing)?.into_static());
     end_hosts_step(step);
     let library = standard_library(root, &database).map_err(OrchestratorError::General)?;
-    let codex = library_codex(root, &database).map_err(OrchestratorError::General)?;
+    let codex = library_codex(root, &database, None).map_err(OrchestratorError::General)?;
     let mut server = Server::new(database.into_static(), decode_prelude, server_settings(orchestrator))
         .with_library(codex)
         .keeping_lowering_inputs();
@@ -1453,8 +1462,11 @@ fn served_stamps(
         .collect();
 
     // Stamped at once, and the first file in order that can't be read is the one named, as one after another.
-    let stamped: Vec<Result<Stamp, Error>> =
-        served.par_iter().map(|file| Ok(recorded(&file.name, stamps.stamp(&file.name)?.as_ref()))).collect();
+    let stamped: Vec<Result<Stamp, Error>> = served
+        .par_iter()
+        .with_min_len(STAMPED_TOGETHER)
+        .map(|file| Ok(recorded(&file.name, stamps.stamp(&file.name)?.as_ref())))
+        .collect();
 
     stamped.into_iter().collect()
 }
@@ -1529,40 +1541,57 @@ const CODE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The threads that compile each file's tree to code, apart from the threads that run an extension host's worker: a
 /// thread runs one interpreter, so a compile on a worker's thread would stop its interpreter, and its worker with it.
-/// There are as many as the run's `--threads`, which the thread that first compiles to code belongs to a pool of, as
-/// every pool of mago runs the threads its run names.
-fn code_pool() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-
-    POOL.get_or_init(build_code_pool)
+/// One starts when a file waits and none is free, so there are as many as the files that compiled at once, which are no
+/// more than the run's `--threads`.
+#[derive(Default)]
+struct CodeThreads {
+    free: Mutex<Vec<mpsc::Sender<CodeJob>>>,
 }
 
-/// The pool [`code_pool`] keeps, with as many threads as the pool the caller runs in.
-fn build_code_pool() -> rayon::ThreadPool {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(rayon::current_num_threads())
-        .thread_name(|index| format!("mago-code-{index}"))
-        .build()
-        .unwrap_or_else(|error| panic!("the threads that compile to code could not start: {error}"))
-}
+type CodeJob = Box<dyn FnOnce() + Send>;
 
-/// Runs `job` on a thread of [`code_pool`] and returns its result, with the calling thread blocked until it ends. The
-/// call takes no other work meanwhile: `ThreadPool::install` from a thread of another pool runs the jobs of that thread's
-/// pool while it waits, so each file's compile stacked another file's on top of it until the thread's stack ended.
-fn on_code_pool<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    code_pool().spawn(move || {
-        let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
-    });
+static CODE_THREADS: CodeThreads = CodeThreads { free: Mutex::new(Vec::new()) };
 
-    match receiver.recv().expect("the code pool ends each job it takes with its result") {
-        Ok(result) => result,
-        Err(panic) => std::panic::resume_unwind(panic),
+impl CodeThreads {
+    /// Runs `job` on one of the threads and returns its result, with the calling thread blocked until it ends. The call
+    /// takes no other work meanwhile, as a thread that waits on a pool of rayon's does, where each file's compile stacked
+    /// another file's on top of it until the thread's stack ended.
+    fn run<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let thread = free.unwrap_or_else(|| {
+            let (thread, jobs) = mpsc::channel::<CodeJob>();
+            std::thread::Builder::new()
+                .name("mago-code".to_owned())
+                .spawn(move || jobs.into_iter().for_each(|job| job()))
+                .unwrap_or_else(|error| panic!("a thread that compiles to code could not start: {error}"));
+
+            thread
+        });
+        let _ = thread.send(Box::new(move || {
+            let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+        }));
+        let result = receiver.recv().expect("a thread that compiles to code ends each job with its result");
+        self.free.lock().unwrap_or_else(PoisonError::into_inner).push(thread);
+
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 }
 
+/// Starts the engine and the interpreter of the thread that compiles the first file to code, before a file waits for it.
+/// An engine that can't start says so to that file.
+fn start_code_engine() {
+    let Ok(engine) = code_engine() else { return };
+    CODE_THREADS.run(move || {
+        let argument = [Value::String(Vec::new())];
+        let _ = engine.call("strlen", &argument, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+            Err("a start asks nothing".to_owned())
+        });
+    });
+}
+
 /// The engine that compiles each file's tree to the code the engine loads, which runs in an interpreter of each thread
-/// of [`code_pool`], with no script and no setting.
+/// of [`CODE_THREADS`], with no script and no setting.
 fn code_engine() -> Result<&'static Engine, DatabaseError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 
@@ -1616,12 +1645,13 @@ fn is_standard_library_package(root: &Path) -> bool {
 pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
     let engine = code_engine()?;
     let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
-    let code = on_code_pool(move || {
-        engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
-            Err("a compile asks nothing".to_owned())
+    let code = CODE_THREADS
+        .run(move || {
+            engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+                Err("a compile asks nothing".to_owned())
+            })
         })
-    })
-    .map_err(|error| failed_to_compile(path, &error.to_string()))?;
+        .map_err(|error| failed_to_compile(path, &error.to_string()))?;
     let Value::String(code) = code else {
         return Err(failed_to_compile(path, "it gave no code"));
     };
@@ -2267,7 +2297,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
-        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders)?;
+        let (outcome, database, ..) = compiled(configuration, color_choice, None, (Keeping::Nothing, None), &folders)?;
 
         return outcome.print(database, configuration, color_choice);
     }
@@ -2276,7 +2306,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), (keeping, None), &folders)?;
     if outcome.refused() {
         write_pending(configuration, kept)?;
 
@@ -2365,7 +2395,7 @@ fn server_over(
     orchestrator: &Orchestrator<'_>,
 ) -> Result<Server, Error> {
     let (database, included) = with_packages(database);
-    let codex = library_codex(&configuration.source.workspace, &database).map_err(OrchestratorError::General)?;
+    let codex = library_codex(&configuration.source.workspace, &database, None).map_err(OrchestratorError::General)?;
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
         .with_library(codex)
@@ -2459,7 +2489,7 @@ pub(crate) fn keep_checked_analysis(server: &Server, configuration: &Configurati
     std::fs::create_dir_all(&folder).map_err(|error| store_error(error, IOAction::CreateFolder, &folder))?;
     let _writing = mago_database::lock::exclusive(&folder.join(WRITE_LOCK))?;
     let stored = stored_analysis(&folder);
-    write_analysis(server, &folder, &folder, &analysis_key(configuration, 0), 0, stored, || {
+    write_analysis(server, &folder, &folder, &analysis_key(configuration, 0), 0, (None, stored), || {
         stored_analysis(&folder).into_iter().collect()
     })?;
 
@@ -2550,7 +2580,7 @@ fn hosted(
     let mut sealed = None;
     if let Some(Kept { marker, analysis, pending, .. }) = kept {
         let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
-        store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, analysis)?;
+        store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, (None, analysis))?;
         sealed = pending.map(Pending::write).transpose()?.flatten();
     }
 
@@ -2718,6 +2748,49 @@ impl Pending {
     }
 }
 
+/// What a build does beside a compile of the whole project that found something changed.
+pub(crate) trait Beside: std::fmt::Debug + Send + Sync {
+    /// Reads what it needs of the last build, while the compile reads and checks what changed.
+    fn read(&self);
+
+    /// Takes what `server` holds of the project, in which the analysis found no error, while the compile, which may still
+    /// refuse it, writes what it gives.
+    fn compile(&self, server: &Server);
+}
+
+/// What runs beside a compile on a thread of its own, which ends before the compile does, however that ends.
+#[derive(Debug)]
+pub(crate) struct Alongside<T>(Option<JoinHandle<T>>);
+
+impl<T: Send + 'static> Alongside<T> {
+    /// Starts `run` on a thread named `name`. None when no thread can start, so the compile does it itself, or without it.
+    pub(crate) fn start(
+        name: &str,
+        configuration: &Configuration,
+        run: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<Self> {
+        let thread = std::thread::Builder::new().name(name.to_owned()).stack_size(configuration.stack_size);
+
+        Some(Self(Some(thread.spawn(run).ok()?)))
+    }
+}
+
+impl<T> Alongside<T> {
+    pub(crate) fn end(mut self) -> Option<T> {
+        let ended = self.0.take()?.join();
+
+        Some(ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    }
+}
+
+impl<T> Drop for Alongside<T> {
+    fn drop(&mut self) {
+        if let Some(running) = self.0.take() {
+            let _ = running.join();
+        }
+    }
+}
+
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keeping {
@@ -2756,6 +2829,7 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
+    beside: Option<&Arc<dyn Beside>>,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2765,8 +2839,13 @@ pub(crate) fn compile_with_hosts(
     };
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
-    let (mut outcome, _, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
+    let (mut outcome, _, loaded, started, mut kept) = compiled(
+        &without_hosts(configuration),
+        color_choice,
+        hosts.enabled.then_some(&hosts),
+        (keeping, beside),
+        &folders,
+    )?;
     if !(analysis && hosts.enabled) || outcome.refused {
         outcome.marker = kept.as_ref().map(|kept| kept.marker);
         write_pending(configuration, kept)?;
@@ -2828,11 +2907,13 @@ fn compiled(
     configuration: &Configuration,
     color_choice: ColorChoice,
     hosts: Option<&HostsCompile>,
-    keeping: Keeping,
+    (keeping, beside): (Keeping, Option<&Arc<dyn Beside>>),
     folders: &CanonicalFolders,
 ) -> Result<CompiledProject, Error> {
     loop {
-        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders)? {
+        if let Some(compiled) =
+            compiled_unless_overtaken(configuration, color_choice, hosts, (keeping, beside), folders)?
+        {
             return Ok(compiled);
         }
     }
@@ -2849,7 +2930,7 @@ fn compiled_unless_overtaken(
     configuration: &Configuration,
     color_choice: ColorChoice,
     hosts: Option<&HostsCompile>,
-    keeping: Keeping,
+    (keeping, beside): (Keeping, Option<&Arc<dyn Beside>>),
     folders: &CanonicalFolders,
 ) -> Result<Option<CompiledProject>, Error> {
     let start = || {
@@ -2988,6 +3069,11 @@ fn compiled_unless_overtaken(
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
     }
+    let codex = CodexAhead::start(configuration);
+    let engine = Alongside::start("code-engine", configuration, start_code_engine);
+    if let Some(beside) = beside {
+        beside.read();
+    }
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
     let analysis = last
@@ -3000,6 +3086,18 @@ fn compiled_unless_overtaken(
         Keeping::Hosts(hosts) => Some(hosts),
         _ => None,
     };
+    // Read while the run reads the project, as nothing in it follows from the project's files.
+    let analysis = analysis
+        .map(|(tree, key)| {
+            let store = objects(&compiled_folder);
+
+            std::thread::Builder::new()
+                .name("stored-analysis".to_owned())
+                .stack_size(configuration.stack_size)
+                .spawn(move || StoredAnalysis::read(&store, tree, &key, hosts_key.as_ref().map(<[u8; 16]>::as_slice)))
+        })
+        .transpose()
+        .map_err(Error::BuildingRuntime)?;
     let (hosts, held) = match hosts {
         Some((hosts, Locked { lock, held, exclusive, stale, record, recorded })) => {
             (stale.then_some((hosts, record)), Some((hosts, lock, held, exclusive, recorded)))
@@ -3051,7 +3149,7 @@ fn compiled_unless_overtaken(
     ) {
         Some(outcome) => Err(outcome),
         None => standard_library(&root, &database)
-            .and_then(|library| Ok((library, library_codex(&root, &database)?)))
+            .and_then(|library| Ok((library, library_codex(&root, &database, codex)?)))
             .map_err(|refusal| Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() }),
     };
     let library = match refusal {
@@ -3103,9 +3201,10 @@ fn compiled_unless_overtaken(
     let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
     // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
     // server to analyze the whole workspace.
-    if let Some((tree, key)) = &analysis {
-        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-        server.restore(&objects(&compiled_folder), *tree, key, hosts, folders)?;
+    if let Some(analysis) = analysis
+        && let Some(stored) = analysis.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    {
+        server.take_stored(stored, folders)?;
     }
     let issues = server.analyze_changed()?.issues;
     #[cfg(test)]
@@ -3194,6 +3293,20 @@ fn compiled_unless_overtaken(
             Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&output_name(&root, &compiled)), &verdicts),
             _ => false,
         };
+        // Nothing past the analysis changes what the server holds of the project, so what reads it starts here.
+        let server = Arc::new(server);
+        let is_final = !matches!(keeping, Keeping::Hosts(_));
+        let analyzed_right = !issues.iter().any(|issue| issue.level == Level::Error);
+        let native = beside.filter(|_| is_final && analyzed_right && generation.is_some()).and_then(|beside| {
+            let (beside, server) = (Arc::clone(beside), Arc::clone(&server));
+
+            Alongside::start("native", configuration, move || beside.compile(&server))
+        });
+        let split = (is_final && record.is_some()).then(|| {
+            let server = Arc::clone(&server);
+
+            Alongside::start("analysis-split", configuration, move || server.split())
+        });
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
@@ -3363,6 +3476,8 @@ fn compiled_unless_overtaken(
             let stored = match record.as_ref() {
                 Some(record) if outcomes_kept && (hosts_failed() || !matches!(keeping, Keeping::Hosts(_))) => {
                     let hosts_folder = hosts_folder_of(configuration, &root)?;
+                    let split = split.flatten().and_then(Alongside::end).transpose()?;
+
                     store_analysis(
                         &server,
                         configuration,
@@ -3370,7 +3485,7 @@ fn compiled_unless_overtaken(
                         &root,
                         &compiled_folder,
                         record.marker,
-                        stored_tree,
+                        (split, stored_tree),
                     )?
                 }
                 Some(_) => outcomes_kept && hosts_key.is_some(),
@@ -3474,6 +3589,10 @@ fn compiled_unless_overtaken(
 
                 (outcome, database, kept, None)
             }
+        };
+        drop((native, engine));
+        let Some(mut server) = Arc::into_inner(server) else {
+            unreachable!("Each thread that reads the server ended.")
         };
         write_phase.end();
         drop(writing);
@@ -4006,7 +4125,7 @@ impl Hosted {
 
                 held.as_ref() == Some(value)
             })
-            && self.paths.par_iter().all(|input| input_is_current(root, stamps, input))
+            && self.paths.par_iter().with_min_len(STAMPED_TOGETHER).all(|input| input_is_current(root, stamps, input))
     }
 }
 
@@ -4330,6 +4449,7 @@ fn the_analysis_is_current(record: &Record, configuration: &Configuration, root:
         && record
             .inputs
             .par_iter()
+            .with_min_len(STAMPED_TOGETHER)
             .filter(|(path, ..)| !path.ends_with(unit::SOURCE_LISTING))
             .all(|input| input_is_current(root, stamps, input))
 }
@@ -4341,6 +4461,7 @@ fn the_listings_are_current(record: &Record, root: &Path, stamps: &unit::Stamps)
     record
         .inputs
         .par_iter()
+        .with_min_len(STAMPED_TOGETHER)
         .filter(|(path, ..)| path.ends_with(unit::SOURCE_LISTING))
         .all(|input| input_is_current(root, stamps, input))
 }
@@ -4677,6 +4798,37 @@ fn library_checker() -> [u8; 16] {
     }
 }
 
+/// The codex of the standard library beside sharp, which most projects install, read while the compile loads the project.
+pub(crate) struct CodexAhead {
+    package: PathBuf,
+    reading: Alongside<Result<(LibraryCodex, [u8; 16]), String>>,
+}
+
+impl CodexAhead {
+    fn start(configuration: &Configuration) -> Option<Self> {
+        let package = crate::config::standard_library_folder()?;
+        let read = package.clone();
+
+        Some(Self { package, reading: Alongside::start("library-codex", configuration, move || read_codex(&read))? })
+    }
+}
+
+/// The codex in the `.sharp` folder of the library's package `package`, and the hash of the sources it was compiled from.
+fn read_codex(package: &Path) -> Result<(LibraryCodex, [u8; 16]), String> {
+    let reinstall = "Reinstall PHP#.";
+    let path = package.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
+    };
+
+    LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
+        CodexError::OtherRelease(release) => format!(
+            "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
+        ),
+        CodexError::Unreadable => format!("{} is damaged. {reinstall}", path.display()),
+    })
+}
+
 /// The standard library's codex, which the project's analysis takes the library from: the one PHP# wrote at its release
 /// into the `.sharp` folder of the library's package, beside a compiled file of each of the library's files, which the
 /// engine runs. None when the project installs no standard library, or holds the library's own sources, as the
@@ -4688,7 +4840,11 @@ fn library_checker() -> [u8; 16] {
 ///
 /// `sharp/bin/package-library` lists what a package's `.sharp` folder ships for this function and the engine to read,
 /// so a change to what they read changes that list with it.
-pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Result<Option<Arc<LibraryCodex>>, String> {
+pub(crate) fn library_codex(
+    root: &Path,
+    database: &impl DatabaseReader,
+    ahead: Option<CodexAhead>,
+) -> Result<Option<Arc<LibraryCodex>>, String> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
     let Some(first) = library.first() else {
@@ -4699,16 +4855,10 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     };
     let folder = package.join(unit::COMPILED_FOLDER);
     let reinstall = "Reinstall PHP#.";
-    let path = folder.join(LIBRARY_CODEX);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
-    };
-    let (mut codex, sources) = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
-        CodexError::OtherRelease(release) => format!(
-            "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
-        ),
-        CodexError::Unreadable => format!("{} is damaged. {reinstall}", path.display()),
-    })?;
+    let (mut codex, sources) = ahead
+        .filter(|ahead| ahead.package == package)
+        .and_then(|ahead| ahead.reading.end())
+        .unwrap_or_else(|| read_codex(&package))?;
     if sources != library_sources(root, &package, &library) {
         return Err(format!(
             "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other \
@@ -4805,7 +4955,8 @@ fn listener_inputs(
 
     let paths: Vec<Vec<u8>> = paths.into_iter().collect();
     // Stamped at once, and the first file in order that can't be read is the one named, as one after another.
-    let stamped: Vec<Result<Option<unit::Input>, DatabaseError>> = paths.par_iter().map(|path| stamp(path)).collect();
+    let stamped: Vec<Result<Option<unit::Input>, DatabaseError>> =
+        paths.par_iter().with_min_len(STAMPED_TOGETHER).map(|path| stamp(path)).collect();
     let stamped: Vec<Option<unit::Input>> = stamped.into_iter().collect::<Result<_, _>>()?;
 
     Ok(stamped.into_iter().flatten().collect())
@@ -5536,7 +5687,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
         };
 
         mago_compile();
@@ -5552,10 +5703,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, None).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 
@@ -6498,20 +6649,26 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(used >= compiled_at, "{used:?} is before the compile at {compiled_at:?}");
     }
 
-    /// A compile run with `--threads 2` starts the 2 threads that compile trees to code, whatever the machine's cores.
+    /// A compile run with `--threads 2` starts no more than the 2 threads that compile trees to code, whatever the
+    /// machine's cores.
     #[test]
-    fn the_threads_that_compile_to_code_are_as_many_as_the_run_names() {
-        let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        let names = run.install(|| build_code_pool().broadcast(|_| std::thread::current().name().map(str::to_owned)));
+    fn the_threads_that_compile_to_code_are_no_more_than_the_run_names() {
+        use rayon::iter::IntoParallelIterator;
 
-        assert_eq!(names, [Some("mago-code-0".to_owned()), Some("mago-code-1".to_owned())]);
+        let threads = CodeThreads::default();
+        let run = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+
+        let used: HashSet<std::thread::ThreadId> =
+            run.install(|| (0..64).into_par_iter().map(|_| threads.run(|| std::thread::current().id())).collect());
+
+        assert!((1..=2).contains(&used.len()), "{} threads compiled to code", used.len());
     }
 
-    /// A thread of the pool that runs each file's compile waits on the code pool without taking another file's compile
+    /// A thread of the pool that runs each file's compile waits on a code thread without taking another file's compile
     /// from its own queue, since a file taken while it waits runs on top of the one it waits for, and a project of
     /// files stacks one compile on another until the thread's stack ends.
     #[test]
-    fn a_thread_waiting_on_the_code_pool_takes_no_other_work() {
+    fn a_thread_waiting_on_a_code_thread_takes_no_other_work() {
         thread_local! {
             static WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
@@ -6525,7 +6682,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
                     let _ = taken_sender.send(WAITING.get());
                 });
                 WAITING.set(true);
-                on_code_pool(move || {
+                CODE_THREADS.run(move || {
                     let _ = released.recv();
                 });
                 WAITING.set(false);
@@ -6536,6 +6693,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         release.send(()).unwrap();
         worker.join().unwrap();
 
-        assert!(taken_while_waiting.is_err(), "the thread took another job while it waited on the code pool");
+        assert!(taken_while_waiting.is_err(), "the thread took another job while it waited on a code thread");
     }
 }

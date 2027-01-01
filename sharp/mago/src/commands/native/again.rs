@@ -12,7 +12,11 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
+use mago_native::front::HeldEffects;
 use mago_native::link::Library;
+use mago_native::link::Ready;
+use mago_native::llvm::Held;
+use mago_native::llvm::Object;
 use mago_native::mir::Program;
 use mago_native::order::Owner;
 use mago_native::parts::Parts;
@@ -105,26 +109,41 @@ pub(super) fn write(
     }
 }
 
-/// Compiles the files an edit changed since the record beside `record`, and gives the objects of the whole program and
-/// the libraries it links. `others` is the hash of all the program is compiled from but the app's own text, and
-/// `entry` the file it starts in.
+/// What the last compile left, read before anything says what changed since, as none of it follows from that.
+#[derive(Debug)]
+pub(super) struct Prepared {
+    record: Record,
+    edits: Edits,
+    edits_path: PathBuf,
+    effects: HeldEffects,
+    tables: front::Tables,
+    held: Held,
+    ready: Option<Ready>,
+}
+
+/// The libraries a program that is compiled from `inputs` links.
+fn linked(inputs: &Inputs) -> Vec<Library> {
+    let named = inputs.sources.iter().fold(inputs.libraries, |named, source| named | source.libraries);
+    let libraries = Library::ALL.into_iter().enumerate().filter(|(bit, _)| named & (1 << bit) != 0);
+
+    libraries.map(|(_, library)| library).collect()
+}
+
+/// Reads what the last compile left beside `record` and in `objects`, of the program that starts in the file `entry`.
+/// `ready` gives what a link with the libraries it linked starts from.
 ///
 /// # Errors
 ///
 /// Returns why the whole program has to compile.
-pub(super) fn compile(
-    server: &Server,
-    configuration: &Configuration,
-    (others, entry): ([u8; 16], Option<&str>),
+pub(super) fn prepare(
     record: &Path,
     objects: &Path,
-) -> Result<(Vec<PathBuf>, Vec<Library>), String> {
+    entry: Option<&str>,
+    ready: impl FnOnce(&[Library]) -> Option<Ready> + Send,
+) -> Result<Prepared, String> {
     let (record_path, edits_path) = paths(record);
     let bytes = std::fs::read(record_path).map_err(|_| "no compile left a record")?;
     let mut record = Record::read(&bytes).ok_or("the record can't be read")?;
-    if record.inputs.others != others {
-        return Err("more than the app's own code changed".to_owned());
-    }
     let hash = unit::source_hash(&bytes);
     let edits = std::fs::read(&edits_path).ok().and_then(|bytes| Edits::read(&bytes));
     let mut edits = edits.filter(|edits| edits.record == hash).unwrap_or_default();
@@ -135,7 +154,43 @@ pub(super) fn compile(
     for (place, key) in &edits.parts {
         record.rekey(*place, *key).ok_or("the edits are of another record")?;
     }
+    let declared = || {
+        let (declared, bound) = record.declares().ok_or("the record can't be read")?;
+        let effects = HeldEffects::of(&declared);
+        let plain = mago_hash::HashMap::default();
+        let tables = front::Tables::new(declared, record.used(), entry, None, &bound, false, plain)?;
 
+        Ok::<_, String>((effects, tables))
+    };
+    let held = || rayon::join(mago_native::llvm::warm_up, || Held::read(record.parts(), objects)).1;
+    let linked = linked(&record.inputs);
+    let (declared, (held, ready)) = rayon::join(declared, || rayon::join(held, || ready(&linked)));
+    let (effects, tables) = declared?;
+
+    Ok(Prepared { record, edits, edits_path, effects, tables, held, ready })
+}
+
+/// What a link of the program takes: its objects, its libraries, and what was ready of the link, when anything was.
+type Compiled = (Vec<Object>, Vec<Library>, Option<Ready>);
+
+/// Compiles the files an edit changed since `prepared`, and gives the objects of the whole program, which are kept in
+/// `objects`, the libraries it links, and what the link starts from when `prepared` has it. `others` is the hash of all the program is compiled from but the app's own
+/// text.
+///
+/// # Errors
+///
+/// Returns why the whole program has to compile.
+pub(super) fn compile(
+    server: &Server,
+    configuration: &Configuration,
+    others: [u8; 16],
+    prepared: Prepared,
+    objects: &Path,
+) -> Result<Compiled, String> {
+    let Prepared { mut record, mut edits, edits_path, effects: held_effects, tables, held, ready } = prepared;
+    if record.inputs.others != others {
+        return Err("more than the app's own code changed".to_owned());
+    }
     let files: Vec<Arc<File>> = server.database().files().filter(|file| is_source(file)).collect();
     let mut changed: Vec<(usize, Arc<File>)> = Vec::new();
     for file in &files {
@@ -193,20 +248,10 @@ pub(super) fn compile(
                     let place = file.kept.and_then(|kept| record.place(&file.file, &kept));
                     places.push(place.ok_or("a file declares something else")?);
                 }
-                let (declared, bound) = record.declares().ok_or("the record can't be read")?;
-                if !front::keeps_effects(&declared, server.codebase(), effects) {
+                if !held_effects.still_hold(server.codebase(), effects) {
                     return Err("a method has other effects".to_owned());
                 }
-                let tables = front::Tables::new(
-                    declared,
-                    record.used(),
-                    entry,
-                    None,
-                    &bound,
-                    false,
-                    mago_hash::HashMap::default(),
-                );
-                let tables = Arc::new(tables?);
+                let tables = Arc::new(tables);
                 let mut lowered = Vec::new();
                 for (answered, place) in ask(Question::Lowers(Arc::clone(&tables)))
                     .map_err(|error| error.to_string())?
@@ -224,16 +269,14 @@ pub(super) fn compile(
     lowering.end();
 
     let object = Phase::start("native object");
-    if !mago_native::llvm::holds_objects(record.parts(), &parts, objects) {
+    if !held.holds(record.parts(), &parts) {
         return Err("an object is gone".to_owned());
     }
-    let written = mago_native::llvm::write_parts(&program, None, record.parts(), false, objects)?;
+    let written = mago_native::llvm::write_parts(&program, None, record.parts(), false, (objects, held))?;
     object.end();
     edits.parts.extend(parts.iter().map(|part| (*part, record.key(*part))));
     let edits = edits.write().ok_or("the edits can't be written")?;
     std::fs::write(edits_path, edits).map_err(|error| error.to_string())?;
-    let named = record.inputs.sources.iter().fold(record.inputs.libraries, |named, source| named | source.libraries);
-    let libraries = Library::ALL.into_iter().enumerate().filter(|(bit, _)| named & (1 << bit) != 0);
 
-    Ok((written, libraries.map(|(_, library)| library).collect()))
+    Ok((written, linked(&record.inputs), ready))
 }

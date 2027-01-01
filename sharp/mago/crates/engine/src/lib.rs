@@ -217,6 +217,7 @@ unsafe extern "C" {
     fn engine_interpreter_start() -> i32;
     fn engine_set(name: *const c_char, name_length: usize, value: *const c_char, value_length: usize) -> i32;
     fn engine_interpreter_stop();
+    fn engine_frees_at_exit() -> i32;
     fn engine_thread_end();
     fn engine_run_script(path: *const c_char, result: *mut Zval) -> i32;
     fn engine_call(function: *const c_char, length: usize, arguments: *mut Zval, count: u32, result: *mut Zval) -> i32;
@@ -247,6 +248,13 @@ impl Drop for Interpreter {
         VARIABLES.set(NO_VARIABLES);
         READS.set(std::ptr::null());
     }
+}
+
+/// Whether the engine has work as the process exits: a build with AddressSanitizer frees the engine's module then.
+#[must_use]
+pub fn frees_at_exit() -> bool {
+    // SAFETY: the call reads nothing but how the engine was built.
+    unsafe { engine_frees_at_exit() != 0 }
 }
 
 /// The variables the calling thread's interpreter reads, which point into its own [`Interpreter::variables`].

@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::CStr;
+use std::ffi::c_int;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -91,6 +92,9 @@ mod web;
 
 pub use layouts::Measured;
 pub use layouts::measured;
+pub use units::Held;
+pub use units::Object;
+pub use units::warm_up;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
@@ -137,9 +141,10 @@ pub fn write_web_object(
     write(program, Some(settings), effort, object)
 }
 
-/// Writes the object of each part of `program` that no earlier build left in `folder`, and gives the objects of the whole
-/// program. `settings` are those of a web program. What the parts share is written only where `is_whole` says that
-/// `program` holds the code of every function.
+/// Writes the object of each part of `program` that `held` holds none of, and gives the objects of the whole program.
+///
+/// `held` is what earlier builds left in `folder`, which the objects go into. `settings` are those of a web program.
+/// What the parts share is written only where `is_whole` says that `program` holds the code of every function.
 ///
 /// # Errors
 ///
@@ -149,15 +154,9 @@ pub fn write_parts(
     settings: Option<&[u8]>,
     parts: &Parts,
     is_whole: bool,
-    folder: &Path,
-) -> Result<Vec<PathBuf>, String> {
-    units::write_parts(program, settings, parts, is_whole, folder)
-}
-
-/// Whether `folder` holds the object of each of the `parts` but those at `except`, and of what they share.
-#[must_use]
-pub fn holds_objects(parts: &Parts, except: &[usize], folder: &Path) -> bool {
-    units::holds(parts, except, folder)
+    (folder, held): (&Path, Held),
+) -> Result<Vec<Object>, String> {
+    units::write_parts(program, settings, parts, is_whole, (folder, held))
 }
 
 /// How much of the compiler's time goes into the speed of the program.
@@ -170,34 +169,50 @@ pub enum Effort {
 }
 
 impl Effort {
-    /// LLVM's passes over a unit.
+    /// LLVM's passes over a unit. A build's turn what lowering writes into registers, inline what is small, split each
+    /// coroutine, and tidy up after that, which gives a program about all the speed `default<O1>` does in half of its
+    /// time.
     const fn passes(self) -> &'static str {
         match self {
-            Self::Build => "default<O1>",
+            Self::Build => {
+                "coro-early,function(sroa,early-cse,simplifycfg,instcombine<no-verify-fixpoint>),cgscc(inline,coro-split),\
+                 function(sroa,early-cse,simplifycfg),coro-cleanup,globaldce"
+            }
             Self::Publish => "default<O2>",
         }
     }
 
-    /// How LLVM picks a unit's instructions and registers.
+    /// How LLVM picks a unit's instructions. A build's takes them one by one, which is as good where the passes left
+    /// little to combine. It picks registers as a publish does, as [`OPTIONS`] says, since a loop over numbers takes
+    /// twice as long without.
     const fn level(self) -> OptimizationLevel {
         match self {
+            // No test of ours ran the code this writes for another processor.
+            Self::Build if cfg!(target_arch = "x86_64") => OptimizationLevel::None,
             Self::Build => OptimizationLevel::Less,
             Self::Publish => OptimizationLevel::Default,
         }
     }
 }
 
-/// The machine the executable runs on, and its target triple.
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
+/// The machine the executable runs on, and its target triple.
 fn machine(effort: Effort) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
-        let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
-            .map(CStr::as_ptr);
+        let options = [
+            c"sharp",
+            c"-enable-tail-merge=false",
+            c"-enable-misched=false",
+            c"-enable-post-misched=false",
+            c"-optimize-regalloc=true",
+            c"-regalloc=greedy",
+        ]
+        .map(CStr::as_ptr);
         // SAFETY: the options are NUL-terminated and outlive the call, and LLVM reads them once, here.
-        unsafe { LLVMParseCommandLineOptions(4, options.as_ptr(), std::ptr::null()) };
+        unsafe { LLVMParseCommandLineOptions(options.len() as c_int, options.as_ptr(), std::ptr::null()) };
     });
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
@@ -516,9 +531,21 @@ fn emit<'context>(
             layout
         })
     } else {
-        let class = |class: &Class| counting.class(&String::from_utf8_lossy(&class.name), header(class), class);
+        // Classes whose objects hold the same, one after the other, are freed and visited by the same functions.
+        let mut alike = mago_hash::HashMap::default();
+        let mut layouts = Vec::with_capacity(program.classes.len());
+        for class in &program.classes {
+            let header = header(class);
+            let held = (header, class.fields.as_slice(), class.cyclic, class.destructs);
+            let layout = match alike.get(&held) {
+                Some(&(drop, visit)) => Layout { drop, visit, ..counting.layout(header, class) },
+                None => counting.class(&String::from_utf8_lossy(&class.name), header, class)?,
+            };
+            alike.insert(held, (layout.drop, layout.visit));
+            layouts.push(layout);
+        }
 
-        Each::of(program.classes.iter().map(class).collect::<Result<Vec<_>, _>>()?)
+        Each::of(layouts)
     };
     let mut written = vec![shares_program && symbols.is_none(); program.functions.len()];
     if let Holds::Code { functions, .. } = holds {
@@ -526,7 +553,7 @@ fn emit<'context>(
             written[*id] = true;
         }
     }
-    let made = |id: usize| {
+    let declared = |id: usize| {
         let function = &program.functions[id];
         match symbols {
             None => declare(context, module, function),
@@ -534,8 +561,8 @@ fn emit<'context>(
         }
     };
     let functions = match holds {
-        Holds::Code { .. } => Each::new(program.functions.len(), made),
-        _ => Each::of((0..program.functions.len()).map(made).collect()),
+        Holds::Code { .. } => Each::new(program.functions.len(), declared),
+        _ => Each::of((0..program.functions.len()).map(declared).collect()),
     };
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
     // part in no cycle, what `Json.encode` writes for it, or null, how it is compared as a key, or null, its class

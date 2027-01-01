@@ -10,6 +10,8 @@ use std::sync::PoisonError;
 #[cfg(feature = "serde")]
 use mago_word::Word;
 
+use crate::metadata::flags::MetadataFlags;
+
 /// An entry of a [`CodebaseMetadata`](super::CodebaseMetadata) map that every copy of the codebase shares until one
 /// of them changes it.
 ///
@@ -21,9 +23,20 @@ use mago_word::Word;
 /// for a value until then.
 pub struct Shared<T>(Arc<Entry<T>>);
 
+/// A value whose flags can be read of an entry that holds only its stored bytes.
+pub trait Flagged {
+    /// The value's flags, or none for a value that has none.
+    fn flags(&self) -> MetadataFlags {
+        MetadataFlags::empty()
+    }
+}
+
 struct Entry<T> {
     /// The value, apart from the entry, which would hold room for a whole value beside the bytes of one nothing read.
     value: OnceLock<Box<T>>,
+    /// The flags of the value the stored bytes encode, until it is decoded, which has its own.
+    #[cfg(feature = "serde")]
+    flags: MetadataFlags,
     /// What a deserialized entry decodes its value from, until it is read.
     #[cfg(feature = "serde")]
     stored: Mutex<Option<Box<Stored<T>>>>,
@@ -44,6 +57,8 @@ impl<T> Entry<T> {
     fn of(value: T) -> Self {
         Self {
             value: OnceLock::from(Box::new(value)),
+            #[cfg(feature = "serde")]
+            flags: MetadataFlags::empty(),
             #[cfg(feature = "serde")]
             stored: Mutex::new(None),
         }
@@ -99,6 +114,22 @@ impl<T> Shared<T> {
     #[must_use]
     pub fn is_decoded(&self) -> bool {
         self.0.value.get().is_some()
+    }
+}
+
+impl<T: Flagged> Shared<T> {
+    /// The value's flags, which decode nothing.
+    #[inline]
+    #[must_use]
+    pub fn flags(entry: &Self) -> MetadataFlags {
+        #[cfg(feature = "serde")]
+        {
+            entry.0.value.get().map_or(entry.0.flags, |value| value.flags())
+        }
+        #[cfg(not(feature = "serde"))]
+        {
+            entry.0.value().flags()
+        }
     }
 }
 
@@ -171,10 +202,19 @@ impl<T: Clone> DerefMut for Shared<T> {
     }
 }
 
+/// An entry as it is stored: the value's flags, then the value, encoded.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Encoded {
+    flags: MetadataFlags,
+    #[serde(with = "encoded_bytes")]
+    bytes: Vec<u8>,
+}
+
 /// Encodes the entry's value, decoded first when it was never read, into bytes under the thread's installed word
 /// table, and writes them as one byte string, so a decode of the part skips an entry it doesn't read.
 #[cfg(feature = "serde")]
-impl<T: serde::Serialize> serde::Serialize for Shared<T> {
+impl<T: serde::Serialize + Flagged> serde::Serialize for Shared<T> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -182,7 +222,7 @@ impl<T: serde::Serialize> serde::Serialize for Shared<T> {
         let bytes = bincode::serde::encode_to_vec(&**self, bincode::config::standard())
             .map_err(<S::Error as serde::ser::Error>::custom)?;
 
-        serializer.serialize_bytes(&bytes)
+        Encoded { flags: Self::flags(self), bytes }.serialize(serializer)
     }
 }
 
@@ -192,6 +232,32 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
+    {
+        let Encoded { flags, bytes } = Encoded::deserialize(deserializer)?;
+        let stored =
+            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
+
+        Ok(Self(Arc::new(Entry { value: OnceLock::new(), flags, stored: Mutex::new(Some(Box::new(stored))) })))
+    }
+}
+
+/// The bytes of an entry as one byte string.
+#[cfg(feature = "serde")]
+mod encoded_bytes {
+    use serde::Deserializer;
+    use serde::Serializer;
+
+    #[allow(clippy::ptr_arg, reason = "serde hands the field as it is")]
+    pub(super) fn serialize<S>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: Deserializer<'de>,
     {
         struct Bytes;
 
@@ -217,11 +283,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
             }
         }
 
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
-        let stored =
-            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
-
-        Ok(Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) })))
+        deserializer.deserialize_byte_buf(Bytes)
     }
 }
 

@@ -5,10 +5,15 @@
 //! It knows what the objects of this compiler hold and nothing more. Anything else is an error, and its caller then
 //! links with lld, which gives the same program.
 
+#![allow(clippy::little_endian_bytes, reason = "the bytes of an executable for x86-64 are little-endian")]
+
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::fs::File;
-use std::io::Write;
+use std::io::Read;
+use std::ops::Range;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -16,16 +21,18 @@ use std::path::PathBuf;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use memmap2::Mmap;
 use object::LittleEndian;
 use object::elf;
 use object::pod::bytes_of;
 use object::pod::slice_from_all_bytes;
-use object::pod::slice_from_bytes;
 use object::read::elf::ElfFile64;
 use object::read::elf::FileHeader;
 use object::read::elf::ProgramHeader;
 use object::read::elf::SectionHeader;
 use object::read::elf::Sym;
+
+use crate::llvm::Object;
 
 /// The address of the image's first byte, as lld lays out a static executable. The address of each byte of the program
 /// is this far from its place in the file, as older kernels find the table of segments by.
@@ -84,17 +91,19 @@ fn up(value: u64, to: u64) -> u64 {
     value.next_multiple_of(to.max(1))
 }
 
-/// The bytes of the file at `path`, and where each thing a link asks of an image is in them.
+/// The image's file, and where each thing a link asks of an image is in it.
+#[derive(Debug)]
 struct Image {
-    bytes: Vec<u8>,
+    file: File,
+    bytes: Mmap,
     header: Header,
     segments: Vec<Segment>,
     /// The sections that are loaded, which come first.
     sections: Vec<Section>,
-    section_names: Vec<u8>,
-    symbols: Vec<u8>,
+    section_names: Range<usize>,
+    symbols: Range<usize>,
     first_global: u32,
-    names: Vec<u8>,
+    names: Range<usize>,
     /// Where the loaded bytes end in the file, and in memory.
     ends: u64,
     ends_in_memory: u64,
@@ -103,8 +112,10 @@ struct Image {
 impl Image {
     fn read(path: &Path) -> Result<Self, String> {
         let refused = |message: &str| format!("the runtime's image {message}");
-        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-        let data = bytes.as_slice();
+        let file = File::open(path).map_err(|error| error.to_string())?;
+        // SAFETY: nothing writes an image's file once it has its name.
+        let bytes = unsafe { Mmap::map(&file) }.map_err(|error| error.to_string())?;
+        let data: &[u8] = &bytes;
         let header = *Header::parse(data).map_err(|error| error.to_string())?;
         let segments = header.program_headers(LE, data).map_err(|error| error.to_string())?.to_vec();
         let table = header.sections(LE, data).map_err(|error| error.to_string())?;
@@ -118,7 +129,12 @@ impl Image {
         let symbols = held(elf::SHT_SYMTAB).ok_or_else(|| refused("has no symbols"))?;
         let names = all.get(symbols.sh_link(LE) as usize).ok_or_else(|| refused("has no names"))?;
         let section_names = all.get(header.e_shstrndx(LE) as usize).ok_or_else(|| refused("names no section"))?;
-        let of = |section: &Section| section.data(LE, data).map(<[u8]>::to_vec).map_err(|error| error.to_string());
+        let of = |section: &Section| {
+            let (from, length) = section.file_range(LE).ok_or_else(|| refused("has a section with no bytes"))?;
+            let range = from as usize..(from + length) as usize;
+
+            data.get(range.clone()).map(|_| range).ok_or_else(|| refused("is cut off"))
+        };
         let loads = || segments.iter().filter(|segment| segment.p_type(LE) == elf::PT_LOAD);
         if loads().next().is_none_or(|first| first.p_vaddr(LE) != BASE || first.p_offset(LE) != 0) {
             return Err(refused("starts at another address"));
@@ -134,8 +150,26 @@ impl Image {
             ends_in_memory: loads().map(|load| load.p_vaddr(LE) + load.p_memsz(LE)).max().unwrap_or_default(),
             header,
             segments,
+            file,
             bytes,
         })
+    }
+
+    fn section_names(&self) -> &[u8] {
+        &self.bytes[self.section_names.clone()]
+    }
+
+    fn symbols(&self) -> &[u8] {
+        &self.bytes[self.symbols.clone()]
+    }
+
+    fn names(&self) -> &[u8] {
+        &self.bytes[self.names.clone()]
+    }
+
+    /// Where the image ends in the file and in memory, which is where a program starts.
+    fn end(&self) -> u64 {
+        up(self.ends.max(self.ends_in_memory - BASE), PAGE)
     }
 
     /// Where the byte at `address` is in the file.
@@ -155,11 +189,150 @@ impl Image {
     }
 }
 
-/// What a link asks of an image, which it reads in place of the image's own symbols.
-#[derive(Default)]
+/// An image that is read, with a copy of it that becomes the executable. None of it follows from the program, so a build
+/// has it ready before it knows what changed.
+#[derive(Debug)]
+pub(crate) struct Ready {
+    image: Image,
+    exported: Exported,
+    copy: std::io::Result<Copied>,
+}
+
+/// The start of an executable, in the folder it goes to. It has no name there until it is whole, so a build that is
+/// stopped leaves nothing of it.
+#[derive(Debug)]
+struct Copied {
+    file: File,
+    /// Its name, where the filesystem has no file without one.
+    path: Option<PathBuf>,
+}
+
+impl Ready {
+    pub(crate) fn read(image: &Path, executable: &Path) -> Result<Self, String> {
+        let exported = Exported::read(&exports(image))?;
+        let image = Image::read(image)?;
+        let copy = Copied::of(&image, executable);
+
+        Ok(Self { image, exported, copy })
+    }
+}
+
+impl Copied {
+    fn of(image: &Image, executable: &Path) -> std::io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).mode(0o755);
+        let folder = executable.parent().unwrap_or(Path::new("."));
+        let copied = match options.clone().custom_flags(libc::O_TMPFILE).open(folder) {
+            Ok(file) => Self { file, path: None },
+            Err(_) => {
+                let path = partial(executable);
+
+                Self { file: options.create(true).truncate(true).open(&path)?, path: Some(path) }
+            }
+        };
+        // Whole pages, which a filesystem that shares the bytes of a copy takes without reading them.
+        std::io::copy(&mut (&image.file).take(image.end()), &mut &copied.file)?;
+        copied.file.write_all_at(&vec![0; (image.end() - image.ends) as usize], image.ends)?;
+
+        Ok(copied)
+    }
+
+    /// Gives the file the name `executable`, also where a program of that name runs, which keeps its own file.
+    fn named(mut self, executable: &Path) -> std::io::Result<()> {
+        let partial = match self.path.take() {
+            Some(path) => path,
+            None => {
+                let path = partial(executable);
+                let _ = std::fs::remove_file(&path);
+                let held = CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()))?;
+                let name = CString::new(path.as_os_str().as_bytes())?;
+                let (here, follows) = (libc::AT_FDCWD, libc::AT_SYMLINK_FOLLOW);
+                // SAFETY: both paths end in a zero and live until the call returns.
+                if unsafe { libc::linkat(here, held.as_ptr(), here, name.as_ptr(), follows) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+
+                path
+            }
+        };
+
+        std::fs::rename(&partial, executable).inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
+    }
+}
+
+/// The name an executable has until it takes its own.
+fn partial(executable: &Path) -> PathBuf {
+    executable.with_extension(format!("{}.partial", std::process::id()))
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The path of what [`export`] says of the image at `image`.
+pub(crate) fn exports(image: &Path) -> PathBuf {
+    image.with_extension("symbols")
+}
+
+/// The symbols of an image that a program may ask for, which are few of all it has.
+#[derive(Debug, Default)]
 struct Exported {
-    /// The address of each symbol a program may call, or its place among a thread's variables.
+    /// The address of each, or its place among a thread's variables, and whether it is one of them.
     symbols: HashMap<Vec<u8>, (u64, bool)>,
+}
+
+impl Exported {
+    fn read(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let cut = || "the symbols of the runtime's image are cut off".to_owned();
+        let mut symbols = HashMap::default();
+        let mut rest = bytes.as_slice();
+        while let Some((place, after)) = rest.split_first_chunk::<8>() {
+            let (is_of_a_thread, after) = after.split_first().ok_or_else(cut)?;
+            let length = after.iter().position(|byte| *byte == 0).ok_or_else(cut)?;
+            symbols.insert(after[..length].to_vec(), (u64::from_le_bytes(*place), *is_of_a_thread != 0));
+            rest = &after[length + 1..];
+        }
+
+        Ok(Self { symbols })
+    }
+}
+
+/// What the image at `path` has of the `names` and of the slot for a program's `main`, each as [`Exported::read`] reads
+/// it: its place, whether that is among a thread's variables, and its name up to a zero.
+pub(crate) fn export(path: &Path, names: &HashSet<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let image = Image::read(path)?;
+    let symbols =
+        slice_from_all_bytes::<Symbol>(image.symbols()).map_err(|()| "the image's symbols are cut off".to_owned())?;
+    let mut found = HashSet::default();
+    let mut written = Vec::new();
+    // lld writes a hidden symbol as a local one, and a symbol of one object alone may have the name of another's.
+    let (local, global) = symbols.split_at_checked(image.first_global as usize).unwrap_or((symbols, &[]));
+    for symbol in global.iter().chain(local) {
+        if symbol.st_shndx(LE) == elf::SHN_UNDEF || symbol.st_name(LE) == 0 {
+            continue;
+        }
+        let from = image.names().get(symbol.st_name(LE) as usize..).unwrap_or_default();
+        let name = from.split(|byte| *byte == 0).next().unwrap_or_default();
+        let is_hidden = symbol.st_visibility() == elf::STV_HIDDEN;
+        if (names.contains(name) || name == SLOT.as_bytes())
+            && (symbol.st_bind() != elf::STB_LOCAL || is_hidden)
+            && found.insert(name.to_vec())
+        {
+            written.extend(symbol.st_value(LE).to_le_bytes());
+            written.push(u8::from(symbol.st_type() == elf::STT_TLS));
+            written.extend(name);
+            written.push(0);
+        }
+    }
+
+    Ok(written)
 }
 
 /// Where a section of an object goes.
@@ -244,11 +417,11 @@ fn loaded_index(kind: Kind) -> usize {
 
 impl<'data> Program<'data> {
     /// Lays the sections of the objects one after the other.
-    fn read(objects: &'data [Vec<u8>]) -> Result<Self, String> {
+    fn read(objects: &'data [Object]) -> Result<Self, String> {
         let output = |name: &[u8]| Output { name: name.to_vec(), bytes: Vec::new(), align: 16, address: 0 };
         let mut loaded = LOADED.map(|(_, name)| output(name));
         let mut aside: Vec<Output> = Vec::new();
-        let mut parts = objects.iter().map(|object| Part::read(object)).collect::<Result<Vec<_>, _>>()?;
+        let mut parts = objects.iter().map(|object| Part::read(&object.bytes)).collect::<Result<Vec<_>, _>>()?;
         for part in &mut parts {
             let names = part
                 .sections
@@ -450,11 +623,12 @@ fn relocate(program: &mut Program<'_>, image: &Image, exported: &Exported) -> Re
                     // platform's ABI writes it for an executable.
                     (elf::R_X86_64_TLSGD, Found::Thread(offset)) => {
                         let start = at.checked_sub(4).ok_or("a thread's variable is read at no place")?;
-                        let held = bytes.get_mut(start..start + 16).ok_or("a thread's variable is read at no place")?;
-                        if held[..4] != [0x66, 0x48, 0x8d, 0x3d] || held[8..12] != [0x66, 0x66, 0x48, 0xe8] {
+                        let held = bytes.get_mut(start..start + 12).and_then(|held| held.first_chunk_mut::<12>());
+                        let held = held.ok_or("a thread's variable is read at no place")?;
+                        let [0x66, 0x48, 0x8d, 0x3d, _, _, _, _, 0x66, 0x66, 0x48, 0xe8] = held else {
                             return Err("a thread's variable is read in an unknown way".to_owned());
-                        }
-                        held[..12].copy_from_slice(&[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80]);
+                        };
+                        *held = [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80];
                         write_i32(&mut bytes, start + 12, offset)?;
                         // The call it stands before.
                         left.next();
@@ -542,17 +716,13 @@ fn frames(image: &Image, program: &Program<'_>, address: u64) -> Result<Vec<u8>,
 /// # Errors
 ///
 /// Returns what the objects or the image hold that this does not know, and the error of reading or writing a file.
-pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Result<(), String> {
-    let image = Image::read(image)?;
-    let objects: Vec<Vec<u8>> =
-        objects.iter().map(std::fs::read).collect::<Result<_, _>>().map_err(|error| error.to_string())?;
-    let mut program = Program::read(&objects)?;
-    let asked = asked(&program);
-    let exported = exported(&image, &asked)?;
+pub(crate) fn link(objects: &[Object], ready: Ready, executable: &Path) -> Result<(), String> {
+    let mut program = Program::read(objects)?;
+    let Ready { image, exported, copy } = ready;
 
     // The program starts on a page of its own past what the image holds in the file and in memory, and holds its
     // constants, its code and its data, each from a page of its own on.
-    let start = up(image.ends.max(image.ends_in_memory - BASE), PAGE);
+    let start = image.end();
     let segments = image.segments.len() + 3;
     let table = start;
     let mut at = table + (segments * size_of::<Segment>()) as u64;
@@ -616,7 +786,7 @@ pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Resu
 
     // The symbols and the lines of the code, for a debugger and a profiler, and the sections that name them all.
     let mut sections = image.sections.clone();
-    let mut section_names = image.section_names.clone();
+    let mut section_names = image.section_names().to_vec();
     let mut tail: Vec<(u64, Vec<u8>)> = Vec::new();
     let first_own = sections.len();
     let named = |section_names: &mut Vec<u8>, name: &[u8]| {
@@ -643,7 +813,7 @@ pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Resu
         tail.push((end, bytes));
         end = tail.last().map_or(end, |(at, bytes)| at + bytes.len() as u64);
     }
-    let (symbols, first_global, names) = symbols(&image, &program, first_own)?;
+    let (symbols, first_global, symbol_names) = symbols(&image, &program, first_own)?;
     end = up(end, 8);
     let link = sections.len() as u32 + 1;
     let name = named(&mut section_names, b".symtab");
@@ -654,7 +824,7 @@ pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Resu
     ));
     tail.push((end, symbols));
     end = tail.last().map_or(end, |(at, bytes)| at + bytes.len() as u64);
-    for (title, bytes) in [(b".strtab".as_slice(), names), (b".shstrtab", Vec::new())] {
+    for (title, bytes) in [(b".strtab".as_slice(), symbol_names), (b".shstrtab", Vec::new())] {
         let name = named(&mut section_names, title);
         let bytes = if title == b".shstrtab" { section_names.clone() } else { bytes };
         sections.push(section((name, elf::SHT_STRTAB, 0), (0, end, bytes.len() as u64), (0, 0, 1, 0)));
@@ -669,12 +839,9 @@ pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Resu
     header.e_shnum.set(LE, sections.len() as u16);
     header.e_shstrndx.set(LE, sections.len() as u16 - 1);
 
-    // A program that runs keeps its file, so the new one takes the place of its name.
-    let partial = executable.with_extension(format!("{}.partial", std::process::id()));
     let written = (|| -> std::io::Result<()> {
-        let mut file: File =
-            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o755).open(&partial)?;
-        file.write_all(&image.bytes[..image.ends as usize])?;
+        let copy = copy?;
+        let file = &copy.file;
         file.write_all_at(bytes_of(&header), 0)?;
         file.write_all_at(&main.to_le_bytes(), slot as u64)?;
         let headers: Vec<u8> = headers.iter().flat_map(|header| bytes_of(header).to_vec()).collect();
@@ -689,16 +856,11 @@ pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Resu
         }
         let sections: Vec<u8> = sections.iter().flat_map(|section| bytes_of(section).to_vec()).collect();
         file.write_all_at(&sections, end)?;
-        drop(file);
 
-        std::fs::rename(&partial, executable)
+        copy.named(executable)
     })();
 
-    written.map_err(|error| {
-        let _ = std::fs::remove_file(&partial);
-
-        error.to_string()
-    })
+    written.map_err(|error| error.to_string())
 }
 
 fn place_segment(header: &mut Segment, at: u64, length: u64) {
@@ -736,10 +898,10 @@ fn section(
 fn symbols(image: &Image, program: &Program<'_>, first: usize) -> Result<(Vec<u8>, u32, Vec<u8>), String> {
     let size = size_of::<Symbol>();
     let locals = image.first_global as usize * size;
-    let (local, global) = image.symbols.split_at_checked(locals).ok_or("the image's symbols are cut off")?;
-    let mut written = Vec::with_capacity(image.symbols.len() + 4096 * size);
+    let (local, global) = image.symbols().split_at_checked(locals).ok_or("the image's symbols are cut off")?;
+    let mut written = Vec::with_capacity(image.symbols().len() + 4096 * size);
     written.extend(local);
-    let mut names = image.names.clone();
+    let mut names = image.names().to_vec();
     for part in &program.parts {
         for symbol in part.symbols {
             if !matches!(symbol.st_type(), elf::STT_FUNC | elf::STT_OBJECT) {
@@ -763,45 +925,4 @@ fn symbols(image: &Image, program: &Program<'_>, first: usize) -> Result<(Vec<u8
     written.extend(global);
 
     Ok((written, count, names))
-}
-
-/// Each symbol that an object of the program names and none of them defines.
-fn asked(program: &Program<'_>) -> BTreeSet<Vec<u8>> {
-    let symbols = || program.parts.iter().flat_map(|part| part.symbols.iter().map(move |symbol| (part, symbol)));
-    let is_missing = |symbol: &Symbol| symbol.st_shndx(LE) == elf::SHN_UNDEF;
-    let defined: HashSet<&[u8]> = symbols()
-        .filter(|(_, symbol)| !is_missing(symbol) && symbol.st_bind() != elf::STB_LOCAL)
-        .map(|(part, symbol)| part.name(symbol))
-        .collect();
-
-    symbols()
-        .filter(|(_, symbol)| is_missing(symbol))
-        .map(|(part, symbol)| part.name(symbol))
-        .filter(|name| !name.is_empty() && !defined.contains(name))
-        .map(<[u8]>::to_vec)
-        .collect()
-}
-
-/// The symbols of the image that the program `asked` for, and the slot for its `main`.
-fn exported(image: &Image, asked: &BTreeSet<Vec<u8>>) -> Result<Exported, String> {
-    let count = image.symbols.len() / size_of::<Symbol>();
-    let (symbols, _) =
-        slice_from_bytes::<Symbol>(&image.symbols, count).map_err(|()| "the image's symbols are cut off")?;
-    let mut found = Exported::default();
-    // lld writes a hidden symbol as a local one, and a symbol of one object alone may have the name of another's.
-    let (local, global) = symbols.split_at_checked(image.first_global as usize).unwrap_or((symbols, &[]));
-    for symbol in global.iter().chain(local) {
-        if symbol.st_shndx(LE) == elf::SHN_UNDEF || !matches!(symbol.st_name(LE), 1..) {
-            continue;
-        }
-        let from = image.names.get(symbol.st_name(LE) as usize..).unwrap_or_default();
-        let name = from.split(|byte| *byte == 0).next().unwrap_or_default();
-        let hidden = symbol.st_visibility() == elf::STV_HIDDEN;
-        if (asked.contains(name) || name == SLOT.as_bytes()) && (symbol.st_bind() != elf::STB_LOCAL || hidden) {
-            let held = (symbol.st_value(LE), symbol.st_type() == elf::STT_TLS);
-            found.symbols.entry(name.to_vec()).or_insert(held);
-        }
-    }
-
-    Ok(found)
 }

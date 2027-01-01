@@ -6,6 +6,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::hash_map::Entry;
+use std::iter::repeat_with;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -101,7 +102,9 @@ use mago_word::empty_word;
 use mago_word::word;
 
 use super::IncrementalAnalysisService;
+use super::READ_TOGETHER;
 use super::codex::LibraryCodex;
+use super::locked;
 use crate::error::OrchestratorError;
 use crate::service::phase::Phase;
 
@@ -554,11 +557,6 @@ impl LawChecks {
         self.reach = if whole { stored.reach } else { None };
     }
 
-    /// Forgets every check.
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
     /// The checks' blob in `objects`, and the name of the reach one compile made each of them over, when one did: the
     /// store's own blob when the service changed none of its checks, else one `batch` writes, unless there's no check.
     ///
@@ -925,13 +923,18 @@ type PathId = u32;
 /// there, spec section 27, or all zero for an input that holds while its stamp does.
 type InputPath = (PathId, [u8; 16]);
 
+/// How many files a thread stamps at the least. A stamp takes a microsecond or two, and a thread that wakes for one
+/// takes longer than that.
+pub const STAMPED_TOGETHER: usize = 64;
+
 /// The stamp `stamp` gives each of `paths`, each by its id, taken at once, or an all-zero stamp where no file is. The
 /// first path in order that can't be stamped fails them all.
 fn stamp_each(
     stamp: &(impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync),
     paths: Vec<(PathId, &[u8])>,
 ) -> Result<HashMap<PathId, Input>, DatabaseError> {
-    let stamped: Vec<Result<Option<Input>, DatabaseError>> = paths.par_iter().map(|(_, path)| stamp(path)).collect();
+    let stamped: Vec<Result<Option<Input>, DatabaseError>> =
+        paths.par_iter().with_min_len(STAMPED_TOGETHER).map(|(_, path)| stamp(path)).collect();
 
     paths
         .into_iter()
@@ -1117,10 +1120,10 @@ impl IncrementalAnalysisService {
     /// The law reach of the analysis the service holds, whose declarations are named `declarations`, as
     /// [`IncrementalAnalysisService::answered`] gives it: a walk of [`Reach::new`] reads the declarations and the
     /// native references alone.
-    fn reach(&mut self, declarations: ObjectId) -> Arc<Reach> {
+    fn reach(&self, declarations: ObjectId) -> Arc<Reach> {
         let held = self.answered(
             declarations,
-            self.reach.as_ref(),
+            locked(&self.reach).as_ref(),
             |store| store.reach,
             Vec::new(),
             || {
@@ -1134,7 +1137,7 @@ impl IncrementalAnalysisService {
             },
         );
         let reach = Arc::clone(&held.answer);
-        self.reach = Some(held);
+        *locked(&self.reach) = Some(held);
 
         reach
     }
@@ -1171,7 +1174,7 @@ impl IncrementalAnalysisService {
     fn cascade(&self, declarations: ObjectId) -> super::Held<ReachedFiles> {
         self.answered(
             declarations,
-            self.reached_files.as_ref(),
+            locked(&self.reached_files).as_ref(),
             |store| store.reached_files,
             self.plugin_reads_name(),
             || {
@@ -1505,7 +1508,7 @@ impl IncrementalAnalysisService {
     /// `stamp` or `check` fails.
     #[allow(clippy::too_many_arguments)]
     pub fn compile<Written>(
-        &mut self,
+        &self,
         folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: impl FnOnce(
@@ -1538,7 +1541,7 @@ impl IncrementalAnalysisService {
     where
         Written: Send,
     {
-        self.lowered_ahead = None;
+        self.lowered_ahead = Mutex::default();
         let unchecked = None::<NoLawCheck>;
         let none_refused = |_| IssueCollection::default();
         self.compile_checking(folder, stamp, unchecked, standard_library, none_refused)
@@ -1546,7 +1549,7 @@ impl IncrementalAnalysisService {
 
     #[allow(clippy::too_many_arguments)]
     fn compile_checking<Written>(
-        &mut self,
+        &self,
         folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: Option<
@@ -1573,7 +1576,7 @@ impl IncrementalAnalysisService {
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
-        let ahead = if check.is_some() { self.lowered_ahead.take() } else { None };
+        let ahead = if check.is_some() { locked(&self.lowered_ahead).take() } else { None };
         let (mut lowerings, ahead) = match ahead {
             Some(Ahead { lowerings, errors, lowered, forms }) => (lowerings, Some((errors, lowered, forms))),
             None => (Vec::new(), None),
@@ -1665,7 +1668,8 @@ impl IncrementalAnalysisService {
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-        self.reached_files = Some(self.cascade(declarations));
+        let reached = self.cascade(declarations);
+        *locked(&self.reached_files) = Some(reached);
         let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
@@ -1783,7 +1787,7 @@ impl IncrementalAnalysisService {
         )?;
         write.end();
         if let Some((errors, lowered, forms)) = made_ahead {
-            self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
+            *locked(&self.lowered_ahead) = Some(Ahead { lowerings, errors, lowered, forms });
         }
 
         Ok(compiled)
@@ -1793,7 +1797,7 @@ impl IncrementalAnalysisService {
     /// file's check, and gives the issues of each file whose law is not proved.
     #[allow(clippy::too_many_arguments)]
     fn check_laws<Written>(
-        &mut self,
+        &self,
         check: impl FnOnce(
             Vec<Arc<Translation>>,
             &Reach,
@@ -1856,10 +1860,8 @@ impl IncrementalAnalysisService {
         // reaches, until the next analysis replaces it all, so every other file's goes before the compile stamps and
         // writes.
         let (_, reached_by_laws) = self.law_reach(reach);
-        for (file_id, state) in &mut self.file_states {
-            if !reached_by_laws.contains(file_id) && state.lowering_input.is_some() {
-                state.release_lowering_input();
-            }
+        for (_, state) in self.file_states.iter().filter(|(file_id, _)| !reached_by_laws.contains(*file_id)) {
+            state.lowering_input.release();
         }
         // A file the last analysis kept no lowering input for is analyzed again against the codebase that analysis saw,
         // so it sends the provider requests that analysis sent, and every read their answers rest on is one the
@@ -1907,12 +1909,13 @@ impl IncrementalAnalysisService {
         let (law_files, _) = self.law_reach(reach);
         let checked_again =
             |law_file: FileId| reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
-        match &mut self.checked_laws.stored {
+        let checked_laws = &mut *locked(&self.checked_laws);
+        match &mut checked_laws.stored {
             Some(stored)
                 if stored.reach == Some(declarations) && !law_files.iter().any(|law_file| checked_again(*law_file)) =>
             {
                 stored.analyzed.clear();
-                self.checked_laws.held.clear();
+                checked_laws.held.clear();
             }
             _ => {
                 let held = law_files
@@ -1926,7 +1929,7 @@ impl IncrementalAnalysisService {
                         (law_file, CheckedLaw::new(refusals, reach, law_file))
                     })
                     .collect();
-                self.checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
+                *checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
             }
         }
         laws.end();
@@ -3111,8 +3114,11 @@ impl IncrementalAnalysisService {
                     states.len()
                 );
                 self.count(|work| work.summaries_read += unread);
-                let read: Vec<&Arc<[EffectSummary]>> =
-                    states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
+                let read: Vec<&Arc<[EffectSummary]>> = states
+                    .par_iter()
+                    .with_min_len(READ_TOGETHER)
+                    .map(|(_, state)| state.effect_summaries.read(objects))
+                    .collect();
                 let names: Vec<SummaryName> = states
                     .iter()
                     .zip(&read)
@@ -3177,7 +3183,7 @@ impl IncrementalAnalysisService {
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, or when re-analyzing a library file fails.
     pub fn library_codex(
-        &mut self,
+        &self,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<LibraryCodex, OrchestratorError> {
         let mut forms = self.lowered_library_forms(refusing)?;
@@ -3313,8 +3319,9 @@ impl IncrementalAnalysisService {
     /// hosts gave included.
     pub fn kept_issues(&mut self) -> IssueCollection {
         let mut issues = self.issues_over(self.hosted.as_ref());
-        self.checked_laws.read();
-        issues.extend(self.checked_laws.held.values().flat_map(|checked| checked.refusals.iter().cloned()));
+        let mut checked_laws = locked(&self.checked_laws);
+        checked_laws.read();
+        issues.extend(checked_laws.held.values().flat_map(|checked| checked.refusals.iter().cloned()));
 
         issues
     }
@@ -3345,17 +3352,18 @@ impl IncrementalAnalysisService {
         let laws = Phase::start("laws");
         let reach = self.reach(self.declarations_name());
         let (law_files, _) = self.law_reach(&reach);
-        self.checked_laws.read();
-        let before = self.checked_laws.held.len();
-        self.checked_laws.held.retain(|law_file, _| law_files.contains(law_file));
+        let mut checked_laws = locked(&self.checked_laws);
+        checked_laws.read();
+        let before = checked_laws.held.len();
+        checked_laws.held.retain(|law_file, _| law_files.contains(law_file));
         let held = law_files.len();
         let unchecked: Vec<FileId> = law_files
             .into_iter()
-            .filter(|law_file| !self.checked_laws.held.contains_key(law_file))
+            .filter(|law_file| !checked_laws.held.contains_key(law_file))
             .filter(|law_file| in_scope(*law_file) || reach.files(*law_file).iter().any(|file| in_scope(*file)))
             .collect();
-        if !unchecked.is_empty() || self.checked_laws.held.len() != before {
-            self.checked_laws.reach = None;
+        if !unchecked.is_empty() || checked_laws.held.len() != before {
+            checked_laws.reach = None;
         }
         self.count(|work| work.checked_law_files.extend(unchecked.iter().copied()));
         tracing::debug!("Checked the laws of {} of {held} law files.", unchecked.len());
@@ -3392,13 +3400,12 @@ impl IncrementalAnalysisService {
                 .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
             for law_file in unchecked {
                 let refusals = refused.remove(&law_file).unwrap_or_default();
-                self.checked_laws.held.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));
+                checked_laws.held.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));
             }
         }
         laws.end();
 
-        Ok(self
-            .checked_laws
+        Ok(checked_laws
             .held
             .iter()
             .filter(|(_, checked)| !checked.refusals.is_empty())
@@ -3408,8 +3415,8 @@ impl IncrementalAnalysisService {
 
     /// Forgets each law file's check that the last pass made stale: one whose law file, or a file its laws reached, it
     /// analyzed again.
-    pub(super) fn forget_checked_laws(&mut self) {
-        self.checked_laws.forget(&self.analyzed_files, &HashSet::default());
+    pub(super) fn forget_checked_laws(&self) {
+        locked(&self.checked_laws).forget(&self.analyzed_files, &HashSet::default());
     }
 
     /// The workspace's own files that state a law, whose laws [`Self::law_refusals`] refuses, and each file those laws
@@ -3501,7 +3508,7 @@ impl IncrementalAnalysisService {
         let forms = InlineForms::default();
         let next = AtomicUsize::new(0);
         let threads = rayon::current_num_threads().min(files.len()).max(1);
-        let mut kept: Vec<Held> = (0..files.len()).map(|_| Held::default()).collect();
+        let mut kept: Vec<Held> = repeat_with(Held::default).take(files.len()).collect();
         // Each file's place, which the one thread that checks the file takes.
         let places: Vec<Mutex<Option<&mut Held>>> = kept.iter_mut().map(|held| Mutex::new(Some(held))).collect();
         let take = || {
@@ -3570,7 +3577,8 @@ impl IncrementalAnalysisService {
                     // A thread ends before the last question only when it panicked, which leaves its files unanswered.
                     let _ = sender.send(Arc::clone(&question));
                 }
-                let mut given: Vec<Option<Result<Answer, IssueCollection>>> = (0..files.len()).map(|_| None).collect();
+                let mut given: Vec<Option<Result<Answer, IssueCollection>>> =
+                    repeat_with(|| None).take(files.len()).collect();
                 for _ in 0..files.len() {
                     let (index, answered) = answers
                         .recv()
@@ -3714,12 +3722,16 @@ impl IncrementalAnalysisService {
         );
         let mut namespace_classes: Vec<Word> = names.namespace_classes().map(mago_word::word).collect();
         namespace_classes.sort();
-        let kept = self
-            .file_states
-            .get(&file.id)
-            .and_then(|state| Some((state.lowering_input.as_ref()?, state.reaches_extension)));
+        let lent = self.lent_inputs.as_ref().filter(|_| !self.analyzed_files.contains(&file.id));
+        let kept = match lent {
+            Some(lent) => lent.get(&file.id).cloned(),
+            None => self
+                .file_states
+                .get(&file.id)
+                .and_then(|state| Some((state.lowering_input.get()?, state.reaches_extension))),
+        };
         let (input, reaches_extension) = match kept {
-            Some(kept) => kept,
+            Some((kept, reaches)) => (&**held.input.get_or_init(|| kept), reaches),
             None if issues.is_empty() && program.errors.is_empty() => {
                 self.count(|work| {
                     work.analyzed_to_lower.insert(file.id);
@@ -3731,9 +3743,9 @@ impl IncrementalAnalysisService {
                     self.file_analyzer(arena, file, &names, session).analyze_with_artifacts(program, &mut result)?;
                 let reaches = super::reaches_extension(&self.codebase, &result.symbol_references);
 
-                (held.input.get_or_init(|| artifacts.into_lowering_input()), reaches)
+                (&**held.input.get_or_init(|| Arc::new(artifacts.into_lowering_input())), reaches)
             }
-            None => (held.input.get_or_init(LoweringInput::default), false),
+            None => (&**held.input.get_or_init(Arc::default), false),
         };
         held.reads.set((namespace_classes, reaches_extension));
 
@@ -3745,12 +3757,11 @@ impl IncrementalAnalysisService {
     }
 }
 
-/// What a checked program reads: the arena its tree lies in, and the analysis its lowering reads when the last analysis
-/// kept none.
+/// What a checked program reads: the arena its tree lies in, and the analysis its lowering reads.
 #[derive(Default)]
 struct Held {
     arena: LocalArena,
-    input: OnceCell<LoweringInput>,
+    input: OnceCell<Arc<LoweringInput>>,
     /// The class-likes of its own namespace the file names, and whether its code reaches an extension.
     reads: Cell<(Vec<Word>, bool)>,
 }

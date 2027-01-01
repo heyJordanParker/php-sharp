@@ -4,6 +4,7 @@
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
+use std::fmt::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
@@ -11,19 +12,25 @@ use std::sync::atomic::Ordering;
 
 use inkwell::AddressSpace;
 use inkwell::GlobalVisibility;
+use inkwell::IntPredicate;
 use inkwell::builder::BuilderError;
 use inkwell::context::Context;
 use inkwell::llvm_sys::prelude::LLVMContextRef;
 use inkwell::llvm_sys::prelude::LLVMModuleRef;
-use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
 use inkwell::targets::TargetMachine;
+use inkwell::targets::TargetTriple;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
+use inkwell::values::BasicValueEnum;
 use mago_hash::HashMap;
+use mago_hash::HashSet;
+use rayon::iter::IndexedParallelIterator;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::ParallelIterator;
 
 use super::Effort;
 use super::Holds;
@@ -90,15 +97,13 @@ impl Drop for Units {
 fn compile(units: &Units, index: usize, effort: Effort) -> Result<Written, String> {
     let (_, machine) = machine(effort)?;
     let context = Context::create();
-    // SAFETY: the split outlives every unit's thread, and the module joins the context it was read into.
-    let module = unsafe {
-        let read = sharp_split_unit(units.0, index, context.raw());
-        if read.is_null() {
-            return Err(format!("LLVM can't read the unit {index}."));
-        }
-
-        Module::new(read)
-    };
+    // SAFETY: the split outlives every unit's thread.
+    let read = unsafe { sharp_split_unit(units.0, index, context.raw()) };
+    if read.is_null() {
+        return Err(format!("LLVM can't read the unit {index}."));
+    }
+    // SAFETY: the module joins the context it was read into.
+    let module = unsafe { Module::new(read) };
 
     finished(&module, &machine, effort, true)
 }
@@ -162,7 +167,7 @@ pub(super) fn write(
 
     let functions: Vec<trace::Sampled> =
         written.iter_mut().flat_map(|unit| std::mem::take(&mut unit.functions)).collect();
-    let table = table(listed, &functions, effort)?;
+    let table = trace::object(listed, &functions)?;
 
     let mut members: Vec<(CString, &[u8])> = Vec::new();
     for (index, unit) in written.iter().enumerate() {
@@ -222,26 +227,48 @@ pub(crate) fn start_object(slot: &str) -> Result<Vec<u8>, String> {
     Ok(object.as_slice().to_vec())
 }
 
-/// The object of the table of `functions`.
-fn table(
-    listed: &HashMap<String, trace::Listed>,
-    functions: &[trace::Sampled],
-    effort: Effort,
-) -> Result<MemoryBuffer<'static>, String> {
-    let (triple, machine) = machine(effort)?;
+/// Writes the code of one small function, which nothing keeps, so the compiler is in memory and ready once an edit's own
+/// code is there to write.
+pub fn warm_up() {
+    let Ok((triple, machine)) = machine(Effort::Build) else { return };
     let context = Context::create();
-    let table = context.create_module("trace");
-    table.set_triple(&triple);
-    table.set_data_layout(&machine.get_target_data().get_data_layout());
-    trace::write(listed, &context, &table, functions)?;
+    let module = context.create_module("warm-up");
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let number = context.i64_type();
+    let kind = number.fn_type(&[number.into()], false);
+    let (called, function) = (module.add_function("called", kind, None), module.add_function("warm", kind, None));
+    let builder = context.create_builder();
+    let [entry, more, end] = ["entry", "more", "end"].map(|name| context.append_basic_block(function, name));
+    let write = || -> Result<(), BuilderError> {
+        let given = function.get_first_param().map_or_else(|| number.const_zero(), BasicValueEnum::into_int_value);
+        builder.position_at_end(entry);
+        let is_more = builder.build_int_compare(IntPredicate::SGT, given, number.const_int(1, false), "")?;
+        builder.build_conditional_branch(is_more, more, end)?;
+        builder.position_at_end(more);
+        builder.build_call(called, &[given.into()], "")?;
+        builder.build_unconditional_branch(end)?;
+        builder.position_at_end(end);
+        builder.build_return(Some(&given))?;
 
-    machine.write_to_memory_buffer(&table, FileType::Object).map_err(|message| message.to_string())
+        Ok(())
+    };
+    if write().is_ok() {
+        let _ = finished(&module, &machine, Effort::Build, false);
+    }
+}
+
+/// One object of a program that compiles in parts: its file, and what the file holds.
+#[derive(Debug, Clone)]
+pub struct Object {
+    pub path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// A part of a program as its object's folder keeps it beside the object: whether it calls anything by its name, then
 /// what its debug information says of each function.
 struct Kept {
-    object: PathBuf,
+    object: Object,
     by_name: bool,
     functions: Vec<trace::Sampled>,
     listed: Vec<(String, trace::Listed)>,
@@ -253,19 +280,61 @@ const KEPT: usize = 4;
 
 /// The paths of the object and of what is kept beside it of the part with this key.
 fn paths(folder: &Path, key: &[u8]) -> (PathBuf, PathBuf) {
-    let name: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = key.iter().fold(String::new(), |mut name, byte| {
+        let _ = write!(name, "{byte:02x}");
+
+        name
+    });
 
     (folder.join(format!("{name}.o")), folder.join(format!("{name}.said")))
 }
 
 /// The part an earlier build left in `folder` under `key`.
 fn kept(folder: &Path, key: &[u8]) -> Option<Kept> {
-    let (object, beside) = paths(folder, key);
+    let (path, beside) = paths(folder, key);
     let bytes = std::fs::read(beside).ok()?;
     let (by_name, rest) = bytes.split_first()?;
     let (functions, listed) = trace::said(rest)?;
+    let object = Object { bytes: std::fs::read(&path).ok()?, path };
 
-    object.is_file().then_some(Kept { object, by_name: *by_name != 0, functions, listed })
+    Some(Kept { object, by_name: *by_name != 0, functions, listed })
+}
+
+/// The key of what the parts share. It holds the names of the program where any of them calls by one.
+fn shared_key(parts: &Parts, by_name: bool) -> Vec<u8> {
+    [parts.shared.as_slice(), &[u8::from(by_name)]].concat()
+}
+
+/// The parts of a program that a folder holds, by their keys.
+#[derive(Default)]
+pub struct Held(HashMap<Vec<u8>, Kept>);
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("Held").field(&self.0.len()).finish()
+    }
+}
+
+impl Held {
+    /// Reads each of the `parts`, and what they share, that an earlier build left in `folder`.
+    #[must_use]
+    pub fn read(parts: &Parts, folder: &Path) -> Self {
+        let keys = parts.parts.iter().map(|part| part.key.to_vec());
+        let keys: Vec<Vec<u8>> = keys.chain([false, true].map(|by_name| shared_key(parts, by_name))).collect();
+
+        let read = keys.into_par_iter().with_min_len(crate::record::READ_TOGETHER);
+
+        Self(read.filter_map(|key| kept(folder, &key).map(|kept| (key, kept))).collect())
+    }
+
+    /// Whether it holds each of the `parts` but those at `except`, and what they share.
+    #[must_use]
+    pub fn holds(&self, parts: &Parts, except: &[usize]) -> bool {
+        let mut others = parts.parts.iter().enumerate().filter(|(place, _)| !except.contains(place));
+        let is_shared = [false, true].iter().any(|by_name| self.0.contains_key(&shared_key(parts, *by_name)));
+
+        is_shared && others.all(|(_, part)| self.0.contains_key(part.key.as_slice()))
+    }
 }
 
 /// Writes `bytes` to `path` in one step, so a build that is stopped leaves no half of a file.
@@ -281,13 +350,12 @@ fn write_part(
     program: &Program,
     settings: Option<&[u8]>,
     holds: &Holds<'_>,
-    effort: Effort,
+    (triple, machine): &(TargetTriple, TargetMachine),
     (folder, key): (&Path, &[u8]),
 ) -> Result<Kept, String> {
-    let (triple, machine) = machine(effort)?;
     let context = Context::create();
     let module = context.create_module(PART);
-    module.set_triple(&triple);
+    module.set_triple(triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let traces = emit(&context, &module, program, settings, holds).map_err(|failure| failure.0)?;
     if cfg!(debug_assertions) {
@@ -295,55 +363,60 @@ fn write_part(
     }
     let by_name = calls_by_name(&module);
     let listed = traces.into_listed();
-    let written = finished(&module, &machine, effort, false)?;
-    let (object, beside) = paths(folder, key);
-    write_whole(&object, &written.object)?;
+    let written = finished(&module, machine, Effort::Build, false)?;
+    let (path, beside) = paths(folder, key);
+    write_whole(&path, &written.object)?;
     let mut bytes = vec![u8::from(by_name)];
     trace::say(&written.functions, &listed, &mut bytes);
     write_whole(&beside, &bytes)?;
 
+    let object = Object { path, bytes: written.object };
+
     Ok(Kept { object, by_name, functions: written.functions, listed: listed.into_iter().collect() })
 }
 
-/// Whether `folder` holds the object of each of the `parts` but those at `except`, and of what they share.
-pub(super) fn holds(parts: &Parts, except: &[usize], folder: &Path) -> bool {
-    let others = parts.parts.iter().enumerate().filter(|(place, _)| !except.contains(place));
-    let keys = others.map(|(_, part)| part.key.to_vec());
-    // What they share has one of two keys, as any of them calls by a name or none does.
-    let shared = [0, 1].map(|by_name| paths(folder, &[parts.shared.as_slice(), &[by_name]].concat()).0.is_file());
-
-    keys.into_iter().all(|key| paths(folder, &key).0.is_file()) && shared.contains(&true)
-}
-
-/// Writes the object of each part whose key `folder` holds none for, and gives the objects of the whole program. What
+/// Writes the object of each part that `held` holds none of into `folder`, and gives those of the whole program. What
 /// the parts share is written only where `is_whole` says the program holds the code of every function.
 pub(super) fn write_parts(
     program: &Program,
     settings: Option<&[u8]>,
     parts: &Parts,
     is_whole: bool,
-    folder: &Path,
-) -> Result<Vec<PathBuf>, String> {
-    let effort = Effort::Build;
+    (folder, mut held): (&Path, Held),
+) -> Result<Vec<Object>, String> {
     std::fs::create_dir_all(folder).map_err(|error| format!("{} could not be made: {error}.", folder.display()))?;
-    let mut all: Vec<Option<Kept>> = parts.parts.iter().map(|part| kept(folder, &part.key)).collect();
+    let mut all: Vec<Option<Kept>> = parts.parts.iter().map(|part| held.0.remove(part.key.as_slice())).collect();
     // The longest first, so no thread starts on one when the others are done.
     let mut missing: Vec<usize> = (0..all.len()).filter(|index| all[*index].is_none()).collect();
     missing.sort_by_key(|index| std::cmp::Reverse(parts.parts[*index].functions.len()));
+    // What the parts share is as long as the longest of them. Few programs call anything by its name, so it is written
+    // beside them as if none did.
+    let shares = [false, true].map(|by_name| shared_key(parts, by_name));
+    let is_guessed = is_whole && !shares.iter().any(|key| held.0.contains_key(key));
+    let jobs: Vec<Option<usize>> =
+        is_guessed.then_some(None).into_iter().chain(missing.into_iter().map(Some)).collect();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
-    let work = || -> Result<Vec<(usize, Kept)>, String> {
+    let work = || -> Result<Vec<(Option<usize>, Kept)>, String> {
         let mut written = Vec::new();
-        while let Some(&index) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let part = &parts.parts[index];
-            let holds = Holds::Code { parts, functions: &part.functions };
-            written.push((index, write_part(program, settings, &holds, effort, (folder, &part.key))?));
+        // What the machine is takes about as long to work out as a small part does to compile.
+        let machine = machine(Effort::Build)?;
+        while let Some(&job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (holds, key) = match job {
+                Some(index) => {
+                    let part = &parts.parts[index];
+
+                    (Holds::Code { parts, functions: &part.functions }, part.key.as_slice())
+                }
+                None => (Holds::Shared { parts, by_name: false }, shares[0].as_slice()),
+            };
+            written.push((job, write_part(program, settings, &holds, &machine, (folder, key))?));
         }
 
         Ok(written)
     };
     std::thread::scope(|scope| -> Result<(), String> {
-        let running = (1..cores.min(missing.len()))
+        let running = (1..cores.min(jobs.len()))
             .map(|index| std::thread::Builder::new().name(format!("native-part-{index}")).spawn_scoped(scope, work))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
@@ -351,57 +424,63 @@ pub(super) fn write_parts(
         for thread in running {
             written.extend(thread.join().map_err(|_| "A part's compile ended early.".to_owned())??);
         }
-        for (index, part) in written {
-            all[index] = Some(part);
+        for (job, part) in written {
+            match job {
+                Some(index) => all[index] = Some(part),
+                None => {
+                    held.0.insert(shares[0].clone(), part);
+                }
+            }
         }
 
         Ok(())
     })?;
     let mut all: Vec<Kept> = all.into_iter().flatten().collect();
 
-    // What the parts share holds the names of the program where any of them calls by one.
     let by_name = all.iter().any(|part| part.by_name);
-    let key = [parts.shared.as_slice(), &[u8::from(by_name)]].concat();
-    all.push(match kept(folder, &key) {
-        Some(shared) => shared,
+    let key = &shares[usize::from(by_name)];
+    all.push(match held.0.remove(key) {
+        Some(kept) => kept,
         None if !is_whole => return Err("What the parts share is not written yet.".to_owned()),
-        None => write_part(program, settings, &Holds::Shared { parts, by_name }, effort, (folder, &key))?,
+        None => {
+            let holds = Holds::Shared { parts, by_name };
+
+            write_part(program, settings, &holds, &machine(Effort::Build)?, (folder, key))?
+        }
     });
-    let mut objects: Vec<PathBuf> = all.iter().map(|part| part.object.clone()).collect();
-    objects.push(write_table(&mut all, effort, folder)?);
+    let table = write_table(&mut all, folder)?;
+    let mut objects: Vec<Object> = all.into_iter().map(|part| part.object).collect();
+    objects.push(table);
     forget(folder, &objects);
 
     Ok(objects)
 }
 
+/// The name of the object of the trace table of all the parts, which each build writes.
+const TABLE_OBJECT: &str = "table.o";
+
 /// Writes the object of the trace table of all the parts.
-fn write_table(all: &mut [Kept], effort: Effort, folder: &Path) -> Result<PathBuf, String> {
-    let mut said = Vec::new();
-    for part in all.iter() {
-        said.extend(part.object.as_os_str().as_encoded_bytes());
-    }
-    let (path, _) = paths(folder, &xxhash_rust::xxh3::xxh3_128(&said).to_be_bytes());
-    if path.is_file() {
-        return Ok(path);
-    }
+fn write_table(all: &mut [Kept], folder: &Path) -> Result<Object, String> {
     let functions: Vec<trace::Sampled> = all.iter_mut().flat_map(|part| std::mem::take(&mut part.functions)).collect();
     let listed: HashMap<String, trace::Listed> =
         all.iter_mut().flat_map(|part| std::mem::take(&mut part.listed)).collect();
-    write_whole(&path, table(&listed, &functions, effort)?.as_slice())?;
+    let (path, bytes) = (folder.join(TABLE_OBJECT), trace::object(&listed, &functions)?);
+    write_whole(&path, &bytes)?;
 
-    Ok(path)
+    Ok(Object { path, bytes })
 }
 
 /// Deletes the objects no build used for the longest, once the folder holds [`KEPT`] for each of `linked`.
-fn forget(folder: &Path, linked: &[PathBuf]) {
+fn forget(folder: &Path, linked: &[Object]) {
     let held: Vec<PathBuf> =
         std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
     if held.len() <= linked.len() * 2 * KEPT {
         return;
     }
+    let linked: HashSet<&Path> = linked.iter().map(|object| object.path.as_path()).collect();
     let mut old: Vec<(std::time::SystemTime, PathBuf)> = held
         .into_iter()
-        .filter(|path| !linked.contains(&path.with_extension("o")))
+        .filter(|path| !linked.contains(path.with_extension("o").as_path()))
         .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
         .collect();
     old.sort();

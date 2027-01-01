@@ -146,6 +146,7 @@ impl<'config> DatabaseLoader<'config> {
         let mut read = listing
             .files
             .par_iter()
+            .with_min_len(READ_TOGETHER)
             .filter_map(|listed| {
                 self.read(&listing.workspace, listed).map(|file| file.map(|file| (file, listed.specificities)))
             })
@@ -1072,6 +1073,9 @@ pub const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
 /// The nearest `composer.json` of each directory already looked up, so each one is read once.
 pub type Manifests = HashMap<PathBuf, Option<Arc<Manifest>>>;
+
+/// How many files a thread reads at the least, which takes longer than the thread takes to wake.
+const READ_TOGETHER: usize = 16;
 
 /// What a file's nearest `composer.json` says about it.
 #[derive(Debug, Default)]

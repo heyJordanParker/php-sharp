@@ -19,6 +19,7 @@ use crate::diff::CodebaseDiff;
 use crate::identifier::function_like::FunctionLikeIdentifier;
 use crate::identifier::method::MethodIdentifier;
 use crate::metadata::CodebaseMetadata;
+use crate::metadata::shared::Flagged;
 use crate::symbol::SymbolIdentifier;
 
 /// Represents the source of a reference, distinguishing between top-level symbols
@@ -696,6 +697,8 @@ impl<'references> SymbolReferenceParts<'references> {
         file_sets(|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
     }
 }
+
+impl Flagged for SymbolReferences {}
 
 impl SymbolReferences {
     /// Creates a new, empty `SymbolReferences` collection.

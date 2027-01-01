@@ -8,6 +8,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use crate::llvm::Object;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use mago_hash::HashSet;
+
 unsafe extern "C" {
     fn sharp_lld(arguments: *const *const c_char, count: usize) -> c_int;
 }
@@ -68,38 +72,94 @@ impl Library {
     }
 }
 
-/// Links `objects` as [`link()`] does, onto an image of the runtime where this platform has one, which takes a fraction
-/// of the time. The folder `images` keeps the image for the next link, under a name that says what it was made of and by
-/// which `compiler`. The executable holds no lines of the runtime's own code.
+/// Links `objects` as [`link()`] does, onto an image of the runtime where this platform has one.
+///
+/// That takes a fraction of the time. The folder `images` keeps the image for the next link, under a name that says what
+/// it was made of and by which `compiler`. The executable holds no lines of the runtime's own code.
 ///
 /// # Errors
 ///
 /// As [`link()`].
 pub fn link_onto_image(
-    objects: &[PathBuf],
+    objects: &[Object],
     runtime: &Path,
     libraries: &[Library],
     system: &System,
     executable: &Path,
     (images, compiler): (&Path, &[u8]),
+    ready: Option<Ready>,
 ) -> Result<(), String> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        let linked = image_of(runtime, libraries, system, (images, compiler))
-            .and_then(|image| crate::image::link(objects, &image, executable));
+        let linked = image_of(runtime, libraries, system, (images, compiler)).and_then(|image| {
+            let ready = ready.filter(|ready| ready.path == image && ready.executable == executable);
+            let ready = ready.map_or_else(|| crate::image::Ready::read(&image, executable), |ready| Ok(ready.image))?;
+
+            crate::image::link(objects, ready, executable)
+        });
         match linked {
             Ok(()) => return Ok(()),
             Err(why) => tracing::debug!("Links with lld, since {why}."),
         }
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let _ = (images, compiler);
+    let _ = (images, compiler, ready);
+    let paths: Vec<PathBuf> = objects.iter().map(|object| object.path.clone()).collect();
 
-    link(objects, runtime, libraries, system, executable)
+    link(&paths, runtime, libraries, system, executable)
 }
 
-/// The path of the image of the runtime, with all of it that links, which is linked when the folder `images` holds none. It is the same for
-/// every program, so a program is the same whatever this machine linked before it.
+/// An image that [`link_onto_image`] may link onto, read before the program it is for is compiled.
+#[derive(Debug)]
+pub struct Ready {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    path: PathBuf,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    executable: PathBuf,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    image: crate::image::Ready,
+}
+
+impl Ready {
+    /// The image of the `runtime` and the `libraries`, for a link into `executable`. None when the folder `images` holds
+    /// no such image.
+    #[must_use]
+    pub fn read(
+        runtime: &Path,
+        libraries: &[Library],
+        executable: &Path,
+        (images, compiler): (&Path, &[u8]),
+    ) -> Option<Self> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let path = image_path(runtime, libraries, (images, compiler)).ok().filter(|path| path.is_file())?;
+            let image = crate::image::Ready::read(&path, executable).ok()?;
+
+            Some(Self { path, executable: executable.to_path_buf(), image })
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (runtime, libraries, executable, images, compiler);
+
+            None
+        }
+    }
+}
+
+/// The path of the image of the runtime and the `libraries` in the folder `images`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn image_path(runtime: &Path, libraries: &[Library], (images, compiler): (&Path, &[u8])) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let held = std::fs::metadata(runtime).map_err(|error| error.to_string())?;
+    let made_of =
+        format!("{compiler:?}{}{}{}{}{libraries:?}", runtime.display(), held.size(), held.mtime(), held.mtime_nsec());
+
+    Ok(images.join(format!("{:032x}.elf", xxhash_rust::xxh3::xxh3_128(made_of.as_bytes()))))
+}
+
+/// The path of the image of the runtime, with all of it that links, which is linked when the folder `images` holds none.
+/// It is the same for every program, so a program is the same whatever this machine linked before it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn image_of(
     runtime: &Path,
@@ -107,14 +167,8 @@ fn image_of(
     system: &System,
     (images, compiler): (&Path, &[u8]),
 ) -> Result<PathBuf, String> {
-    use std::os::unix::fs::MetadataExt;
-
     let told = |error: std::io::Error| error.to_string();
-    let held = std::fs::metadata(runtime).map_err(told)?;
-    let made_of =
-        format!("{compiler:?}{}{}{}{}{libraries:?}", runtime.display(), held.size(), held.mtime(), held.mtime_nsec());
-    let name = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(made_of.as_bytes()));
-    let path = images.join(format!("{name}.elf"));
+    let path = image_path(runtime, libraries, (images, compiler))?;
     if path.is_file() {
         return Ok(path);
     }
@@ -133,25 +187,31 @@ fn image_of(
         .map(std::fs::read)
         .collect::<Result<_, _>>()
         .map_err(told)?;
-    let mut options = vec!["--strip-debug".to_owned()];
-    for name in crate::roots::linkable(&archives, b"sharp_")? {
-        options.push(format!("--undefined={}", String::from_utf8_lossy(&name)));
-    }
-    options.extend(crate::image::CALLED.iter().map(|name| format!("--undefined={name}")));
+    let called = crate::image::CALLED.iter().map(|name| name.as_bytes().to_vec());
+    let names: HashSet<Vec<u8>> = crate::roots::linkable(&archives, b"sharp_")?.into_iter().chain(called).collect();
+    let mut ordered: Vec<&Vec<u8>> = names.iter().collect();
+    ordered.sort_unstable();
+    let asked = ordered.into_iter().map(|name| format!("--undefined={}", String::from_utf8_lossy(name)));
+    let options = std::iter::once("--strip-debug".to_owned()).chain(asked).collect();
 
     std::fs::create_dir_all(images).map_err(told)?;
     let process = std::process::id();
-    let (start, partial) = (images.join(format!("{name}.{process}.o")), images.join(format!("{name}.{process}")));
+    let beside = |ending: &str| path.with_extension(format!("{process}{ending}"));
+    let (start, partial) = (beside(".o"), beside(""));
     std::fs::write(&start, crate::llvm::units::start_object(crate::image::SLOT)?).map_err(told)?;
     let linked = run_lld(std::slice::from_ref(&start), runtime, libraries, system, &partial, options);
     let _ = std::fs::remove_file(&start);
     linked?;
+    // The image takes its name last, as a link that finds it reads its symbols beside it.
+    let exported = beside(".symbols");
+    std::fs::write(&exported, crate::image::export(&partial, &names)?).map_err(told)?;
+    std::fs::rename(&exported, crate::image::exports(&path)).map_err(told)?;
     std::fs::rename(&partial, &path).map_err(told)?;
     // The image of an install that is gone has no other owner.
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(7 * 24);
     for entry in std::fs::read_dir(images).map_err(told)?.flatten() {
         let is_old = entry.metadata().and_then(|held| held.modified()).is_ok_and(|made| made < old);
-        if is_old && entry.path() != path {
+        if is_old && ![path.clone(), crate::image::exports(&path)].contains(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

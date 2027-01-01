@@ -185,6 +185,15 @@ impl LibraryCodex {
         self.metadata.class_like_rows().values().map(|class| (class.original_name, class.file_id))
     }
 
+    /// Each class-like of the library, by its name as written and whether it is PHP#, in order.
+    pub(crate) fn declared(&self) -> Vec<(Word, bool)> {
+        let rows = self.metadata.class_like_rows().values();
+        let mut declared: Vec<(Word, bool)> = rows.map(|class| (class.original_name, class.flags.is_sharp())).collect();
+        declared.sort_unstable();
+
+        declared
+    }
+
     /// Keeps `moved`, which names each file the codex's translations name as [`Translation::relocate`] takes it: the
     /// release wrote them where the library's package is the workspace, and a project installs the package in its own
     /// folder. [`Self::translations`] applies it as it decodes them.
