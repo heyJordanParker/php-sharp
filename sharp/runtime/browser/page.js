@@ -18,17 +18,20 @@ export async function start(source, root = document, more = {}) {
 
   const view = () => bytes.length ? bytes : (bytes = new Uint8Array(memory.buffer))
   const decode = (at, length) => {
-    const from = view()
-    if (length < 20) {
-      let text = ''
-      for (const end = at + length; at < end; at++) {
-        const code = from[at]
-        if (code > 127) return reader.decode(from.subarray(at - text.length, end))
-        text += String.fromCharCode(code)
+    const from = view(), end = at + length
+    // Most texts are short and of plain letters, which is faster without the decoder.
+    if (length < 40) {
+      let text = '', all = 0, next = at
+      for (; next + 8 <= end; next += 8) {
+        const a = from[next], b = from[next + 1], c = from[next + 2], d = from[next + 3]
+        const e = from[next + 4], f = from[next + 5], g = from[next + 6], h = from[next + 7]
+        all |= a | b | c | d | e | f | g | h
+        text += String.fromCharCode(a, b, c, d, e, f, g, h)
       }
-      return text
+      for (; next < end; next++) { all |= from[next]; text += String.fromCharCode(from[next]) }
+      if (all < 128) return text
     }
-    return reader.decode(from.subarray(at, at + length))
+    return reader.decode(from.subarray(at, end))
   }
   // A text the page's code holds from the start is read once.
   const text = (at, length) => {
