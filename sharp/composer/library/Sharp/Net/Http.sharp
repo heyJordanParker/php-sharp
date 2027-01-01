@@ -1,8 +1,0 @@
-namespace Sharp.Net;
-
-public effect abstract class Http
-{
-    public abstract async HttpResponse get(string url);
-
-    public abstract async HttpResponse send(HttpRequest request);
-}

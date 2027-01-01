@@ -1,9 +1,0 @@
-namespace App;
-
-internal struct Card
-{
-    internal Card(
-        internal int rank { get; },
-        internal Suit suit { get; },
-    ) {}
-}
