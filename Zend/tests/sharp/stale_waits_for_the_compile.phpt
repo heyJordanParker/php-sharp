@@ -22,10 +22,10 @@ public class Run
         this.console = console;
     }
 
-    public void main()
+    public async void main()
     {
         this.console.writeLine("started");
-        this.console.readLine();
+        await this.console.readLine();
         this.console.writeLine(Greeting.text());
     }
 }

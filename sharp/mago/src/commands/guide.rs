@@ -86,6 +86,7 @@ const CODE_TOPICS: &[(&str, &str)] = &[
     ("mixed-argument", "map-keys-names-and-object"),
     ("mixed-operand", "any"),
     ("mixed-property-access", "any"),
+    ("moved-library-name", "namespaces-and-imports"),
     ("no-value", "function-types"),
     ("non-existent-class-like", "namespaces-and-imports"),
     ("non-existent-constant", "exports-and-plain-php-constants"),

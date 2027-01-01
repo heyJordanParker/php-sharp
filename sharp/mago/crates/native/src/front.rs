@@ -129,11 +129,6 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
-/// The library's process classes, as a native program compiles them.
-///
-/// They are `Process`, `SystemProcess`, `ChildProcess` and `FakeProcess`, whose calls reach sharp/runtime's programs.
-pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
-
 /// The classes only a native program's library has, each with its file under the library's folder.
 pub const ADDED: [(&str, &[u8]); 3] = [
     ("CommandLine/SystemTerminalProcess.sharp", include_bytes!("library/SystemTerminalProcess.sharp")),
@@ -141,6 +136,7 @@ pub const ADDED: [(&str, &[u8]); 3] = [
     ("CommandLine/SystemProgress.sharp", include_bytes!("library/SystemProgress.sharp")),
 ];
 
+/// The library's process and console classes, as a native program compiles them, whose calls reach sharp/runtime.
 pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
 pub const SYSTEM_CHILD_PROCESS: &[u8] = include_bytes!("library/SystemChildProcess.sharp");
 pub const SYSTEM_CONSOLE_CLASS: &[u8] = include_bytes!("library/SystemConsole.sharp");

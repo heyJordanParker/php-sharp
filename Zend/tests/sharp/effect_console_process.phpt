@@ -12,7 +12,11 @@ use Sharp\Time\Duration;
 $console = new Sharp\CommandLine\SystemConsole();
 $console->write('no newline, ');
 $console->writeLine('then a newline');
-var_dump($console->readLine(), $console->readLine(), $console->readLine());
+var_dump(
+    Sharp\Internal\drive($console->readLine()),
+    Sharp\Internal\drive($console->readLine()),
+    Sharp\Internal\drive($console->readLine()),
+);
 
 $process = new Sharp\CommandLine\SystemProcess();
 var_dump($process->id() === getmypid());

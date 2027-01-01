@@ -84,6 +84,7 @@ mod expression;
 mod facts;
 mod formula;
 mod invocation;
+mod moved_names;
 mod readonly;
 mod readonly_types;
 mod reconciler;
@@ -269,6 +270,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         if program.dialect.is_sharp() {
             statement::class_like::enum_case::report_dotted_types(program, &mut context);
             exception_names::check_host_exception_names(&mut context, program);
+            moved_names::check_moved_names(&mut context);
             statement::class_like::enum_case::report_defaults_trait_names(program, &mut context);
             effects::check::check_uses(&mut context, &block_context, &mut artifacts, program);
             readonly_types::check_readonly_types(&mut context, program);
