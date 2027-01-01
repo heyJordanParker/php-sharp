@@ -276,3 +276,132 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_closure_bound_to_a_class_reaches_what_only_that_class_may() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+namespace Cache;
+
+final class Item
+{
+    private string $key = 'none';
+    protected bool $hit = false;
+    private static int $made = 0;
+    private const PREFIX = 'item:';
+
+    public function told(): string
+    {
+        return self::PREFIX . $this->key . ($this->hit ? ' hit' : ' miss') . ' ' . self::$made;
+    }
+}
+final class Pool
+{
+    private static ?\Closure $create = null;
+
+    public function __construct(private bool $hit)
+    {
+        self::$create ??= \Closure::bind(
+            static function (string $key, bool $hit): Item {
+                $item = new Item();
+                $item->key = self::PREFIX . $key;
+                $item->hit = $hit;
+                ++static::$made;
+
+                return $item;
+            },
+            null,
+            Item::class
+        );
+    }
+
+    public function get(string $key): Item
+    {
+        return (self::$create)($key, $this->hit);
+    }
+
+    /** @param list<Item> $items */
+    public static function keys(array $items): string
+    {
+        return implode(',', array_map(\Closure::bind(fn (Item $item) => $item->key, null, Item::class), $items));
+    }
+}
+"#;
+    let main = r#"<?php
+use Cache\Pool;
+
+final class Main
+{
+    public static function run(): int
+    {
+        $pool = new Pool(true);
+        $items = [$pool->get('a'), $pool->get('b')];
+        echo $items[1]->told(), ' ', Pool::keys($items), "\n";
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(printed(&[("Pool.php", source), ("Main.php", main)])?, "item:item:b hit 2 item:a,item:b\n");
+
+    Ok(())
+}
+
+#[test]
+fn closure_from_callable_calls_what_its_own_class_may() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Main
+{
+    private int $sum = 0;
+
+    private function add(int $value): int
+    {
+        return $this->sum += $value;
+    }
+
+    private static function double(int $value): int
+    {
+        return $value * 2;
+    }
+
+    public function adder(): Closure
+    {
+        return Closure::fromCallable([$this, 'add']);
+    }
+
+    public static function run(): int
+    {
+        $add = (new self())->adder();
+        $add(2);
+        echo $add(3), ' ', Closure::fromCallable('self::double')(4), ' ', Closure::fromCallable('strtoupper')('up'), "\n";
+        $closure = fn () => 1;
+        var_dump(Closure::fromCallable($closure) === $closure);
+        foreach (['nowhere', 'Nowhere::run', [new self(), 'missing'], 4] as $value) {
+            try {
+                Closure::fromCallable($value);
+            } catch (TypeError $error) {
+                echo $error->getMessage(), "\n";
+            }
+        }
+        try {
+            $called = nowhere(...);
+            echo 'not reached';
+        } catch (Error $error) {
+            echo $error->getMessage(), "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "5 8 UP\nbool(true)\n\
+                    Failed to create closure from callable: function \"nowhere\" not found or invalid function name\n\
+                    Failed to create closure from callable: class \"Nowhere\" not found\n\
+                    Failed to create closure from callable: class Main does not have a method \"missing\"\n\
+                    Failed to create closure from callable: no array or string given\n\
+                    Call to undefined function nowhere()\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

@@ -742,6 +742,26 @@ pub extern "C" fn sharp_callable_value(value: &sharp_runtime::value::Slot, from:
     Words::new(callable::made(vec![(*borrowed(value)).clone()], &from))
 }
 
+/// What `Closure::fromCallable($value)` in compiled PHP gives, which calls the value as the code of the class `from`
+/// may. What that code may not call throws PHP's `TypeError`.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `TypeError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_closure_of(value: &sharp_runtime::value::Slot, from: ManuallyDrop<Text>) -> Words {
+    names::declare_library();
+    let value = (*borrowed(value)).clone();
+    if !names::calling_from(&from, &from, || names::is_callable(&value)) {
+        let message = format!("Failed to create closure from callable: {}", names::not_callable(&value));
+        assert!(names::raise(b"TypeError", &message), "{message}");
+
+        return Words::new(Mixed::Null);
+    }
+
+    Words::new(callable::made(vec![value], &from))
+}
+
 /// What a `require` in compiled PHP calls.
 ///
 /// # Safety

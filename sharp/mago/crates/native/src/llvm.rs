@@ -4897,6 +4897,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_object_equals"
                         | "sharp_zone_offsets"
                         | "sharp_engine_ask"
+                        | "sharp_callable"
+                        | "sharp_callable_value"
+                        | "sharp_closure_of"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;

@@ -66,6 +66,7 @@ mod anonymous;
 mod arguments;
 mod assign;
 mod attributes;
+mod bind;
 mod bridged;
 mod callable;
 mod celled;
@@ -5646,6 +5647,11 @@ impl<'program> Front<'program> {
             && computed::held_by_value(call.class)
         {
             return Ok((self.computed_static_call(body, expression, call)?, Some((Type::Mixed, None))));
+        }
+        if let Expression::Call(Call::StaticMethod(call)) = expression
+            && let Some(made) = self.closure_made(body, call)?
+        {
+            return Ok((made, Some((Type::Mixed, None))));
         }
         if let Some(called) = self.foreign_static(body, expression)? {
             return Ok(called);

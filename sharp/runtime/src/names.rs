@@ -2586,6 +2586,44 @@ pub fn is_callable(value: &Mixed) -> bool {
     })
 }
 
+/// Why PHP calls nothing for a value `is_callable` refuses where the running call is made.
+#[must_use]
+pub fn not_callable(value: &Mixed) -> String {
+    let (class, method) = match value {
+        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+            Some(at) => (name[..at].to_vec(), name[at + 2..].to_vec()),
+            None => {
+                let name = String::from_utf8_lossy(name);
+
+                return format!("function \"{name}\" not found or invalid function name");
+            }
+        },
+        Mixed::Array(pair) if pair.len() == 2 => match (pair.get(&Key::Word(0)), pair.get(&Key::Word(1))) {
+            (Some(Mixed::String(class)), Some(Mixed::String(method))) => (class.to_vec(), method.to_vec()),
+            (Some(object @ Mixed::Object(_)), Some(Mixed::String(method))) => (class_of(&object, b""), method.to_vec()),
+            _ => return "first array member is not a valid class name or object".to_owned(),
+        },
+        Mixed::Array(_) => return "array callback must have exactly two members".to_owned(),
+        _ => return "no array or string given".to_owned(),
+    };
+    let class = scoped(&class);
+    let shown = String::from_utf8_lossy(&class);
+    let Some(named) = class_named(&class) else {
+        return format!("class \"{shown}\" not found");
+    };
+    let shown = String::from_utf8_lossy(&named);
+    let Some(found) = method_declared(&named, &method) else {
+        return format!("class {shown} does not have a method \"{}\"", String::from_utf8_lossy(&method));
+    };
+    let called = format!("{shown}::{}()", String::from_utf8_lossy(&found.name));
+
+    match found.visibility {
+        Visibility::Public => format!("non-static method {called} cannot be called statically"),
+        Visibility::Protected => format!("cannot access protected method {called}"),
+        Visibility::Private => format!("cannot access private method {called}"),
+    }
+}
+
 /// The class the class of the name extends, or nothing.
 #[must_use]
 pub fn parent_of(class: &[u8]) -> Vec<u8> {
