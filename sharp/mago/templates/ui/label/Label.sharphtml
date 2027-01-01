@@ -1,0 +1,6 @@
+<label data-slot="label" class=@`flex items-center gap-2 text-sm leading-none font-medium select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50 ${this.class}` @attributes>@this.content</label>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

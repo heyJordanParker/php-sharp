@@ -1,0 +1,6 @@
+<div data-slot="item-media" class=@`flex shrink-0 items-center justify-center gap-2 ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

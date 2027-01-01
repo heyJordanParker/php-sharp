@@ -1,0 +1,6 @@
+<summary data-slot="collapsible-trigger" class=@`cursor-pointer list-none outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden ${this.class}` @attributes>@this.content</summary>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

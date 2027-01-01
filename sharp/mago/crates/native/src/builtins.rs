@@ -261,6 +261,12 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }
+        b"askPage" => {
+            Some(Builtin { symbol: "sharp_page_ask", parameters: &[Type::Text], returns: Type::Text, missing: false })
+        }
+        b"restOfPage" => {
+            Some(Builtin { symbol: "sharp_page_rest", parameters: &[], returns: Type::Int, missing: false })
+        }
         b"text" => Some(Builtin {
             symbol: "sharp_text_of_bytes",
             parameters: &[Type::Text],

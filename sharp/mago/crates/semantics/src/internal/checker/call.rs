@@ -10,6 +10,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 
 use crate::internal::checker::expression::check_for_new_without_parenthesis;
+use crate::internal::checker::sharp::is_standard_library_namespace;
 use crate::internal::context::Context;
 
 #[inline]
@@ -20,15 +21,19 @@ pub fn check_call(call: &Call, context: &mut Context<'_, '_, '_>) {
         }
         Call::Method(method_call) => {
             check_for_new_without_parenthesis(method_call.object, context, "method call");
-            check_html_raw(method_call.object, &method_call.method, &method_call.argument_list, context);
+            if let ClassLikeMemberSelector::Identifier(method) = &method_call.method {
+                check_written_markup(method_call.object, method.value, &method_call.argument_list, context);
+            }
         }
         Call::StaticMethod(static_method_call) => {
-            check_html_raw(
-                static_method_call.class,
-                &static_method_call.method,
-                &static_method_call.argument_list,
-                context,
-            );
+            if let ClassLikeMemberSelector::Identifier(method) = &static_method_call.method {
+                check_written_markup(
+                    static_method_call.class,
+                    method.value,
+                    &static_method_call.argument_list,
+                    context,
+                );
+            }
         }
         Call::NullSafeMethod(null_safe_method_call) => {
             if !context.version.is_supported(Feature::NullSafeOperator) {
@@ -71,40 +76,63 @@ fn check_for_closure_invocation_without_parentheses(function: &Expression<'_>, c
     }
 }
 
-/// Checks that `Html.raw` takes a string literal, spec section 33: markup the code wrote prints as it is, and no text a
-/// user typed reaches a page unescaped.
-fn check_html_raw(
+/// What a view's markup holds as the code wrote it, by class and method, with the argument that holds it. A `new` of
+/// the class is its `__construct`.
+const WRITTEN_MARKUP: [(&[u8], &[u8], usize); 8] = [
+    (b"Sharp\\Text\\Html", b"raw", 0),
+    (b"Sharp\\Web\\Text", b"raw", 0),
+    (b"Sharp\\Web\\ElementAttribute", b"raw", 0),
+    (b"Sharp\\Web\\ElementAttribute", b"raw", 1),
+    (b"Sharp\\Web\\ElementAttribute", b"of", 0),
+    (b"Sharp\\Web\\ElementAttribute", b"flag", 0),
+    (b"Sharp\\Web\\ElementAttribute", b"url", 0),
+    (b"Sharp\\Web\\Element", b"__construct", 0),
+];
+
+/// Checks that markup the code writes is a string literal, spec section 33: it prints as it is, so no text a user typed
+/// reaches a page unescaped.
+pub fn check_written_markup(
     class: &Expression,
-    method: &ClassLikeMemberSelector,
+    method: &[u8],
     arguments: &ArgumentList,
     context: &mut Context<'_, '_, '_>,
 ) {
-    let ClassLikeMemberSelector::Identifier(method) = method else {
-        return;
-    };
     let name = match class {
         Expression::Identifier(identifier) => context.names.resolve(identifier),
         Expression::ConstantAccess(access) => context.names.resolve(&access.name),
         _ => None,
     };
-    if method.value != b"raw" || !name.is_some_and(|name| name.eq_ignore_ascii_case(b"Sharp\\Text\\Html")) {
-        return;
-    }
-
-    let Some(argument) = arguments.arguments.first() else {
+    let Some(name) = name.filter(|_| !is_standard_library_namespace(context.program)) else {
         return;
     };
-    let value = match argument {
-        Argument::Positional(argument) => argument.value,
-        Argument::Named(argument) => argument.value,
-    };
-    if matches!(value, Expression::Literal(Literal::String(_))) {
-        return;
-    }
 
-    context.report(
-        Issue::error("`Html.raw` takes a string literal, so no text a user wrote prints unescaped.")
-            .with_annotation(Annotation::primary(value.span()).with_message("This is not a string literal."))
-            .with_help("Write the markup as a literal, as in `Html.raw(\"<hr>\")`, or print the text with `@`, which escapes it."),
-    );
+    for (class, _, position) in
+        WRITTEN_MARKUP.iter().filter(|(class, member, _)| *member == method && name.eq_ignore_ascii_case(class))
+    {
+        let Some(argument) = arguments.arguments.get(*position) else {
+            continue;
+        };
+        let value = match argument {
+            Argument::Positional(argument) => argument.value,
+            Argument::Named(argument) => argument.value,
+        };
+        if matches!(value, Expression::Literal(Literal::String(_))) {
+            continue;
+        }
+
+        let class = String::from_utf8_lossy(class.rsplit(|byte| *byte == b'\\').next().unwrap_or(class)).into_owned();
+        let call = if method == b"__construct" {
+            format!("new {class}")
+        } else {
+            format!("{class}.{}", String::from_utf8_lossy(method))
+        };
+        context.report(
+            Issue::error(format!("`{call}` takes a string literal, so no text a user wrote prints unescaped."))
+                .with_annotation(Annotation::primary(value.span()).with_message("This is not a string literal."))
+                .with_help(format!(
+                    "Write the markup as a literal, as in `{call}(\"{}\")`, or print the text with `@`, which escapes it.",
+                    if class == "Html" || class == "Text" { "<hr>" } else { "hr" }
+                )),
+        );
+    }
 }

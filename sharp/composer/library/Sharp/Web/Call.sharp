@@ -1,0 +1,12 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+
+// A call the page runs beside what the visitor does, from one wait to the next.
+internal final class Call
+{
+    internal Call(
+        internal Async<void> running { get; },
+        internal List<Undo> undos { get; },
+    ) {}
+}

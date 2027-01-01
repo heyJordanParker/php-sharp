@@ -1,0 +1,54 @@
+namespace Sharp.Tests.UI;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.UI.Combobox;
+import Sharp.UI.DataTable;
+import Sharp.UI.Rect;
+import Sharp.UI.Tabs;
+
+public final class WidgetTests
+{
+    [Test]
+    public void theArrowsOfTabsGoRoundAndHomeAndEndJump()
+    {
+        const tabs = new Tabs(3);
+
+        Expect.that(tabs.press("ArrowLeft").selected == 2);
+        Expect.that(tabs.press("End").press("ArrowRight").selected == 0);
+        Expect.that(tabs.press("x") == tabs);
+        Expect.that(tabs.select(7) == tabs);
+    }
+
+    [Test]
+    public void aComboboxFindsWhatIsTypedAndEnterPicksTheMarkedOne()
+    {
+        const box = new Combobox(["Apple", "Banana", "Apricot"]).type("ap");
+
+        Expect.that(box.matches() == ["Apple", "Apricot"]);
+        const picked = box.press("ArrowDown").press("ArrowDown").press("Enter");
+        Expect.that(picked.selected == "Apricot");
+        Expect.that(!picked.open);
+    }
+
+    [Test]
+    public void aTableShowsOnePageAndSortsTheOtherWayAtTheSecondClick()
+    {
+        const table = new DataTable(25).next().next();
+
+        Expect.that(table.visible((1..25).toList()) == [21, 22, 23, 24, 25]);
+        Expect.that(table.next() == table);
+        Expect.that(table.sortBy(1).sortBy(1).descending);
+    }
+
+    [Test]
+    public void boxesAreInsideAndApartByTheirPixels()
+    {
+        const page = new Rect(0, 0, 320, 600);
+
+        Expect.that(new Rect(0, 0, 160, 40).inside(page));
+        Expect.that(!new Rect(200, 0, 160, 40).inside(page));
+        Expect.that(new Rect(0, 0, 160, 40).disjoint(new Rect(160, 0, 160, 40)));
+        Expect.that(!new Rect(0, 0, 161, 40).disjoint(new Rect(160, 0, 160, 40)));
+    }
+}

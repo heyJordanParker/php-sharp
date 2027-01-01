@@ -1,0 +1,6 @@
+<div data-slot="sheet-header" class=@`flex flex-col gap-1.5 p-4 ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

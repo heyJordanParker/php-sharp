@@ -1,0 +1,42 @@
+namespace Sharp.UI;
+
+public struct Combobox
+{
+    public Combobox(
+        public List<string> options { get; },
+        public string query { get; } = "",
+        public string? selected { get; } = null,
+        public bool open { get; } = false,
+        public int active { get; } = 0,
+    ) when active >= 0 {}
+
+    public List<string> matches() =>
+        this.options.filter((string option) => option.contains(this.query, ignoreCase: true));
+
+    public Combobox type(string query) => new Combobox(this.options, query, this.selected, true, 0);
+
+    public Combobox show() => new Combobox(this.options, "", this.selected, true, 0);
+
+    public Combobox close() => new Combobox(this.options, this.query, this.selected, false, 0);
+
+    public Combobox highlight(int option) =>
+        option >= 0 && option < this.matches().count()
+            ? new Combobox(this.options, this.query, this.selected, this.open, option)
+            : this;
+
+    public Combobox pick(string option) => new Combobox(this.options, option, option, false, 0);
+
+    public Combobox press(string key) => match (key) {
+        "ArrowDown" => this.open ? this.highlight(this.active + 1) : this.show(),
+        "ArrowUp" => this.highlight(this.active - 1),
+        "Home" => this.highlight(0),
+        "End" => this.highlight(this.matches().count() - 1),
+        "Enter" => this.open && this.matches().getOrNull(this.active) is string option ? this.pick(option) : this,
+        "Escape" or "Tab" => this.close(),
+        default => this,
+    };
+
+    law aPickCloses(Combobox box, string option) => !box.pick(option).open;
+    law aPickIsSelected(Combobox box, string option) => box.pick(option).selected == option;
+    law typingOpens(Combobox box, string query) => box.type(query).open && box.type(query).active == 0;
+}

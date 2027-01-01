@@ -1,0 +1,6 @@
+<tr data-slot="table-row" class=@`border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted ${this.class}` @attributes>@this.content</tr>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

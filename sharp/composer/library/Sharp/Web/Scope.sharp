@@ -1,0 +1,403 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+import Sharp.Internal;
+import Sharp.Text.Html;
+
+// A part of the page a view draws in the browser, with all that ends when the part goes.
+public final class Scope
+{
+    private List<int> reactions = [];
+    private Map<int, Scope> inner = [:];
+    private List<int> listening = [];
+    private List<Function<void() uses Clock, Console, Dom, Random>> cleanups = [];
+    private int element = 0;
+    private bool ended = false;
+
+    internal int first { get; private set; } = 0;
+
+    private int number;
+
+    internal Scope(private Page page, private Dom dom)
+    {
+        this.number = page.next();
+    }
+
+    public static Function<void(Scope) uses none> all(List<Function<void(Scope) uses none>> parts) => (Scope scope) => {
+        for (const part of parts) {
+            part(scope);
+        }
+    };
+
+    public void html(string markup, int nodes) => this.page.say("h", [nodes, markup]);
+
+    // Shows content the server sent, wherever it stood in the page before.
+    public void sent(string island, int place) => this.page.say("s", [island, place]);
+
+    public void open(string tag, string attributes)
+    {
+        this.element = this.page.next();
+        if (this.first == 0) {
+            this.first = this.element;
+        }
+        this.page.say("o", [this.element, tag, attributes]);
+    }
+
+    public void close() => this.page.say("c", []);
+
+    public void attribute(Function<ElementAttribute() uses none> attribute) =>
+        this.attributes(() => [attribute()]);
+
+    public void attributes(Function<List<ElementAttribute>() uses none> attributes)
+    {
+        const element = this.element;
+        const shown = new State<List<ElementAttribute>>([]);
+        this.react(() => {
+            const before = shown.held;
+            const now = attributes();
+            for (const [at, attribute] of now.entries()) {
+                this.show(element, before.getOrNull(at), attribute, () => attributes().getOrNull(at));
+            }
+            shown.hold(now);
+        });
+    }
+
+    public void print(Function<string|int|float|Html() uses none> value, bool alone)
+    {
+        const place = this.page.next();
+        const shown = new Shown();
+        this.react(() => {
+            const now = value();
+            if (now is Html html) {
+                this.markup(place, html, shown);
+                return;
+            }
+            const text = now is string written ? written : `${now}`;
+            if (shown.text is null) {
+                this.page.say("t", [place, alone ? 1 : 0, text]);
+            } else if (shown.text != text) {
+                this.page.say("=", [place, text]);
+            }
+            shown.text = text;
+        });
+    }
+
+    public void branch(Function<Branch() uses none> pick)
+    {
+        const place = this.page.next();
+        const shown = new Shown();
+        this.react(() => {
+            const branch = pick();
+            if (shown.place == branch.place && !branch.names) {
+                return;
+            }
+            shown.place = branch.place;
+            this.replace(place, shown, branch.draw);
+        });
+    }
+
+    // Draws one row for each value, and keeps the row of a value whose key stays: its place follows the list, and a value
+    // that changed changes only what reads it.
+    public void each<T>(
+        Function<Iterable<T>() uses none> values,
+        Function<string(T) uses none>? key,
+        bool single,
+        Function<void(Scope, State<T>) uses none> draw,
+    ) {
+        const place = this.page.next();
+        const rows = new State<Map<string, Row<T>>?>(null);
+        this.react(() => {
+            const now = values().toList();
+            List<string> keys = [];
+            for (const [at, value] of now.entries()) {
+                keys.add(key is null ? `${at}` : key(value));
+            }
+            if (keys.toSet().count() != keys.count()) {
+                throw new InvalidOperationException("Two rows of a `@for` have the same `@key`.");
+            }
+            if (rows.held is Map<string, Row<T>> before) {
+                rows.hold(this.follow(place, before, now, keys, single, draw));
+                return;
+            }
+            Map<string, Row<T>> first = [:];
+            this.page.say("[", [place]);
+            for (const [at, value] of now.entries()) {
+                first[keys[at]] = this.row(value, at, single, draw);
+            }
+            this.page.say("]", [place]);
+            rows.hold(first);
+        });
+    }
+
+    public void component<T>(
+        Function<T() uses none> make,
+        Function<void(T, Scope) uses none> draw,
+        Function<void(T, T) uses none> take,
+    ) {
+        const view = new State<T?>(null);
+        this.react(() => {
+            const now = make();
+            if (view.held is T kept) {
+                take(kept, now);
+                return;
+            }
+            view.hold(now);
+            this.unread(() => draw(now, this));
+        });
+    }
+
+    // Shows what `loading` draws until the call gives its value, and then what `loaded` draws with it, or what `failed`
+    // draws with what the call threw. The last value stays while a newer call runs.
+    public void awaitValue<T>(
+        Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
+        Function<void(Scope) uses none> loading,
+        Function<void(Scope, T) uses none> loaded,
+        Function<void(Scope, Throwable) uses none> failed,
+    ) {
+        const block = this.block(loading);
+        this.awaited(block, call, (T value) => block.show((Scope scope) => loaded(scope, value)), failed);
+    }
+
+    // As `awaitValue`, with the value in a State the view can change, as it does before the server answered.
+    public void awaitState<T>(
+        Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
+        Function<void(Scope) uses none> loading,
+        Function<void(Scope, State<T>) uses none> loaded,
+        Function<void(Scope, Throwable) uses none> failed,
+    ) {
+        const block = this.block(loading);
+        const held = new State<State<T>?>(null);
+        this.awaited(block, call, (T value) => {
+            if (held.held is State<T> state && !block.failed) {
+                state.set(value);
+                return;
+            }
+            const state = new State<T>(value);
+            held.hold(state);
+            block.show((Scope scope) => loaded(scope, state));
+        }, failed);
+    }
+
+    // Runs `onMount` once the view stands in the page.
+    public void mounted(
+        Function<void(Dom) uses Clock, Console, Dom, Random>
+            |Function<Async<void>(Dom) uses Clock, Console, Dom, Random> onMount,
+    ) {
+        this.page.later(async (Dom dom) => {
+            if (onMount is Function<void(Dom) uses Clock, Console, Dom, Random> plain) {
+                plain(dom);
+            } else {
+                await onMount(dom);
+            }
+        });
+    }
+
+    internal void end()
+    {
+        this.ended = true;
+        for (const reaction of this.reactions) {
+            this.page.end(reaction);
+        }
+        for (const scope of this.inner.values()) {
+            scope.end();
+        }
+        for (const cleanup of this.cleanups) {
+            this.page.later(async (Dom dom) => cleanup());
+        }
+        this.cleanups = [];
+        for (const element of this.listening) {
+            this.page.forget(element);
+        }
+        this.reactions = [];
+        this.inner = [:];
+        this.listening = [];
+    }
+
+    // Draws into the block at `place`, in place of what it showed.
+    internal void replace(int place, Shown shown, Function<void(Scope) uses none> draw)
+    {
+        const old = shown.scope;
+        if (old is Scope gone) {
+            this.leave(gone);
+            this.page.say("~", [place]);
+            this.page.say("@", [place]);
+        } else {
+            this.page.say("[", [place]);
+        }
+        const scope = this.within();
+        this.unread(() => draw(scope));
+        this.page.say(old is null ? "]" : "^", [place]);
+        shown.scope = scope;
+    }
+
+    private Block block(Function<void(Scope) uses none> first)
+    {
+        const block = new Block(this, this.page.next());
+        block.show(first);
+
+        return block;
+    }
+
+    private void awaited<T>(
+        Block block,
+        Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
+        Function<void(T) uses none> loaded,
+        Function<void(Scope, Throwable) uses none> failed,
+    ) {
+        this.react(() => {
+            block.turn++;
+            const turn = block.turn;
+            const reader = Signal.reader;
+            this.page.later(async (Dom dom) => {
+                try {
+                    // What the call reads before its first wait runs it again when it changes.
+                    Signal.reading(reader);
+                    const value = await call(dom);
+                    Signal.reading(0);
+                    if (block.turn == turn && !this.ended) {
+                        loaded(value);
+                        block.failed = false;
+                    }
+                } catch (Throwable thrown) {
+                    if (block.turn == turn && !this.ended) {
+                        block.failed = true;
+                        block.show((Scope scope) => failed(scope, thrown));
+                    }
+                }
+            });
+        });
+    }
+
+    private void markup(int place, Html html, Shown shown)
+    {
+        const drawing = html.drawing;
+        if (drawing is HtmlDrawing same && shown.place == same.place) {
+            return;
+        }
+        shown.place = drawing?.place ?? 0;
+        this.replace(place, shown, drawing is HtmlDrawing drawn
+            ? drawn.draw
+            : (Scope scope) => scope.html(html.markup, -1));
+    }
+
+    private void show(
+        int element,
+        ElementAttribute? before,
+        ElementAttribute now,
+        Function<ElementAttribute?() uses none> read,
+    ) {
+        if (now.attaches is Function<Function<void() uses Clock, Console, Dom, Random>(DomElement) uses Clock, Console, Dom, Random> attach) {
+            if (before?.attaches is null) {
+                this.page.later(async (Dom dom) => {
+                    const cleanup = attach(new DomElement(dom, element));
+                    this.cleanups.add(cleanup);
+                });
+            }
+            return;
+        }
+        if (now.handles is string name) {
+            if (before?.handles == name) {
+                return;
+            }
+            this.page.listen(element, name, read);
+            this.listening.add(element);
+            return;
+        }
+        if (before is ElementAttribute same && same.name == now.name && same.value == now.value) {
+            return;
+        }
+        if (now.value is string value) {
+            this.page.say("a", [element, now.name, value]);
+        } else if (before is not null) {
+            this.page.say("r", [element, now.name]);
+        }
+    }
+
+    private Map<string, Row<T>> follow<T>(
+        int place,
+        Map<string, Row<T>> before,
+        List<T> now,
+        List<string> keys,
+        bool single,
+        Function<void(Scope, State<T>) uses none> draw,
+    ) {
+        const kept = keys.toSet();
+        for (const [name, row] of before) {
+            if (!kept.contains(name)) {
+                this.leave(row.scope);
+                this.page.say("-", [row.number]);
+            }
+        }
+        const staying = Moves.staying(keys.map((string name) => before.get(name)?.place ?? -1));
+        Map<string, Row<T>> after = [:];
+        int next = 0;
+        for (int at = now.count() - 1; at >= 0; at--) {
+            if (before.get(keys[at]) is Row<T> old) {
+                if (!Internal.contains([old.value.held], now[at])) {
+                    old.value.set(now[at]);
+                }
+                if (!staying.contains(old.place)) {
+                    this.page.say(">", [old.number, place, next]);
+                }
+                after[keys[at]] = new Row<T>(old.number, at, old.value, old.scope);
+                next = old.number;
+            } else {
+                this.page.say("<", [place, next]);
+                const made = this.row(now[at], at, single, draw);
+                this.page.say("^", [place]);
+                after[keys[at]] = made;
+                next = made.number;
+            }
+        }
+
+        return after;
+    }
+
+    private Row<T> row<T>(T value, int place, bool single, Function<void(Scope, State<T>) uses none> draw)
+    {
+        const scope = this.within();
+        const held = new State<T>(value);
+        if (single) {
+            this.unread(() => draw(scope, held));
+
+            return new Row<T>(scope.first, place, held, scope);
+        }
+        const number = this.page.next();
+        this.page.say("[", [number]);
+        this.unread(() => draw(scope, held));
+        this.page.say("]", [number]);
+
+        return new Row<T>(number, place, held, scope);
+    }
+
+    private Scope within()
+    {
+        const scope = new Scope(this.page, this.dom);
+        this.inner[scope.number] = scope;
+
+        return scope;
+    }
+
+    private void leave(Scope scope)
+    {
+        scope.end();
+        this.inner.remove(scope.number);
+    }
+
+    private void react(Function<void() uses none> body)
+    {
+        this.reactions.add(this.page.react(body));
+    }
+
+    // Runs `body` with no read of it counted for the part that runs now: what it draws has parts of its own.
+    private void unread(Function<void() uses none> body)
+    {
+        const outer = Signal.reading(0);
+        try {
+            body();
+        } finally {
+            Signal.reading(outer);
+        }
+    }
+}

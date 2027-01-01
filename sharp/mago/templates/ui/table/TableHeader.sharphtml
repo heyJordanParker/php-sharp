@@ -1,0 +1,6 @@
+<thead data-slot="table-header" class=@`[&_tr]:border-b ${this.class}` @attributes>@this.content</thead>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

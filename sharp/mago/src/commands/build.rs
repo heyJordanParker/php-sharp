@@ -16,7 +16,9 @@ use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
 #[cfg(feature = "native")]
 use crate::commands::restore::Install;
+use crate::commands::styles;
 use crate::config::Configuration;
+use crate::config::process_environment;
 use crate::enum_variants;
 use crate::error::Error;
 
@@ -119,6 +121,26 @@ impl BuildCommand {
         let tests = outcome.carries.tests.take();
         let server = outcome.carries.server.take();
         if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome);
+        }
+        if whole_project && let Err(message) = styles::compile(&configuration.source.workspace, &process_environment())
+        {
+            eprintln!("{message}");
+            server.into_iter().for_each(|kept| kept.0.leak());
+            outcome.exit_code = ExitCode::FAILURE;
+
+            return Ok(outcome);
+        }
+        #[cfg(feature = "native")]
+        if whole_project
+            && let Err(message) = crate::commands::browser::compile(&configuration.source.workspace, || {
+                Install::find().map(|install| install.browser_runtime())
+            })
+        {
+            eprintln!("{message}");
+            server.into_iter().for_each(|kept| kept.0.leak());
+            outcome.exit_code = ExitCode::FAILURE;
+
             return Ok(outcome);
         }
 

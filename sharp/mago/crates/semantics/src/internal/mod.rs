@@ -91,6 +91,9 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Context<'_, 'ast, 'arena>> for CheckingW
         context: &mut Context<'_, 'ast, 'arena>,
     ) {
         checker::expression::check_instantiation_class_reference(instantiation, context);
+        if let Some(arguments) = &instantiation.argument_list {
+            checker::call::check_written_markup(instantiation.class, b"__construct", arguments, context);
+        }
     }
 
     #[inline]

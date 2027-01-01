@@ -1,0 +1,6 @@
+<div data-slot="hover-card-content" class=@`invisible absolute top-full left-1/2 z-50 mt-1 w-64 -translate-x-1/2 rounded-md border bg-popover p-4 text-popover-foreground opacity-0 shadow-md transition-opacity group-focus-within/hover-card:visible group-focus-within/hover-card:opacity-100 group-hover/hover-card:visible group-hover/hover-card:opacity-100 ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

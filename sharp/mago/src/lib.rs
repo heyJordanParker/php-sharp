@@ -318,6 +318,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         | SharpCommand::Init(_)
         | SharpCommand::Restore(_)
         | SharpCommand::Add(_)
+        | SharpCommand::Ui(_)
         | SharpCommand::Remove(_)
         | SharpCommand::Update(_)
         | SharpCommand::List(_)

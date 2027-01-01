@@ -1,0 +1,21 @@
+<dialog data-slot="sheet-content" id=@this.id closedby="any" class=@`fixed m-0 hidden flex-col gap-4 bg-background p-0 text-foreground shadow-lg transition-transform duration-300 ease-in-out backdrop:bg-black/50 open:flex ${this.look()} ${this.class}` @attributes>
+  @this.content
+  <button type="button" command="close" commandfor=@this.id class="absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+    <span class="sr-only">Close</span>
+  </button>
+</dialog>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public string side { get; init; } = "right";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look() => match (this.side) {
+        "left" => "mr-auto h-dvh max-h-none w-3/4 border-r sm:max-w-sm starting:open:-translate-x-full",
+        "top" => "mb-auto w-dvw max-w-none border-b starting:open:-translate-y-full",
+        "bottom" => "mt-auto w-dvw max-w-none border-t starting:open:translate-y-full",
+        default => "ml-auto h-dvh max-h-none w-3/4 border-l sm:max-w-sm starting:open:translate-x-full",
+    };
+}

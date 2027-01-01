@@ -1,0 +1,8 @@
+<div data-slot="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=@`${this.value}` class=@`relative h-2 w-full overflow-hidden rounded-full bg-primary/20 ${this.class}` @attributes>
+  <div data-slot="progress-indicator" class="h-full bg-primary transition-all" style=@`width: ${this.value}%`></div>
+</div>
+
+@code {
+    [Parameter] public int value { get; init; }
+    [Parameter] public string class { get; init; } = "";
+}

@@ -1,0 +1,26 @@
+namespace Sharp.UI;
+
+public struct Rect
+{
+    public Rect(
+        public int x { get; },
+        public int y { get; },
+        public int width { get; },
+        public int height { get; },
+    ) when width >= 0 && height >= 0 {}
+
+    public int right => this.x + this.width;
+
+    public int bottom => this.y + this.height;
+
+    public bool inside(Rect outer) =>
+        this.x >= outer.x && this.y >= outer.y && this.right <= outer.right && this.bottom <= outer.bottom;
+
+    public bool disjoint(Rect other) =>
+        this.right <= other.x || other.right <= this.x || this.bottom <= other.y || other.bottom <= this.y;
+
+    law aBoxIsInsideItself(Rect box) => box.inside(box);
+    law insideCarriesOver(Rect inner, Rect middle, Rect outer) when inner.inside(middle) && middle.inside(outer) =>
+        inner.inside(outer);
+    law disjointIsMutual(Rect a, Rect b) => a.disjoint(b) == b.disjoint(a);
+}

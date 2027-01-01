@@ -1,0 +1,11 @@
+namespace Sharp.Web;
+
+// The block a `@if` or a `@match` shows. One that names a value of its condition is drawn again when the value changes.
+public final class Branch
+{
+    public Branch(
+        public int place { get; },
+        public bool names { get; },
+        public Function<void(Scope) uses none> draw { get; },
+    ) {}
+}

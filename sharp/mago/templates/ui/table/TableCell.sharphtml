@@ -1,0 +1,6 @@
+<td data-slot="table-cell" class=@`p-2 align-middle whitespace-nowrap ${this.class}` @attributes>@this.content</td>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

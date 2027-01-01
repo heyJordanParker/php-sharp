@@ -1,0 +1,6 @@
+<h2 data-slot="dialog-title" class=@`text-lg leading-none font-semibold ${this.class}` @attributes>@this.content</h2>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

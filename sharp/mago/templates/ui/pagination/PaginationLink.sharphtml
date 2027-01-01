@@ -1,0 +1,9 @@
+<Button href=@this.href variant=@(this.active ? "outline" : "ghost") size=@this.size class=@this.class aria-current=@(this.active ? "page" : "false")>@this.content</Button>
+
+@code {
+    [Parameter] public string href { get; init; }
+    [Parameter] public bool active { get; init; } = false;
+    [Parameter] public string size { get; init; } = "icon";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

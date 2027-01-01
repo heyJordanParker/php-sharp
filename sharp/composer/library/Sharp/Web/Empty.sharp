@@ -1,0 +1,8 @@
+namespace Sharp.Web;
+
+public final class Empty : Node
+{
+    public Empty() {}
+
+    public string html(Drawn? within = null) => "";
+}

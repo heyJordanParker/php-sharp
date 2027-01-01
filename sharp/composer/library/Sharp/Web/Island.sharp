@@ -1,0 +1,34 @@
+namespace Sharp.Web;
+
+import Sharp.Text.Html;
+
+// Where the browser goes on with a page: the view, and what it was given.
+internal final class Island
+{
+    internal Island(
+        private string view { get; },
+        private Function<List<string>() uses none> props { get; },
+        internal List<Html> contents { get; },
+        private bool whole { get; },
+    ) {}
+
+    // `inner` with what page.js starts the view from. Content the view does not show now stands in a template.
+    internal string html(string inner)
+    {
+        const props = this.props().join("\n");
+        const whole = this.whole ? " data-whole" : "";
+        const start = `<script type="text/plain" data-island="${this.view}"${whole}>${props}</script>`
+            + "<script type=\"module\" src=\"/build/page.js\"></script>";
+        if (this.whole) {
+            return `${inner == "" ? "<!doctype html>" : inner}${start}`;
+        }
+        string hidden = "";
+        for (const [place, content] of this.contents.entries()) {
+            if (!inner.contains(`<!--content:${place}-->`)) {
+                hidden += `<template data-content="${place}">${content.node.html()}</template>`;
+            }
+        }
+
+        return `<!--island-->${inner}${hidden}${start}`;
+    }
+}

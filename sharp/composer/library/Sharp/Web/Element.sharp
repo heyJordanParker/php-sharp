@@ -1,0 +1,44 @@
+namespace Sharp.Web;
+
+public final class Element : Node
+{
+    private const Set<string> EMPTY_ELEMENTS = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
+    ];
+
+    private const Set<string> TEXT_ELEMENTS = ["option", "script", "style", "textarea", "title"];
+
+    public Element(
+        public string name { get; },
+        public List<ElementAttribute> attributes { get; },
+        public List<Node> children { get; },
+        public string? key { get; } = null,
+    ) {}
+
+    public static string keyOf(string|int value) => value is string text ? text : `${value}`;
+
+    public string? attribute(string name)
+    {
+        for (const attribute of this.attributes) {
+            if (attribute.name == name) {
+                return attribute.value;
+            }
+        }
+
+        return null;
+    }
+
+    public string html(Drawn? within = null)
+    {
+        const open = `<${this.name}${this.attributes.map((ElementAttribute attribute) => attribute.html()).join("")}>`;
+        if (Element.EMPTY_ELEMENTS.contains(this.name)) {
+            return open;
+        }
+
+        // A value that is all an element holds is its one text, so nothing marks it, and no mark can stand in a title.
+        const alone = Element.TEXT_ELEMENTS.contains(this.name)
+            || (this.children.count() == 1 && this.children[0] is Text);
+
+        return `${open}${this.children.map((Node child) => child.html(alone ? null : within)).join("")}</${this.name}>`;
+    }
+}

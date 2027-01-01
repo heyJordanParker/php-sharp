@@ -1,0 +1,76 @@
+namespace Sharp.Web;
+
+// Who reads a value, each by its number, so a change of the value runs them again. A change forgets them, since each
+// reads the value anew when it runs.
+public final class Signal
+{
+    private static int running = 0;
+    private static Set<int> woken = [];
+    private static bool noting = false;
+    private static List<Undo> noted = [];
+
+    private Set<int> readers = [];
+
+    public Signal() {}
+
+    public void read()
+    {
+        if (Signal.running != 0) {
+            this.readers.add(Signal.running);
+        }
+    }
+
+    public void changed()
+    {
+        for (const reader of this.readers) {
+            Signal.woken.add(reader);
+        }
+        this.readers.clear();
+    }
+
+    internal static int reader => Signal.running;
+
+    // Makes `reader` what every read counts for, and gives the one before it.
+    internal static int reading(int reader)
+    {
+        const outer = Signal.running;
+        Signal.running = reader;
+
+        return outer;
+    }
+
+    // The oldest reader a change woke, so what holds a part of the page runs before the part.
+    internal static int? next()
+    {
+        if (Signal.woken.isEmpty()) {
+            return null;
+        }
+        const first = Signal.woken.toList().min();
+        Signal.woken.remove(first);
+
+        return first;
+    }
+
+    // Notes how to take back each change from here on, until `taken` gives them.
+    internal static void note()
+    {
+        Signal.noted = [];
+        Signal.noting = true;
+    }
+
+    internal static List<Undo> taken()
+    {
+        const noted = Signal.noted;
+        Signal.noted = [];
+        Signal.noting = false;
+
+        return noted;
+    }
+
+    internal static void noteUndo(Function<void() uses none> back)
+    {
+        if (Signal.noting) {
+            Signal.noted.add(new Undo(back));
+        }
+    }
+}

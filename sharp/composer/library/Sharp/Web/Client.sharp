@@ -1,0 +1,82 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+
+// The page in one tab, which page.js calls. Each call gives what page.js has to do.
+public final synchronized class Client
+{
+    private Map<string, Scope> islands = [:];
+
+    public Client(
+        private Page page,
+        private PageDom dom,
+    ) {}
+
+    // Draws an island, or takes the one the server sent.
+    public string start(string island, Function<void(Scope) uses none> draw)
+    {
+        this.islands.get(island)?.end();
+        const scope = new Scope(this.page, this.dom);
+        this.islands[island] = scope;
+        draw(scope);
+
+        return this.done();
+    }
+
+    public string stop(string island)
+    {
+        this.islands.get(island)?.end();
+        this.islands.remove(island);
+
+        return this.done();
+    }
+
+    public string happened(int element, string name, string value, bool checked, string key)
+    {
+        const attribute = this.page.handler(element, name);
+        if (attribute?.handler is Function<Async<void>(DomEvent) uses Clock, Console, Dom, Random> handler) {
+            this.page.start(handler(new DomEvent(name, new DomElement(this.dom, element), value, checked, key)));
+        }
+
+        return this.done();
+    }
+
+    public string answered(int request, int status, string body)
+    {
+        this.dom.answer(request, status, body);
+
+        return this.turn();
+    }
+
+    public string received(int socket, string message)
+    {
+        this.page.start(this.hear(socket, message));
+
+        return this.done();
+    }
+
+    public string rang(int timer)
+    {
+        this.page.start(this.ring(timer));
+
+        return this.done();
+    }
+
+    public string turn() => this.done();
+
+    private async void hear(int socket, string message) => this.dom.receive(socket, message);
+
+    private async void ring(int timer) => this.dom.ring(timer);
+
+    private string done()
+    {
+        this.page.settle();
+        for (const call of this.page.takeLater()) {
+            this.page.start(call(this.dom));
+        }
+        this.page.turn();
+
+        return this.page.take();
+    }
+}

@@ -1,0 +1,6 @@
+<nav data-slot="pagination" aria-label="pagination" class=@`mx-auto flex w-full justify-center ${this.class}` @attributes>@this.content</nav>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

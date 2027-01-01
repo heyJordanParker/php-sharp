@@ -1,0 +1,6 @@
+<th data-slot="table-head" class=@`h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground ${this.class}` @attributes>@this.content</th>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

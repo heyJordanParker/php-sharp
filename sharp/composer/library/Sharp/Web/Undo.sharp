@@ -1,0 +1,9 @@
+namespace Sharp.Web;
+
+// What takes back one change of a State, for a handler that threw after it.
+internal final synchronized class Undo
+{
+    internal Undo(private Function<void() uses none> back) {}
+
+    internal void run() => this.back();
+}

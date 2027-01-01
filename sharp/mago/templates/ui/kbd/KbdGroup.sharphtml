@@ -1,0 +1,6 @@
+<kbd data-slot="kbd-group" class=@`inline-flex items-center gap-1 ${this.class}` @attributes>@this.content</kbd>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

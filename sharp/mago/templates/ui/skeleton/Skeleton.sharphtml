@@ -1,0 +1,5 @@
+<div data-slot="skeleton" class=@`animate-pulse rounded-md bg-accent ${this.class}` @attributes></div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+}

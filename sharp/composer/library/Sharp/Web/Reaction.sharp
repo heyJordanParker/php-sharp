@@ -1,0 +1,20 @@
+namespace Sharp.Web;
+
+// A part of the page, run again when a State it read changes, as an effect of Svelte's is.
+internal final class Reaction
+{
+    internal Reaction(
+        internal int number { get; },
+        private Function<void() uses none> body { get; },
+    ) {}
+
+    internal void run()
+    {
+        const outer = Signal.reading(this.number);
+        try {
+            this.body();
+        } finally {
+            Signal.reading(outer);
+        }
+    }
+}

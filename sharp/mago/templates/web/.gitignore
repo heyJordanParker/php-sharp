@@ -1,3 +1,4 @@
 .sharp/
 vendor/
 .env
+public/build/

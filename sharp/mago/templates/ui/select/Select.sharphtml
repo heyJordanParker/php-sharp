@@ -1,0 +1,32 @@
+@import Sharp.UI.Select as SelectState;
+<div data-slot="select" class=@`relative w-fit ${this.class}`>
+  <button type="button" role="combobox" aria-haspopup="listbox" aria-expanded=@(this.state.value.open ? "true" : "false") aria-controls=@`${this.id}-list` id=@this.id @onclick=@(() => this.state.update(select => select.toggle())) @onkeydown=@this.press class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">
+    <span>@this.label()</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" class="size-4 opacity-50"><path d="m6 9 6 6 6-6" /></svg>
+  </button>
+  @if (this.state.value.open) {
+    <div role="listbox" id=@`${this.id}-list` aria-labelledby=@this.id class="absolute z-50 mt-1 min-w-full rounded-md border bg-popover text-popover-foreground shadow-md max-h-72 overflow-y-auto p-1">
+      @for (const [at, option] of this.options.entries()) {
+        <div role="option" aria-selected=@(this.state.value.selected == at ? "true" : "false") @onclick=@(() => this.state.update(select => select.pick(at))) @onpointerenter=@(() => this.state.update(select => select.highlight(at))) class=@`relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none ${this.state.value.active == at ? "bg-accent text-accent-foreground" : ""}`>@option</div>
+      }
+    </div>
+  }
+</div>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public List<string> options { get; init; }
+    [Parameter] public State<SelectState> state { get; init; }
+    [Parameter] public string placeholder { get; init; } = "";
+    [Parameter] public string class { get; init; } = "";
+
+    private string label() => this.state.value.selected is int at ? this.options[at] : this.placeholder;
+
+    private void press(DomEvent pressed)
+    {
+        if (pressed.key != "Tab") {
+            pressed.preventDefault();
+        }
+        this.state.update(select => select.press(pressed.key));
+    }
+}

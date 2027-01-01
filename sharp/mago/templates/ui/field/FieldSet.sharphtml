@@ -1,0 +1,6 @@
+<fieldset data-slot="field-set" class=@`flex flex-col gap-6 ${this.class}` @attributes>@this.content</fieldset>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

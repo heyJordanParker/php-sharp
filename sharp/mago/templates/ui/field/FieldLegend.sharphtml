@@ -1,0 +1,6 @@
+<legend data-slot="field-legend" class=@`mb-3 text-base font-medium ${this.class}` @attributes>@this.content</legend>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

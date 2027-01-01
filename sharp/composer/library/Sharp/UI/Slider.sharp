@@ -1,0 +1,33 @@
+namespace Sharp.UI;
+
+public struct Slider
+{
+    public Slider(
+        public int min { get; },
+        public int max { get; },
+        public int value { get; },
+        public int step { get; } = 1,
+    ) when min <= value && value <= max && step > 0 {}
+
+    public Slider to(int value) =>
+        value <= this.min
+            ? new Slider(this.min, this.max, this.min, this.step)
+            : value >= this.max
+                ? new Slider(this.min, this.max, this.max, this.step)
+                : new Slider(this.min, this.max, value, this.step);
+
+    public Slider press(string key) => match (key) {
+        "ArrowRight" or "ArrowUp" => this.to(this.value + this.step),
+        "ArrowLeft" or "ArrowDown" => this.to(this.value - this.step),
+        "PageUp" => this.to(this.value + this.step * 10),
+        "PageDown" => this.to(this.value - this.step * 10),
+        "Home" => this.to(this.min),
+        "End" => this.to(this.max),
+        default => this,
+    };
+
+    law staysInside(Slider slider, int value) =>
+        slider.to(value).value >= slider.min && slider.to(value).value <= slider.max;
+    law aValueInsideStands(Slider slider, int value) when slider.min <= value && value <= slider.max =>
+        slider.to(value).value == value;
+}

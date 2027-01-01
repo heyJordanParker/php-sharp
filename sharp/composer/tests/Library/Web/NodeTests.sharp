@@ -1,0 +1,56 @@
+namespace Sharp.Tests.Web;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Web.Element;
+import Sharp.Web.ElementAttribute;
+import Sharp.Web.Fragment;
+import Sharp.Web.State;
+import Sharp.Web.Text;
+
+public final class NodeTests
+{
+    [Test]
+    public void aPagePrintsItsValuesEscapedAndItsOwnMarkupAsItStands()
+    {
+        const page = new Element("p", [ElementAttribute.of("title", "\"a\"")], [Text.raw("<b>x</b>"), Text.of("<i>")]);
+
+        Expect.that(page.html() == "<p title=\"&quot;a&quot;\"><b>x</b>&lt;i&gt;</p>");
+        Expect.that(page.attribute("title") == "\"a\"");
+        Expect.that(page.attribute("id") is null);
+    }
+
+    [Test]
+    public void aFlagThatIsOffAndAHandlerPrintNothing()
+    {
+        const button = new Element("button", [
+            ElementAttribute.flag("disabled", false),
+            ElementAttribute.flag("hidden", true),
+            ElementAttribute.on("click", () => {}),
+        ], []);
+
+        Expect.that(button.html() == "<button hidden=\"\"></button>");
+    }
+
+    [Test]
+    public void anInputBoundToAStateShowsItsValue()
+    {
+        const name = State.of("Ada");
+        name.update((string held) => `${held}!`);
+
+        Expect.that(new Element("input", ElementAttribute.bind(name), []).html() == "<input value=\"Ada!\">");
+    }
+
+    [Test]
+    public void aPageTheBrowserGoesOnWithMarksEachPartThatCanChange()
+    {
+        const title = new Element("title", [], [Text.raw("Shop: "), Text.of("x")]);
+        const view = new Fragment([title, new Element("p", [], [Text.of(1)]), Text.of("y"), Fragment.block(Text.raw("z"))]);
+        const html = Fragment.island("App.View", view, () => ["1"]).html();
+
+        Expect.that(html.startsWith(
+            "<!--island--><title>Shop: x</title><p>1</p><!---->y<!----><!---->z<!----><script type=\"text/plain\"",
+        ));
+        Expect.that(view.html() == "<title>Shop: x</title><p>1</p>yz");
+    }
+}

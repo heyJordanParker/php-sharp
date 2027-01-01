@@ -50,6 +50,7 @@ use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
 use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
+use crate::commands::ui::UiCommand;
 use crate::commands::update::UpdateCommand;
 use crate::commands::watch::WatchCommand;
 use crate::commands::why::WhyCommand;
@@ -234,6 +235,12 @@ pub enum SharpCommand {
     /// **Usage**: `sharp add package <name>`
     #[command(name = "add")]
     Add(AddCommand),
+
+    /// Add a component of shadcn's registry to the project.
+    ///
+    /// **Usage**: `sharp ui add <component>`
+    #[command(name = "ui")]
+    Ui(UiCommand),
 
     /// Remove a package from the project.
     ///
@@ -486,6 +493,7 @@ impl SharpCommand {
             Self::Why(command) => Some(Ok(command.execute(&project_folder(workspace)))),
             Self::Auth(command) => Some(Ok(command.execute(&project_folder(workspace)))),
             Self::Add(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Ui(command) => Some(Ok(command.execute(&project_folder(workspace)))),
             _ => None,
         }
     }

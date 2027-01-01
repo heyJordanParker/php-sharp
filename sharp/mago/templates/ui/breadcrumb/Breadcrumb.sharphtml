@@ -1,0 +1,6 @@
+<nav data-slot="breadcrumb" aria-label="breadcrumb" class=@` ${this.class}` @attributes>@this.content</nav>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

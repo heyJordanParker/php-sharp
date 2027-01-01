@@ -1,0 +1,6 @@
+<div data-slot="empty-title" class=@`text-lg font-medium tracking-tight ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

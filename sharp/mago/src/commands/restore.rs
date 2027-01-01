@@ -57,6 +57,13 @@ impl Install {
         (folder.join(library), folder.join("system"))
     }
 
+    /// The runtime of a program that runs in a browser, which the install holds beside the native one.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn browser_runtime(&self) -> PathBuf {
+        self.native(false).0.with_file_name("sharp_runtime.bc")
+    }
+
     /// The command that runs a program file on the install's engine host, which the caller gives the file and its arguments.
     pub fn program(&self) -> Command {
         let mut command = Command::new(&self.php_http);

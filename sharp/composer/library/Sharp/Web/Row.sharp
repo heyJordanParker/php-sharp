@@ -1,0 +1,12 @@
+namespace Sharp.Web;
+
+// What a loop keeps of one of its rows: its place in the page and in the list, its value, and all its parts.
+internal final class Row<T>
+{
+    internal Row(
+        internal int number { get; },
+        internal int place { get; },
+        internal State<T> value { get; },
+        internal Scope scope { get; },
+    ) {}
+}

@@ -4647,7 +4647,7 @@ fn first_namespace<'ast, 'arena>(program: &'ast Program<'arena>) -> Option<&'ast
 /// Whether a PHP# file's namespace is `Sharp` or below it, compared ignoring case as PHP compares namespaces. The
 /// engine compiles the standard library from `vendor/` knowing only the file, so its namespace is all the slice knows
 /// of the library.
-fn is_standard_library_namespace(program: &Program) -> bool {
+pub(crate) fn is_standard_library_namespace(program: &Program) -> bool {
     first_namespace(program).and_then(|namespace| namespace.name.as_ref()).map(php_name).is_some_and(|name| {
         name.get(..5).is_some_and(|root| root.eq_ignore_ascii_case(b"Sharp"))
             && matches!(name.get(5), None | Some(b'\\'))

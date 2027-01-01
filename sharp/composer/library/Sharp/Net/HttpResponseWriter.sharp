@@ -3,6 +3,7 @@ namespace Sharp.Net;
 import Sharp.Internal;
 import Sharp.Text.Component;
 import Sharp.Time.Duration;
+import Sharp.Web.Fragment;
 
 // Gives the callback back with no effects stated, so the writer may keep it: passing it here gave `onCompleted`'s caller
 // its effects, as a call of plain PHP takes on those of each function it is given.
@@ -43,7 +44,7 @@ public final class HttpResponseWriter
     {
         if (content is Component view) {
             this.header("content-type", "text/html; charset=utf-8");
-            this.feature.write(view.render().markup.toBytes());
+            this.feature.write(Fragment.component(view).html().toBytes());
         } else if (content is Bytes data) {
             this.feature.write(data);
         } else {

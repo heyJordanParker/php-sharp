@@ -1,0 +1,9 @@
+namespace Sharp.Web;
+
+public final class HtmlDrawing
+{
+    public HtmlDrawing(
+        public int place { get; },
+        public Function<void(Scope) uses none> draw { get; },
+    ) {}
+}

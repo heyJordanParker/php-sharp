@@ -1,0 +1,6 @@
+<label data-slot="field-label" class=@`flex w-fit gap-2 text-sm leading-snug font-medium ${this.class}` @attributes>@this.content</label>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

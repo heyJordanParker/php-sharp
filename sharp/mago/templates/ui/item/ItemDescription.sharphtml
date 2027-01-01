@@ -1,0 +1,6 @@
+<p data-slot="item-description" class=@`line-clamp-2 text-sm leading-normal font-normal text-balance text-muted-foreground ${this.class}` @attributes>@this.content</p>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

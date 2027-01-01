@@ -1,6 +1,8 @@
 namespace Sharp.Text;
 
+import Sharp.Web.Node;
+
 public interface Component
 {
-    Html render();
+    Node render();
 }

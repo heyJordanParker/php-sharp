@@ -1,0 +1,50 @@
+namespace Sharp.Web;
+
+import Sharp.Dom;
+
+public final class DomElement
+{
+    public DomElement(
+        public Dom dom { get; },
+        internal int object { get; },
+    ) {}
+
+    public string? property(string name) => this.dom.read(this.object, name);
+
+    public void setProperty(string name, string value) => this.dom.write(this.object, name, value);
+
+    public string? call(string method, List<string> arguments = []) =>
+        this.dom.call(this.object, method, arguments);
+
+    public string value() => this.property("value") ?? "";
+
+    public void focus()
+    {
+        this.call("focus");
+    }
+
+    public void showModal()
+    {
+        this.call("showModal");
+    }
+
+    public void close()
+    {
+        this.call("close");
+    }
+
+    public void showPopover()
+    {
+        this.call("showPopover");
+    }
+
+    public void hidePopover()
+    {
+        this.call("hidePopover");
+    }
+
+    public void scrollIntoView()
+    {
+        this.call("scrollIntoView");
+    }
+}

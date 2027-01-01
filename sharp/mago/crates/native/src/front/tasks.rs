@@ -7,6 +7,7 @@ use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::StringPart;
 
 use super::ASYNC;
@@ -63,6 +64,27 @@ impl Front<'_, '_> {
             .collect();
 
         Ok(Some(match (name, taken.as_slice()) {
+            (b"begin", [call]) => {
+                let held = body.temporary(Type::Async);
+                let begin = vec![
+                    mir::Statement::Set(held, self.expression(body, call)?),
+                    mir::Statement::Evaluate(mir::Expression::Begin(Box::new(mir::Expression::Local(held)))),
+                ];
+
+                mir::Expression::Around(begin, Box::new(mir::Expression::Bool(true)), Vec::new())
+            }
+            (b"poll", [_]) => {
+                let (held, done) = (body.temporary(Type::Async), body.temporary(Type::Bool));
+                let call = || Box::new(mir::Expression::Local(held));
+                let thrown = mir::Statement::Evaluate(mir::Expression::Taken(call(), None));
+                let before = vec![
+                    mir::Statement::Set(held, self.expression(body, taken[0])?),
+                    mir::Statement::Set(done, mir::Expression::Poll(call())),
+                    when(mir::Expression::Local(done), vec![thrown]),
+                ];
+
+                mir::Expression::Around(before, Box::new(mir::Expression::Local(done)), Vec::new())
+            }
             (b"suspend", [request]) => self.slept(body, expression, request)?,
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
             (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
@@ -182,6 +204,14 @@ impl Front<'_, '_> {
 
             mir::Statement::Evaluate(mir::Expression::Wait(Box::new(until)))
         };
+        // `turn`, the request of a page's call that waits for the browser: it goes on with the next turn of the page.
+        if let Expression::Literal(Literal::String(text)) = request.unparenthesized()
+            && text.value == Some(b"turn".as_slice())
+        {
+            let pause = vec![mir::Statement::Evaluate(mir::Expression::Pause)];
+
+            return Ok(mir::Expression::Around(pause, answer, Vec::new()));
+        }
         if let Expression::CompositeString(CompositeString::Interpolated(string)) = request.unparenthesized() {
             match string.parts.as_slice() {
                 [StringPart::Literal(kind), rest] if kind.value == Some(b"sleep\n".as_slice()) => {

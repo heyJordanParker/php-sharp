@@ -1,0 +1,10 @@
+namespace Sharp.Web;
+
+public final class Computed<T>
+{
+    internal Computed(private Function<T() uses none> compute) {}
+
+    public static Computed<T> of(Function<T() uses none> compute) => new Computed<T>(compute);
+
+    public T value => (this.compute)();
+}

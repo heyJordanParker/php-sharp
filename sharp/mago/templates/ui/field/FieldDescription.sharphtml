@@ -1,0 +1,6 @@
+<p data-slot="field-description" class=@`text-sm leading-normal font-normal text-muted-foreground ${this.class}` @attributes>@this.content</p>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

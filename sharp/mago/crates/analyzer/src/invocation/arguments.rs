@@ -1267,17 +1267,17 @@ pub fn report_non_list_spread(context: &mut Context<'_, '_>, argument_value_type
     );
 }
 
-/// What a view's `Markup` prints, as its lowered calls are named.
+/// What a view prints, as its lowered calls are named.
 enum ViewPrint {
     Text,
     Url,
 }
 
-/// The kind of print `target` is, when it is the `Markup` call a `.sharphtml` file's expression lowers to.
+/// The kind of print `target` is, when it is the call a `.sharphtml` file's expression lowers to.
 fn view_print(target: &str) -> Option<ViewPrint> {
     match target {
-        "Markup.text" => Some(ViewPrint::Text),
-        "Markup.url" => Some(ViewPrint::Url),
+        "Text.of" | "ViewText.of" => Some(ViewPrint::Text),
+        "ElementAttribute.url" | "ViewAttribute.url" => Some(ViewPrint::Url),
         _ => None,
     }
 }

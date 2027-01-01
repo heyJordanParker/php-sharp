@@ -1,0 +1,6 @@
+<details data-slot="collapsible" class=@`group ${this.class}` @attributes>@this.content</details>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

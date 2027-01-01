@@ -1,0 +1,38 @@
+namespace Sharp.Web;
+
+internal static class Moves
+{
+    // The places that can stay when rows go from `places`, their order before, to the order they are listed in: the
+    // longest run of them that rises. Every other row moves. A new row has the place -1.
+    internal static Set<int> staying(List<int> places)
+    {
+        List<int> ends = [];
+        List<int> endedBy = [];
+        List<int> before = [];
+        for (const [at, place] of places.entries()) {
+            before.add(-1);
+            if (place < 0) {
+                continue;
+            }
+            const length = ends.partitionPoint((int end) => end < place);
+            if (length > 0) {
+                before[at] = endedBy[length - 1];
+            }
+            if (length == ends.count()) {
+                ends.add(place);
+                endedBy.add(at);
+            } else {
+                ends[length] = place;
+                endedBy[length] = at;
+            }
+        }
+        Set<int> staying = [];
+        int at = endedBy.isEmpty() ? -1 : endedBy.last();
+        while (at >= 0) {
+            staying.add(places[at]);
+            at = before[at];
+        }
+
+        return staying;
+    }
+}

@@ -1,0 +1,36 @@
+namespace Sharp.Web;
+
+import Sharp.Text.Html;
+
+public final class Text : Node
+{
+    internal Text(
+        public string value { get; },
+        private bool written { get; } = false,
+    ) {}
+
+    public static Text raw(string html) => new Text(html, true);
+
+    public static Node of(string|int|float|Html value)
+    {
+        if (value is Html html) {
+            return Fragment.content(html);
+        }
+
+        return new Text(value is string text ? text : `${value}`);
+    }
+
+    // The one text of an element that holds no markup, as `<title>` and `<textarea>`.
+    public static string join(List<string|int|float> parts) =>
+        parts.map((string|int|float part) => part is string text ? text : `${part}`).join("");
+
+    // Whether a value of the view stands here, and not text the file writes.
+    internal bool changes => !this.written;
+
+    public string html(Drawn? within = null)
+    {
+        const text = this.written ? this.value : Html.escape(this.value);
+
+        return within is not null && this.changes ? `<!---->${text}<!---->` : text;
+    }
+}

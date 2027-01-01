@@ -1,0 +1,28 @@
+namespace Sharp.Web;
+
+import Sharp.Encoding.Json;
+import Sharp.Internal.ParsesTypeArgument;
+
+public struct DomResponse
+{
+    public DomResponse(
+        public int status { get; },
+        public string body { get; },
+    ) {}
+
+    public bool ok => this.status >= 200 && this.status < 300;
+
+    // This response, or an exception where the server refused, which takes back what the handler showed before it.
+    public DomResponse ensureSuccess()
+    {
+        if (!this.ok) {
+            throw new InvalidOperationException(`The server answered ${this.status}.`);
+        }
+
+        return this;
+    }
+
+    // The body as a value of `T`, which the server wrote as JSON.
+    [ParsesTypeArgument]
+    public T json<T>() => Json.parse<T>(this.body).unwrap();
+}

@@ -1,0 +1,5 @@
+<img data-slot="avatar-image" class=@`absolute inset-0 z-10 aspect-square size-full object-cover ${this.class}` @attributes>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+}

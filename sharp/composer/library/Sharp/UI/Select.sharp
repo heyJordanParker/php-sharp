@@ -1,0 +1,47 @@
+namespace Sharp.UI;
+
+public struct Select
+{
+    public Select(
+        public int count { get; },
+        public int? selected { get; } = null,
+        public bool open { get; } = false,
+        public int active { get; } = 0,
+    ) when count >= 0 && active >= 0 {}
+
+    public Select show() => this.selected is int selected && selected >= 0
+        ? new Select(this.count, selected, true, selected)
+        : new Select(this.count, this.selected, true, 0);
+
+    public Select close() => new Select(this.count, this.selected, false, this.active);
+
+    public Select toggle() => this.open ? this.close() : this.show();
+
+    public Select highlight(int option) =>
+        option >= 0 && option < this.count ? new Select(this.count, this.selected, this.open, option) : this;
+
+    public Select pick(int option) =>
+        option >= 0 && option < this.count ? new Select(this.count, option, false, option) : this;
+
+    public Select press(string key)
+    {
+        if (!this.open) {
+            return key == "Enter" || key == " " || key == "ArrowDown" || key == "ArrowUp" ? this.show() : this;
+        }
+
+        return match (key) {
+            "ArrowDown" => this.highlight(this.active + 1),
+            "ArrowUp" => this.highlight(this.active - 1),
+            "Home" => this.highlight(0),
+            "End" => this.highlight(this.count - 1),
+            "Enter" or " " => this.pick(this.active),
+            "Escape" or "Tab" => this.close(),
+            default => this,
+        };
+    }
+
+    law aPickCloses(Select select, int option) when option >= 0 && option < select.count => !select.pick(option).open;
+    law aPickIsSelected(Select select, int option) when option >= 0 && option < select.count =>
+        select.pick(option).selected == option;
+    law closingKeepsTheChoice(Select select) => select.close().selected == select.selected;
+}

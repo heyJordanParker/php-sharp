@@ -1,0 +1,17 @@
+@import Sharp.UI.Tabs as TabsState;
+<div data-slot="tabs" class=@`flex flex-col gap-2 ${this.class}`>
+  <div data-slot="tabs-list" role="tablist" @onkeydown=@((DomEvent e) => this.state.update(tabs => tabs.press(e.key))) class="inline-flex h-9 w-fit items-center justify-center rounded-lg bg-muted p-[3px] text-muted-foreground">
+    @for (const [at, label] of this.labels.entries()) {
+      <button type="button" role="tab" id=@`${this.id}-tab-${at}` aria-controls=@`${this.id}-panel` aria-selected=@(this.state.value.selected == at ? "true" : "false") tabindex=@(this.state.value.selected == at ? 0 : -1) @onclick=@(() => this.state.update(tabs => tabs.select(at))) class="inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap transition-[color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm">@label</button>
+    }
+  </div>
+  <div data-slot="tabs-content" role="tabpanel" id=@`${this.id}-panel` aria-labelledby=@`${this.id}-tab-${this.state.value.selected}` tabindex="0" class="flex-1 outline-none">@this.content</div>
+</div>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public List<string> labels { get; init; }
+    [Parameter] public State<TabsState> state { get; init; }
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

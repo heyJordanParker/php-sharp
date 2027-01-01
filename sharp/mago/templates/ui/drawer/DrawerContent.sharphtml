@@ -1,0 +1,9 @@
+<dialog data-slot="drawer-content" id=@this.id closedby="any" class=@`fixed m-0 hidden flex-col gap-4 bg-background p-0 text-foreground shadow-lg transition-transform duration-300 ease-in-out backdrop:bg-black/50 open:flex mt-auto max-h-[80vh] w-dvw max-w-none rounded-t-lg border-t starting:open:translate-y-full ${this.class}` @attributes>
+  @this.content
+</dialog>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

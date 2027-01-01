@@ -1,0 +1,30 @@
+namespace Sharp.UI;
+
+public struct Command
+{
+    public Command(
+        public List<string> items { get; },
+        public string query { get; } = "",
+        public int active { get; } = 0,
+    ) when active >= 0 {}
+
+    public List<string> matches() =>
+        this.items.filter((string item) => item.contains(this.query, ignoreCase: true));
+
+    public string? current() => this.matches().getOrNull(this.active);
+
+    public Command type(string query) => new Command(this.items, query, 0);
+
+    public Command highlight(int item) =>
+        item >= 0 && item < this.matches().count() ? new Command(this.items, this.query, item) : this;
+
+    public Command press(string key) => match (key) {
+        "ArrowDown" => this.highlight(this.active + 1),
+        "ArrowUp" => this.highlight(this.active - 1),
+        "Home" => this.highlight(0),
+        "End" => this.highlight(this.matches().count() - 1),
+        default => this,
+    };
+
+    law typingStartsAtTheTop(Command command, string query) => command.type(query).active == 0;
+}

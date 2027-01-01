@@ -1410,6 +1410,36 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
 function drive(mixed $async): mixed {}
 
 /**
+ * Runs an Async a page of the browser started to its first wait. `poll` runs it on from there, since a tab's one thread
+ * goes back to the browser meanwhile.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $async
+ */
+function begin(mixed $async): void {}
+
+/**
+ * Runs an Async that `begin` started to its next wait, and says whether it ended. It throws what the call threw.
+ *
+ * @template T
+ *
+ * @param \Sharp\Async<T> $async
+ */
+function poll(mixed $async): bool {}
+
+/**
+ * Asks the browser for what a page's program needs to know at once, such as an element's property, as a JSON list of
+ * the object's number, the path of its member and, for a call, its arguments. The answer is JSON, and empty for nothing.
+ */
+function askPage(string $request): string {}
+
+/**
+ * The milliseconds until the soonest time a call of the page waits for, or -1 when none waits for a time.
+ */
+function restOfPage(): int {}
+
+/**
  * Runs the command `Commands` recorded by `endpoint`, its handler to its end when it is `async`, and gives the
  * `ExitCode` the handler returns. `Commands.run` calls it.
  */

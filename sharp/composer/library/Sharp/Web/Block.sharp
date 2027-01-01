@@ -1,0 +1,15 @@
+namespace Sharp.Web;
+
+// The place of a `@await`, and the newest call it waits for.
+internal final class Block
+{
+    internal int turn { get; set; } = 0;
+
+    internal bool failed { get; set; } = false;
+
+    private Shown shown = new Shown();
+
+    internal Block(private Scope scope, private int place) {}
+
+    internal void show(Function<void(Scope) uses none> draw) => this.scope.replace(this.place, this.shown, draw);
+}

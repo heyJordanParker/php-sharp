@@ -1,0 +1,156 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+import Sharp.Internal;
+
+extern Internal.begin uses none;
+extern Internal.poll uses none;
+extern Internal.askPage uses Dom;
+extern Internal.restOfPage uses none;
+
+// What the browser still has to do to the page: one command after the other, each field ended by a NUL, which no page
+// holds. page.js does them.
+public final synchronized class Page
+{
+    private string commands = "";
+    private int made = 0;
+    private Map<int, Reaction> reactions = [:];
+    private Map<int, Map<string, Function<ElementAttribute?() uses none>>> handlers = [:];
+    private List<Function<Async<void>(Dom) uses Clock, Console, Dom, Random>> waiting = [];
+    private List<Call> calls = [];
+
+    public Page() {}
+
+    internal int next()
+    {
+        this.made++;
+
+        return this.made;
+    }
+
+    internal void say(string command, List<string|int> fields)
+    {
+        this.commands += `${command}\0`;
+        for (const field of fields) {
+            const text = field is string written ? written : `${field}`;
+            this.commands += `${text.contains("\0") ? text.replace("\0", "") : text}\0`;
+        }
+    }
+
+    internal string take()
+    {
+        const commands = this.commands;
+        this.commands = "";
+
+        return commands;
+    }
+
+    // Asks the browser at once, which does what was said before it answers.
+    internal string ask(string question) => Internal.askPage(`${this.take()}\u{1}${question}`);
+
+    internal int react(Function<void() uses none> body)
+    {
+        const reaction = new Reaction(this.next(), body);
+        this.reactions[reaction.number] = reaction;
+        reaction.run();
+
+        return reaction.number;
+    }
+
+    internal void end(int reaction)
+    {
+        this.reactions.remove(reaction);
+    }
+
+    // Runs each part a change woke, the oldest first, so what holds a part of the page runs before the part.
+    internal void settle()
+    {
+        while (Signal.next() is int number) {
+            this.reactions.get(number)?.run();
+        }
+    }
+
+    internal void listen(int element, string name, Function<ElementAttribute?() uses none> handler)
+    {
+        const known = this.handlers.get(element) ?? [:];
+        if (!known.has(name)) {
+            this.say("e", [element, name]);
+        }
+        this.handlers[element] = [...known, name: handler];
+    }
+
+    internal ElementAttribute? handler(int element, string name)
+    {
+        const handler = this.handlers.get(element)?.get(name);
+
+        return handler is null ? null : handler();
+    }
+
+    internal void forget(int element)
+    {
+        this.handlers.remove(element);
+    }
+
+    internal void later(Function<Async<void>(Dom) uses Clock, Console, Dom, Random> call)
+    {
+        this.waiting.add(call);
+    }
+
+    internal List<Function<Async<void>(Dom) uses Clock, Console, Dom, Random>> takeLater()
+    {
+        const waiting = this.waiting;
+        this.waiting = [];
+
+        return waiting;
+    }
+
+    // Starts a call, which runs to its first wait now. What it changes until then shows at once, and is taken back when
+    // the call throws.
+    internal void start(Async<void> call)
+    {
+        Signal.note();
+        Internal.begin(call);
+        const ended = this.polled(new Call(call, []));
+        const undos = Signal.taken();
+        if (!ended) {
+            this.calls.add(new Call(call, undos));
+        }
+        this.settle();
+    }
+
+    // Runs each call on to its next wait.
+    internal void turn()
+    {
+        const calls = this.calls;
+        this.calls = [];
+        for (const call of calls) {
+            if (!this.polled(call)) {
+                this.calls.add(call);
+            }
+            this.settle();
+        }
+        if (!this.calls.isEmpty()) {
+            this.say("w", [Internal.restOfPage()]);
+        }
+    }
+
+    private bool polled(Call call)
+    {
+        try {
+            const ended = Internal.poll(call.running);
+            Signal.reading(0);
+
+            return ended;
+        } catch (Throwable thrown) {
+            Signal.reading(0);
+            const undos = call.undos.isEmpty() ? Signal.taken() : call.undos;
+            for (const undo of undos.reversed()) {
+                undo.run();
+            }
+            this.say("x", [thrown.getMessage()]);
+
+            return true;
+        }
+    }
+}

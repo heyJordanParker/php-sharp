@@ -1,0 +1,7 @@
+<details data-slot="accordion-item" name=@this.group class=@`group border-b last:border-b-0 ${this.class}` @attributes>@this.content</details>
+
+@code {
+    [Parameter] public string group { get; init; } = "accordion";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

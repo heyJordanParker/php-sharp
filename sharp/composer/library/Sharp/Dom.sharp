@@ -1,0 +1,69 @@
+namespace Sharp;
+
+import Sharp.Async;
+import Sharp.Net.HttpMethod;
+import Sharp.Time.Duration;
+import Sharp.Web.DomElement;
+import Sharp.Web.DomResponse;
+import Sharp.Web.DomSocket;
+
+public effect abstract class Dom
+{
+    public const int WINDOW = 0;
+
+    public abstract string? read(int object, string property);
+
+    public abstract void write(int object, string property, string value);
+
+    public abstract string? call(int object, string method, List<string> arguments);
+
+    public abstract int find(string selector);
+
+    public abstract int schedule(
+        Duration delay,
+        bool repeats,
+        Function<void() uses Clock, Console, Dom, Random> callback,
+    );
+
+    public abstract void cancel(int timer);
+
+    public abstract async DomResponse send(HttpMethod method, string address, string body = "");
+
+    public abstract DomSocket connect(
+        string address,
+        Function<void(string) uses Clock, Console, Dom, Random> onMessage,
+    );
+
+    public DomElement? element(string selector)
+    {
+        const found = this.find(selector);
+
+        return found == 0 ? null : new DomElement(this, found);
+    }
+
+    public string? stored(string key) => this.call(Dom.WINDOW, "localStorage.getItem", [key]);
+
+    public void store(string key, string value)
+    {
+        this.call(Dom.WINDOW, "localStorage.setItem", [key, value]);
+    }
+
+    public void forget(string key)
+    {
+        this.call(Dom.WINDOW, "localStorage.removeItem", [key]);
+    }
+
+    public int after(Duration delay, Function<void() uses Clock, Console, Dom, Random> callback) =>
+        this.schedule(delay, false, callback);
+
+    public int every(Duration period, Function<void() uses Clock, Console, Dom, Random> callback) =>
+        this.schedule(period, true, callback);
+
+    public string address() => this.read(Dom.WINDOW, "location.href") ?? "";
+
+    public void open(string address) => this.write(Dom.WINDOW, "location.href", address);
+
+    public string title() => this.read(Dom.WINDOW, "document.title") ?? "";
+
+    public void setTitle(string title) => this.write(Dom.WINDOW, "document.title", title);
+}

@@ -1,0 +1,6 @@
+<div data-slot="item-actions" class=@`flex items-center gap-2 ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

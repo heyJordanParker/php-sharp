@@ -968,16 +968,83 @@ fn a_view_refuses_an_element_closed_before_the_element_inside_it() {
     assert!(errors[0].contains("`<li>` is not closed"), "{errors:?}");
 }
 
+/// Spec section 33: a handler runs in the browser, so it reaches what a browser has and nothing of the server's.
 #[test]
-fn a_view_refuses_an_event_handler() {
-    let errors = view_errors("Button.sharphtml", "<button @onclick=@this.more>x</button>\n");
+fn a_view_takes_an_event_handler_that_changes_its_state() {
+    let errors = view_errors(
+        "Counter.sharphtml",
+        "<button @onclick=@this.up>@this.count.value</button>\n<input @bind=@this.name />\n\n@code {\n    private State<int> count = State.of(0);\n    private State<string> name = State.of(\"\");\n\n    private void up() => this.count.update(n => n + 1);\n}\n",
+    );
+
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn a_view_refuses_an_event_handler_that_reaches_the_database() {
+    let errors = view_errors(
+        "Button.sharphtml",
+        "@import Sharp.Data.Database;\n<button @onclick=@this.more>x</button>\n\n@code {\n    [Parameter] internal Database database { get; init; }\n\n    private async void more()\n    {\n        await this.database.execute(\"delete from orders\", []);\n    }\n}\n",
+    );
 
     assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Button.sharphtml:2:"), "{errors:?}");
+    assert!(errors[0].contains("has the effect `Database`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_a_directive_it_does_not_have() {
+    let errors = view_errors("Button.sharphtml", "<button @click=@this.more>x</button>\n");
+
     assert!(errors[0].starts_with("src/App/Button.sharphtml:1:"), "{errors:?}");
-    assert!(
-        errors[0].contains("an event handler runs in the browser, which PHP# does not compile for yet (#2472)"),
-        "{errors:?}"
+    assert!(errors[0].contains("`@click` is no directive: write `@on` and an event, as `@onclick`"), "{errors:?}");
+}
+
+#[test]
+fn a_view_with_no_client_code_refuses_a_handler() {
+    let errors = view_errors(
+        "Button.sharphtml",
+        "<button @onclick=@this.more>x</button>\n\n@code {\n    public const bool csr = false;\n\n    private void more() {}\n}\n",
     );
+
+    assert!(errors[0].starts_with("src/App/Button.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("`csr = false` sends this page with no code, so `@onclick` never runs"), "{errors:?}");
+}
+
+#[test]
+fn a_view_refuses_an_await_with_no_catch() {
+    let errors = view_errors(
+        "Size.sharphtml",
+        "@await (const size = this.load()) { @size } loading { ... }\n\n@code {\n    private async int load() => 4;\n}\n",
+    );
+
+    assert!(errors[0].starts_with("src/App/Size.sharphtml:1:"), "{errors:?}");
+    assert!(errors[0].contains("what stands there when the call throws"), "{errors:?}");
+}
+
+/// Spec section 33: a page with `ssr = false` never renders on the server, so its markup may read the browser.
+#[test]
+fn only_a_page_the_server_never_renders_reads_the_browser_in_its_markup() {
+    let view = |flag: &str| {
+        format!("<p>@this.dom.address()</p>\n\n@code {{\n{flag}    [Parameter] internal Dom dom {{ get; init; }}\n}}\n")
+    };
+    let errors = view_errors("Address.sharphtml", &view(""));
+
+    assert!(!errors.is_empty() && errors[0].contains("the effect `Dom`"), "{errors:?}");
+    assert_eq!(view_errors("Address.sharphtml", &view("    public const bool ssr = false;\n\n")), Vec::<String>::new());
+}
+
+/// A component whose element takes `@attributes` hands it each attribute it was called with and has no parameter for,
+/// checked by the table of that element.
+#[test]
+fn a_component_passes_on_the_attributes_its_element_takes() {
+    let errors = view_errors(
+        "Form.sharphtml",
+        "<Button type=\"submit\" disabled=@(true) aria-label=\"Save\" @onclick=@(() => {})>Save</Button>\n",
+    );
+    assert!(errors.iter().all(|error| !error.contains("Unknown")), "{errors:?}");
+
+    let errors = view_errors("Form.sharphtml", "<Shape colour=\"red\" />\n");
+    assert!(!errors.is_empty(), "{errors:?}");
 }
 
 #[test]
@@ -995,11 +1062,11 @@ fn a_view_refuses_a_parameter_a_caller_can_set_after_it_built_the_view() {
 #[test]
 fn html_raw_of_a_string_parameter_is_refused_at_its_call() {
     let errors = page_errors(
-        "namespace App;\n\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\n\npublic class Page\n{\n    public Html render(string comment)\n    {\n        const markup = new Markup();\n        markup.text(Html.raw(comment));\n\n        return markup.build();\n    }\n}\n",
+        "namespace App;\n\nimport Sharp.Text.Html;\n\npublic class Page\n{\n    public Html render(string comment) => Html.raw(comment);\n}\n",
     );
 
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].starts_with("src/App/Page.sharp:11:"), "{errors:?}");
+    assert!(errors[0].starts_with("src/App/Page.sharp:7:"), "{errors:?}");
     assert!(errors[0].contains("takes a string literal"), "{errors:?}");
 }
 

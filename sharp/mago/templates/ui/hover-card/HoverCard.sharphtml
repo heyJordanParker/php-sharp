@@ -1,0 +1,6 @@
+<span data-slot="hover-card" class=@`group/hover-card relative inline-flex ${this.class}` @attributes>@this.content</span>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

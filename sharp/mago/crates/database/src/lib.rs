@@ -89,6 +89,7 @@ pub mod error;
 pub mod exclusion;
 pub mod file;
 pub mod filesystem;
+pub mod keywords;
 #[cfg(feature = "loader")]
 pub mod loader;
 pub mod lock;

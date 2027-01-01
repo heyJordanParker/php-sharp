@@ -1,0 +1,6 @@
+<div data-slot="field" role="group" class=@`group/field flex w-full flex-col gap-3 data-[invalid=true]:text-destructive ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

@@ -1,0 +1,107 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+import Sharp.Encoding.Json;
+import Sharp.Internal;
+import Sharp.Net.HttpMethod;
+import Sharp.Time.Duration;
+
+// The browser a page's program runs in.
+public effect class PageDom : Dom
+{
+    private Map<int, DomResponse> answers = [:];
+    private Map<int, Function<void() uses Clock, Console, Dom, Random>> timers = [:];
+    private Map<int, Function<void(string) uses Clock, Console, Dom, Random>> sockets = [:];
+
+    public PageDom(private Page page) {}
+
+    public override string? read(int object, string property) => this.answered(["read", object, property]);
+
+    public override void write(int object, string property, string value) =>
+        this.page.say("write", [object, property, value]);
+
+    public override string? call(int object, string method, List<string> arguments) =>
+        this.answered(["call", object, method, ...arguments]);
+
+    public override int find(string selector)
+    {
+        const found = this.page.next();
+
+        return this.answered(["find", found, selector]) is null ? 0 : found;
+    }
+
+    public override int schedule(
+        Duration delay,
+        bool repeats,
+        Function<void() uses Clock, Console, Dom, Random> callback,
+    ) {
+        const timer = this.page.next();
+        this.timers[timer] = callback;
+        this.page.say("timer", [timer, delay.milliseconds, repeats ? 1 : 0]);
+
+        return timer;
+    }
+
+    public override void cancel(int timer)
+    {
+        this.timers.remove(timer);
+        this.page.say("cancel", [timer]);
+    }
+
+    public override async DomResponse send(HttpMethod method, string address, string body = "")
+    {
+        const request = this.page.next();
+        this.page.say("send", [request, method.value, address, body]);
+        while (true) {
+            if (this.answers.get(request) is DomResponse answer) {
+                this.answers.remove(request);
+
+                return answer;
+            }
+            await this.turn();
+        }
+    }
+
+    public override DomSocket connect(
+        string address,
+        Function<void(string) uses Clock, Console, Dom, Random> onMessage,
+    ) {
+        const socket = this.page.next();
+        this.sockets[socket] = onMessage;
+        this.page.say("socket", [socket, address]);
+
+        return new DomSocket(this, socket);
+    }
+
+    internal void answer(int request, int status, string body)
+    {
+        this.answers[request] = new DomResponse(status, body);
+    }
+
+    internal void ring(int timer)
+    {
+        if (this.timers.get(timer) is Function<void() uses Clock, Console, Dom, Random> callback) {
+            callback();
+        }
+    }
+
+    internal void receive(int socket, string message)
+    {
+        if (this.sockets.get(socket) is Function<void(string) uses Clock, Console, Dom, Random> onMessage) {
+            onMessage(message);
+        }
+    }
+
+    private async void turn()
+    {
+        Internal.suspend("turn");
+    }
+
+    private string? answered(List<string|int> question)
+    {
+        const answer = this.page.ask(Json.encode(question));
+
+        return answer == "" ? null : Json.parse<string?>(answer).unwrap();
+    }
+}

@@ -1,0 +1,11 @@
+namespace Sharp.UI;
+
+public struct Toast
+{
+    public Toast(
+        public int id { get; },
+        public string title { get; },
+        public string description { get; } = "",
+        public string variant { get; } = "default",
+    ) {}
+}

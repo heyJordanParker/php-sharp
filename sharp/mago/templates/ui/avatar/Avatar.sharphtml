@@ -1,0 +1,6 @@
+<span data-slot="avatar" class=@`relative flex size-8 shrink-0 overflow-hidden rounded-full ${this.class}` @attributes>@this.content</span>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

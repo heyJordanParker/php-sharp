@@ -1,0 +1,319 @@
+namespace Sharp.Testing;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.IO.Files;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.System.ChildProcess;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// A headless Chrome that opens the pages of the web front controller `TFront`, with no server and no port: each request
+// of the page is answered by `TestServer`, or by the file under `public/` it names.
+public synchronized class TestBrowser<TFront : Object>
+{
+    private ChildProcess? chrome = null;
+    private string session = "";
+    private int asked = 0;
+    private List<string> seen = [];
+    private List<string> thrown = [];
+    private TestServer<TFront> server = new TestServer<TFront>();
+
+    public TestBrowser(
+        private Process process,
+        private Environment environment,
+        private Files files,
+        private Clock clock,
+    ) {}
+
+    // The address of each request the pages made, in order.
+    public List<string> requests => this.seen;
+
+    public async void open(string path)
+    {
+        if (this.chrome is null) {
+            await this.start();
+        }
+        await this.ask("Page.navigate", ["url": `${BrowserMessage.SITE}${path}`]);
+        await this.until("document.readyState === 'complete'", `${path} to load`);
+        this.check();
+    }
+
+    // Runs JavaScript in the page and gives its value as text, or null for none.
+    public async string? evaluate(string script)
+    {
+        const answer = await this.ask("Runtime.evaluate", [
+            "expression": script,
+            "returnByValue": true,
+            "awaitPromise": true,
+        ]);
+        const result = BrowserMessage.field(answer, "result");
+        if (BrowserMessage.field(answer, "exceptionDetails") is not null) {
+            throw new InvalidOperationException(
+                `The page threw at \`${script}\`: ${BrowserMessage.text(result, "description")}`,
+            );
+        }
+        const value = BrowserMessage.field(result, "value");
+
+        return match (value) {
+            null => null,
+            string text => text,
+            default => Json.encode(new JsonValue(value)),
+        };
+    }
+
+    // The text of the first element the CSS selector finds, once it stands in the page.
+    public async string text(string selector)
+    {
+        await this.find(selector);
+
+        return await this.evaluate(`document.querySelector(${Json.encode(selector)}).innerText`) ?? "";
+    }
+
+    public async string value(string selector)
+    {
+        await this.find(selector);
+
+        return await this.evaluate(`document.querySelector(${Json.encode(selector)}).value`) ?? "";
+    }
+
+    public async int count(string selector) =>
+        Int.parse(await this.evaluate(`document.querySelectorAll(${Json.encode(selector)}).length`) ?? "").unwrap();
+
+    // Waits until the page shows the text.
+    public async void shows(string text) =>
+        await this.until(`document.body.innerText.includes(${Json.encode(text)})`, `the text "${text}"`);
+
+    public async void hides(string text) =>
+        await this.until(`!document.body.innerText.includes(${Json.encode(text)})`, `the text "${text}" to go`);
+
+    public async void click(string selector)
+    {
+        await this.find(selector);
+        const place = await this.evaluate(
+            `(() => { const e = document.querySelector(${Json.encode(selector)}); e.scrollIntoView({block: 'center'}); `
+            + "const r = e.getBoundingClientRect(); return `${r.x + r.width / 2} ${r.y + r.height / 2}`; })()",
+        );
+        const sides = (place ?? "0 0").split(" ").map((string side) => Float.parse(side).unwrap());
+        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+            await this.ask("Input.dispatchMouseEvent", [
+                "type": type,
+                "x": sides[0],
+                "y": sides[1],
+                "button": type == "mouseMoved" ? "none" : "left",
+                "clickCount": type == "mouseMoved" ? 0 : 1,
+            ]);
+        }
+        this.check();
+    }
+
+    // Writes the text into an input, in place of what it held.
+    public async void fill(string selector, string text)
+    {
+        await this.find(selector);
+        await this.evaluate(`(() => { const e = document.querySelector(${Json.encode(selector)}); e.focus(); e.select?.(); })()`);
+        await this.ask("Input.insertText", ["text": text]);
+        this.check();
+    }
+
+    // Presses a key by its name, as `Enter` or `ArrowDown`, at what has the focus.
+    public async void press(string key)
+    {
+        for (const type of ["keyDown", "keyUp"]) {
+            await this.ask("Input.dispatchKeyEvent", ["type": type, "key": key, "code": key]);
+        }
+        this.check();
+    }
+
+    public async void resize(int width, int height) =>
+        await this.ask("Emulation.setDeviceMetricsOverride", [
+            "width": width,
+            "height": height,
+            "deviceScaleFactor": 1,
+            "mobile": false,
+        ]);
+
+    public async void screenshot(string path)
+    {
+        const answer = await this.ask("Page.captureScreenshot", [:]);
+        await this.files.writeBytes(path, Base64.decode(BrowserMessage.text(answer, "data")).unwrap());
+    }
+
+    public async void close()
+    {
+        if (this.chrome is ChildProcess chrome) {
+            this.chrome = null;
+            await chrome.kill();
+        }
+    }
+
+    private async void start()
+    {
+        const folder = await this.files.temporaryDirectory();
+        const chrome = this.process.start("/bin/sh", [
+            "-c",
+            BrowserMessage.BRIDGE,
+            await this.program(),
+            "--headless=new",
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-extensions",
+            `--user-data-dir=${folder}`,
+            "about:blank",
+        ]);
+        this.chrome = chrome;
+        const target = await this.ask("Target.createTarget", ["url": "about:blank"]);
+        const attached = await this.ask("Target.attachToTarget", [
+            "targetId": BrowserMessage.field(target, "targetId"),
+            "flatten": true,
+        ]);
+        this.session = BrowserMessage.text(attached, "sessionId");
+        await this.ask("Page.enable", [:]);
+        await this.ask("Runtime.enable", [:]);
+        await this.ask("Fetch.enable", ["patterns": [["urlPattern": "*"]]]);
+    }
+
+    private ChildProcess running() => this.chrome ?? throw new InvalidOperationException("No page is open.");
+
+    private async string program()
+    {
+        if (this.environment.variable("CHROME_PATH") is string named) {
+            return named;
+        }
+        for (const path of BrowserMessage.PROGRAMS) {
+            if (await this.files.exists(path)) {
+                return path;
+            }
+        }
+
+        throw new InvalidOperationException("TestBrowser finds no Chrome. Install it, or name its program in CHROME_PATH.");
+    }
+
+    private async void find(string selector) =>
+        await this.until(`document.querySelector(${Json.encode(selector)}) !== null`, `\`${selector}\``);
+
+    private async void until(string condition, string what)
+    {
+        for (let turn = 0; turn < 250; turn++) {
+            if (await this.evaluate(condition) == "true") {
+                return;
+            }
+            await this.clock.sleep(Duration.ofMilliseconds(20));
+        }
+        this.check();
+        const shown = await this.evaluate("document.body.innerText") ?? "";
+
+        throw new InvalidOperationException(`The page waited 5 seconds for ${what}. It shows:\n${shown}`);
+    }
+
+    // Throws what a script of the page threw since the last step.
+    private void check()
+    {
+        const thrown = this.thrown;
+        this.thrown = [];
+        if (thrown.isNotEmpty()) {
+            throw new InvalidOperationException(`A script of the page threw: ${thrown.join("\n")}`);
+        }
+    }
+
+    private async Map<string, Any?> ask(string method, Map<string, Any?> parameters)
+    {
+        this.asked++;
+        const id = this.asked;
+        await this.tell(id, method, parameters);
+        while (await this.running().readOutputLine() is string line) {
+            const message = Json.parse<JsonValue>(line).unwrap().value;
+            if (BrowserMessage.field(message, "id") == id) {
+                if (BrowserMessage.field(message, "error") is Any refused) {
+                    throw new InvalidOperationException(`Chrome refuses ${method}: ${Json.encode(new JsonValue(refused))}`);
+                }
+
+                return BrowserMessage.fields(message, "result");
+            }
+            await this.hear(message);
+        }
+
+        throw new InvalidOperationException(`Chrome ended at ${method}.`);
+    }
+
+    private async void tell(int id, string method, Map<string, Any?> parameters)
+    {
+        const session = this.session == "" ? "" : `,"sessionId":${Json.encode(this.session)}`;
+        await this.running().writeInput(
+            `{"id":${id},"method":${Json.encode(method)},"params":${Json.encode(parameters)}${session}}\n`,
+        );
+    }
+
+    private async void hear(Any? message)
+    {
+        const parameters = BrowserMessage.field(message, "params");
+        if (BrowserMessage.field(message, "method") == "Runtime.exceptionThrown") {
+            const details = BrowserMessage.field(parameters, "exceptionDetails");
+            const exception = BrowserMessage.field(details, "exception");
+            const described = BrowserMessage.text(exception, "description");
+            this.thrown.add(described == "" ? BrowserMessage.text(details, "text") : described);
+        } else if (BrowserMessage.field(message, "method") == "Fetch.requestPaused") {
+            await this.answer(parameters);
+        }
+    }
+
+    private async void answer(Any? paused)
+    {
+        const request = BrowserMessage.field(paused, "request");
+        const address = BrowserMessage.text(request, "url");
+        const identifier = BrowserMessage.field(paused, "requestId");
+        this.asked++;
+        if (!address.startsWith(`${BrowserMessage.SITE}/`)) {
+            await this.tell(this.asked, "Fetch.continueRequest", ["requestId": identifier]);
+            return;
+        }
+        this.seen.add(address.removePrefix(BrowserMessage.SITE));
+        const path = this.seen.last().split("?")[0];
+        List<Any?> headers = [];
+        int status = 200;
+        Bytes? body = null;
+        if (!path.endsWith("/") && await this.files.readBytes(`public${path}`) is Bytes file) {
+            body = file;
+            headers.add(["name": "content-type", "value": BrowserMessage.kind(path)]);
+        } else {
+            const response = this.server.send(this.request(request, address));
+            status = response.status;
+            body = response.body;
+            for (const [name, values] of response.headers) {
+                for (const value of values) {
+                    headers.add(["name": name, "value": value]);
+                }
+            }
+        }
+        await this.tell(this.asked, "Fetch.fulfillRequest", [
+            "requestId": identifier,
+            "responseCode": status,
+            "responseHeaders": headers,
+            "body": Base64.encode(body ?? "".toBytes()),
+        ]);
+    }
+
+    private HttpRequest request(Any? request, string address)
+    {
+        Map<string, string> headers = [:];
+        if (BrowserMessage.field(request, "headers") is Map<string, Any?> sent) {
+            for (const [name, value] of sent) {
+                headers[name] = value is string text ? text : "";
+            }
+        }
+        const body = BrowserMessage.field(request, "postData") is string posted ? posted : null;
+
+        return new HttpRequest(
+            HttpMethod.from(BrowserMessage.text(request, "method")),
+            address,
+            headers,
+            body?.toBytes(),
+        );
+    }
+}

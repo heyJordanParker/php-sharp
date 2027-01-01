@@ -1,0 +1,95 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+import Sharp.Text.Component;
+import Sharp.Text.Html;
+
+public final class Fragment : Node
+{
+    public Fragment(
+        public List<Node> children { get; },
+        public string? key { get; } = null,
+        private bool changes { get; } = false,
+        private bool view { get; } = false,
+        private Html? given { get; } = null,
+        private Island? begun { get; } = null,
+    ) {}
+
+    // A piece of the page that can be another one later, as the block of a `@if` is.
+    public static Fragment block(Node node) => new Fragment([node], null, true);
+
+    public static Fragment each<T>(Iterable<T> values, Function<Node(T)> node, bool single = false)
+    {
+        List<Node> nodes = [];
+        for (const value of values) {
+            nodes.add(node(value));
+        }
+
+        return Fragment.rows(nodes, single);
+    }
+
+    // The rows of a loop. A row that is one element marks its own place, and any other is a block.
+    public static Fragment rows(List<Node> rows, bool single) =>
+        new Fragment(single ? rows : rows.map((Node row) => Fragment.block(row)), null, true);
+
+    public static Node component(Component view) => new Fragment([view.render()], null, false, true);
+
+    // Markup a view was given, which the view that wrote it draws.
+    public static Node content(Html html) => new Fragment([html.node], null, true, false, html);
+
+    // What a view the browser goes on with draws. `props` are the values it was given, one line of JSON each, and
+    // `contents` the markup among them. `whole` says that the view draws the page from its `<html>` on.
+    public static Node island(
+        string view,
+        Node node,
+        Function<List<string>() uses none> props,
+        List<Html> contents = [],
+        bool whole = false,
+    ) => new Fragment([node], null, false, false, null, new Island(view, props, contents, whole));
+
+    // The line of a function among the props: nothing, since a page sends values alone.
+    public static string unsent(string parameter, Any? given)
+    {
+        if (given is not null) {
+            throw new InvalidOperationException(
+                `\`${parameter}\` is given a function by a view that is done once it is sent, so nothing calls it. `
+                + "Give the view that passes it a State or an event handler, or `public const bool ssr = false;`.",
+            );
+        }
+
+        return "";
+    }
+
+    public static Node mounted(
+        Node node,
+        Function<void(Dom) uses Clock, Console, Dom, Random>
+            |Function<Async<void>(Dom) uses Clock, Console, Dom, Random> onMount,
+    ) => node;
+
+    public string html(Drawn? within = null)
+    {
+        if (within is null) {
+            const inside = this.begun is Island island ? new Drawn(null, island.contents) : null;
+            const inner = this.inner(inside);
+
+            return this.begun?.html(inner) ?? inner;
+        }
+        if (this.given is Html html) {
+            const outer = within.outer;
+            if (outer is Drawn drawn) {
+                return `<!---->${this.inner(drawn)}<!---->`;
+            }
+            const place = within.contents.indexOfFirst((Html content) => content === html);
+
+            return place is int found
+                ? `<!----><!--content:${found}-->${this.inner(null)}<!--/content--><!---->`
+                : `<!---->${this.inner(null)}<!---->`;
+        }
+        const inner = this.inner(this.view ? new Drawn(within, []) : within);
+
+        return this.changes ? `<!---->${inner}<!---->` : inner;
+    }
+
+    private string inner(Drawn? within) => this.children.map((Node child) => child.html(within)).join("");
+}

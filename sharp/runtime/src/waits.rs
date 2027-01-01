@@ -62,6 +62,12 @@ pub extern "C" fn sharp_wait() {
     }
 }
 
+/// `Internal.restOfPage`: the milliseconds until the soonest time a paused call asked for, rounded up, or -1 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_rest() -> i64 {
+    SOONEST.take().map_or(-1, |soonest| soonest.saturating_sub(hrtime()).max(0).saturating_add(999_999) / 1_000_000)
+}
+
 /// Why `Async.parallelAtMost` can't run `at_once` calls together, or nothing where it can.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_at_once_refusal(at_once: i64) -> Text {

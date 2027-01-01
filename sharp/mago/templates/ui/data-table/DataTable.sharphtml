@@ -1,0 +1,43 @@
+@import Sharp.UI.DataTable as DataTableState;
+<div data-slot="data-table" class=@`flex flex-col gap-4 ${this.class}`>
+  <Table>
+    <TableHeader>
+      <TableRow>
+      @for (const [at, column] of this.columns.entries()) {
+        <TableHead aria-sort=@this.order(at)><button type="button" @onclick=@(() => this.state.update(table => table.sortBy(at))) class="inline-flex items-center gap-1">@column</button></TableHead>
+      }
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+    @for (const row of this.state.value.visible(this.sorted())) {
+      <TableRow>@for (const cell of row) { <TableCell>@cell</TableCell> }</TableRow>
+    }
+    </TableBody>
+  </Table>
+  <div class="flex items-center justify-end gap-2">
+    <Button variant="outline" size="sm" disabled=@(!this.state.value.hasPrevious) @onclick=@(() => this.state.update(table => table.previous()))>Previous</Button>
+    <Button variant="outline" size="sm" disabled=@(!this.state.value.hasNext) @onclick=@(() => this.state.update(table => table.next()))>Next</Button>
+  </div>
+</div>
+
+@code {
+    [Parameter] public List<string> columns { get; init; }
+    [Parameter] public List<List<string>> rows { get; init; }
+    [Parameter] public State<DataTableState> state { get; init; }
+    [Parameter] public string class { get; init; } = "";
+
+    private List<List<string>> sorted()
+    {
+        if (this.state.value.sorted is not int column) {
+            return this.rows;
+        }
+
+        return this.state.value.descending
+            ? this.rows.sortedByDescending((List<string> row) => row[column])
+            : this.rows.sortedBy((List<string> row) => row[column]);
+    }
+
+    private string order(int column) => this.state.value.sorted != column
+        ? "none"
+        : this.state.value.descending ? "descending" : "ascending";
+}

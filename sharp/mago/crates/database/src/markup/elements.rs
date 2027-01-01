@@ -1,5 +1,5 @@
-//! The HTML elements a `.sharphtml` file writes and the attributes each takes, as WHATWG's HTML standard lists them. The
-//! table is data in this one file, as TypeScript's `JSX.IntrinsicElements` is.
+//! The HTML elements a `.sharphtml` file writes and the attributes each takes, as WHATWG's HTML standard lists them, and the
+//! SVG elements an icon or a chart is drawn with, as SVG 2 lists them. The table is data in this one file, as TypeScript's `JSX.IntrinsicElements` is.
 
 /// What an attribute's value is.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -21,6 +21,8 @@ pub struct Element {
     pub void: bool,
     /// The attributes the element takes besides the global ones.
     pub attributes: &'static [&'static str],
+    /// Whether the element is SVG's, which takes the attributes SVG paints with.
+    pub drawing: bool,
 }
 
 const GLOBAL: &[&str] = &[
@@ -90,11 +92,15 @@ const FLAGS: &[&str] = &[
 const LINKS: &[&str] = &["href", "src", "action"];
 
 const fn tag(name: &'static str, attributes: &'static [&'static str]) -> Element {
-    Element { name, void: false, attributes }
+    Element { name, void: false, attributes, drawing: false }
 }
 
 const fn void(name: &'static str, attributes: &'static [&'static str]) -> Element {
-    Element { name, void: true, attributes }
+    Element { name, void: true, attributes, drawing: false }
+}
+
+const fn drawing(name: &'static str, attributes: &'static [&'static str]) -> Element {
+    Element { name, void: false, attributes, drawing: true }
 }
 
 const ELEMENTS: &[Element] = &[
@@ -299,6 +305,8 @@ const ELEMENTS: &[Element] = &[
     tag(
         "button",
         &[
+            "command",
+            "commandfor",
             "disabled",
             "form",
             "formaction",
@@ -342,7 +350,7 @@ const ELEMENTS: &[Element] = &[
     tag("legend", &[]),
     tag("details", &["name", "open"]),
     tag("summary", &[]),
-    tag("dialog", &["open"]),
+    tag("dialog", &["closedby", "open"]),
     tag(
         "script",
         &[
@@ -362,6 +370,61 @@ const ELEMENTS: &[Element] = &[
     tag("template", &["shadowrootmode", "shadowrootdelegatesfocus", "shadowrootclonable", "shadowrootserializable"]),
     tag("slot", &["name"]),
     tag("canvas", &["width", "height"]),
+    drawing("svg", &["xmlns", "viewBox", "width", "height", "preserveAspectRatio", "x", "y"]),
+    drawing("g", &[]),
+    drawing("path", &["d", "pathLength"]),
+    drawing("circle", &["cx", "cy", "r", "pathLength"]),
+    drawing("ellipse", &["cx", "cy", "rx", "ry", "pathLength"]),
+    drawing("rect", &["x", "y", "width", "height", "rx", "ry", "pathLength"]),
+    drawing("line", &["x1", "y1", "x2", "y2", "pathLength"]),
+    drawing("polyline", &["points", "pathLength"]),
+    drawing("polygon", &["points", "pathLength"]),
+    drawing("text", &["x", "y", "dx", "dy", "rotate", "textLength", "lengthAdjust"]),
+    drawing("tspan", &["x", "y", "dx", "dy", "rotate", "textLength", "lengthAdjust"]),
+    drawing("desc", &[]),
+    drawing("defs", &[]),
+    drawing("symbol", &["viewBox", "preserveAspectRatio", "x", "y", "width", "height", "refX", "refY"]),
+    drawing("use", &["href", "x", "y", "width", "height"]),
+    drawing("linearGradient", &["x1", "y1", "x2", "y2", "gradientUnits", "gradientTransform", "spreadMethod", "href"]),
+    drawing(
+        "radialGradient",
+        &["cx", "cy", "r", "fx", "fy", "fr", "gradientUnits", "gradientTransform", "spreadMethod", "href"],
+    ),
+    drawing("stop", &["offset"]),
+    drawing("clipPath", &["clipPathUnits"]),
+    drawing("mask", &["x", "y", "width", "height", "maskUnits", "maskContentUnits"]),
+];
+
+/// The attributes every SVG element takes besides HTML's global ones: how it is painted and placed.
+const PRESENTATION: &[&str] = &[
+    "clip-path",
+    "clip-rule",
+    "color",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "mask",
+    "opacity",
+    "shape-rendering",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "transform",
+    "transform-origin",
+    "vector-effect",
+    "visibility",
 ];
 
 /// The element written `name`, when HTML's standard lists one.
@@ -377,7 +440,9 @@ pub fn attribute_kind(element: &str, attribute: &str) -> Option<Attribute> {
     let known = attribute.strip_prefix("data-").is_some_and(|rest| !rest.is_empty())
         || attribute.strip_prefix("aria-").is_some_and(|rest| !rest.is_empty())
         || GLOBAL.contains(&attribute)
-        || self::element(element.as_bytes()).is_some_and(|element| element.attributes.contains(&attribute));
+        || self::element(element.as_bytes()).is_some_and(|element| {
+            element.attributes.contains(&attribute) || element.drawing && PRESENTATION.contains(&attribute)
+        });
 
     if !known {
         return None;
@@ -390,4 +455,11 @@ pub fn attribute_kind(element: &str, attribute: &str) -> Option<Attribute> {
     } else {
         Some(Attribute::Text)
     }
+}
+
+/// Each attribute the element `element` takes, its own and the global ones, with what it holds.
+pub fn attributes_of(element: &str) -> impl Iterator<Item = (&'static str, Attribute)> {
+    let own = self::element(element.as_bytes()).map_or(&[][..], |element| element.attributes);
+
+    GLOBAL.iter().chain(own).filter_map(move |name| attribute_kind(element, name).map(|kind| (*name, kind)))
 }

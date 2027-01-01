@@ -1,0 +1,14 @@
+@import Sharp.UI.Slider as SliderState;
+<input data-slot="slider" type="range" min=@this.state.value.min max=@this.state.value.max step=@this.state.value.step value=@this.state.value.value @oninput=@((DomEvent e) => this.move(e.value)) class=@`h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 ${this.class}` @attributes />
+
+@code {
+    [Parameter] public State<SliderState> state { get; init; }
+    [Parameter] public string class { get; init; } = "";
+
+    private void move(string written)
+    {
+        if (Int.parse(written) is Ok(int value)) {
+            this.state.update(slider => slider.to(value));
+        }
+    }
+}

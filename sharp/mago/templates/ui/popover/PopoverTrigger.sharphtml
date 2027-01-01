@@ -1,0 +1,9 @@
+<Button variant=@this.variant size=@this.size class=@`[anchor-name:--${this.for}] ${this.class}` popovertarget=@this.for aria-haspopup="dialog" @attributes>@this.content</Button>
+
+@code {
+    [Parameter] public string for { get; init; }
+    [Parameter] public string variant { get; init; } = "outline";
+    [Parameter] public string size { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

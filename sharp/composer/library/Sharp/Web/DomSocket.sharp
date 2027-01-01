@@ -1,0 +1,21 @@
+namespace Sharp.Web;
+
+import Sharp.Dom;
+
+public final class DomSocket
+{
+    public DomSocket(
+        private Dom dom,
+        internal int object { get; },
+    ) {}
+
+    public void send(string message)
+    {
+        this.dom.call(this.object, "send", [message]);
+    }
+
+    public void close()
+    {
+        this.dom.call(this.object, "close", []);
+    }
+}

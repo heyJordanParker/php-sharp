@@ -1,0 +1,7 @@
+namespace Sharp.Web;
+
+// A piece of a page. `within` is the view the browser goes on with the piece in, and null where it goes on with none.
+public sealed interface Node
+{
+    string html(Drawn? within = null);
+}

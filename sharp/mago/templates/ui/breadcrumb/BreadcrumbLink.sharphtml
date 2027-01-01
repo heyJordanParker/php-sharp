@@ -1,0 +1,6 @@
+<a data-slot="breadcrumb-link" class=@`transition-colors hover:text-foreground ${this.class}` @attributes>@this.content</a>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

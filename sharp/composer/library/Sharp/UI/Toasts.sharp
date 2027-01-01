@@ -1,0 +1,17 @@
+namespace Sharp.UI;
+
+public struct Toasts
+{
+    public Toasts(
+        public List<Toast> shown { get; } = [],
+        public int next { get; } = 1,
+    ) {}
+
+    public Toasts show(string title, string description = "", string variant = "default") =>
+        new Toasts([...this.shown, new Toast(this.next, title, description, variant)], this.next + 1);
+
+    public Toasts dismiss(int id) => new Toasts(this.shown.filter((Toast toast) => toast.id != id), this.next);
+
+    law aToastIsShown(Toasts toasts, string title) => toasts.show(title).shown.count() == toasts.shown.count() + 1;
+    law aDismissedToastIsGone(Toasts toasts, int id) => !toasts.dismiss(id).shown.any((Toast toast) => toast.id == id);
+}

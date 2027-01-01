@@ -1,0 +1,6 @@
+<optgroup data-slot="native-select-opt-group" class=@` ${this.class}` @attributes>@this.content</optgroup>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

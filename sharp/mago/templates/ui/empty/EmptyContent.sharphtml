@@ -1,0 +1,6 @@
+<div data-slot="empty-content" class=@`flex w-full max-w-sm min-w-0 flex-col items-center gap-4 text-sm text-balance ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

@@ -1,0 +1,6 @@
+<tbody data-slot="table-body" class=@`[&_tr:last-child]:border-0 ${this.class}` @attributes>@this.content</tbody>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

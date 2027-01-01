@@ -8,10 +8,14 @@
 //! wrote at a place of the file, so [`Lowered::source_offset`] gives the file's offset of any offset of the source, and
 //! every error the compiler finds in the lowered class points at the line and column of the `.sharphtml` file.
 
+use crate::keywords::SHARP_KEYWORDS;
+
 use self::elements::Attribute;
 use self::elements::attribute_kind;
+use self::elements::attributes_of;
 use self::elements::element;
 
+mod browser;
 mod elements;
 
 /// Whether the file named `name` is markup, a view that lowers to a PHP# class.
@@ -66,6 +70,17 @@ pub struct Lowered {
     pub segments: Vec<Segment>,
     /// The mistakes the lowering found in the file.
     pub errors: Vec<LoweringError>,
+    /// What the browser goes on with, or none for a view that is done once it is sent.
+    pub island: Option<Island>,
+}
+
+/// A view that does something in the browser.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Island {
+    /// The full name of the view's class, as `App.Shop.Counter`.
+    pub view: String,
+    /// Whether the browser can start at the view. One that requires a function can't, since no page sends a function.
+    pub starts: bool,
 }
 
 impl Lowered {
@@ -91,6 +106,18 @@ impl Lowered {
 /// Lowers the markup of a file named `class_name`, in `namespace`, to a PHP# class.
 #[must_use]
 pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
+    lower_to(source, class_name, namespace, false)
+}
+
+/// Lowers the markup to the class that draws the view in the browser. Its `draw` gives each part of the page that can
+/// change a function of its own, which runs again alone when a `State` it read changes. [`lower`]'s class renders the
+/// same page whole, and the project is checked with that one.
+#[must_use]
+pub fn lower_for_browser(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
+    lower_to(source, class_name, namespace, true)
+}
+
+fn lower_to(source: &[u8], class_name: &str, namespace: Option<&str>, browser: bool) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = parser.nodes(&mut Vec::new());
     let mut emitter = Emitter {
@@ -98,14 +125,18 @@ pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowere
         text: Vec::new(),
         segments: Vec::new(),
         errors: Vec::new(),
-        pending: Vec::new(),
-        pending_anchor: 0,
-        builders: 0,
+        lists: 0,
+        flags: Flags { ssr: true, csr: true },
+        browser,
+        rows: Vec::new(),
+        reads_parameters: false,
+        bare: false,
+        island: None,
     };
 
     emitter.file(class_name, namespace, &nodes, &parser.problems);
 
-    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors }
+    Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, island: emitter.island }
 }
 
 type Range = (usize, usize);
@@ -123,6 +154,9 @@ enum Node {
     For { at: usize, header: Range, body: Vec<Node> },
     /// `@match`, with its subject and each arm's pattern and block.
     Match { at: usize, subject: Range, arms: Vec<(Range, Vec<Node>)> },
+    /// `@await`, the name it gives the value and whether the name is a `State` of it, the call it waits for, and what shows
+    /// once the value is there, until then, and when the call throws.
+    Await { at: usize, name: Range, state: bool, call: Range, loaded: Vec<Node>, loading: Vec<Node>, failed: Failed },
     /// A tag, an HTML element or, when its name starts with a capital letter, a component.
     Element(Element),
     /// The `@code { }` block, its members.
@@ -132,6 +166,24 @@ enum Node {
     /// A mistake in the structure, at the place of `at`.
     Problem { at: usize, message: String },
 }
+
+impl Node {
+    /// The place of a part that prints, none for a mistake, which prints nothing.
+    fn at(&self) -> Option<usize> {
+        match self {
+            Self::Text((start, _))
+            | Self::Expression((start, _))
+            | Self::Code((start, _))
+            | Self::Import((start, _)) => Some(*start),
+            Self::If { at, .. } | Self::For { at, .. } | Self::Match { at, .. } | Self::Await { at, .. } => Some(*at),
+            Self::Element(element) => Some(element.at),
+            Self::Problem { .. } => None,
+        }
+    }
+}
+
+/// The `catch` of an `@await`: the parameter it names the exception by, when it names it, and its block.
+type Failed = (Option<Range>, Vec<Node>);
 
 #[derive(Debug)]
 struct Element {
@@ -278,6 +330,12 @@ impl Parser<'_> {
             return Some(vec![Node::Expression((at + 2, end))]);
         }
 
+        if self.peek(1) == Some(b'`') {
+            let end = self.template_end(at + 1)?;
+            self.position = end;
+            return Some(vec![Node::Expression((at + 1, end))]);
+        }
+
         let word_start = at + 1;
         let word_end = self.name_end(word_start);
         if word_end == word_start {
@@ -288,6 +346,7 @@ impl Parser<'_> {
             b"if" => self.if_block(at, word_end, open).map(|node| vec![node]),
             b"for" => self.for_block(at, word_end, open).map(|node| vec![node]),
             b"match" => self.match_block(at, word_end, open).map(|node| vec![node]),
+            b"await" => self.await_block(at, word_end, open).map(|node| vec![node]),
             b"code" => self.code_block(at, word_end).map(|node| vec![node]),
             b"import" => {
                 let end = find(self.source, word_end, b";")?;
@@ -355,7 +414,8 @@ impl Parser<'_> {
                         return Some(index);
                     }
                 }
-                b'"' | b'\'' | b'`' => index = self.string_end(index)?,
+                b'"' | b'\'' => index = self.string_end(index)?,
+                b'`' => index = self.template_end(index)? - 1,
                 b'/' if self.source.get(index + 1) == Some(&b'/') => {
                     index = find(self.source, index, b"\n").unwrap_or(self.source.len());
                     continue;
@@ -366,6 +426,22 @@ impl Parser<'_> {
                 _ => {}
             }
             index += 1;
+        }
+
+        None
+    }
+
+    /// The offset after the template text that starts at `open`, whose `${…}` may hold strings and templates of their own.
+    fn template_end(&self, open: usize) -> Option<usize> {
+        let mut index = open + 1;
+
+        while let Some(byte) = self.source.get(index).copied() {
+            match byte {
+                b'\\' => index += 2,
+                b'`' => return Some(index + 1),
+                b'$' if self.source.get(index + 1) == Some(&b'{') => index = self.balanced(index + 1)? + 1,
+                _ => index += 1,
+            }
         }
 
         None
@@ -465,6 +541,48 @@ impl Parser<'_> {
         let body = self.block(at, "for", open)?;
 
         Some(Node::For { at, header, body })
+    }
+
+    /// `@await (let orders = call) { … } loading { … } catch (Throwable e) { … }`.
+    fn await_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let header = self.parenthesized(at, "await")?;
+        let Some((state, name, call)) = awaited(self.source, header) else {
+            self.problems.push((at, AWAIT_FORM.into()));
+            return None;
+        };
+        let loaded = self.block(at, "await", open)?;
+        let (mut loading, mut failed) = (None, None);
+
+        while loading.is_none() || failed.is_none() {
+            let after_block = self.position;
+            self.skip_whitespace();
+            let word = (self.position, self.name_end(self.position));
+            match &self.source[word.0..word.1] {
+                b"loading" if loading.is_none() => {
+                    self.position = word.1;
+                    loading = Some(self.block(at, "await", open)?);
+                }
+                b"catch" if failed.is_none() => {
+                    self.position = word.1;
+                    self.skip_whitespace();
+                    let exception =
+                        if self.peek(0) == Some(b'(') { Some(self.parenthesized(at, "await")?) } else { None };
+                    failed = Some((exception, self.block(at, "await", open)?));
+                }
+                _ => {
+                    self.position = after_block;
+                    break;
+                }
+            }
+        }
+
+        let (Some(loading), Some(failed)) = (loading, failed) else {
+            self.problems.push((at, AWAIT_FORM.into()));
+            return None;
+        };
+
+        Some(Node::Await { at, name, state, call, loaded, loading, failed })
     }
 
     fn match_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
@@ -672,6 +790,12 @@ impl Parser<'_> {
                     Value::None
                 }
             },
+            Some(b'@') if self.peek(1) == Some(b'`') => {
+                let begin = self.position + 1;
+                let end = self.template_end(begin).unwrap_or(self.source.len());
+                self.position = end;
+                Value::Expression((begin, end))
+            }
             Some(b'@') => {
                 let begin = self.position + 1;
                 let end = self.implicit_expression(self.name_end(begin));
@@ -692,6 +816,28 @@ impl Parser<'_> {
 
         Attr { name, value }
     }
+}
+
+const AWAIT_FORM: &str = "`@await` shows a call's value, what stands there until it comes, and what stands there when the call throws: write `@await (const order = this.load()) { … } loading { … } catch { … }`, or `let order` for a `State` of it.";
+
+/// The parts of `let orders = call`: whether the name is a `State` of the value, as `let` says, the name and the call.
+fn awaited(source: &[u8], header: Range) -> Option<(bool, Range, Range)> {
+    let mut start = header.0;
+    while source.get(start).is_some_and(u8::is_ascii_whitespace) {
+        start += 1;
+    }
+    let state = source[start..header.1].starts_with(b"let ");
+    if !state && !source[start..header.1].starts_with(b"const ") {
+        return None;
+    }
+    start += if state { 4 } else { 6 };
+    let equals = start + source[start..header.1].iter().position(|byte| *byte == b'=')?;
+    let name = source[start..equals].trim_ascii();
+    if name.is_empty() || !is_name_start(name[0]) || !name.iter().all(|byte| is_name_part(*byte)) {
+        return None;
+    }
+
+    Some((state, (start, equals), (equals + 1, header.1)))
 }
 
 fn find(source: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -718,12 +864,48 @@ struct Emitter<'source> {
     text: Vec<u8>,
     segments: Vec<Segment>,
     errors: Vec<LoweringError>,
-    pending: Vec<u8>,
-    pending_anchor: usize,
-    builders: usize,
+    lists: usize,
+    flags: Flags,
+    /// Whether the class draws the view in the browser, as [`lower_for_browser`] has it.
+    browser: bool,
+    /// The loops the part written now is in, in the browser.
+    rows: Vec<browser::Row>,
+    /// Whether the class has parameters, which a part of the page in the browser says it reads.
+    reads_parameters: bool,
+    /// Whether an attribute is written as one value, and not as one of a list's.
+    bare: bool,
+    island: Option<Island>,
 }
 
-const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
+/// What a lowered view imports, each under a name of its own where a project could have a class of the library's name.
+const IMPORTS: &[(&str, &str)] = &[
+    ("Sharp.Net.Url", "Url"),
+    ("Sharp.Text.Component", "Component"),
+    ("Sharp.Text.Html", "Html"),
+    ("Sharp.Text.View", "View"),
+    ("Sharp.Dom", "ViewDom"),
+    ("Sharp.Encoding.Json", "ViewJson"),
+    ("Sharp.Web.ElementAttribute", "ViewAttribute"),
+    ("Sharp.Web.Await", "ViewAwait"),
+    ("Sharp.Web.Element", "ViewElement"),
+    ("Sharp.Web.Empty", "ViewEmpty"),
+    ("Sharp.Web.Fragment", "ViewFragment"),
+    ("Sharp.Web.Node", "ViewNode"),
+    ("Sharp.Web.Text", "ViewText"),
+];
+
+/// What the class of a view in the browser imports beside them.
+const BROWSER_IMPORTS: &[(&str, &str)] =
+    &[("Sharp.Web.Branch", "ViewBranch"), ("Sharp.Web.Scope", "ViewScope"), ("Sharp.Web.Signal", "ViewSignal")];
+
+/// The names of `Sharp.Web` a view writes with no import, each imported where the file writes it.
+const NAMES: &[&str] = &["Computed", "DomElement", "DomEvent", "State"];
+
+/// What a page's `const bool` members say of where it runs, each on by default but `prerender`.
+struct Flags {
+    ssr: bool,
+    csr: bool,
+}
 
 struct Parameter {
     declaration: Range,
@@ -766,7 +948,29 @@ impl Emitter<'_> {
         if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
             self.scaffold(0, &format!("namespace {namespace};\n\n"));
         }
-        self.scaffold(0, IMPORTS);
+        let imports: Vec<&[u8]> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Import((start, end)) => Some(self.source[*start..*end].trim_ascii()),
+                _ => None,
+            })
+            .map(|import| import.rsplit(|byte| matches!(byte, b'.' | b' ')).next().unwrap_or(import))
+            .collect();
+        for name in NAMES {
+            if !imports.contains(&name.as_bytes()) && writes_name(self.source, name.as_bytes()) {
+                self.scaffold(0, &format!("import Sharp.Web.{name};\n"));
+            }
+        }
+        for (class, name) in IMPORTS.iter().chain(if self.browser { BROWSER_IMPORTS } else { &[] }) {
+            let imported = imports.contains(&name.as_bytes());
+            if class.ends_with(&format!(".{name}")) {
+                if !imported {
+                    self.scaffold(0, &format!("import {class};\n"));
+                }
+            } else {
+                self.scaffold(0, &format!("import {class} as {name};\n"));
+            }
+        }
         for node in nodes {
             if let Node::Import((start, end)) = node {
                 self.scaffold(*start, "import ");
@@ -785,15 +989,166 @@ impl Emitter<'_> {
             _ => None,
         });
         let mut parameters = Vec::new();
+        let mut mounts = false;
         if let Some((start, end)) = code {
+            self.flags = Flags {
+                ssr: !states(&self.source[start..end], "ssr", "false"),
+                csr: !states(&self.source[start..end], "csr", "false"),
+            };
+            mounts = writes_name(&self.source[start..end], b"onMount");
+            if mounts && !self.flags.csr {
+                self.error(start, NO_CLIENT.replace("{name}", "onMount"));
+            }
             self.members(start, end, &mut parameters);
         }
-        self.constructor(class_name, &parameters);
+        let mut passed = Vec::new();
+        passed_elements(self.source, nodes, &mut passed);
+        self.constructor(class_name, &parameters, &passed);
+        let changes = code.is_some_and(|(start, end)| {
+            [&b"State"[..], b"Computed"].iter().any(|name| writes_name(&self.source[start..end], name))
+        });
+        if changes || mounts || !self.flags.ssr || reacts(self.source, nodes) {
+            let starts = !parameters.iter().any(|parameter| {
+                parameter.default.is_none()
+                    && self.reads(parameter)
+                    && self.parameter_type(parameter).contains("Function<")
+            });
+            let prefix = namespace.filter(|namespace| !namespace.is_empty()).map(|namespace| format!("{namespace}."));
+            let view = prefix.unwrap_or_default() + class_name;
+            self.island = Some(Island { view, starts });
+        }
 
-        self.scaffold(0, "\n    public Html render()\n    {\n        const markup = new Markup();\n");
-        self.nodes(nodes, "markup");
-        self.flush("markup");
-        self.scaffold(0, "        return markup.build();\n    }\n}\n");
+        if self.browser {
+            self.draw(class_name, nodes, &parameters, mounts);
+            if self.island.as_ref().is_some_and(|island| island.starts) {
+                self.from(class_name, &parameters, !passed.is_empty());
+            }
+            self.scaffold(0, "}\n");
+            return;
+        }
+        if self.island.is_some() {
+            self.props(&parameters, !passed.is_empty());
+        }
+
+        // A page with `ssr = false` runs in the browser alone, so its markup stands in a method the server never calls.
+        self.scaffold(0, "\n    public ViewNode render() => ");
+        let island = self.island.as_ref().map(|island| island.view.clone());
+        if let Some(view) = &island {
+            self.scaffold(0, &format!("ViewFragment.island(\"{view}\", "));
+            if !self.flags.ssr {
+                self.scaffold(0, "new ViewEmpty()");
+                self.island_end(nodes, &parameters);
+                self.scaffold(0, ";\n\n    public ViewNode draw() => ");
+            }
+        }
+        if mounts {
+            self.scaffold(0, "ViewFragment.mounted(");
+        }
+        self.nodes(0, nodes);
+        if mounts {
+            self.scaffold(0, ", this.onMount)");
+        }
+        if island.is_some() && self.flags.ssr {
+            self.island_end(nodes, &parameters);
+        }
+        self.scaffold(0, ";\n}\n");
+    }
+
+    /// Whether the view reads the parameter.
+    fn reads(&self, parameter: &Parameter) -> bool {
+        let (start, end) = parameter_name(self.source, parameter);
+
+        reads_member(self.source, &self.source[start..end])
+    }
+
+    /// The type of the parameter, as the file writes it.
+    fn parameter_type(&self, parameter: &Parameter) -> String {
+        let declaration = &self.source[parameter.declaration.0..parameter_name(self.source, parameter).0];
+        let declaration = String::from_utf8_lossy(declaration).trim().to_owned();
+        let visibilities = ["public ", "internal ", "protected ", "private "];
+        let stripped = visibilities.iter().find_map(|visibility| declaration.strip_prefix(visibility));
+
+        stripped.map_or_else(|| declaration.clone(), |kind| kind.trim().to_owned())
+    }
+
+    /// The parameters the view reads, each with its name and its type.
+    fn read_parameters(&self, parameters: &[Parameter]) -> Vec<(usize, String, String)> {
+        parameters
+            .iter()
+            .filter(|parameter| self.reads(parameter))
+            .map(|parameter| {
+                let (start, end) = parameter_name(self.source, parameter);
+                let name = String::from_utf8_lossy(&self.source[start..end]).into_owned();
+
+                (parameter.declaration.0, name, self.parameter_type(parameter))
+            })
+            .collect()
+    }
+
+    /// The method that gives what the view was given, each value as one line of JSON, for the browser to start from. A
+    /// value the view never reads is not sent.
+    fn props(&mut self, parameters: &[Parameter], passes: bool) {
+        self.scaffold(0, "\n    private List<string> props() => [\n");
+        for (at, name, kind) in self.read_parameters(parameters) {
+            let line = match kind.as_str() {
+                "Html" => "\"1\"".to_owned(),
+                "Html?" => format!("this.{name} is null ? \"\" : \"1\""),
+                kind if kind.contains("Function<") => format!("ViewFragment.unsent(\"{name}\", this.{name})"),
+                kind if held(kind).is_some() => format!("ViewJson.encode(this.{name}.value)"),
+                _ => format!("ViewJson.encode(this.{name})"),
+            };
+            self.scaffold(at, &format!("        {line},\n"));
+        }
+        if passes {
+            self.scaffold(0, "        ViewJson.encode(ViewAttribute.sent(this.attributes)),\n");
+        }
+        self.scaffold(0, "    ];\n");
+    }
+
+    /// The static method of the browser's class that makes the view from the lines of [`Self::props`].
+    fn from(&mut self, class_name: &str, parameters: &[Parameter], passes: bool) {
+        let signature = format!("public static {class_name} from(string island, List<string> props)");
+        self.scaffold(0, &format!("\n    {signature} => new {class_name}(\n"));
+        let parameters = self.read_parameters(parameters);
+        let mut content = 0;
+        for (line, (at, name, kind)) in parameters.iter().enumerate() {
+            let mark = if is_keyword(name.as_bytes()) { "@" } else { "" };
+            let value = match kind.as_str() {
+                "Html" => format!("Html.sent(island, {content})"),
+                "Html?" => format!("props[{line}] == \"\" ? null : Html.sent(island, {content})"),
+                kind if kind.contains("Function<") => continue,
+                kind => match held(kind) {
+                    Some(value) => format!("State.of(ViewJson.parse<{value}>(props[{line}]).unwrap())"),
+                    None => format!("ViewJson.parse<{kind}>(props[{line}]).unwrap()"),
+                },
+            };
+            content += usize::from(matches!(kind.as_str(), "Html" | "Html?"));
+            self.scaffold(*at, &format!("        {mark}{name}: {value},\n"));
+        }
+        if passes {
+            let line = parameters.len();
+            let value = format!("ViewAttribute.received(ViewJson.parse<Map<string, string?>>(props[{line}]).unwrap())");
+            self.scaffold(0, &format!("        attributes: {value},\n"));
+        }
+        self.scaffold(0, "    );\n");
+    }
+
+    /// The rest of the call that gives an island: what the view was given, the markup among it, and whether the view
+    /// draws the page from its `<html>` on.
+    fn island_end(&mut self, nodes: &[Node], parameters: &[Parameter]) {
+        let contents: Vec<String> = self
+            .read_parameters(parameters)
+            .iter()
+            .filter_map(|(_, name, kind)| match kind.as_str() {
+                "Html" => Some(format!("this.{name}")),
+                "Html?" => Some(format!("this.{name} ?? new Html(new ViewEmpty())")),
+                _ => None,
+            })
+            .collect();
+        let whole = nodes.iter().any(
+            |node| matches!(node, Node::Element(element) if self.source[element.name.0..element.name.1] == *b"html"),
+        );
+        self.scaffold(0, &format!(", this.props, [{}], {whole})", contents.join(", ")));
     }
 
     /// Copies the members of the `@code` block, and sets aside each `[Parameter]` property for the constructor.
@@ -835,118 +1190,253 @@ impl Emitter<'_> {
         }
     }
 
-    fn constructor(&mut self, class_name: &str, parameters: &[Parameter]) {
-        let Some(first) = parameters.first() else {
-            return;
+    /// A parameter as the constructor declares it: its property, whose name takes an `@` where it is a keyword.
+    fn parameter(&mut self, parameter: &Parameter) {
+        let (start, end) = parameter.declaration;
+        let name = parameter_name(self.source, parameter);
+        let accessors = if self.browser { name.1 } else { end };
+        // Nothing sends the browser what the view never reads, and a view that draws this one may still give it.
+        if self.browser && !self.reads(parameter) {
+            self.scaffold(start, "public Any? ");
+        } else {
+            self.copy(start, name.0);
+        }
+        if is_keyword(&self.source[name.0..name.1]) {
+            self.scaffold(name.0, "@");
+        }
+        self.copy(name.0, accessors);
+        // The browser keeps a view's object while what it was given changes, so there the view may set it again.
+        if self.browser {
+            self.scaffold(accessors, " { get; private set; }");
+        }
+    }
+
+    /// The constructor that takes each parameter, and, where an element of the view takes `@attributes`, each attribute of
+    /// that element the view has no parameter for.
+    fn constructor(&mut self, class_name: &str, parameters: &[Parameter], passed: &[String]) {
+        let anchor = match parameters.first() {
+            Some(first) => first.declaration.0,
+            None if passed.is_empty() => return,
+            None => 0,
         };
 
-        let anchor = first.declaration.0;
+        if !passed.is_empty() {
+            self.scaffold(anchor, "\n    private List<ViewAttribute> attributes;\n");
+        }
         self.scaffold(anchor, &format!("\n    public {class_name}(\n"));
-        let required = parameters.iter().filter(|parameter| parameter.default.is_none());
-        let optional = parameters.iter().filter(|parameter| parameter.default.is_some());
+        let (optional, required): (Vec<&Parameter>, Vec<&Parameter>) = parameters
+            .iter()
+            .partition(|parameter| parameter.default.is_some() || (self.browser && !self.reads(parameter)));
 
-        for parameter in required.chain(optional) {
+        for parameter in required.into_iter().chain(optional) {
             self.scaffold(parameter.declaration.0, "        ");
-            self.copy(parameter.declaration.0, parameter.declaration.1);
-            if let Some((start, end)) = parameter.default {
+            self.parameter(parameter);
+            if self.browser && !self.reads(parameter) {
+                self.scaffold(parameter.declaration.1, " = null");
+            } else if let Some((start, end)) = parameter.default {
                 self.scaffold(start, " = ");
                 self.copy(start, end);
             }
             self.scaffold(parameter.declaration.1, ",\n");
         }
 
-        self.scaffold(anchor, "    ) {}\n");
-    }
-
-    fn flush(&mut self, builder: &str) {
-        if self.pending.is_empty() {
+        if passed.is_empty() {
+            self.scaffold(anchor, "    ) {}\n");
             return;
         }
 
-        let pending = std::mem::take(&mut self.pending);
-        let text = escape(&pending);
-        let anchor = self.pending_anchor;
-        self.scaffold(anchor, &format!("        {builder}.text(Html.raw(\"{text}\"));\n"));
-    }
+        let declared: Vec<String> = parameters
+            .iter()
+            .map(|parameter| parameter_name(self.source, parameter))
+            .map(|(start, end)| String::from_utf8_lossy(&self.source[start..end]).into_owned())
+            .collect();
+        let mut taken: Vec<(&str, Attribute)> = passed
+            .iter()
+            .flat_map(|element| attributes_of(element))
+            .filter(|(name, _)| !name.contains('-') && !declared.iter().any(|declared| declared == name))
+            .collect();
+        taken.sort_unstable_by_key(|(name, _)| *name);
+        taken.dedup_by_key(|(name, _)| *name);
 
-    fn literal(&mut self, anchor: usize, text: &[u8]) {
-        if self.pending.is_empty() {
-            self.pending_anchor = anchor;
+        self.scaffold(anchor, "        List<ViewAttribute> attributes = [],\n");
+        for (name, kind) in &taken {
+            let kind = match kind {
+                Attribute::Flag => "bool?",
+                Attribute::Url => "Url?",
+                Attribute::Text => "(string|int|float)?",
+            };
+            let mark = if is_keyword(name.as_bytes()) { "@" } else { "" };
+            self.scaffold(anchor, &format!("        {kind} {mark}{name} = null,\n"));
         }
-        self.pending.extend_from_slice(text);
+        self.scaffold(anchor, "    ) {\n        List<ViewAttribute> passed = attributes;\n");
+        for (name, kind) in &taken {
+            let mark = if is_keyword(name.as_bytes()) { "@" } else { "" };
+            let (test, method) = match kind {
+                Attribute::Flag => ("bool", "flag"),
+                Attribute::Url => ("Url", "url"),
+                Attribute::Text => ("string|int|float", "of"),
+            };
+            self.scaffold(
+                anchor,
+                &format!(
+                    "        if ({mark}{name} is {test} given) {{ passed.add(ViewAttribute.{method}(\"{name}\", given)); }}\n"
+                ),
+            );
+        }
+        self.scaffold(anchor, "        this.attributes = passed;\n    }\n");
     }
 
-    fn nodes(&mut self, nodes: &[Node], builder: &str) {
+    /// The one expression that gives `nodes`, the block of `at`.
+    fn nodes(&mut self, at: usize, nodes: &[Node]) {
+        let mut problems = nodes.iter().filter(|node| matches!(node, Node::Problem { .. }));
+        let prints = |node: &&Node| !matches!(node, Node::Code(_) | Node::Import(_) | Node::Problem { .. });
+        let mut printed = nodes.iter().filter(prints);
+
+        match (printed.next(), printed.next(), problems.next()) {
+            (None, _, None) => self.scaffold(at, "new ViewEmpty()"),
+            (Some(node), None, None) => self.node(node),
+            _ => {
+                self.scaffold(at, "new ViewFragment([\n");
+                self.list(nodes);
+                self.scaffold(at, "])");
+            }
+        }
+    }
+
+    /// The elements of a list of `nodes`, with the text that stands beside text as one.
+    fn list(&mut self, nodes: &[Node]) {
+        let mut text: Option<(usize, Vec<u8>)> = None;
+
         for node in nodes {
-            self.node(node, builder);
+            if let Node::Text((start, end)) = node {
+                text.get_or_insert_with(|| (*start, Vec::new())).1.extend_from_slice(&self.source[*start..*end]);
+                continue;
+            }
+            if matches!(node, Node::Code(_) | Node::Import(_)) {
+                continue;
+            }
+            if let Some((at, text)) = text.take() {
+                self.literal(at, &text);
+                self.scaffold(at, ",\n");
+            }
+            self.node(node);
+            if let Some(at) = node.at() {
+                self.scaffold(at, ",\n");
+            }
+        }
+
+        if let Some((at, text)) = text {
+            self.literal(at, &text);
+            self.scaffold(at, ",\n");
         }
     }
 
-    fn node(&mut self, node: &Node, builder: &str) {
+    /// Text the file writes, which prints as it stands.
+    fn literal(&mut self, at: usize, text: &[u8]) {
+        self.scaffold(at, &format!("ViewText.raw(\"{}\")", escape(text)));
+    }
+
+    fn node(&mut self, node: &Node) {
         match node {
             Node::Text((start, end)) => {
                 let text = self.source[*start..*end].to_vec();
                 self.literal(*start, &text);
             }
             Node::Expression((start, end)) => {
-                self.flush(builder);
-                self.scaffold(*start, &format!("        {builder}.text("));
+                self.scaffold(*start, "ViewText.of(");
                 self.copy(*start, *end);
-                self.scaffold(*end, ");\n");
+                self.scaffold(*end, ")");
             }
             Node::If { at, branches, otherwise } => {
-                self.flush(builder);
-                for (index, ((start, end), body)) in branches.iter().enumerate() {
-                    self.scaffold(*at, if index == 0 { "        if (" } else { " else if (" });
+                self.scaffold(*at, "ViewFragment.block(");
+                for ((start, end), body) in branches {
+                    self.scaffold(*at, "(");
                     self.copy(*start, *end);
-                    self.scaffold(*end, ") {\n");
-                    self.nodes(body, builder);
-                    self.flush(builder);
-                    self.scaffold(*at, "        }");
+                    self.scaffold(*end, " ? ");
+                    self.nodes(*at, body);
+                    self.scaffold(*at, " : ");
                 }
-                if let Some(body) = otherwise {
-                    self.scaffold(*at, " else {\n");
-                    self.nodes(body, builder);
-                    self.flush(builder);
-                    self.scaffold(*at, "        }");
+                match otherwise {
+                    Some(body) => self.nodes(*at, body),
+                    None => self.scaffold(*at, "new ViewEmpty()"),
                 }
-                self.scaffold(*at, "\n");
+                self.scaffold(*at, &")".repeat(branches.len() + 1));
             }
-            Node::For { at, header, body } => {
-                self.flush(builder);
-                self.scaffold(*at, "        for (");
-                self.copy(header.0, header.1);
-                self.scaffold(header.1, ") {\n");
-                self.nodes(body, builder);
-                self.flush(builder);
-                self.scaffold(*at, "        }\n");
-            }
+            Node::For { at, header, body } => self.each(*at, *header, body),
             Node::Match { at, subject, arms } => {
-                self.flush(builder);
-                self.scaffold(*at, "        match (");
+                self.scaffold(*at, "ViewFragment.block(match (");
                 self.copy(subject.0, subject.1);
                 self.scaffold(subject.1, ") {\n");
                 for ((start, end), body) in arms {
-                    self.scaffold(*start, "            ");
                     self.copy(*start, *end);
-                    self.scaffold(*end, " => {\n");
-                    self.nodes(body, builder);
-                    self.flush(builder);
-                    self.scaffold(*end, "            },\n");
+                    self.scaffold(*end, " => ");
+                    self.nodes(*end, body);
+                    self.scaffold(*end, ",\n");
                 }
-                self.scaffold(*at, "        }\n");
+                self.scaffold(*at, "})");
             }
-            Node::Element(element) => self.element(element, builder),
+            Node::Await { at, name, state, call, loaded, loading, failed: (exception, failed) } => {
+                self.scaffold(
+                    *at,
+                    if *state { "ViewAwait.state((ViewDom dom) => " } else { "ViewAwait.value((ViewDom dom) => " },
+                );
+                self.copy(call.0, call.1);
+                self.scaffold(*at, ", ");
+                self.nodes(*at, loading);
+                self.scaffold(*at, ", (");
+                self.copy(name.0, name.1);
+                self.scaffold(*at, ") => ");
+                self.nodes(*at, loaded);
+                self.scaffold(*at, ", (");
+                match exception {
+                    Some((start, end)) => self.copy(*start, *end),
+                    None => self.scaffold(*at, "Throwable thrown"),
+                }
+                self.scaffold(*at, ") => ");
+                self.nodes(*at, failed);
+                self.scaffold(*at, ")");
+            }
+            Node::Element(element) => self.element(element),
             Node::Code(_) | Node::Import(_) => {}
             Node::Problem { at, message } => self.error(*at, message.clone()),
         }
     }
 
-    fn element(&mut self, element: &Element, builder: &str) {
+    /// The nodes of a `@for`: one for each value of `const name of values`, or those any other loop of PHP# gives.
+    fn each(&mut self, at: usize, header: Range, body: &[Node]) {
+        if let Some((name, values)) = named_loop(self.source, header) {
+            self.scaffold(at, "ViewFragment.each(");
+            self.copy(values.0, values.1);
+            self.scaffold(at, ", (");
+            self.copy(name.0, name.1);
+            self.scaffold(at, ") => ");
+            let row = row_element(self.source, body);
+            match row {
+                Some(node) => self.node(node),
+                None => self.nodes(at, body),
+            }
+            self.scaffold(at, if row.is_some() { ", true)" } else { ", false)" });
+            return;
+        }
+
+        self.lists += 1;
+        let list = format!("nodes{}", self.lists);
+        self.scaffold(at, &format!("(() => {{\nList<ViewNode> {list} = [];\nfor ("));
+        self.copy(header.0, header.1);
+        self.scaffold(header.1, &format!(") {{\n{list}.add("));
+        let row = row_element(self.source, body).filter(|_| is_destructured(self.source, header));
+        match row {
+            Some(node) => self.node(node),
+            None => self.nodes(at, body),
+        }
+        self.scaffold(at, &format!(");\n}}\nreturn ViewFragment.rows({list}, {});\n}})()", row.is_some()));
+    }
+
+    fn element(&mut self, element: &Element) {
         let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
 
         if name.chars().next().is_some_and(|first| first.is_ascii_uppercase()) {
-            self.component(element, &name, builder);
+            self.component(element, &name);
             return;
         }
 
@@ -959,23 +1449,84 @@ impl Emitter<'_> {
             );
         }
 
-        self.literal(element.at, format!("<{name}").as_bytes());
+        self.scaffold(element.at, &format!("new ViewElement(\"{name}\", ["));
         for attribute in &element.attributes {
-            self.html_attribute(&name, attribute, builder);
+            self.html_attribute(&name, attribute);
         }
-        self.literal(element.at, b">");
+        self.scaffold(element.at, "], [");
         if !known.is_some_and(|known| known.void) {
-            self.nodes(&element.children, builder);
-            self.literal(element.at, format!("</{name}>").as_bytes());
+            self.list(&element.children);
         }
+        self.scaffold(element.at, "]");
+        self.key(element);
+        self.scaffold(element.at, ")");
     }
 
-    fn html_attribute(&mut self, element: &str, attribute: &Attr, builder: &str) {
+    /// The key a `@key` gives the element, as the last argument of its node.
+    fn key(&mut self, element: &Element) {
+        let key =
+            element.attributes.iter().find(|attribute| self.source[attribute.name.0..attribute.name.1] == *b"@key");
+        let Some(attribute) = key else {
+            return;
+        };
+        let Value::Expression((start, end)) = attribute.value else {
+            self.error(
+                attribute.name.0,
+                "`@key` takes the value that tells this row from the others, as `@key=@order.id`.".into(),
+            );
+            return;
+        };
+        self.scaffold(start, ", ViewElement.keyOf(");
+        self.copy(start, end);
+        self.scaffold(end, ")");
+    }
+
+    /// Writes what the directive `name` of a tag gives its element: what the browser runs, or the attributes a component
+    /// was given and has no parameter for.
+    fn directive(&mut self, name: &str, attribute: &Attr) {
+        let at = attribute.name.0;
+        let before = match name {
+            "@key" => return,
+            "@attributes" => {
+                if matches!(attribute.value, Value::None) {
+                    self.scaffold(at, "...this.attributes, ");
+                } else {
+                    self.error(at, "`@attributes` stands alone: it gives the element what the component was given and has no parameter for.".into());
+                }
+                return;
+            }
+            "@bind" => format!("{}ViewAttribute.bind(", if self.bare { "" } else { "..." }),
+            "@attach" => "ViewAttribute.attach(".to_owned(),
+            _ => match name.strip_prefix("@on").filter(|event| !event.is_empty()) {
+                Some(event) => format!("ViewAttribute.on(\"{event}\", "),
+                None => {
+                    self.error(
+                        at,
+                        format!("`{name}` is no directive: write `@on` and an event, as `@onclick`, or `@bind`, `@key`, `@attach` or `@attributes`."),
+                    );
+                    return;
+                }
+            },
+        };
+        if !self.flags.csr {
+            self.error(at, NO_CLIENT.replace("{name}", name));
+            return;
+        }
+        let Value::Expression((start, end)) = attribute.value else {
+            self.error(at, format!("`{name}` takes a value of the view, as `{name}=@this.name`."));
+            return;
+        };
+        self.scaffold(at, &before);
+        self.copy(start, end);
+        self.scaffold(end, &format!("){}", self.separator()));
+    }
+
+    fn html_attribute(&mut self, element: &str, attribute: &Attr) {
         let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
         let at = attribute.name.0;
 
-        if name.starts_with("@on") {
-            self.error(at, EVENT_HANDLER.into());
+        if name.starts_with('@') {
+            self.directive(&name, attribute);
             return;
         }
 
@@ -990,8 +1541,7 @@ impl Emitter<'_> {
         };
 
         match (&attribute.value, kind) {
-            (Value::None, Attribute::Flag) => self.literal(at, format!(" {name}").as_bytes()),
-            (Value::None, _) => self.literal(at, format!(" {name}=\"\"").as_bytes()),
+            (Value::None, _) => self.scaffold(at, &format!("ViewAttribute.raw(\"{name}\", \"\"){}", self.separator())),
             (Value::Literal((start, end)), kind) => {
                 let value = String::from_utf8_lossy(&self.source[*start..*end]).into_owned();
                 let scheme = value.trim_start().split(':').next().unwrap_or("").to_ascii_lowercase();
@@ -1007,51 +1557,37 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                self.literal(at, format!(" {name}=\"").as_bytes());
-                let bytes = self.source[*start..*end].to_vec();
-                self.literal(*start, &bytes);
-                self.literal(*end, b"\"");
+                let value = escape(&self.source[*start..*end]);
+                self.scaffold(at, &format!("ViewAttribute.raw(\"{name}\", \"{value}\"){}", self.separator()));
             }
             (Value::Expression((start, end)), kind) => {
-                self.flush(builder);
                 let method = match kind {
                     Attribute::Flag => "flag",
                     Attribute::Url => "url",
-                    Attribute::Text => "attribute",
+                    Attribute::Text => "of",
                 };
-                self.scaffold(at, &format!("        {builder}.{method}(Html.raw(\"{name}\"), "));
+                self.scaffold(at, &format!("ViewAttribute.{method}(\"{name}\", "));
                 self.copy(*start, *end);
-                self.scaffold(*end, ");\n");
+                self.scaffold(*end, &format!("){}", self.separator()));
             }
         }
     }
 
-    fn component(&mut self, element: &Element, name: &str, builder: &str) {
-        self.flush(builder);
+    /// What stands between an attribute and the next.
+    fn separator(&self) -> &'static str {
+        if self.bare { "" } else { ", " }
+    }
 
-        let content = if element.children.is_empty() {
-            None
-        } else {
-            self.builders += 1;
-            let child = format!("child{}", self.builders);
-            self.scaffold(element.at, &format!("        const {child} = new Markup();\n"));
-            self.nodes(&element.children, &child);
-            self.flush(&child);
-            Some(child)
-        };
-
-        self.scaffold(element.at, &format!("        {builder}.component(new {name}("));
-        let mut first = true;
-        for attribute in &element.attributes {
-            let argument = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
-            if argument.starts_with("@on") {
-                self.error(attribute.name.0, EVENT_HANDLER.into());
-                continue;
-            }
-            if !first {
-                self.scaffold(attribute.name.0, ", ");
-            }
-            first = false;
+    /// What a component's tag gives its constructor, each followed by a comma.
+    fn arguments(&mut self, element: &Element) {
+        let source = self.source;
+        let named = |attribute: &Attr| &source[attribute.name.0..attribute.name.1];
+        let (passed, arguments): (Vec<&Attr>, Vec<&Attr>) = element
+            .attributes
+            .iter()
+            .partition(|attribute| named(attribute).iter().any(|byte| matches!(byte, b'@' | b'-')));
+        for attribute in arguments {
+            let argument = String::from_utf8_lossy(named(attribute)).into_owned();
             self.scaffold(attribute.name.0, &format!("{argument}: "));
             match &attribute.value {
                 Value::None => self.scaffold(attribute.name.1, "true"),
@@ -1061,18 +1597,241 @@ impl Emitter<'_> {
                 }
                 Value::Expression((start, end)) => self.copy(*start, *end),
             }
+            self.scaffold(attribute.name.1, ", ");
         }
-        if let Some(child) = content {
-            if !first {
-                self.scaffold(element.at, ", ");
+        if passed.iter().any(|attribute| named(attribute) != b"@key") {
+            self.scaffold(element.at, "attributes: [");
+            for attribute in passed {
+                self.html_attribute("", attribute);
             }
-            self.scaffold(element.at, &format!("content: {child}.build()"));
+            self.scaffold(element.at, "], ");
         }
-        self.scaffold(element.at, "));\n");
+    }
+
+    fn component(&mut self, element: &Element, name: &str) {
+        let keyed =
+            element.attributes.iter().any(|attribute| self.source[attribute.name.0..attribute.name.1] == *b"@key");
+        self.scaffold(
+            element.at,
+            &format!("{}ViewFragment.component(new {name}(", if keyed { "new ViewFragment([" } else { "" }),
+        );
+        self.arguments(element);
+        if !element.children.is_empty() {
+            self.scaffold(element.at, "content: new Html(");
+            self.nodes(element.at, &element.children);
+            self.scaffold(element.at, "), ");
+        }
+        self.scaffold(element.at, "))");
+        if keyed {
+            self.scaffold(element.at, "]");
+            self.key(element);
+            self.scaffold(element.at, ")");
+        }
     }
 }
 
-const EVENT_HANDLER: &str = "an event handler runs in the browser, which PHP# does not compile for yet (#2472)";
+fn is_keyword(word: &[u8]) -> bool {
+    SHARP_KEYWORDS.iter().any(|keyword| keyword.as_bytes() == word)
+}
+
+/// The place of a parameter's name, the last word before its accessors.
+fn parameter_name(source: &[u8], parameter: &Parameter) -> Range {
+    let (start, end) = parameter.declaration;
+    let mut last = source[start..end].iter().position(|byte| *byte == b'{').map_or(end, |open| start + open);
+    while last > start && source[last - 1].is_ascii_whitespace() {
+        last -= 1;
+    }
+    let mut first = last;
+    while first > start && is_name_part(source[first - 1]) {
+        first -= 1;
+    }
+
+    (first, last)
+}
+
+/// The type of the value a `State` of the type `kind` holds.
+fn held(kind: &str) -> Option<&str> {
+    kind.strip_prefix("State<")?.strip_suffix('>')
+}
+
+/// Whether `source` reads the member `name` of `this`.
+fn reads_member(source: &[u8], name: &[u8]) -> bool {
+    let member = [b"this.", name].concat();
+    let mut from = 0;
+    while let Some(at) = find(source, from, &member) {
+        from = at + member.len();
+        if !source.get(from).is_some_and(|byte| is_name_part(*byte)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Whether one of `nodes`, or a node below one, does something in the browser: a handler, a bound value, an attached
+/// function, an `@await`, or a function given to a component's `on…` parameter.
+fn reacts(source: &[u8], nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Await { .. } => true,
+        Node::If { branches, otherwise, .. } => {
+            branches.iter().any(|(_, body)| reacts(source, body))
+                || otherwise.as_ref().is_some_and(|body| reacts(source, body))
+        }
+        Node::For { body, .. } => reacts(source, body),
+        Node::Match { arms, .. } => arms.iter().any(|(_, body)| reacts(source, body)),
+        Node::Element(element) => {
+            let component = source[element.name.0].is_ascii_uppercase();
+
+            reacts(source, &element.children)
+                || element.attributes.iter().any(|attribute| {
+                    let name = &source[attribute.name.0..attribute.name.1];
+
+                    matches!(name, b"@bind" | b"@attach")
+                        || name.starts_with(b"@on")
+                        || (component && name.starts_with(b"on") && name.get(2).is_some_and(u8::is_ascii_uppercase))
+                })
+        }
+        _ => false,
+    })
+}
+
+/// The names of the elements that take `@attributes`, in `nodes` and below.
+fn passed_elements(source: &[u8], nodes: &[Node], found: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            Node::If { branches, otherwise, .. } => {
+                branches.iter().for_each(|(_, body)| passed_elements(source, body, found));
+                otherwise.iter().for_each(|body| passed_elements(source, body, found));
+            }
+            Node::For { body, .. } => passed_elements(source, body, found),
+            Node::Match { arms, .. } => arms.iter().for_each(|(_, body)| passed_elements(source, body, found)),
+            Node::Await { loaded, loading, failed, .. } => {
+                [loaded, loading, &failed.1].into_iter().for_each(|body| passed_elements(source, body, found));
+            }
+            Node::Element(element) => {
+                if element
+                    .attributes
+                    .iter()
+                    .any(|attribute| source[attribute.name.0..attribute.name.1] == *b"@attributes")
+                {
+                    found.push(String::from_utf8_lossy(&source[element.name.0..element.name.1]).into_owned());
+                }
+                passed_elements(source, &element.children, found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `source` writes `name` as a word of its own.
+fn writes_name(source: &[u8], name: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(at) = find(source, from, name) {
+        let before = at.checked_sub(1).and_then(|before| source.get(before));
+        if !before.is_some_and(|byte| is_name_part(*byte) || *byte == b'.')
+            && !source.get(at + name.len()).is_some_and(|byte| is_name_part(*byte))
+        {
+            return true;
+        }
+        from = at + name.len();
+    }
+    false
+}
+
+/// Whether the members `code` holds state the page's `const bool name = value;`.
+fn states(code: &[u8], name: &str, value: &str) -> bool {
+    String::from_utf8_lossy(code).split(';').any(|member| {
+        let words: Vec<&str> = member.split_whitespace().collect();
+        words.ends_with(&["const", "bool", name, "=", value])
+    })
+}
+
+/// The one HTML element each value of a loop shows as, when it is one a browser lays out with no regard to the space
+/// beside it. Such an element marks its own place in the page, so that space goes.
+fn row_element<'nodes>(source: &[u8], body: &'nodes [Node]) -> Option<&'nodes Node> {
+    let mut printed = body
+        .iter()
+        .filter(|node| !matches!(node, Node::Text((start, end)) if source[*start..*end].trim_ascii().is_empty()));
+    let (Some(node @ Node::Element(element)), None) = (printed.next(), printed.next()) else {
+        return None;
+    };
+    let name = &source[element.name.0..element.name.1];
+
+    ROWS.iter().any(|row| row.as_bytes() == name).then_some(node)
+}
+
+const ROWS: &[&str] = &[
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "option",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
+];
+
+/// Whether a loop's header names the parts of each value, as `const [at, name] of names.entries()`.
+fn is_destructured(source: &[u8], header: Range) -> bool {
+    let text = source[header.0..header.1].trim_ascii_start();
+
+    text.strip_prefix(b"const ")
+        .or_else(|| text.strip_prefix(b"let "))
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"["))
+}
+
+/// The name a loop's header gives each value, with its type when one is written, and the values: the parts of
+/// `const order of this.orders`. Nothing for a header that names the parts of each value, or that counts.
+fn named_loop(source: &[u8], header: Range) -> Option<(Range, Range)> {
+    let text = &source[header.0..header.1];
+    let of = text
+        .windows(4)
+        .position(|window| window[0].is_ascii_whitespace() && window[1..3] == *b"of" && !is_name_part(window[3]))?;
+    let mut start = header.0 + text.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    let end = header.0 + of;
+    for keyword in [b"const ".as_slice(), b"let "] {
+        if source[start..end].starts_with(keyword) {
+            start += keyword.len();
+        }
+    }
+    let name = source[start..end].trim_ascii();
+    if name.is_empty() || name.iter().any(|byte| matches!(byte, b'[' | b'(' | b'{' | b';' | b'=')) {
+        return None;
+    }
+
+    Some(((start, end), (header.0 + of + 3, header.1)))
+}
+
+const NO_CLIENT: &str = "`csr = false` sends this page with no code, so `{name}` never runs: delete one of the two.";
 
 fn capitalized(name: &str) -> String {
     let mut characters = name.chars();

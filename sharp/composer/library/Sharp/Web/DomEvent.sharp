@@ -1,0 +1,30 @@
+namespace Sharp.Web;
+
+import Sharp.Dom;
+
+public final class DomEvent
+{
+    private const int EVENT = -1;
+
+    internal DomEvent(
+        public string name { get; },
+        public DomElement element { get; },
+        public string value { get; },
+        public bool checked { get; },
+        public string key { get; } = "",
+    ) {}
+
+    public Dom dom => this.element.dom;
+
+    public void preventDefault()
+    {
+        this.dom.call(DomEvent.EVENT, "preventDefault", []);
+    }
+
+    public void stopPropagation()
+    {
+        this.dom.call(DomEvent.EVENT, "stopPropagation", []);
+    }
+
+    public string? property(string name) => this.dom.read(DomEvent.EVENT, name);
+}

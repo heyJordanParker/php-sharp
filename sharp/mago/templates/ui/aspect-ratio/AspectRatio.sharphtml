@@ -1,0 +1,7 @@
+<div data-slot="aspect-ratio" style=@`aspect-ratio: ${this.ratio}` class=@`relative w-full ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string ratio { get; init; } = "1 / 1";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

@@ -1,0 +1,56 @@
+namespace Sharp.UI;
+
+public struct DataTable
+{
+    public DataTable(
+        public int rows { get; },
+        public int pageSize { get; } = 10,
+        public int page { get; } = 0,
+        public int? sorted { get; } = null,
+        public bool descending { get; } = false,
+        public string filter { get; } = "",
+    ) when rows >= 0 && pageSize > 0 && page >= 0 {}
+
+    public int start => this.page * this.pageSize;
+
+    public bool hasPrevious => this.page > 0;
+
+    public bool hasNext => this.start + this.pageSize < this.rows;
+
+    public DataTable next() => this.hasNext ? this.at(this.page + 1) : this;
+
+    public DataTable previous() => this.page > 0 ? this.at(this.page - 1) : this;
+
+    public DataTable sortBy(int column) => new DataTable(
+        this.rows,
+        this.pageSize,
+        0,
+        column,
+        this.sorted == column ? !this.descending : false,
+        this.filter,
+    );
+
+    public DataTable search(string filter, int rows) => rows >= 0
+        ? new DataTable(rows, this.pageSize, 0, this.sorted, this.descending, filter)
+        : new DataTable(0, this.pageSize, 0, this.sorted, this.descending, filter);
+
+    public List<T> visible<T>(List<T> rows) => rows.slice(this.start, this.start + this.pageSize);
+
+    private DataTable at(int page) => page >= 0
+        ? new DataTable(this.rows, this.pageSize, page, this.sorted, this.descending, this.filter)
+        : this;
+
+    law sortingShowsTheFirstPage(DataTable table, int column) => table.sortBy(column).page == 0
+    {
+        if (table.sorted == column) {
+            return;
+        }
+    }
+    law searchingShowsTheFirstPage(DataTable table, string filter, int rows) => table.search(filter, rows).page == 0
+    {
+        if (rows >= 0) {
+            return;
+        }
+    }
+    law noPageIsBeforeTheFirst(DataTable table) => table.previous().page >= 0;
+}

@@ -1,0 +1,13 @@
+namespace Sharp.Web;
+
+import Sharp.Text.Html;
+
+// The view a piece of the page is drawn in, for a page the browser goes on with. `outer` is the view that drew it, and
+// null for the one the page starts in, whose `contents` another view wrote and the browser takes as they stand.
+public final class Drawn
+{
+    internal Drawn(
+        internal Drawn? outer { get; },
+        internal List<Html> contents { get; },
+    ) {}
+}

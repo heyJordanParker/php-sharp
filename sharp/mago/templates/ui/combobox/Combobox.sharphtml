@@ -1,0 +1,30 @@
+@import Sharp.UI.Combobox as ComboboxState;
+<div data-slot="combobox" class=@`relative w-full ${this.class}`>
+  <input id=@this.id role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded=@(this.state.value.open ? "true" : "false") aria-controls=@`${this.id}-list` placeholder=@this.placeholder value=@this.state.value.query @oninput=@((DomEvent e) => this.state.update(box => box.type(e.value))) @onfocus=@(() => this.state.update(box => box.show())) @onkeydown=@this.press class="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive md:text-sm" />
+  @if (this.state.value.open) {
+    <div role="listbox" id=@`${this.id}-list` class="absolute z-50 mt-1 w-full rounded-md border bg-popover text-popover-foreground shadow-md max-h-72 overflow-y-auto p-1">
+      @for (const [at, option] of this.state.value.matches().entries()) {
+        <div role="option" aria-selected=@(this.state.value.selected == option ? "true" : "false") @onpointerdown=@(() => this.state.update(box => box.pick(option))) class=@`relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none ${this.state.value.active == at ? "bg-accent text-accent-foreground" : ""}`>@option</div>
+      }
+      @if (this.state.value.matches().isEmpty()) {
+        <div class="py-6 text-center text-sm">@this.empty</div>
+      }
+    </div>
+  }
+</div>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public State<ComboboxState> state { get; init; }
+    [Parameter] public string placeholder { get; init; } = "";
+    [Parameter] public string empty { get; init; } = "No results found.";
+    [Parameter] public string class { get; init; } = "";
+
+    private void press(DomEvent pressed)
+    {
+        if (pressed.key == "ArrowDown" || pressed.key == "ArrowUp" || pressed.key == "Enter") {
+            pressed.preventDefault();
+        }
+        this.state.update(box => box.press(pressed.key));
+    }
+}

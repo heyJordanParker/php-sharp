@@ -12422,7 +12422,7 @@ public class Billing
 
 Write a view as a `.sharphtml` file of markup, with its members in one `@code { }` block.
 
-A view is a `.sharphtml` file: markup, then at most one `@code { }` block of members. It compiles to a PHP# class named for the file, in its folder's namespace, that implements `Sharp.Text.Component`, whose `Html render()` builds the page. A view is a class, so another view or a `.sharp` file calls it, and every check of the language, types and visibility included, reads it.
+A view is a `.sharphtml` file: markup, then at most one `@code { }` block of members. It compiles to a PHP# class named for the file, in its folder's namespace, that implements `Sharp.Text.Component`, whose `Node render()` gives the page as a value. A view is a class, so another view or a `.sharp` file calls it, and every check of the language, types and visibility included, reads it.
 
 <!-- example view-order-list
 namespace App.Web;
@@ -12595,16 +12595,93 @@ Write `@if`, `@for` and `@match` around markup.
 <ul><li>one</ul>   @* compile error: `<li>` is not closed: write `</li>` before `</ul>`. *@
 ```
 
-- **An `@on…` attribute is a compile error,** since the browser would run it and PHP# does not compile for the browser yet: `an event handler runs in the browser, which PHP# does not compile for yet (#2472)`.
+- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
+- **Every error points at the line and the column of the `.sharphtml` file.**
+
+### A page as a value
+
+`render()` is one pure expression: it gives a `Sharp.Web.Node` and changes nothing, so a test and a law read a page with no server and no browser.
+
+- **A `Node` is one of four:** `Element`, with its `name`, `attributes` and `children`, `Text`, `Fragment`, which is several nodes, and `Empty`. The interface is sealed, so a `match` over them covers every page.
+- **`node.html()` is the text a server sends.** `element.attribute("disabled")` gives one attribute's value, or null where the element has none.
+- **A law over a page proves it for every value the view can be given,** as a law of any other class does (section 28).
+
+<!-- example view-node
+namespace App.Web;
+-->
+```sharphtml
+@* app/Web/Pay.sharphtml *@
+<button disabled=@(this.total == 0)>Pay</button>
+
+@code {
+    [Parameter] public int total { get; init; }
+
+    law anEmptyCartPaysNothing() => new Pay(total: 0).total == 0;
+}
+```
+
+### Views in the browser
+
+Write what a view does in the browser in the view, in PHP#. `sharp build` compiles each view that does something there to WebAssembly, and a page with no such view loads no script at all.
+
+<!-- example view-counter
+namespace App.Web;
+-->
+```sharphtml
+@* app/Web/Counter.sharphtml *@
+<button @onclick=@(() => this.count.update(n => n + 1))>@this.count.value</button>
+<input @bind=@this.name placeholder="Your name" />
+<p>Hello @this.name.value</p>
+
+@code {
+    private State<int> count = State.of(0);
+    private State<string> name = State.of("");
+}
+```
+
+- **The compiler decides which views the browser runs,** and nothing marks them. A view with a `State`, a `Computed`, an event handler, an `@bind`, an `@attach`, an `@await` or an `onMount` runs there, with each view it draws. The server sends its HTML first, and the browser goes on with that HTML in place.
+- **`State<T>` holds a value that changes,** read through `value` and changed with `set(value)` or `update(change)`. A change draws anew only the texts, the attributes and the blocks that read it. `Computed.of(() => …)` gives a value made of others.
+- **`@on…=@handler` runs a function at an event,** as `@onclick`, `@oninput` or `@onsubmit`. The function takes nothing or a `DomEvent`, and may be `async`. What it changed before its first wait is taken back when it throws, unless something changed it since.
+- **`@bind=@state` holds an input's value in a `State`,** of a `string`, an `int` or a `bool`.
+- **`@key=@value` names a row of a `@for`,** so its elements move with it when the list changes. Two rows with one key throw.
+- **`@attributes` on an element passes it every attribute the view was given and has no parameter for.**
+- **`@attach=@function` gives an element of the page to a function,** which returns what to do once the element goes.
+- **`@await (const x = call) { } loading { } catch (Throwable e) { }` shows what an `async` call gives.** `loading` shows until then, and both `loading` and `catch` are required. It calls again when a `State` it read changes. `let x` gives the value as a `State`, so a handler changes it before the server answered. `dom` in the call is the page's `Dom`.
+- **`onMount(Dom dom)` runs once the view stands in the page.**
+- **A view in the browser starts from the values it was given,** sent as JSON beside its HTML. A parameter the view never reads is not sent.
+
+**Code that runs in the browser may use the effects `Clock`, `Console`, `Dom` and `Random`.** `Dom` is the page itself: its elements, timers, storage and address, and `dom.send`, which asks the server. A handler that reaches another effect, as `Database` or `Files`, is a compile error, since a visitor's browser has no database.
 
 <!-- example view-refused -->
 ```sharphtml
-@* app/Web/Button.sharphtml *@
-<button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, which PHP# does not compile for yet (#2472) *@
+@* app/Web/Dump.sharphtml *@
+@import Sharp.IO.Files;
+<button @onclick=@this.read>x</button>   @* compile error: Invalid argument type *@
+
+@code {
+    [Parameter] public Files files { get; init; }
+
+    private async void read()
+    {
+        await this.files.read("secret.txt");
+    }
+}
 ```
 
-- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
-- **Every error points at the line and the column of the `.sharphtml` file.**
+**Three constants in `@code` say where a page runs,** each on unless the page says otherwise:
+
+- `public const bool ssr = false;` has the browser draw the page alone. The server sends no HTML for it.
+- `public const bool csr = false;` refuses each part that would run in the browser, so the page never loads a script.
+- `public const bool prerender = true;` has `sharp build` write the page once, into `public/`. Such a page takes no parameter.
+
+**A link to a page of the same site opens in place.** The browser keeps a view both pages have, given the same values, with all its state.
+
+### Styles and components
+
+- **`sharp build` compiles `app/Web.css` with Tailwind,** reading the classes that the PHP# files and the views under `app/` write, into `public/build/web.css`. A page links it as `<link rel="stylesheet" href="/build/web.css">`. It needs no Node.
+- **`sharp ui add button` copies a component of shadcn's registry into `app/Components/`,** with each component it draws. The files are the project's own, so it writes over none.
+- **`Sharp.UI` holds the state of what HTML has no element for:** `Tabs`, `Select`, `Combobox`, `Command`, `Slider`, `Toasts`, `DataTable` and `DatePicker`. Each is a struct whose methods give the next state, with its laws proven.
+- **`Sharp.UI.Rect` holds a box in whole pixels.** `inside` and `disjoint` let a law prove a `layout(Rect, State)` for every width.
 
 ## 34. `async`
 

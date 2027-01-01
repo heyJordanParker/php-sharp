@@ -1,0 +1,21 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Dom;
+
+public static class Await
+{
+    public static Node value<T>(
+        Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
+        Node loading,
+        Function<Node(T)> loaded,
+        Function<Node(Throwable)> failed,
+    ) => Fragment.block(loading);
+
+    public static Node state<T>(
+        Function<Async<T>(Dom) uses Clock, Console, Dom, Random> call,
+        Node loading,
+        Function<Node(State<T>)> loaded,
+        Function<Node(Throwable)> failed,
+    ) => Fragment.block(loading);
+}

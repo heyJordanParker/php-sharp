@@ -1,0 +1,53 @@
+namespace Sharp.UI;
+
+import Sharp.Time.Date;
+
+public struct DatePicker
+{
+    public DatePicker(
+        public Date active { get; },
+        public Date? selected { get; } = null,
+        public bool open { get; } = false,
+    ) {}
+
+    public DatePicker show() => new DatePicker(this.selected ?? this.active, this.selected, true);
+
+    public DatePicker close() => new DatePicker(this.active, this.selected, false);
+
+    public DatePicker pick(Date date) => new DatePicker(date, date, false);
+
+    public DatePicker move(int days) => new DatePicker(this.active.plusDays(days), this.selected, this.open);
+
+    public DatePicker turn(int months) => new DatePicker(this.active.plusMonths(months), this.selected, this.open);
+
+    public DatePicker press(string key) => match (key) {
+        "ArrowRight" => this.move(1),
+        "ArrowLeft" => this.move(-1),
+        "ArrowDown" => this.move(7),
+        "ArrowUp" => this.move(-7),
+        "PageDown" => this.turn(1),
+        "PageUp" => this.turn(-1),
+        "Enter" or " " => this.pick(this.active),
+        "Escape" => this.close(),
+        default => this,
+    };
+
+    // The weeks of the active month, each from Monday, with the days of the months beside it that fill them.
+    public List<List<Date>> weeks()
+    {
+        const first = new Date(this.active.year, this.active.month, 1);
+        const monday = first.plusDays(1 - first.weekday.value);
+        List<List<Date>> weeks = [];
+        for (int week = 0; week < 6; week++) {
+            List<Date> days = [];
+            for (int day = 0; day < 7; day++) {
+                days.add(monday.plusDays(week * 7 + day));
+            }
+            weeks.add(days);
+        }
+
+        return weeks;
+    }
+
+    law aPickCloses(DatePicker picker, Date date) => !picker.pick(date).open;
+}

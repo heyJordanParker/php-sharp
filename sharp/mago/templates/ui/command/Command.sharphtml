@@ -1,0 +1,29 @@
+@import Sharp.UI.Command as CommandState;
+<div data-slot="command" class=@`flex size-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground ${this.class}`>
+  <input role="combobox" autocomplete="off" aria-expanded="true" aria-controls=@`${this.id}-list` placeholder=@this.placeholder value=@this.state.value.query @oninput=@((DomEvent e) => this.state.update(command => command.type(e.value))) @onkeydown=@this.press class="flex h-10 w-full border-b bg-transparent px-3 py-3 text-sm outline-hidden placeholder:text-muted-foreground" />
+  <div role="listbox" id=@`${this.id}-list` class="max-h-72 overflow-y-auto p-1">
+    @for (const [at, item] of this.state.value.matches().entries()) {
+      <div role="option" aria-selected=@(this.state.value.active == at ? "true" : "false") @onclick=@(() => this.onSelect(item)) @onpointerenter=@(() => this.state.update(command => command.highlight(at))) class="relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none aria-selected:bg-accent aria-selected:text-accent-foreground">@item</div>
+    }
+    @if (this.state.value.matches().isEmpty()) {
+      <div class="py-6 text-center text-sm">@this.empty</div>
+    }
+  </div>
+</div>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public State<CommandState> state { get; init; }
+    [Parameter] public Function<void(string) uses Clock, Console, Dom, Random> onSelect { get; init; }
+    [Parameter] public string placeholder { get; init; } = "Type a command or search...";
+    [Parameter] public string empty { get; init; } = "No results found.";
+    [Parameter] public string class { get; init; } = "";
+
+    private void press(DomEvent pressed)
+    {
+        if (pressed.key == "Enter" && this.state.value.current() is string item) {
+            this.onSelect(item);
+        }
+        this.state.update(command => command.press(pressed.key));
+    }
+}

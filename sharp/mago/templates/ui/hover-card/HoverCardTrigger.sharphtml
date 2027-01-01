@@ -1,0 +1,6 @@
+<a data-slot="hover-card-trigger" class=@`outline-none ${this.class}` @attributes>@this.content</a>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

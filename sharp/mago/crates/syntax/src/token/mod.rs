@@ -8,67 +8,7 @@ use mago_span::Span;
 use crate::T;
 use crate::dialect::Dialect;
 
-/// The keywords of PHP#, spec section 2.
-///
-/// Each word starts or structures PHP# syntax, so no PHP# name can be one, as C# reserves its keywords. A `.sharp` file
-/// reads any other PHP keyword as a plain name, and so are the words that mean something only inside their own
-/// construct, such as `get`, `of` and `default`, as C#'s contextual keywords are. [`is_sharp_keyword`] reads them.
-pub const SHARP_KEYWORDS: [&str; 54] = [
-    "let",
-    "const",
-    "emit",
-    "match",
-    "new",
-    "return",
-    "throw",
-    "if",
-    "else",
-    "for",
-    "while",
-    "do",
-    "break",
-    "continue",
-    "try",
-    "catch",
-    "finally",
-    "yield",
-    "exit",
-    "typeof",
-    "nameof",
-    "is",
-    "as",
-    "import",
-    "namespace",
-    "class",
-    "interface",
-    "enum",
-    "case",
-    "event",
-    "extern",
-    "module",
-    "struct",
-    "static",
-    "public",
-    "protected",
-    "private",
-    "internal",
-    "abstract",
-    "final",
-    "sealed",
-    "override",
-    "virtual",
-    "required",
-    "readonly",
-    "lazy",
-    "async",
-    "await",
-    "true",
-    "false",
-    "null",
-    "this",
-    "super",
-    "Self",
-];
+pub use mago_database::keywords::SHARP_KEYWORDS;
 
 /// Whether `word` is one of the [`SHARP_KEYWORDS`], or PHP's `self`.
 ///

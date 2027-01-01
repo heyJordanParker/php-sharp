@@ -1,0 +1,9 @@
+<dialog data-slot="alert-dialog-content" id=@this.id role="alertdialog" closedby="closerequest" class=@`m-auto hidden w-full max-w-[calc(100%-2rem)] gap-4 rounded-lg border bg-background p-6 text-foreground shadow-lg transition-all duration-200 backdrop:bg-black/50 open:grid starting:open:scale-95 starting:open:opacity-0 sm:max-w-lg ${this.class}` @attributes>
+  @this.content
+</dialog>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

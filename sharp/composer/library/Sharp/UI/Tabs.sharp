@@ -1,0 +1,28 @@
+namespace Sharp.UI;
+
+public struct Tabs
+{
+    public Tabs(
+        public int count { get; },
+        public int selected { get; } = 0,
+    ) when count > 0 && selected >= 0 && selected < count {}
+
+    public Tabs select(int tab) => tab >= 0 && tab < this.count ? new Tabs(this.count, tab) : this;
+
+    public Tabs next() => this.selected + 1 < this.count ? this.select(this.selected + 1) : this.select(0);
+
+    public Tabs previous() => this.selected > 0 ? this.select(this.selected - 1) : this.select(this.count - 1);
+
+    public Tabs press(string key) => match (key) {
+        "ArrowRight" or "ArrowDown" => this.next(),
+        "ArrowLeft" or "ArrowUp" => this.previous(),
+        "Home" => this.select(0),
+        "End" => this.select(this.count - 1),
+        default => this,
+    };
+
+    law oneIsSelected(Tabs tabs, int tab) =>
+        tabs.select(tab).selected >= 0 && tabs.select(tab).selected < tabs.select(tab).count;
+    law nextKeepsTheTabs(Tabs tabs) => tabs.next().count == tabs.count;
+    law previousKeepsTheTabs(Tabs tabs) => tabs.previous().count == tabs.count;
+}

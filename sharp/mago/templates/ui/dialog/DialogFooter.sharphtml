@@ -1,0 +1,6 @@
+<div data-slot="dialog-footer" class=@`flex flex-col-reverse gap-2 sm:flex-row sm:justify-end ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

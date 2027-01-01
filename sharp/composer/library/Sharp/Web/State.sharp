@@ -1,0 +1,49 @@
+namespace Sharp.Web;
+
+public final synchronized class State<T>
+{
+    private T current;
+    private int changes = 0;
+    private Signal signal = new Signal();
+
+    public State(T value)
+    {
+        this.current = value;
+    }
+
+    public static State<T> of(T value) => new State<T>(value);
+
+    public T value
+    {
+        get
+        {
+            this.signal.read();
+
+            return this.current;
+        }
+    }
+
+    // The value, read by nobody the change of it would run again.
+    internal T held => this.current;
+
+    public void set(T value)
+    {
+        const before = this.current;
+        this.hold(value);
+        this.changes++;
+        const change = this.changes;
+        Signal.noteUndo(() => {
+            if (this.changes == change) {
+                this.set(before);
+            }
+        });
+        this.signal.changed();
+    }
+
+    public void update(Function<T(T)> change) => this.set(change(this.current));
+
+    internal void hold(T value)
+    {
+        this.current = value;
+    }
+}

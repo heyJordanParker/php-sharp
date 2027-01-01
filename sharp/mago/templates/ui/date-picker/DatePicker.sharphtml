@@ -1,0 +1,40 @@
+@import Sharp.Time.Date;
+@import Sharp.UI.DatePicker as DatePickerState;
+<div data-slot="date-picker" @onkeydown=@((DomEvent e) => this.state.update(picker => picker.press(e.key))) class=@`relative w-fit ${this.class}`>
+  <Button id=@this.id variant="outline" aria-haspopup="dialog" aria-expanded=@(this.state.value.open ? "true" : "false") @onclick=@(() => this.state.update(picker => picker.open ? picker.close() : picker.show()))>@this.label()</Button>
+  @if (this.state.value.open) {
+    <div role="dialog" aria-labelledby=@this.id class="absolute z-50 mt-1 rounded-md border bg-popover p-3 text-popover-foreground shadow-md">
+      <div class="flex items-center justify-between pb-2 text-sm font-medium">
+        <Button variant="ghost" size="icon" aria-label="Previous month" @onclick=@(() => this.state.update(picker => picker.turn(-1)))>‹</Button>
+        <span aria-live="polite">@this.state.value.active.monthOfYear.name @this.state.value.active.year</span>
+        <Button variant="ghost" size="icon" aria-label="Next month" @onclick=@(() => this.state.update(picker => picker.turn(1)))>›</Button>
+      </div>
+      <table role="grid">
+        <tbody>
+        @for (const week of this.state.value.weeks()) {
+          <tr>
+          @for (const day of week) {
+            <td role="gridcell" aria-selected=@(this.state.value.selected == day ? "true" : "false") class="p-0 text-center text-sm"><button type="button" aria-label=@day.value tabindex=@(this.state.value.active == day ? 0 : -1) @onclick=@(() => this.state.update(picker => picker.pick(day))) class=@this.look(day)>@day.day</button></td>
+          }
+          </tr>
+        }
+        </tbody>
+      </table>
+    </div>
+  }
+</div>
+
+@code {
+    [Parameter] public string id { get; init; }
+    [Parameter] public State<DatePickerState> state { get; init; }
+    [Parameter] public string placeholder { get; init; } = "Pick a date";
+    [Parameter] public string class { get; init; } = "";
+
+    private string label() => this.state.value.selected is Date date ? date.value : this.placeholder;
+
+    private string look(Date day) => this.state.value.selected == day
+        ? "size-8 rounded-md bg-primary text-primary-foreground"
+        : day.month == this.state.value.active.month
+            ? "size-8 rounded-md hover:bg-accent hover:text-accent-foreground"
+            : "size-8 rounded-md text-muted-foreground hover:bg-accent";
+}

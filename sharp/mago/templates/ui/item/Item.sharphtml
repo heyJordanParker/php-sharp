@@ -1,0 +1,6 @@
+<div data-slot="item" class=@`flex flex-wrap items-center gap-4 rounded-md border border-transparent p-4 text-sm transition-colors ${this.class}` @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

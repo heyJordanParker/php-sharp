@@ -1,0 +1,7 @@
+<button data-slot="toggle" type="button" aria-pressed=@(this.pressed.value ? "true" : "false") @onclick=@(() => this.pressed.update(on => !on)) class=@`inline-flex h-9 min-w-9 items-center justify-center gap-2 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-[color,box-shadow] outline-none hover:bg-muted hover:text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-pressed:bg-accent aria-pressed:text-accent-foreground ${this.class}` @attributes>@this.content</button>
+
+@code {
+    [Parameter] public State<bool> pressed { get; init; }
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}
