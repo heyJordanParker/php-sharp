@@ -34,35 +34,35 @@ public final class Routes
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
-    ) => this.route([HttpMethod.Get], path, handler, defaults);
+    ) => this.route(this.context.request.method == HttpMethod.Get, path, handler, defaults);
 
     public Routes post<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Post], path, handler, defaults, disableAntiforgery);
+    ) => this.route(this.context.request.method == HttpMethod.Post, path, handler, defaults, disableAntiforgery);
 
     public Routes put<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Put], path, handler, defaults, disableAntiforgery);
+    ) => this.route(this.context.request.method == HttpMethod.Put, path, handler, defaults, disableAntiforgery);
 
     public Routes patch<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Patch], path, handler, defaults, disableAntiforgery);
+    ) => this.route(this.context.request.method == HttpMethod.Patch, path, handler, defaults, disableAntiforgery);
 
     public Routes delete<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Delete], path, handler, defaults, disableAntiforgery);
+    ) => this.route(this.context.request.method == HttpMethod.Delete, path, handler, defaults, disableAntiforgery);
 
     public Routes map<TRoute : Object>(
         List<HttpMethod> methods,
@@ -70,7 +70,7 @@ public final class Routes
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route(methods, path, handler, defaults, disableAntiforgery);
+    ) => this.route(methods.contains(this.context.request.method), path, handler, defaults, disableAntiforgery);
 
     public Routes mcp<TRoute : Object, TTools : Object>(RoutePath<TRoute> path, TTools tools)
     {
@@ -78,7 +78,7 @@ public final class Routes
             this.tools = tools;
         }
 
-        return this.route([HttpMethod.Post], path, this.answerMcp, [:]);
+        return this.route(this.context.request.method == HttpMethod.Post, path, this.answerMcp, [:]);
     }
 
     public void fallback(Function<HttpResponse|Async<HttpResponse>(HttpContext)> handler)
@@ -118,7 +118,7 @@ public final class Routes
     }
 
     private Routes route<TRoute : Object>(
-        List<HttpMethod> methods,
+        bool takesMethod,
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults,
@@ -138,7 +138,7 @@ public final class Routes
 
             return this;
         }
-        if (!methods.any((HttpMethod each) => each == this.context.request.method)) {
+        if (!takesMethod) {
             this.elsewhere = true;
             this.refuse();
 
@@ -152,8 +152,10 @@ public final class Routes
             return this;
         }
         Map<int|string, Any?> fixed = values;
-        for (const [name, value] of defaults) {
-            fixed[name] = value;
+        if (!defaults.isEmpty()) {
+            for (const [name, value] of defaults) {
+                fixed[name] = value;
+            }
         }
         const route = Routes.read<TRoute>(this.withRequestValues(fixed));
         if (route is Result.Ok(TRoute value)) {

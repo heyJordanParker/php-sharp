@@ -352,6 +352,13 @@ impl Front<'_, '_> {
         let input = mir::Local(taken - 1);
         let problems = written.local(Type::Object);
         let walk = written.local(Type::Object);
+        if below.is_none()
+            && let Some(whole) = self.fieldless(tables, &read)
+        {
+            let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(input)]);
+            let made = give(mir::Expression::New(ok.id, ok_made.id, vec![whole]));
+            written.body.push(when(equal(Type::Int, asked, number(1)), vec![made]));
+        }
         written.body.push(mir::Statement::Set(problems, errors.new_one()));
         written.body.push(mir::Statement::Set(walk, errors.new_one()));
         let reading =
@@ -387,6 +394,26 @@ impl Front<'_, '_> {
         tables.write_reflection("parse", function, taken, written.locals, Type::Object, written.body);
 
         Ok(call(function, class, value))
+    }
+
+    /// A new object of a class that has no field and whose constructor takes nothing, which any table reads as.
+    fn fieldless(&self, tables: &Tables, read: &Concrete) -> Option<mir::Expression> {
+        let Concrete::Object(instance) = read else { return None };
+        let template = tables.templates.get(&instance.class)?;
+        let is_plain = !template.backed
+            && template.fields.is_empty()
+            && matches!(&template.json, Some(mir::Json::Object { fields, tag: None, .. }) if fields.is_empty())
+            && template.methods.iter().all(|method| {
+                method.name != b"parse" && (method.name != CONSTRUCTOR || method.parameters.is_empty())
+            })
+            && variants(tables, &instance.class).is_empty()
+            && case_classes(&tables.templates, instance).is_empty();
+        if !is_plain || template.kind == Kind::Enum {
+            return None;
+        }
+        let made = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
+
+        Some(mir::Expression::New(self.info(tables, instance)?.id, made.id, Vec::new()))
     }
 
     /// Each class a class value of the type can name, by its text, when it can name more than the type itself.
