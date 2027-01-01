@@ -14,9 +14,8 @@ mod sqlite;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicBool;
 
-use tokio_postgres::types::Type;
-
 use self::answer::Answer;
+use self::answer::INTEGERS;
 use self::answer::NAMED;
 use self::answer::Rows;
 use self::answer::column_of;
@@ -194,11 +193,14 @@ pub extern "C" fn sharp_database_column(answer: ManuallyDrop<Text>, row: i64, at
     Words::of(column_of(&answer, place(row), place(at)))
 }
 
+/// The OIDs of `text`, `char` and `varchar`, as [`answer::INTEGERS`].
+const TEXTS: [u32; 3] = [25, 1042, 1043];
+
 /// The bytes of a column that holds an `int2`, `int4` or `int8`.
 fn int_at(answer: &Text, row: i64, at: i64) -> Option<&[u8]> {
     match raw_of(answer, place(row), place(at))? {
         (NAMED, [b'i', raw @ ..]) => Some(raw),
-        (oid, raw) => [Type::INT8, Type::INT4, Type::INT2].iter().any(|kind| kind.oid() == oid).then_some(raw),
+        (oid, raw) => INTEGERS.contains(&oid).then_some(raw),
     }
 }
 
@@ -206,7 +208,7 @@ fn int_at(answer: &Text, row: i64, at: i64) -> Option<&[u8]> {
 fn text_at(answer: &Text, row: i64, at: i64) -> Option<&[u8]> {
     match raw_of(answer, place(row), place(at))? {
         (NAMED, [b's', raw @ ..]) => Some(raw),
-        (oid, raw) => [Type::TEXT, Type::VARCHAR, Type::BPCHAR].iter().any(|kind| kind.oid() == oid).then_some(raw),
+        (oid, raw) => TEXTS.contains(&oid).then_some(raw),
     }
 }
 

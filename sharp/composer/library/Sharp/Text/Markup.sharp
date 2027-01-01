@@ -9,13 +9,32 @@ public final class Markup
     public void text(string|int|float|Html value)
     {
         if (value is string text) {
-            this.page += Html.escape(text);
+            this.escaped(text);
         } else if (value is Html html) {
-            this.page += html.markup;
+            this.literal(html.markup);
+        } else if (value is int number) {
+            this.number(number);
         } else {
             // A number has no character that HTML reads.
-            this.page += `${value}`;
+            this.literal(`${value}`);
         }
+    }
+
+    /// Writes markup as it stands. A native program calls it for each piece a view's author wrote.
+    internal void literal(string markup)
+    {
+        this.page += markup;
+    }
+
+    internal void number(int value)
+    {
+        this.page += `${value}`;
+    }
+
+    internal void escaped(string text)
+    {
+        const safe = Html.escape(text);
+        this.page += safe;
     }
 
     public void attribute(Html name, string|int|float value)

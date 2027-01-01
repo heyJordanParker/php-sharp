@@ -2,7 +2,7 @@ use sharp_runtime::html::ENT_HTML5;
 use sharp_runtime::html::ENT_NOQUOTES;
 use sharp_runtime::html::ENT_QUOTES;
 use sharp_runtime::html::ENT_SUBSTITUTE;
-use sharp_runtime::html::escaped;
+use sharp_runtime::html::escape_onto;
 use sharp_runtime::html::html_entity_decode;
 use sharp_runtime::html::htmlentities;
 use sharp_runtime::html::htmlspecialchars;
@@ -47,11 +47,15 @@ fn text_is_escaped_in_one_pass_as_with_the_default_flags() {
             for third in parts {
                 let text = [first, second, third, second].concat();
                 let expected = htmlspecialchars(&text, ENT_QUOTES | ENT_SUBSTITUTE, None, true, &mut warn);
-                assert_eq!(escaped(&text).as_deref().unwrap_or(&text), expected.as_ref(), "{text:?}");
+                let mut escaped = Vec::new();
+                let given = if escape_onto(&text, &mut escaped) { &escaped } else { &text };
+                assert_eq!(given, expected.as_ref(), "{text:?}");
             }
         }
     }
-    assert_eq!(escaped(b"nothing in this text stands for anything else"), None);
+    let mut escaped = Vec::new();
+    assert!(!escape_onto(b"nothing in this text stands for anything else", &mut escaped));
+    assert!(escaped.is_empty());
 }
 
 #[test]

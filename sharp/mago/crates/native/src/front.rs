@@ -13718,6 +13718,14 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let tables = body.tables;
         let safely = receiver.is_some();
+        if name.value == b"text"
+            && !safely
+            && let Some(object) = object
+            && let [Argument::Positional(value)] = arguments.arguments.as_slice()
+            && let Some(written) = self.markup_text(body, object, value.value)?
+        {
+            return Ok(written);
+        }
         if matches!(name.value, b"parallel" | b"parallelAtMost")
             && let Some(object) = object
             && self.names_async(object)
@@ -13873,8 +13881,12 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             if self.names_internal(object)
                 && name.value == b"entityRowAt"
-                && let [Argument::Positional(class), Argument::Positional(answer), Argument::Positional(row)] =
-                    arguments.arguments.as_slice()
+                && let [
+                    Argument::Positional(class),
+                    Argument::Positional(answer),
+                    Argument::Positional(row),
+                    Argument::Positional(from),
+                ] = arguments.arguments.as_slice()
             {
                 return self.entity_row_at(body, [class.value, answer.value, row.value, from.value]);
             }
@@ -15405,6 +15417,44 @@ impl<'program, 'check> Front<'program, 'check> {
 
     fn names_internal(&self, expression: &Expression<'_>) -> bool {
         self.names_class(expression, b"Sharp\\Internal")
+    }
+
+    /// What `Markup.text` does with a value whose type the code says, which needs no look at the value: a view writes each
+    /// piece of its markup with such a call.
+    fn markup_text(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'_>,
+        value: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Some(markup) = self.class_of(body, object).filter(|instance| instance.class == b"sharp\\text\\markup")
+        else {
+            return Ok(None);
+        };
+        let (name, value) = match value.unparenthesized() {
+            Expression::Call(Call::Method(MethodCall {
+                object: html,
+                method: ClassLikeMemberSelector::Identifier(raw),
+                argument_list: written,
+                ..
+            })) if raw.value == b"raw"
+                && self.names_class(html, b"Sharp\\Text\\Html")
+                && let [Argument::Positional(written)] = written.arguments.as_slice() =>
+            {
+                (b"literal".as_slice(), written.value)
+            }
+            value => match self.type_of(body, value)? {
+                Type::Text => (b"escaped".as_slice(), value),
+                Type::Int => (b"number".as_slice(), value),
+                _ => return Ok(None),
+            },
+        };
+        let Some(method) = self.method_of(body.tables, &markup, name, Vec::new()) else {
+            return Ok(None);
+        };
+        let values = vec![self.expression(body, object)?, self.expression(body, value)?];
+
+        Ok(Some(mir::Expression::Call(method.id, values)))
     }
 
     /// Whether the standard library's `expression` names PHP's `RoundingMode`.

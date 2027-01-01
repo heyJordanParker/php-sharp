@@ -180,6 +180,9 @@ pub(super) fn raw_of(held: &[u8], row: usize, at: usize) -> Option<(u32, &[u8])>
     Some((word_at(held, 8 + 4 * at), raw))
 }
 
+/// The OIDs of `int8`, `int2` and `int4`, which no release of PostgreSQL changes.
+pub(super) const INTEGERS: [u32; 3] = [20, 21, 23];
+
 /// The value of the column `at` of the row `row` of an answer, or null outside it.
 pub(super) fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
     match raw_of(held, row, at) {
@@ -187,6 +190,7 @@ pub(super) fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
         Some((NAMED, [b'i', raw @ ..])) => Mixed::Int(integer(raw)),
         Some((NAMED, [b'd', raw @ ..])) => Mixed::Float(f64::from_be_bytes(raw.try_into().unwrap_or_default())),
         Some((NAMED, raw)) => Mixed::text(raw.get(1..).unwrap_or_default()),
+        Some((oid, raw)) if INTEGERS.contains(&oid) => Mixed::Int(integer(raw)),
         Some((oid, raw)) => decoded(Type::from_oid(oid).as_ref(), raw),
     }
 }
@@ -205,7 +209,6 @@ fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
     };
     match *kind {
         Type::BOOL => Mixed::Bool(raw.first() == Some(&1)),
-        Type::INT2 | Type::INT4 | Type::INT8 => Mixed::Int(integer(raw)),
         Type::OID => Mixed::Int(integer(raw) & 0xFFFF_FFFF),
         Type::FLOAT4 => Mixed::Float(f64::from(f32::from_be_bytes(raw.try_into().unwrap_or_default()))),
         Type::FLOAT8 => Mixed::Float(f64::from_be_bytes(raw.try_into().unwrap_or_default())),

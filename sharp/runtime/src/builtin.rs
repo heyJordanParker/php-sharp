@@ -1137,7 +1137,23 @@ pub(crate) mod text {
     /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
-        html::escaped(&text).map_or_else(|| Text::clone(&text), Text::new)
+        thread_local! {
+            static ESCAPED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+
+        /// The most bytes the buffer keeps room for between two texts.
+        const ROOM: usize = 64 * 1024;
+
+        ESCAPED.with_borrow_mut(|escaped| {
+            if !html::escape_onto(&text, escaped) {
+                return Text::clone(&text);
+            }
+            let given = Text::of(escaped);
+            escaped.clear();
+            escaped.shrink_to(ROOM);
+
+            given
+        })
     }
 
     /// PHP's `htmlspecialchars_decode` with its default flags.
