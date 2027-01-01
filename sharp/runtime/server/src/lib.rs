@@ -32,6 +32,7 @@
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
 mod replace;
+mod slice;
 
 pub use replace::first_process;
 pub use replace::run_replaceable;
@@ -489,6 +490,7 @@ fn looping(generation: Weak<Generation>, workers: Workers) -> std::io::Result<(t
 
 /// What each worker thread of `generation` runs as it starts.
 fn start_thread(generation: &Weak<Generation>, workers: Workers) {
+    slice::shorten();
     // A start that fails leaves the worker serving: its requests answer as the app does until a start succeeds.
     let built = app().start_worker(workers.timeout_seconds);
     let Some(generation) = generation.upgrade() else { return };
@@ -2868,8 +2870,10 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     if inherited.announce {
         println!("Now listening on: {scheme}://{local}");
     }
-    let accepting =
-        std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || accept(listener, tls, &woken));
+    let accepting = std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || {
+        slice::shorten();
+        accept(listener, tls, &woken);
+    });
     let accepting = match accepting {
         Ok(accepting) => accepting,
         Err(error) => {
