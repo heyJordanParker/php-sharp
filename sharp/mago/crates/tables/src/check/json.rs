@@ -78,11 +78,17 @@ impl Checker<'_> {
             Shape::Class => {
                 let class = self.types.all[key as usize].key;
                 let declared = &self.declarations.classes[class as usize];
-                // A class or an enum written `: int` or `: string` is stored as one.
+                // A class, a struct or an enum written `: int` or `: string` is stored as one.
                 let ours = (declared.at.file as usize) < self.tables.files.len();
-                let above = declared.above.clone();
+                let mut above = declared.above.clone();
+                let backing = ours.then(|| self.child(declared.at, NodeKind::EnumBackingTypeHint)).flatten();
+                above.extend(backing.and_then(|one| self.child(one, NodeKind::Hint)));
 
-                ours && !above.into_iter().any(|hint| matches!(self.text(self.name(hint)), b"int" | b"string"))
+                ours && !above.into_iter().any(|hint| {
+                    let written = self.child(hint, NodeKind::LocalIdentifier).unwrap_or(hint);
+
+                    matches!(self.text(self.name(written)), b"int" | b"string")
+                })
             }
             _ => key == FLOAT || key == BOOL,
         }
