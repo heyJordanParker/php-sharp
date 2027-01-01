@@ -87,8 +87,8 @@ pub enum CallTarget {
     /// The function the element at `position` holds of the tuple the call's receiver is, which the call names, spec
     /// section 30.
     Element { position: usize },
-    /// No call: a read or write of the property or constant `member`, which `class` declares, recorded at the member's
-    /// name, so `sharp show` finds it.
+    /// No call: a read or write of the property or constant `member`, or a method `member` read as a value, which `class`
+    /// declares, recorded at the member's name, so `sharp show` finds it.
     Member { class: Word, member: Word },
     /// No call: a member named `member` of a value whose type the analyzer doesn't know, recorded at the member's name,
     /// so `sharp show` lists it as a place that may use a declaration of that name.
