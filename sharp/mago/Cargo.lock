@@ -2576,6 +2576,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mago-importer"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "workspace-hack",
+]
+
+[[package]]
 name = "mago-linter"
 version = "0.0.0"
 dependencies = [

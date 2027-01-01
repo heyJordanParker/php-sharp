@@ -201,6 +201,7 @@ mago-semantics = { path = "crates/semantics" }
 mago-collector = { path = "crates/collector" }
 mago-database = { path = "crates/database", default-features = false }
 mago-objects = { path = "crates/objects" }
+mago-importer = { path = "crates/importer" }
 mago-guard = { path = "crates/guard" }
 mago-packages = { path = "crates/packages" }
 mago-orchestrator = { path = "crates/orchestrator" }
