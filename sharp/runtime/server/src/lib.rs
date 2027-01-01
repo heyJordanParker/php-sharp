@@ -1434,22 +1434,27 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     Parsed::Complete
 }
 
-/// Where a chunked body's decoding stands: the offset of the next chunk's size line in the buffer, the body so far,
-/// and whether it ended.
+/// Where a chunked body's decoding stands: the body so far, how many bytes of chunks left the buffer, and whether the
+/// body ended.
 struct Chunks {
-    position: usize,
     body: Vec<u8>,
+    decoded: usize,
     ended: bool,
 }
 
-/// Decodes the chunks `buffer` holds from `chunks.position`, and gives the status that refuses the request: 400 for a
-/// malformed chunk, 413 for one whose size takes the body past `max-request-body-size`, and 431 for a trailer past
+/// Decodes the chunks `buffer` holds from `start`, where its head ends, and drops each decoded one from `buffer`, so the
+/// framing around a body takes no memory. It gives the status that refuses the request: 400 for a malformed chunk, 413
+/// for one whose size takes the body past `max-request-body-size`, and 431 for a trailer past
 /// `max-request-headers-total-size`.
-fn decode(buffer: &[u8], chunks: &mut Chunks) -> Result<(), StatusCode> {
+fn decode(buffer: &mut Vec<u8>, start: usize, chunks: &mut Chunks) -> Result<(), StatusCode> {
+    let mut position = start;
     loop {
-        let rest = &buffer[chunks.position..];
+        let rest = &buffer[position..];
         let Some(line) = rest.windows(2).position(|pair| pair == b"\r\n") else {
-            return if rest.len() <= 1024 { Ok(()) } else { Err(StatusCode::BAD_REQUEST) };
+            if rest.len() > 1024 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            break;
         };
         let size_text = rest[..line].split(|byte| *byte == b';').next().unwrap_or_default().trim_ascii();
         let Some(size) = number(size_text, 16) else {
@@ -1459,19 +1464,19 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> Result<(), StatusCode> {
             // The trailer's lines, which the body drops, then the blank line that ends it.
             let trailer = &rest[line + 2..];
             if trailer.starts_with(b"\r\n") {
-                chunks.position += line + 4;
+                position += line + 4;
                 chunks.ended = true;
-                return Ok(());
+                break;
             }
             let end = trailer.windows(4).position(|four| four == b"\r\n\r\n");
             if end.unwrap_or(trailer.len()) > settings().max_request_headers_total_size {
                 return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
             }
             if let Some(end) = end {
-                chunks.position += line + 2 + end + 4;
+                position += line + 2 + end + 4;
                 chunks.ended = true;
             }
-            return Ok(());
+            break;
         }
         let data = line + 2;
         // The chunk ends after its data and that data's line end.
@@ -1482,14 +1487,18 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> Result<(), StatusCode> {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         if rest.len() < end {
-            return Ok(());
+            break;
         }
         if &rest[data + size..end] != b"\r\n" {
             return Err(StatusCode::BAD_REQUEST);
         }
         chunks.body.extend_from_slice(&rest[data..data + size]);
-        chunks.position += end;
+        position += end;
     }
+    buffer.drain(start..position);
+    chunks.decoded += position - start;
+
+    Ok(())
 }
 
 /// A length as HTTP writes it: digits of `radix` alone, with no sign, that a `usize` holds.
@@ -1983,7 +1992,7 @@ async fn connection(
         keep_alive: true,
         continues: false,
     };
-    let mut chunks = Chunks { position: 0, body: Vec::new(), ended: false };
+    let mut chunks = Chunks { body: Vec::new(), decoded: 0, ended: false };
     let mut answered = false;
     // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
     // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
@@ -2090,19 +2099,19 @@ async fn connection(
                 head.length + length
             }
             Body::Chunked => {
-                chunks.position = head.length;
                 chunks.body.clear();
+                chunks.decoded = 0;
                 chunks.ended = false;
                 loop {
-                    if let Err(status) = decode(&buffer, &mut chunks) {
+                    if let Err(status) = decode(&mut buffer, head.length, &mut chunks) {
                         refuse(&transport, status).await;
                         return Ok(());
                     }
                     if chunks.ended {
                         break;
                     }
-                    let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                    let received = chunks.decoded + buffer.len() - head.length;
+                    let deadline = settings().min_request_body_data_rate.deadline(body_started, received);
                     match read_by(&transport, &mut buffer, deadline).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2112,7 +2121,7 @@ async fn connection(
                         Some(_) => {}
                     }
                 }
-                chunks.position
+                head.length
             }
         };
         let body = match head.body {
@@ -3294,6 +3303,38 @@ mod tests {
         let answer = answered_at_once(&format!("{CHUNKED}0\r\nx: {}", "y".repeat(32_768)));
 
         assert_eq!(answer, "HTTP/1.1 431 Request Header Fields Too Large");
+    }
+
+    /// 100 chunks of one byte, each after an extension of 1,000 bytes, and the start of another chunk.
+    #[test]
+    fn a_read_chunks_framing_leaves_the_buffer() {
+        SETTINGS.get_or_init(|| serde_json::from_str(DEFAULTS).expect("the default settings"));
+        let chunk = format!("1;{}\r\nx\r\n", "e".repeat(1000));
+        let mut buffer = format!("head{}1;e", chunk.repeat(100)).into_bytes();
+        let mut chunks = Chunks { body: Vec::new(), decoded: 0, ended: false };
+
+        let decoded = decode(&mut buffer, 4, &mut chunks);
+
+        assert_eq!((decoded.is_ok(), buffer.len(), chunks.body.len()), (true, "head1;e".len(), 100));
+    }
+
+    /// The 2,400 bytes of a whole chunk are 240 bytes a second for 10 s, also once the server decoded them.
+    #[test]
+    fn a_chunked_bodys_decoded_chunks_count_toward_its_data_rate() {
+        paused(async {
+            let (mut client, _served) = connected();
+            let chunk = format!("{CHUNKED}960\r\n{}\r\n", "x".repeat(2400));
+            client.write_all(chunk.as_bytes()).expect("the start of a body is sent");
+            advance(0).await;
+
+            advance(9).await;
+            let before = received(&mut client);
+            advance(2).await;
+            let after = until_close(&mut client);
+
+            assert_eq!(before, (String::new(), false));
+            assert_eq!(status_line(&after), "HTTP/1.1 408 Request Timeout");
+        });
     }
 
     /// A 32 MiB file, past what the sockets' buffers hold, sent to a client that reads none of it: 240 bytes a second
