@@ -342,7 +342,7 @@ fn padded(bytes: &[u8]) -> u64 {
 }
 
 /// How many bytes [`copy`] copies with no call.
-const MANY: usize = 16;
+const MANY: usize = 64;
 
 /// Copies the bytes to `to`, with no call for as few as most pieces of a text have.
 ///
@@ -370,7 +370,9 @@ unsafe fn copy(from: *const u8, to: *mut u8, length: usize) {
             1 => to.write(from.read()),
             2..=3 => ends::<u16>(from, to, length),
             4..=7 => ends::<u32>(from, to, length),
-            8..=MANY => ends::<u64>(from, to, length),
+            8..=16 => ends::<u64>(from, to, length),
+            17..=32 => ends::<u128>(from, to, length),
+            33..=MANY => ends::<[u128; 2]>(from, to, length),
             _ => std::ptr::copy_nonoverlapping(from, to, length),
         }
     }
@@ -562,6 +564,12 @@ impl Text {
 
         // SAFETY: it writes every byte, and zeros after them.
         unsafe { Self::written(length, write) }
+    }
+
+    /// Whether both are one object.
+    #[inline]
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.0.0 == other.0.0
     }
 
     /// The text with entities for the characters that HTML reads as its own, as `htmlspecialchars` writes it by default.
@@ -1273,13 +1281,13 @@ fn digits_of(value: i64) -> usize {
     usize::from(value < 0) + value.unsigned_abs().checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
-/// Writes the parts one after another from `to`.
+/// Writes the parts one after another from `to`, and gives where they end.
 ///
 /// # Safety
 ///
 /// There is room for them, which none of them is in, and each part's bytes are there to read.
 #[inline]
-unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
+unsafe fn write_parts(parts: &[Part], mut to: *mut u8) -> *mut u8 {
     for &part in parts {
         if part[1] < INT - PADDED && part[1] & ESCAPED != 0 {
             // SAFETY: the caller's contract above.
@@ -1299,6 +1307,16 @@ unsafe fn write_parts(parts: &[Part], mut to: *mut u8) {
             to = to.add(length);
         }
     }
+
+    to
+}
+
+/// At least as many bytes as the part takes, which asks nothing of its bytes.
+#[inline]
+fn most_of(part: Part) -> usize {
+    let length = length_of([part[0], if part[1] < INT - PADDED { part[1] & !ESCAPED } else { part[1] }]);
+
+    if part[1] < INT - PADDED && part[1] & ESCAPED != 0 { length * html::LONGEST_ESCAPE } else { length }
 }
 
 /// Each number below 100, in two digits.
@@ -1387,7 +1405,7 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Part, count: usize) -> Te
     let length = parts.iter().map(|part| length_of(*part)).sum();
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { Text::written(length, |room| write_parts(parts, room)) }.knowing(known_of(parts))
+    unsafe { Text::written(length, |room| _ = write_parts(parts, room)) }.knowing(known_of(parts))
 }
 
 /// `text`, whose holder this takes, and then each of `count` parts at `parts`, which are no parts of it. It is taken to
@@ -1426,14 +1444,14 @@ pub unsafe extern "C" fn sharp_text_join_onto(text: Text, parts: *const Part, co
 pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count: usize) -> Text {
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let length: usize = parts.iter().map(|part| length_of(*part)).sum();
+    let most: usize = parts.iter().map(|part| most_of(*part)).sum();
     // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
-    if let Some((held, total)) = unsafe { text.buffer_with_room(length) } {
+    if let Some((held, total)) = unsafe { text.buffer_with_room(most) } {
         let known = known_of(parts) & held.apart.bytes.known();
         let start = held.apart.start;
         // SAFETY: there is room for the parts behind the text's own bytes.
-        unsafe { write_parts(parts, start.as_ptr().add(total - length)) };
-        held.apart.place(start, total);
+        let end = unsafe { write_parts(parts, start.as_ptr().add(total - most)) };
+        held.apart.place(start, end.addr() - start.addr().get());
         held.apart.bytes.keep(known & UTF8_ASCII);
 
         return text;
@@ -1442,9 +1460,10 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     let within = parts.iter().any(|part| part[1] < INT - PADDED && own.contains(&(part[0] as *const u8)));
     // A text added to itself is read as it grows, so another holder keeps it as it is.
     let _kept = within.then(|| text.clone());
+    let length = parts.iter().map(|part| length_of(*part)).sum();
 
     // SAFETY: the parts take as many bytes as this counted.
-    unsafe { text.longer(length, known_of(parts), |room| write_parts(parts, room)) }
+    unsafe { text.longer(length, known_of(parts), |room| _ = write_parts(parts, room)) }
 }
 
 /// `text`, whose holder this takes, and then the byte, which is a character of its own.

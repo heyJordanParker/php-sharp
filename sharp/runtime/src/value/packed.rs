@@ -136,7 +136,7 @@ fn hash_of(text: &Text) -> u64 {
 }
 
 fn is_one(one: &Text, other: &Text) -> bool {
-    one.0.0 == other.0.0 || one.same(other)
+    one.is(other) || one.same(other)
 }
 
 fn object(word: u64) -> Option<NonNull<Header>> {

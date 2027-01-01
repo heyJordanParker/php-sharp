@@ -375,18 +375,77 @@ pub(crate) fn escaped_length(text: &[u8]) -> usize {
     text.len() + more
 }
 
+/// The most bytes that one byte of a text takes once it is escaped.
+pub(crate) const LONGEST_ESCAPE: usize = 6;
+
+/// An entity of 4 to 6 bytes: its first four, its last two, and how many they are, or 0 for no entity.
+#[derive(Clone, Copy)]
+struct Entity {
+    first: [u8; 4],
+    last: [u8; 2],
+    length: u8,
+}
+
+/// What stands for each byte.
+static ENTITIES: [Entity; 256] = {
+    const fn of(text: &[u8]) -> Entity {
+        let length = text.len();
+
+        Entity {
+            first: [text[0], text[1], text[2], text[3]],
+            last: [text[length - 2], text[length - 1]],
+            length: length as u8,
+        }
+    }
+
+    let mut entities = [Entity { first: [0; 4], last: [0; 2], length: 0 }; 256];
+    entities[b'&' as usize] = of(b"&amp;");
+    entities[b'<' as usize] = of(b"&lt;");
+    entities[b'>' as usize] = of(b"&gt;");
+    entities[b'"' as usize] = of(b"&quot;");
+    entities[b'\'' as usize] = of(b"&#039;");
+
+    entities
+};
+
+impl Entity {
+    /// Writes the entity at `to`, and gives where it ends.
+    ///
+    /// # Safety
+    ///
+    /// It is one, and there is room for it.
+    #[inline(always)]
+    unsafe fn write(self, to: *mut u8) -> *mut u8 {
+        // SAFETY: the caller's contract above.
+        unsafe {
+            to.cast::<[u8; 4]>().write_unaligned(self.first);
+            let end = to.add(usize::from(self.length));
+            end.sub(2).cast::<[u8; 2]>().write_unaligned(self.last);
+
+            end
+        }
+    }
+}
+
+/// The high bit of each byte of `word` that an entity stands for, and maybe of some after the first of them.
+#[inline(always)]
+const fn named_in(word: u64) -> u64 {
+    const ONES: u64 = u64::MAX / 0xFF;
+    // `&` and `'` are one bit apart, and so are `<` and `>`.
+    let quote = word ^ (ONES * b'"' as u64);
+    let and = (word | ONES) ^ (ONES * b'\'' as u64);
+    let angle = (word | (ONES << 1)) ^ (ONES * b'>' as u64);
+
+    (quote.wrapping_sub(ONES) & !quote | and.wrapping_sub(ONES) & !and | angle.wrapping_sub(ONES) & !angle)
+        & (ONES << 7)
+}
+
 /// Writes `text` escaped as [`htmlspecialchars`] does by default, and gives how many bytes that are.
 ///
 /// # Safety
 ///
 /// There is room for as many bytes as [`escaped_length`] gives from `to`, and none of them is `text`'s.
 pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
-    const ONES: u64 = u64::MAX / 0xFF;
-    let has = |word: u64, byte: u8| {
-        let other = word ^ (ONES * u64::from(byte));
-
-        other.wrapping_sub(ONES) & !other & (ONES << 7)
-    };
     if !text.is_ascii() && std::str::from_utf8(text).is_err() {
         let escaped = escaped_anew(text);
         // SAFETY: the caller's contract above.
@@ -394,36 +453,32 @@ pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
 
         return escaped.len();
     }
-    let (mut at, mut written) = (0, 0);
-    while at < text.len() {
-        if let Some(bytes) = text[at..].first_chunk::<8>() {
-            let word = u64::from_le_bytes(*bytes);
-            // The lowest bit is of the first byte an entity stands for. Those above it may be of none.
-            let found = [b'&', b'<', b'>', b'"', b'\''].iter().fold(0, |found, byte| found | has(word, *byte));
-            // SAFETY: what is left of the text takes as many bytes at least as it has.
-            unsafe { to.add(written).cast::<[u8; 8]>().write_unaligned(*bytes) };
-            let plain = found.trailing_zeros() as usize / 8;
-            at += plain;
-            written += plain;
-            if found == 0 {
+    let (mut at, mut end) = (0, to);
+    // SAFETY: what is left of the text takes as many bytes at least as it has, and each entity was counted.
+    unsafe {
+        while let Some(bytes) = text[at..].first_chunk::<8>() {
+            end.cast::<[u8; 8]>().write_unaligned(*bytes);
+            let named = named_in(u64::from_le_bytes(*bytes));
+            if named == 0 {
+                (at, end) = (at + 8, end.add(8));
                 continue;
             }
+            let plain = named.trailing_zeros() as usize / 8;
+            end = ENTITIES[usize::from(bytes[plain])].write(end.add(plain));
+            at += plain + 1;
         }
-        let entity: &[u8] = match text[at] {
-            b'&' => b"&amp;",
-            b'<' => b"&lt;",
-            b'>' => b"&gt;",
-            b'"' => b"&quot;",
-            b'\'' => b"&#039;",
-            _ => &text[at..=at],
-        };
-        // SAFETY: as above, and the entity was counted.
-        unsafe { to.add(written).copy_from_nonoverlapping(entity.as_ptr(), entity.len()) };
-        written += entity.len();
-        at += 1;
+        for &byte in &text[at..] {
+            let entity = ENTITIES[usize::from(byte)];
+            if entity.length == 0 {
+                end.write(byte);
+                end = end.add(1);
+            } else {
+                end = entity.write(end);
+            }
+        }
     }
 
-    written
+    end.addr() - to.addr()
 }
 
 /// `text` escaped by default a character at a time, which finds the bytes that are no UTF-8.
