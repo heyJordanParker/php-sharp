@@ -1814,9 +1814,6 @@ impl Checker<'_> {
         };
         let called = self.declarations.classes[class as usize].name;
         let sharp = self.text(called).starts_with(b"Sharp\\");
-        if self.modified(at, b"extern") && !(sharp && self.library(at.file)) {
-            self.found("native-body-outside-library", named);
-        }
         if sharp || self.text(self.name(named)) != b"parse" || !self.modified(at, b"static") {
             return;
         }

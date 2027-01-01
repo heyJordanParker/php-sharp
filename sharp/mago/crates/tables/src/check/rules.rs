@@ -15,8 +15,14 @@ use crate::Tables;
 use super::Checker;
 
 /// The codes the rules report.
-const CODES: [&str; 5] =
-    ["constant-expectation", "imprecise-type", "php-exception-name", "test-early-return", "test-without-expect"];
+const CODES: [&str; 6] = [
+    "constant-expectation",
+    "imprecise-type",
+    "native-body-outside-library",
+    "php-exception-name",
+    "test-early-return",
+    "test-without-expect",
+];
 
 #[cfg(sharp_rules)]
 unsafe extern "C" {

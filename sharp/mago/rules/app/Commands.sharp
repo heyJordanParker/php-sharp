@@ -21,15 +21,22 @@ public class Commands
                 this.exceptionNames();
             }
         }
-        this.testMethods();
+        this.methods();
     }
 
-    // A test method that proves nothing or skips what it proves, spec section 32.
-    private void testMethods()
+    // Only the standard library's methods have native bodies. A test method proves something, spec section 32.
+    private void methods()
     {
         const rows = global.sharp_rules_end(0);
         for (let row = 0; row < rows; row++) {
-            if (this.isKind(row, "Method") && this.isTest(row)) {
+            if (!this.isKind(row, "Method")) {
+                continue;
+            }
+            const named = this.child(row, "LocalIdentifier");
+            if (named >= 0 && global.sharp_rules_library() == 0 && this.modified(row, "extern")) {
+                this.report(named, "native-body-outside-library");
+            }
+            if (this.isTest(row)) {
                 this.testMethod(row);
             }
         }
