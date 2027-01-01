@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Shift
+{
+    internal Shift(
+        internal Weekday day { get; },
+        internal int pause { get; },
+    ) {}
+}

@@ -1,0 +1,70 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int hours(Weekday day) => match (day) {
+        Weekday.Monday => 8,
+        Weekday.Tuesday => 7,
+        Weekday.Wednesday => 8,
+        Weekday.Thursday => 10,
+        Weekday.Friday => 6,
+        Weekday.Saturday => 4,
+        Weekday.Sunday => 0,
+    };
+
+    private static bool isOpen(Weekday day) => match (day) {
+        Weekday.Monday => true,
+        Weekday.Tuesday => true,
+        Weekday.Wednesday => false,
+        Weekday.Thursday => true,
+        Weekday.Friday => true,
+        Weekday.Saturday => true,
+        Weekday.Sunday => false,
+    };
+
+    private static string named(Weekday day) => match (day) {
+        Weekday.Monday => "mon",
+        Weekday.Tuesday => "tues",
+        Weekday.Wednesday => "wednes",
+        Weekday.Thursday => "thurs",
+        Weekday.Friday => "fri",
+        Weekday.Saturday => "satur",
+        Weekday.Sunday => "sun",
+    };
+
+    public ExitCode main()
+    {
+        const days = [
+            Weekday.Monday, Weekday.Tuesday, Weekday.Wednesday, Weekday.Thursday, Weekday.Friday, Weekday.Saturday,
+            Weekday.Sunday,
+        ];
+        let x = 97;
+        List<Shift> shifts = [];
+        for (let i = 0; i < 1000; i++) {
+            x = x * 48271 % 2147483647;
+            shifts.add(new Shift(days[x % 7], x % 90));
+        }
+        let worked = 0;
+        let open = 0;
+        let length = 0;
+        for (let turn = 0; turn < 300; turn++) {
+            for (const shift of shifts) {
+                worked += Commands.hours(shift.day) * 60 - shift.pause;
+                if (Commands.isOpen(shift.day)) {
+                    open++;
+                }
+                length += Commands.named(shift.day).length();
+            }
+        }
+        this.console.writeLine(`${worked} ${open} ${length}`);
+
+        return ExitCode.success;
+    }
+}
