@@ -72,6 +72,6 @@ public class Dozer : Jogger // expect: too-wide-member
         const all = ids.map(id => this.load());
         const some = ids.filter(async id => await this.load() > 0); // expect: await-outside-async
         const sorted = ids.map(async id => await this.load()); // expect: await-of-value
-        ids.forEach(id => this.save()); // expect: non-existent-method
+        ids.forEach(id => this.save()); // expect: missing-parameter-type, non-existent-method
     }
 }

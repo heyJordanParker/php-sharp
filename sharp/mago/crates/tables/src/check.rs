@@ -263,6 +263,8 @@ struct Checker<'tables> {
     lambdas: u32,
     /// The row of a call that is a statement of its own.
     alone: Option<At>,
+    /// The row of the last use of a name nothing declares.
+    missed: Option<At>,
     /// Whether the assignment being checked reads what it writes, as `+=` does.
     compound: bool,
     /// Groups of locals of which at least one isn't `null`, as `a?.x ?? b?.x ?? throw` says.
@@ -356,6 +358,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         bounding: false,
         declared_read: false,
         alone: None,
+        missed: None,
         compound: false,
         either: Vec::new(),
         known: Vec::new(),
@@ -871,6 +874,9 @@ impl Checker<'_> {
         above.into_iter().any(|hint| {
             let above = self.hint(hint, class, u32::MAX);
             let made = &self.types.all[above as usize];
+            if made.shape == Shape::Iterable {
+                return false;
+            }
 
             made.shape != Shape::Class || {
                 let key = made.key;
@@ -4798,6 +4804,7 @@ impl Checker<'_> {
             }
             if self.types.shape(of) == Shape::Class && !self.open(self.types.all[of as usize].key) {
                 self.found("non-existent-property", at);
+                self.missed = Some(at);
 
                 return ANY;
             }
@@ -5143,6 +5150,24 @@ impl Checker<'_> {
         }
     }
 
+    /// Reports `code` for a method or function nothing declares. Nothing types a parameter of a lambda it is given,
+    /// which today's check reports too.
+    fn report_missing(&mut self, code: &'static str, arguments: Option<At>, at: At) {
+        self.untyped_lambdas(arguments);
+        self.missed = Some(at);
+        self.found(code, at);
+    }
+
+    /// Walks the arguments of a call of what nothing declares.
+    fn untyped_lambdas(&mut self, arguments: Option<At>) {
+        for argument in arguments.map(|list| self.parts(list)).unwrap_or_default() {
+            if let Some(&value) = self.parts(argument).last() {
+                let lambda = matches!(self.kind(value), NodeKind::ArrowFunction | NodeKind::Closure);
+                self.value(value, if lambda { MIXED } else { ANY });
+            }
+        }
+    }
+
     fn call(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
         let &[before, after, ..] = parts else {
             return ANY;
@@ -5202,18 +5227,31 @@ impl Checker<'_> {
         }
         let found = self.find(of, called).or_else(|| self.extension(of, called));
         let Some((member, mut given)) = found.or_else(|| self.class_value(before, of, called)) else {
-            self.loose(arguments);
             if self.types.shape(of) == Shape::Class {
                 let class = self.types.all[of as usize].key;
                 if self.declarations.classes[class as usize].kind == NodeKind::Enum {
                     match self.text(called) {
-                        b"cases" => return self.types.make(Shape::List, 0, &[of]),
-                        b"from" => return of,
-                        b"tryFrom" => return self.types.unite(of, NULL),
+                        b"cases" => {
+                            self.loose(arguments);
+
+                            return self.types.make(Shape::List, 0, &[of]);
+                        }
+                        b"from" => {
+                            self.loose(arguments);
+
+                            return of;
+                        }
+                        b"tryFrom" => {
+                            self.loose(arguments);
+
+                            return self.types.unite(of, NULL);
+                        }
                         _ => {}
                     }
                 }
                 if self.open(class) {
+                    self.loose(arguments);
+
                     return self.unknown("a member of a class above");
                 }
                 // A class value reflects, and calls no static.
@@ -5222,35 +5260,46 @@ impl Checker<'_> {
                     && let Some((member, _)) = self.find(of, called)
                     && self.declarations.members[member as usize].is_static
                 {
+                    self.loose(arguments);
                     self.found("invalid-class-string-expression", at);
 
                     return ANY;
                 }
                 let renamed = self.renamed_member(of, called);
-                self.found(if renamed { "renamed-sdk-name" } else { "non-existent-method" }, at);
+                let code = if renamed { "renamed-sdk-name" } else { "non-existent-method" };
+
+                self.report_missing(code, arguments, at);
 
                 return ANY;
             }
 
             if matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set) {
-                self.found("non-existent-method", at);
+                self.report_missing("non-existent-method", arguments, at);
 
                 return ANY;
             }
 
             if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-method-access" } else { "mixed-method-access" };
-                self.found(code, at);
+                self.report_missing(code, arguments, at);
 
                 return ANY;
             }
 
             if !named && (self.scalar(of) || self.types.shape(of) == Shape::Function) {
-                self.found("non-existent-method", at);
+                self.report_missing("non-existent-method", arguments, at);
 
                 return ANY;
             }
 
+            // A call on what a missing name gives is missing too.
+            if self.missed == Some(before) {
+                self.untyped_lambdas(arguments);
+                self.missed = Some(at);
+
+                return ANY;
+            }
+            self.loose(arguments);
             if self.arms_lack(of, called, at, "non-existent-method", "non-existent-method") {
                 return ANY;
             }
@@ -5473,8 +5522,7 @@ impl Checker<'_> {
     /// A call of one of PHP's functions, as the prelude declares it.
     fn native_call(&mut self, called: Name, namespace: &[u8], arguments: Option<At>, at: At) -> TypeId {
         let Some(member) = self.outside_global(called) else {
-            self.loose(arguments);
-            self.found("non-existent-function", at);
+            self.report_missing("non-existent-function", arguments, at);
 
             return MIXED;
         };
@@ -5725,6 +5773,11 @@ impl Checker<'_> {
                     let type_of = match written {
                         Some(hint) => self.hint(hint, self.class, self.member),
                         None if typed => self.types.argument(wanted, number + 1),
+                        None if wanted == MIXED => {
+                            self.found("missing-parameter-type", parameter);
+
+                            MIXED
+                        }
                         None => self.unknown("a lambda's parameter nothing types"),
                     };
                     if let Some(named) = self.child(parameter, NodeKind::DirectVariable) {

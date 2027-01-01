@@ -1,0 +1,45 @@
+namespace Sharp;
+
+public class MissingMembers : Iterable<int>
+{
+    private List<int> kept = [];
+
+    public int property() =>
+        this.keptZq.count(); // expect: non-existent-property
+
+    public int method()
+    {
+        return this.keptZq(); // expect: non-existent-method
+    }
+
+    public int used()
+    {
+        const value = this.keptZq(); // expect: non-existent-method
+
+        return value.count();
+    }
+
+    public int function()
+    {
+        const value = global.strlenZq("a"); // expect: non-existent-function
+
+        return value.count(); // expect: mixed-method-access
+    }
+
+    public int propertyReturned() => this.keptZq; // expect: non-existent-property
+
+    public int onList(List<int> list) => list.keptZq(); // expect: non-existent-method
+
+    public int onObject(MissingMembers other) => other.kept.sumZq(found => found); // expect: missing-parameter-type, non-existent-method
+
+    public List<string> spread(List<string> names) => [...names, this.nameZq()]; // expect: non-existent-method
+
+    public List<string> spreadProperty(List<string> names) => [...names, this.nameZq]; // expect: non-existent-property
+
+    public void mapped()
+    {
+        this.queryZq().map(found => found); // expect: missing-parameter-type, non-existent-method
+    }
+
+    public Iterable<int> elements() => this.kept;
+}
