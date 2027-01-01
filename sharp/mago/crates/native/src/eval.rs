@@ -1,5 +1,7 @@
 //! PHP's `eval`, and the `include` of a file while the program runs: the text runs in the interpreter.
 
+use std::any::Any;
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::ffi::c_void;
@@ -8,9 +10,12 @@ use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::panic::set_hook;
+use std::panic::take_hook;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::SystemTime;
 
 use mago_hash::HashMap;
@@ -812,16 +817,42 @@ pub(crate) fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Word
 pub(crate) fn guarded<T>(
     run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
-        let written = payload.downcast_ref::<String>().map(String::as_str);
-        let why = written.or_else(|| payload.downcast_ref::<&str>().copied());
+    quiet_in_texts();
+    GUARDED.set(GUARDED.get() + 1);
+    let ran = catch_unwind(AssertUnwindSafe(run));
+    GUARDED.set(GUARDED.get() - 1);
 
-        Err(why.unwrap_or("The text stopped").into())
-    })
+    ran.unwrap_or_else(|failure| Err(why(failure.as_ref()).into()))
+}
+
+/// What a panic of the runtime says.
+pub(crate) fn why(failure: &(dyn Any + Send)) -> String {
+    let written = failure.downcast_ref::<String>().map(String::as_str);
+    let why = written.or_else(|| failure.downcast_ref::<&str>().copied());
+
+    why.unwrap_or("The text stopped").to_owned()
+}
+
+thread_local! {
+    /// How many texts the thread is in, whose panics are errors of the program and print nothing of their own.
+    static GUARDED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Keeps a panic inside a text from printing, which the text's caller takes as PHP's error.
+fn quiet_in_texts() {
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let printed = take_hook();
+        set_hook(Box::new(move |panic| {
+            if GUARDED.get() == 0 {
+                printed(panic);
+            }
+        }));
+    });
 }
 
 /// Throws what PHP throws for the failure to the compiled code that ran the text.
-fn raise_failure(why: &str) -> bool {
+pub(crate) fn raise_failure(why: &str) -> bool {
     // What PHP compiles none of ends the run, which no `catch` takes.
     if why.starts_with("Fatal error: ") {
         console::write(|output| writeln!(output, "\n{why}"));

@@ -4512,7 +4512,9 @@ class Made
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
         $keyed = self::said('$a[[]] = 1;');
-        $all = $refused . ' ' . $stopped . ' ' . $twice . ' ' . $keyed;
+        $inside = self::said('try { $a[[]] = 1; } catch (TypeError $e) {}');
+        $deeper = self::said('function keyed() { $a[[]] = 1; } try { keyed(); } catch (TypeError $e) { echo 1; }');
+        $all = $refused . ' ' . $stopped . ' ' . $twice . ' ' . $keyed . ' ' . $inside . ' ' . $deeper;
         eval('echo $all, PHP_EOL;');
         return 0;
     }
@@ -4523,7 +4525,7 @@ class Made
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
-    assert_eq!(compiled(&program)?, "error type error type\n0\n");
+    assert_eq!(compiled(&program)?, "1error type error type none none\n0\n");
 
     Ok(())
 }
