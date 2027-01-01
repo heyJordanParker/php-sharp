@@ -118,6 +118,13 @@ impl Checker<'_> {
     /// Keeps the type the test of the hint at `hint`, of a value of `tested`, reads, when the engine tests it by its
     /// whole text.
     pub(super) fn test(&mut self, hint: At, tested: TypeId) {
+        // Nothing fixes the type arguments of a generic enum whose value a missing name gives.
+        if self.types.is_lost(tested)
+            && let Some(named) = self.case(hint)
+            && self.generic_enum(named, hint)
+        {
+            self.found("missing-template-parameter", hint);
+        }
         // A case is one of its enum's values and no type, so only a generic enum's reads type arguments.
         if let Some(named) = self.case(hint) {
             if let Some(case) = self.generic_case(named, tested) {
@@ -244,6 +251,19 @@ impl Checker<'_> {
         }
 
         Some(self.types.make(Shape::Case, case, &[tested]))
+    }
+
+    /// Whether the enum of the case `named` takes type parameters.
+    fn generic_enum(&mut self, named: Name, at: At) -> bool {
+        let text = self.tables.names.text(named);
+        let Some(split) = text.iter().rposition(|&byte| byte == b'\\') else {
+            return false;
+        };
+        let enumeration = text[..split].to_vec();
+        let enumeration = self.tables.names.intern(&enumeration);
+
+        self.class_named(enumeration, at)
+            .is_some_and(|class| !self.declarations.classes[class as usize].parameters.is_empty())
     }
 
     /// Whether the engine tests the type `of`, written at `hint`, by its whole text: a type parameter, a generic class

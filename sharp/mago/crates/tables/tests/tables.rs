@@ -108,7 +108,8 @@ fn check() -> (Vec<String>, Vec<String>, bool) {
         .iter()
         .map(|found| {
             let (name, source) = &sources[found.file as usize];
-            let at = Tables::offset(&arena, name.as_bytes(), source.as_bytes(), found.row);
+            let (start, end) = Tables::offset(&arena, name.as_bytes(), source.as_bytes(), found.row);
+            let at = if found.closing { end.saturating_sub(1) } else { start };
             let line = source.as_bytes()[..at].split(|&byte| byte == b'\n').count();
             format!("{name}:{line} {}", found.code)
         })

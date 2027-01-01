@@ -220,11 +220,13 @@ pub struct Tables {
 impl Tables {
     /// The offset of the row `row` in the file `name` holding `contents`, read again. The name's extension says which
     /// language the file is in.
-    pub fn offset(arena: &LocalArena, name: &[u8], contents: &[u8], row: u32) -> usize {
+    pub fn offset(arena: &LocalArena, name: &[u8], contents: &[u8], row: u32) -> (usize, usize) {
         let mut one = Self::default();
         one.read(arena, &File::ephemeral(name.to_vec().into(), contents.to_vec().into()));
 
-        one.offsets[row as usize].0 as usize
+        let (start, end) = one.offsets[row as usize];
+
+        (start as usize, end as usize)
     }
 
     /// Where each row of the file read last stands, as what a test reads is kept by it. A list pattern's test stands

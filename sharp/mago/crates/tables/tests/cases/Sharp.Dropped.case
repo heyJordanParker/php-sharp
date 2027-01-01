@@ -1,0 +1,28 @@
+namespace Sharp;
+
+public class Dropped
+{
+    public int direct() { // expect: missing-return-statement
+        if (this.gone == Suit.Hearts) { // expect: non-existent-property
+            return 1;
+        } else { // expect: unreachable-else-clause
+            return 2;
+        }
+    }
+
+    public int tested() {
+        const result = this.gone(); // expect: non-existent-method
+        if (result is int code) {
+            return code;
+        }
+        if (result == false) { // expect: impossible-condition, redundant-comparison
+            return 0;
+        }
+
+        return 1;
+    }
+
+    public never stops() {
+        global.gone(1); // expect: non-existent-function
+    } // expect: missing-return-statement
+}

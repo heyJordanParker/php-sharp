@@ -85,6 +85,8 @@ pub struct Found {
     pub file: u32,
     pub row: u32,
     pub code: &'static str,
+    /// Whether it stands where the node ends, and not where it starts.
+    pub closing: bool,
     /// The two types that did not fit, or the member that was called.
     pub note: Box<str>,
 }
@@ -271,6 +273,8 @@ struct Checker<'tables> {
     plain_arguments: bool,
     /// The row of the last pattern that no value it tests matches.
     never: Option<At>,
+    /// The last comparison of a member nothing declares with a case, whose `else` today's check takes to be dead.
+    dead_else: Option<At>,
     /// The row of the last use of a name nothing declares.
     missed: Option<At>,
     /// Whether the assignment being checked reads what it writes, as `+=` does.
@@ -370,6 +374,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         rigid: Vec::new(),
         missed: None,
         never: None,
+        dead_else: None,
         compound: false,
         either: Vec::new(),
         known: Vec::new(),
@@ -559,7 +564,7 @@ impl Checker<'_> {
     }
 
     fn found(&mut self, code: &'static str, at: At) {
-        self.report.found.push(Found { file: at.file, row: at.row, code, note: Box::default() });
+        self.report.found.push(Found { file: at.file, row: at.row, code, closing: false, note: Box::default() });
     }
 
     fn unwrapped(&self, mut at: At) -> At {
@@ -2194,6 +2199,12 @@ impl Checker<'_> {
                 self.statement(inner);
                 if !self.now.dead && self.returns != VOID && !yields {
                     self.found("missing-return-statement", at);
+                    // What never returns is refused where it would.
+                    if self.returns == NEVER
+                        && let Some(found) = self.report.found.last_mut()
+                    {
+                        found.closing = true;
+                    }
                 }
             }
         }
@@ -2719,8 +2730,9 @@ impl Checker<'_> {
         for atom in &atoms {
             let local = atom.local as usize;
             let current = self.now.types[local];
-            // Today's check takes a value nothing declares to be no value at all once it is no one case.
-            if atom.test >> 32 == 2 && !atom.holds && self.locals.get(local).is_some_and(|local| local.unknown) {
+            // Today's check takes a value nothing declares to be no value at all once it is no one case or type.
+            let tested = matches!(atom.test >> 32, 1 | 2) && !atom.holds;
+            if tested && self.locals.get(local).is_some_and(|local| local.unknown) {
                 self.now.types[local] = NEVER;
             } else if atom.test >> 32 == 1 {
                 let wanted = atom.test as u32;
@@ -3202,6 +3214,7 @@ impl Checker<'_> {
         if reached && self.now.dead {
             self.found("unevaluated-code", condition);
         }
+        let lost_case = self.dead_else == Some(condition);
         // What a condition binds stays after the `if`, where only its true side gets there.
         let count = self.locals.len();
         let before = self.now.clone();
@@ -3220,17 +3233,20 @@ impl Checker<'_> {
         self.restore(&before);
         self.known.truncate(known);
         self.assume(condition, false);
+        self.now.dead |= lost_case && otherwise.is_some();
         if let Some(otherwise) = otherwise {
             for part in self.parts(otherwise) {
                 self.statement(part);
             }
         }
+        // What follows a dead `else` counts as reached, as today's check takes it.
+        self.now.dead &= !lost_case;
         let always = self
             .report
             .found
             .iter()
             .any(|one| one.file == condition.file && one.row == condition.row && one.code == "redundant-condition");
-        if let Some(otherwise) = otherwise.filter(|_| always) {
+        if let Some(otherwise) = otherwise.filter(|_| always || lost_case) {
             self.found("unreachable-else-clause", otherwise);
         }
         self.merge(&then);
@@ -3422,7 +3438,8 @@ impl Checker<'_> {
         };
         if self.kind(written) == NodeKind::ForOfUnpackTarget {
             for (number, one) in self.parts(written).into_iter().enumerate() {
-                let part = self.types.argument(element, number);
+                let lost = self.types.is_lost(element);
+                let part = if lost { element } else { self.types.argument(element, number) };
                 self.target(one, part);
             }
         } else {
@@ -4152,8 +4169,12 @@ impl Checker<'_> {
                 let right = self.value(second, ANY);
                 let right = self.needed(right, second);
                 self.compared(at, left, b"==");
+                if self.missed == Some(first) && operator.as_slice() == b"==" && self.case_named(second).is_some() {
+                    self.dead_else = Some(at);
+                }
+                let written = matches!(self.kind(second), NodeKind::Literal | NodeKind::LiteralString);
                 if self.read(first).is_some_and(|local| self.locals[local].unknown && self.now.types[local] == NEVER)
-                    && self.case_named(second).is_some()
+                    && (written || self.case_named(second).is_some())
                 {
                     self.found_once("redundant-comparison", at);
                     self.never = Some(at);

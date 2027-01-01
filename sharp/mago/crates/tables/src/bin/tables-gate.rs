@@ -119,7 +119,8 @@ fn main() -> std::io::Result<()> {
         for found in &report.found {
             let path = &paths[found.file as usize];
             let contents = std::fs::read(path)?;
-            let at = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            let (start, end) = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            let at = if found.closing { end.saturating_sub(1) } else { start };
             arena.reset();
             let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
             println!("@{}:{line} {}", path.display(), found.code);
@@ -131,7 +132,8 @@ fn main() -> std::io::Result<()> {
         for found in report.found.iter().filter(|found| *found.code == *wanted).take(8) {
             let path = &paths[found.file as usize];
             let contents = std::fs::read(path)?;
-            let at = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            let (start, end) = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
+            let at = if found.closing { end.saturating_sub(1) } else { start };
             arena.reset();
             let before = &contents[..at.min(contents.len())];
             let start = before.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
