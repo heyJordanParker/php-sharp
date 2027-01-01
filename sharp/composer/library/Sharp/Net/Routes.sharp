@@ -206,8 +206,12 @@ public final class Routes
 
     private Map<int|string, Any?> withRequestValues(Map<int|string, Any?> path)
     {
+        const hasQuery = this.context.request.url.contains("?");
+        if (!hasQuery && this.context.request.body is null && this.context.request.form.isEmpty()) {
+            return path;
+        }
         Map<int|string, Any?> values = path;
-        if (this.context.request.url.contains("?")) {
+        if (hasQuery) {
             for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
                 if (!values.has(name)) {
                     values[name] = value;
@@ -226,9 +230,6 @@ public final class Routes
     private Map<int|string, Any?> body()
     {
         const request = this.context.request;
-        if (request.body is null && request.form.isEmpty()) {
-            return [:];
-        }
         if (!this.json()) {
             return request.form;
         }

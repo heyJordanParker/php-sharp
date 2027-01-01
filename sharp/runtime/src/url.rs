@@ -197,28 +197,36 @@ fn part(text: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// port takes with its colon, 12 the end of the path and 12 that of the query.
 #[must_use]
 pub fn places(url: &[u8]) -> Option<i64> {
-    let scheme = [&b"https"[..], b"http"].into_iter().find(|scheme| url.starts_with(scheme))?.len();
-    let start = scheme + 3;
-    if url.len() >= 1 << 12 || !url[scheme..].starts_with(b"://") || !url.iter().all(u8::is_ascii_graphic) {
+    let scheme = if url.starts_with(b"https://") { 5 } else { 4 };
+    if url.len() >= 1 << 12 || scheme == 4 && !url.starts_with(b"http://") {
         return None;
     }
-    let find = |from: usize, ends: &[u8]| {
-        url[from..].iter().position(|byte| ends.contains(byte)).map_or(url.len(), |at| from + at)
+    let start = scheme + 3;
+    // Each byte is looked at once, and the first of those that end a part ends it.
+    let find = |from: usize, ends: fn(u8) -> bool| {
+        let end = url[from..].iter().position(|&byte| ends(byte) || !byte.is_ascii_graphic());
+        let end = end.map_or(url.len(), |at| from + at);
+
+        url.get(end).is_none_or(|&byte| ends(byte)).then_some(end)
     };
-    let authority = find(start, b"/?#");
-    let host = find(start, b":/?#");
-    let port = match &url[host..authority] {
-        [] => 0,
-        [_, digits @ ..] if (1..6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit) => {
-            1 + i64::from(read_port(digits)?)
+    let host = find(start, |byte| matches!(byte, b':' | b'/' | b'?' | b'#'))?;
+    let mut authority = host;
+    let mut port = 0;
+    if url.get(host) == Some(&b':') {
+        authority = find(host, |byte| matches!(byte, b'/' | b'?' | b'#'))?;
+        let digits = &url[host + 1..authority];
+        if !(1..6).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+            return None;
         }
-        _ => return None,
-    };
+        let number = digits.iter().fold(0u32, |number, digit| number * 10 + u32::from(digit - b'0'));
+        port = 1 + i64::from(u16::try_from(number).ok()?);
+    }
     if !crate::filter::hostname(&url[start..host]) {
         return None;
     }
-    let query = find(authority, b"#");
-    let path = find(authority, b"?#");
+    let path = find(authority, |byte| matches!(byte, b'?' | b'#'))?;
+    let query = find(path, |byte| byte == b'#')?;
+    find(query, |_| false)?;
 
     let ends = [(host, 5), (authority - host, 34), (path, 37), (query, 49)];
 

@@ -250,8 +250,23 @@ impl Answer {
     pub fn maps(&self) -> Vec<Keyed> {
         let Some(rows) = &self.rows else { return Vec::new() };
         let count = i64::try_from(count(rows)).unwrap_or(0);
+        if count == 0 {
+            return Vec::new();
+        }
+        let first = self.map(rows, 0);
+        // Two columns of one name are one entry, which holds the last one's value.
+        let columns = i64::try_from(self.names.len()).unwrap_or(0);
+        let rest = (1..count).map(|row| {
+            if first.len() == self.names.len() {
+                first.alike((0..columns).map(|at| column(rows, row, at).into_slot()))
+            } else {
+                self.map(rows, row)
+            }
+        });
+        let mut maps: Vec<Keyed> = rest.collect();
+        maps.insert(0, first);
 
-        (0..count).map(|row| self.map(rows, row)).collect()
+        maps
     }
 
     /// The first row, or none.

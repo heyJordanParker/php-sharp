@@ -5,6 +5,7 @@ use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::borrowed;
 use crate::number::float_text;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
@@ -391,26 +392,25 @@ pub unsafe extern "C" fn sharp_parse_kind(value: *const Slot) -> i64 {
 }
 
 /// The value of the key in the array or the `Map`. PHP keys a `string` of digits under its `int`, in an array only.
-fn field(value: *const Slot, name: &[u8]) -> Option<Mixed> {
-    let text = || Key::Text(Text::new(name.to_vec()));
-    // SAFETY: each caller passes a value of any type.
-    match Mixed::of_slot(&unsafe { value.read() }) {
+fn field(value: *const Slot, name: &Text) -> Option<Mixed> {
+    // SAFETY: each caller passes a value of any type, which it holds during the call.
+    match &*borrowed(unsafe { &*value }) {
         Mixed::Array(array) => {
             let number = std::str::from_utf8(name).ok().and_then(|name| name.parse::<i64>().ok());
-            let number = number.filter(|number| number.to_string().as_bytes() == name);
+            let number = number.filter(|number| number.to_string().as_bytes() == &name[..]);
 
-            array.get(&number.map_or_else(text, Key::Word))
+            array.get(&number.map_or_else(|| Key::Text(name.clone()), Key::Word))
         }
         Mixed::Map(table) => {
-            let wanted = text();
-            let found = table.iter().find(|(key, _)| **key == wanted);
+            let is_wanted = |key: &Key| matches!(key, Key::Text(key) if key.is(name) || key[..] == name[..]);
+            let found = table.iter().find(|(key, _)| is_wanted(key));
 
-            found.map(|(_, slot)| Mixed::of_slot(&[slot[0], slot[1]]))
+            found.map(|(_, slot)| Mixed::of_slot(slot))
         }
         // An object's public properties, as a `Map`'s keys.
         Mixed::Object(object) => {
-            let shape = crate::names::shape(&object)?;
-            let public = shape.properties.into_iter().filter(|property| property.name == name);
+            let shape = crate::names::shape(object)?;
+            let public = shape.properties.into_iter().filter(|property| property.name == name[..]);
 
             public
                 .filter(|property| crate::names::reaches(property.visibility, &property.declared_by, b""))

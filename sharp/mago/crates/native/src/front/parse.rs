@@ -215,6 +215,17 @@ fn scalars(kind: &Concrete) -> bool {
     }
 }
 
+/// The type of a value that the field of the type takes as it is, or none for a field of any other type. Text that a
+/// query holds is no number yet.
+fn as_it_is(kind: &Concrete, from_text: bool) -> Option<Type> {
+    match kind {
+        Concrete::Value(Type::Text) => Some(Type::Text),
+        Concrete::Value(scalar @ (Type::Int | Type::Float | Type::Bool)) => Some(*scalar).filter(|_| !from_text),
+        Concrete::Nullable(held) => as_it_is(held, from_text),
+        _ => None,
+    }
+}
+
 /// Whether a collection holds a number or a bool at some depth.
 fn typed(kind: &Concrete) -> bool {
     match kind {
@@ -892,15 +903,32 @@ impl Front<'_, '_> {
             let has = written.local(Type::Bool);
             let walk = written.local(Type::Object);
             let asked = vec![local(INPUT), text(key)];
-            let present = mir::Expression::Runtime("sharp_parse_has", Type::Bool, asked.clone());
-            let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, asked);
-            let read = mir::Expression::Call(reader, vec![value, below(key), local(PROBLEMS), local(walk)]);
+            let given = written.local(Type::Mixed);
+            let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, asked.clone());
+            written.body.push(mir::Statement::Set(given, value));
+            // Only a null may stand for a key that is missing.
+            let present = mir::Expression::Conditional(
+                Box::new(mir::Expression::IsNull(Box::new(local(given)))),
+                Box::new(mir::Expression::Runtime("sharp_parse_has", Type::Bool, asked)),
+                Box::new(mir::Expression::Bool(true)),
+            );
+            let read = mir::Expression::Call(reader, vec![local(given), below(key), local(PROBLEMS), local(walk)]);
             written.body.push(mir::Statement::Set(has, present));
-            let then = vec![
+            let mut then = vec![
                 mir::Statement::Set(walk, errors.new_one()),
                 mir::Statement::Set(held, read),
                 errors.merge(PROBLEMS, errors.fields(walk), text("")),
             ];
+            // A value of the field's own type is no problem, so it needs no reader.
+            if union_of(tables, template, name).is_none()
+                && let Some(scalar) = as_it_is(&kind, from_text)
+            {
+                let is = mir::Expression::IsKind(scalar, Box::new(local(given)));
+                let own = mir::Expression::Unboxed(scalar, Box::new(local(given)));
+                let own = if kind.kind() == scalar { own } else { mir::Expression::Some(Box::new(own)) };
+                let takes = vec![mir::Statement::Set(held, own)];
+                then = vec![mir::Statement::If { condition: is, then: takes, otherwise: then }];
+            }
             let default =
                 position.and_then(|position| template.reflected.as_ref()?.parameters.get(position)?.default.as_ref());
             let nullable = *omits_null

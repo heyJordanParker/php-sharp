@@ -3432,7 +3432,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return Ok(longer);
         }
-        let value = self.value(value)?;
+        // Most objects are read more than they are filled, so a field starts with the one empty `Map` of its kind.
+        let value = match placed(value).1 {
+            empty if shared.is_none() && constant::is_empty_table(empty) => self.constant(empty)?,
+            _ => self.value(value)?,
+        };
         self.kept.truncate(mark);
         if read {
             self.retain(value)?;
@@ -5160,9 +5164,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let is_taken = taken.get(index).copied().unwrap_or_default();
             let (value, lent) = match placed(expression).1 {
                 // An argument with no entry, as a default of `[:]`, is one object for the thread's life.
-                Expression::Table { entries, .. } if entries.is_empty() && !is_taken => {
-                    (self.constant(placed(expression).1)?, true)
-                }
+                empty if constant::is_empty_table(empty) => (self.constant(empty)?, !is_taken),
                 _ if is_taken => (self.value(expression)?, false),
                 _ => self.lend(expression)?,
             };

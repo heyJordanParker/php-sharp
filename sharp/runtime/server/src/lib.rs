@@ -209,6 +209,9 @@ impl Settings {
     /// address just applied is a known proxy, at most `forward-limit` steps. A field that doesn't hold an address or a
     /// scheme leaves the connection's own.
     fn forwarded(&self, peer: IpAddr, addresses: &[&[u8]], schemes: &[&[u8]]) -> Forwarded {
+        if addresses.is_empty() && schemes.is_empty() {
+            return Forwarded::default();
+        }
         let entries = |fields: &[&[u8]]| -> Vec<Vec<u8>> {
             fields
                 .iter()
@@ -991,12 +994,28 @@ enum Framing {
     None,
 }
 
+/// The bytes a header's name may hold, which RFC 9110 calls a token's.
+const TOKEN: [bool; 256] = {
+    let mut token = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        token[byte] = (byte as u8).is_ascii_alphanumeric()
+            || matches!(
+                byte as u8,
+                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        byte += 1;
+    }
+
+    token
+};
+
 /// Each header line the app gave whose name and value a header can hold, as its name and its value.
 fn fields(headers: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     headers.split(|byte| *byte == b'\n').filter_map(|line| {
         let colon = line.iter().position(|byte| *byte == b':')?;
         let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii_start());
-        let token = |byte: &u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte);
+        let token = |byte: &u8| TOKEN[usize::from(*byte)];
         let visible = |byte: &u8| *byte == b'\t' || (*byte >= b' ' && *byte != 0x7f);
         (!name.is_empty() && name.iter().all(token) && value.iter().all(visible)).then_some((name, value))
     })
@@ -1916,14 +1935,14 @@ async fn waiting<'a>(answer: impl FnOnce() + 'a) {
         answer();
         YIELDER.set(std::ptr::null());
     })));
-    let worker = WORKER.with_borrow(Clone::clone);
-    let started = Instant::now();
+    // The time each stretch counts from, which only a worker that the heartbeat times reads.
+    let worker = WORKER.with_borrow(Clone::clone).map(|worker| (worker, Instant::now()));
     while let Some(coroutine) = &mut request.0 {
-        if let Some(worker) = &worker {
-            worker.start(started);
+        if let Some((worker, started)) = &worker {
+            worker.start(*started);
         }
         let resumed = coroutine.resume(());
-        if let Some(worker) = &worker {
+        if let Some((worker, _)) = &worker {
             worker.finish();
         }
         match resumed {

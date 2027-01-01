@@ -29,6 +29,11 @@ pub(super) fn is_constant(expression: &Expression) -> bool {
     }
 }
 
+/// Whether the expression is a `Map` or a `Set` of no entries.
+pub(super) fn is_empty_table(expression: &Expression) -> bool {
+    matches!(expression, Expression::Table { entries, .. } if entries.is_empty())
+}
+
 /// Whether the expression is a list of no elements. Adding to one makes a list of its own, so code that does so at once
 /// starts with it too.
 pub(super) fn is_empty_list(expression: &Expression) -> bool {
@@ -43,6 +48,7 @@ fn is_written(value: &Expression) -> bool {
         | Expression::Bool(_)
         | Expression::Text(_)
         | Expression::Case(..) => true,
+        Expression::List(..) | Expression::Table { .. } => is_constant(value) && !is_empty_list(value),
         _ => false,
     }
 }

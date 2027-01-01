@@ -334,6 +334,18 @@ pub fn hostname(name: &[u8]) -> bool {
     if end > 253 {
         return false;
     }
+    // Most names are letters, digits and single dots, which no locale reads another way.
+    let mut length = 0;
+    let is_plain = name.iter().all(|&byte| {
+        let goes_on = byte.is_ascii_alphanumeric();
+        let fits = if goes_on { length < 63 } else { byte == b'.' && length > 0 };
+        length = if goes_on { length + 1 } else { 0 };
+
+        fits
+    });
+    if is_plain && !name.is_empty() {
+        return true;
+    }
     let is_alnum = alnum();
     // A label starts and ends with a letter or a digit, but for a `-` before the trailing dot.
     let mut labels = name[..end].split(|&byte| byte == b'.').peekable();

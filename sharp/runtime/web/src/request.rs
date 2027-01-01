@@ -69,7 +69,7 @@ pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
     started: Started,
     head: Head,
-    posted: upload::Posted,
+    posted: Option<upload::Posted>,
     routed: routing::Routed,
 }
 
@@ -156,6 +156,7 @@ pub extern "C" fn sharp_request_url() -> Text {
 pub extern "C" fn sharp_request_headers() -> Keyed {
     let mut headers = Keyed::new(true);
     read(|request| {
+        headers.reserve(request.fields.len());
         for (index, field) in request.fields.iter().enumerate() {
             let name = field.name.bytes();
             let same = |other: &&sharp_server::Field| other.name.bytes().eq_ignore_ascii_case(name);
@@ -221,7 +222,7 @@ pub unsafe extern "C" fn sharp_response_header(
     value: std::mem::ManuallyDrop<Text>,
 ) -> bool {
     HEAD.with_borrow_mut(|head| {
-        if name.eq_ignore_ascii_case(b"content-type") {
+        if !head.headers.is_empty() && name.eq_ignore_ascii_case(b"content-type") {
             let mut kept = Vec::new();
             for line in head.headers.split_inclusive(|&byte| byte == b'\n') {
                 if !names(line, b"content-type") {
@@ -233,6 +234,8 @@ pub unsafe extern "C" fn sharp_response_header(
         if name.eq_ignore_ascii_case(b"location") && head.status != 201 && !(300..400).contains(&head.status) {
             head.status = 302;
         }
+        // Room for the few headers that most responses have.
+        head.headers.reserve(if head.headers.is_empty() { 256 } else { name.len() + value.len() + 3 });
         for part in [&name[..], b": ", &value[..], b"\n"] {
             head.headers.extend_from_slice(part);
         }

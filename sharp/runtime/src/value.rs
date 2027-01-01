@@ -2597,6 +2597,32 @@ impl Keyed {
         }))
     }
 
+    /// A table of the same keys in the same places, whose values the iterator gives in their order. This one has no gaps
+    /// and values of any type, and the table made takes each holder.
+    pub(crate) fn alike(&self, values: impl Iterator<Item = Slot>) -> Self {
+        let held = self.entries();
+        debug_assert!(held.mixed && held.length == held.listed.len(), "each entry takes one value");
+        let mut listed = Vec::with_capacity(held.listed.len());
+        listed.extend(held.listed.iter().zip(values).map(|(entry, value)| {
+            let mut entry = entry.clone();
+            entry.value = value;
+
+            entry
+        }));
+        let table = Self(Reference::new(Entries {
+            length: listed.len(),
+            listed: Elements::new(listed),
+            heads: held.heads.clone(),
+            counted: held.counted,
+            mixed: true,
+            next: held.next,
+            cursor: 0,
+        }));
+        table.0.header().table.set(&ENTRIES.green);
+
+        table
+    }
+
     /// A table whose slots hold PHP values of any type, as `mixed` writes them.
     pub(crate) fn of_mixed() -> Self {
         let mut table = Self::new(false);
@@ -2705,6 +2731,18 @@ impl Keyed {
         Some(&entries.listed[*place].value)
     }
 
+    /// Each entry of a `Map<string, string>`, read in place.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = (ManuallyDrop<Text>, ManuallyDrop<Text>)> {
+        self.iter().filter_map(|(key, value)| match ManuallyDrop::into_inner(key.held()) {
+            Key::Text(name) => {
+                let value = ManuallyDrop::into_inner(held(*value)).map(|value| ManuallyDrop::new(Text(value)));
+
+                Some((ManuallyDrop::new(name), value?))
+            }
+            Key::Word(_) | Key::Object(_) => None,
+        })
+    }
+
     /// Each entry of a `Map<string, string>`, its value held once more.
     pub(crate) fn strings(&self) -> impl Iterator<Item = (Text, Text)> {
         self.iter().filter_map(|(key, value)| match &*key {
@@ -2732,7 +2770,7 @@ impl Keyed {
     }
 
     /// Makes room for `entries` in an empty table.
-    pub(crate) fn reserve(&mut self, entries: usize) {
+    pub fn reserve(&mut self, entries: usize) {
         if entries > 0 {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");

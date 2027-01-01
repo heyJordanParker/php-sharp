@@ -868,10 +868,10 @@ pub fn float_of(value: &Mixed) -> f64 {
 pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
     // Two names in lowercase differ in more than their case.
     let mut held: Vec<Text> = Vec::new();
-    let is_lower = values.strings().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
+    let is_lower = values.texts().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
-    for (name, value) in values.strings() {
+    for (name, value) in values.texts() {
         if breaks(&name) {
             return refusal(&[b"HttpRequest: a header name holds a line break"]);
         }
@@ -884,7 +884,7 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
             return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
         }
-        held.push(name);
+        held.push(Text::clone(&name));
     }
 
     Text::new(Vec::new())
@@ -1035,7 +1035,7 @@ pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
 /// `values` itself where each name is.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
-    let table = if values.strings().any(|(name, _)| name.iter().any(u8::is_ascii_uppercase)) {
+    let table = if values.texts().any(|(name, _)| name.iter().any(u8::is_ascii_uppercase)) {
         let mut table = Keyed::new(true);
         for (name, value) in values.strings() {
             table.put(Key::Text(name.in_case(false)), Mixed::String(value).into_slot());
