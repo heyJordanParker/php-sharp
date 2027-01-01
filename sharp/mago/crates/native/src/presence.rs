@@ -23,7 +23,7 @@ use crate::walk::Node;
 use crate::walk::each_in;
 
 /// The runtime's functions that give a `string` each time, or a list of none but such.
-const THERE: [&str; 63] = [
+const THERE: [&str; 64] = [
     "sharp_any_to_text",
     "sharp_base64_encode",
     "sharp_base_convert",
@@ -83,6 +83,7 @@ const THERE: [&str; 63] = [
     "sharp_text_of_character",
     "sharp_text_part",
     "sharp_text_readable",
+    "sharp_text_turned",
     "sharp_trim",
     "sharp_trim_text",
     "sharp_ucfirst",

@@ -64,6 +64,7 @@ pub(crate) fn fuse(program: &mut Program) {
         loops: HashMap::default(),
         within: 0,
         texts: [None; 2],
+        backward: None,
         pieces: HashMap::default(),
         matches: HashMap::default(),
     };
@@ -122,6 +123,7 @@ pub(crate) fn plain_keys(program: &mut Program) -> Vec<bool> {
         loops: HashMap::default(),
         within: 0,
         texts: [None; 2],
+        backward: None,
         pieces: HashMap::default(),
         matches: HashMap::default(),
     };
@@ -147,6 +149,8 @@ struct Chains {
     loops: HashMap<usize, usize>,
     /// The walks that join the texts of a list, with nothing between them and with a text.
     texts: [Option<FunctionId>; 2],
+    /// The function that gives the characters of a text, the last one first.
+    backward: Option<FunctionId>,
     /// The loops that cut a text into pieces, as the function they stand for does.
     pieces: HashMap<(usize, pieces::End), usize>,
     /// The loops over the matches of a pattern, by the function they stand for.
@@ -164,6 +168,9 @@ impl Chains {
         match child {
             Child::Expression(expression) => {
                 children(expression, &mut |child| self.child(child));
+                if self.turns(expression) {
+                    return;
+                }
                 let Some(walked) = self.joins(expression) else {
                     return self.chain(expression);
                 };
@@ -238,14 +245,45 @@ impl Chains {
         Some(added)
     }
 
+    /// Has `text.characters().reversed()` read the text from its end, and `join` of that turn the text around, which is
+    /// all there is to do then.
+    fn turns(&mut self, expression: &mut Expression) -> bool {
+        if let Expression::Runtime("sharp_list_reversed_references", _, taken) = expression
+            && let [list] = taken.as_slice()
+            && let Expression::Call(called, text) = pieces::bare(list)
+            && pieces::cut(&self.functions[called.0], text) == Some(pieces::End::Character)
+        {
+            let text = text.clone();
+            let backward = match self.backward {
+                Some(backward) => backward,
+                None => self.add(pieces::backward()),
+            };
+            self.backward = Some(backward);
+            *expression = Expression::Call(backward, text);
+
+            return true;
+        }
+        let Expression::Call(joins, arguments) = expression else {
+            return false;
+        };
+        let [list, Expression::Text(separator)] = arguments.as_slice() else {
+            return false;
+        };
+        let Expression::Call(called, text) = pieces::bare(list) else {
+            return false;
+        };
+        if Some(*called) != self.backward || !separator.is_empty() || !is_join(&self.functions[joins.0]) {
+            return false;
+        }
+        let text = Expression::Runtime("sharp_text_readable", Type::Text, text.clone());
+        *expression = Expression::Runtime("sharp_text_turned", Type::Text, vec![text]);
+
+        true
+    }
+
     /// The call of `join` on the list another call makes, as a walk over that list.
     fn joins(&mut self, expression: &Expression) -> Option<Expression> {
         let Expression::Call(called, arguments) = expression else {
-            return None;
-        };
-        let [Statement::Return(Some(Expression::Runtime("sharp_implode", _, joined)))] =
-            self.functions[called.0].body.as_slice()
-        else {
             return None;
         };
         let (mut list, [_, separator]) = (arguments.first()?, arguments.as_slice()) else {
@@ -254,9 +292,7 @@ impl Chains {
         while let Expression::At(_, inner) = list {
             list = inner;
         }
-        if joined.as_slice() != [Expression::Local(Local(1)), Expression::Local(LIST)]
-            || !matches!(list, Expression::Call(..))
-        {
+        if !is_join(&self.functions[called.0]) || !matches!(list, Expression::Call(..)) {
             return None;
         }
         let separates = !matches!(separator, Expression::Text(text) if text.is_empty());
@@ -993,6 +1029,15 @@ fn is_still(expression: &Expression) -> bool {
 
 fn next(index: Local) -> Expression {
     Expression::Binary(Binary::Add, Type::Int, Box::new(Expression::Local(index)), Box::new(Expression::Int(1)))
+}
+
+/// Whether the function joins the texts of a list with another text between each two.
+fn is_join(function: &Function) -> bool {
+    let [Statement::Return(Some(Expression::Runtime("sharp_implode", _, joined)))] = function.body.as_slice() else {
+        return false;
+    };
+
+    joined.as_slice() == [Expression::Local(Local(1)), Expression::Local(LIST)]
 }
 
 /// The function that joins the texts of its list, with its second parameter between them where it `separates` them.

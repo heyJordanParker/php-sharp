@@ -131,6 +131,39 @@ pub(super) fn cuts(end: &End, function: &Function) -> Function {
     }
 }
 
+/// The function that gives the characters of a text in a list, the last one first.
+pub(super) fn backward() -> Function {
+    let [text, start, stop, made] = [1, 2, 3, 4].map(Local);
+    let local = Expression::Local;
+    let asked = |symbol, kind, taken| Expression::Runtime(symbol, kind, taken);
+    let before = asked("sharp_text_character_before", Type::Int, vec![local(text), local(stop)]);
+    let character = asked("sharp_text_part", Type::Text, vec![local(text), local(start), local(stop)]);
+    let zero = Box::new(Expression::Int(0));
+    let turns = Statement::Loop {
+        condition: Expression::Binary(Binary::Greater, Type::Int, Box::new(local(stop)), zero),
+        body: vec![Statement::Set(start, before), Statement::Append(Place::Local(made), character)],
+        step: vec![Statement::Set(stop, local(start))],
+        test_first: true,
+    };
+    let list = Type::List(Element::Counted);
+
+    Function {
+        name: b"backward".to_vec(),
+        parameters: 1,
+        locals: vec![Type::Text, Type::Text, Type::Int, Type::Int, list],
+        returns: Some(list),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::Set(text, asked("sharp_text_readable", Type::Text, vec![TEXT])),
+            Statement::Set(stop, Expression::TextLength(Box::new(local(text)))),
+            Statement::Set(made, Expression::List(Element::Counted, Vec::new())),
+            turns,
+            Statement::Return(Some(local(made))),
+        ],
+    }
+}
+
 pub(super) fn bare(mut expression: &Expression) -> &Expression {
     while let Expression::At(_, inner) = expression {
         expression = inner;

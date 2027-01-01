@@ -1919,6 +1919,43 @@ pub extern "C" fn sharp_text_readable(text: ManuallyDrop<Text>) -> Text {
     }
 }
 
+/// Where the character that ends at `end`, which is not the start of the text, starts in a text that is UTF-8.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_before(text: ManuallyDrop<Text>, end: i64) -> i64 {
+    let mut start = end as usize - 1;
+    // SAFETY: a character starts at or before each byte of the text.
+    while unsafe { *text.as_ptr().add(start) } & 0xc0 == 0x80 {
+        start -= 1;
+    }
+
+    start as i64
+}
+
+/// The characters of the text, which is UTF-8, with the last one first.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_turned(text: ManuallyDrop<Text>) -> Text {
+    let write = |to: *mut u8| {
+        let bytes: &[u8] = &text;
+        // SAFETY: there is room for as many bytes, which none of the text's is one of.
+        let turned = unsafe { std::slice::from_raw_parts_mut(to.cast::<MaybeUninit<u8>>(), bytes.len()) };
+        for (place, byte) in turned.iter_mut().zip(bytes.iter().rev()) {
+            place.write(*byte);
+        }
+        if text.has_one_byte_each() {
+            return;
+        }
+        // SAFETY: each byte is written.
+        let turned = unsafe { std::slice::from_raw_parts_mut(to, bytes.len()) };
+        // The bytes of a character stand the wrong way around now, with the one it starts with last.
+        for character in turned.split_inclusive_mut(|byte| *byte & 0xc0 != 0x80) {
+            character.reverse();
+        }
+    };
+
+    // SAFETY: each of the bytes is written.
+    unsafe { Text::written(text.len(), write) }.knowing(text.bytes().known())
+}
+
 /// Where the character that starts at `start` ends in a text that is UTF-8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_end(text: ManuallyDrop<Text>, start: i64) -> i64 {

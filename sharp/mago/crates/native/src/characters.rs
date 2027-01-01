@@ -64,7 +64,10 @@ fn reads_characters(function: &Function) -> bool {
     each_in(&function.body, &mut |node| {
         reads |= matches!(
             node,
-            Node::Expression(Expression::Runtime("sharp_text_letter" | "sharp_text_character_end" | WRITTEN, ..))
+            Node::Expression(Expression::Runtime(
+                "sharp_text_letter" | "sharp_text_character_before" | "sharp_text_character_end" | WRITTEN,
+                ..
+            ))
         );
     });
 
@@ -75,7 +78,8 @@ impl Characters {
     /// The function with each local that can hold a character as a number holding it so, and the parameter too, or none
     /// where the parameter can't.
     fn changed(&mut self, function: Function, parameter: Option<Local>) -> Option<Function> {
-        let ends = ends(&function);
+        let ends =
+            ["sharp_text_character_before", "sharp_text_character_end"].map(|symbol| given_by(symbol, &function));
         let mut held = candidates(&function);
         held.extend(parameter);
         loop {
@@ -143,11 +147,11 @@ fn most(local: Local, parameter: Option<Local>) -> usize {
     if Some(local) == parameter { 0 } else { MADE_AGAIN }
 }
 
-/// The locals that hold where a character ends that a loop over a text is at.
-fn ends(function: &Function) -> HashSet<Local> {
+/// The locals that only the runtime's function gives a number.
+fn given_by(symbol: &str, function: &Function) -> HashSet<Local> {
     let (mut found, mut others) = (HashSet::default(), Vec::new());
     each_in(&function.body, &mut |node| match node {
-        Node::Statement(Statement::Set(local, Expression::Runtime("sharp_text_character_end", ..))) => {
+        Node::Statement(Statement::Set(local, Expression::Runtime(gives, ..))) if *gives == symbol => {
             _ = found.insert(*local);
         }
         node => changed_by(node, &mut |local| others.push(local)),
@@ -199,7 +203,8 @@ fn number_of(literal: &[u8]) -> i64 {
 struct Writer<'all> {
     all: &'all mut Characters,
     held: &'all HashSet<Local>,
-    ends: &'all HashSet<Local>,
+    /// The locals that hold where a character starts that a loop over a text is at, and those that hold where it ends.
+    ends: &'all [HashSet<Local>; 2],
     /// How often a text is made of each local.
     made: HashMap<Local, usize>,
     /// The locals that are given what is no character.
@@ -246,7 +251,9 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) => self.held.contains(local),
             Expression::Runtime("sharp_text_letter" | WRITTEN, ..) => true,
             Expression::Runtime("sharp_text_part", _, taken) => {
-                matches!(taken.as_slice(), [_, _, Expression::Local(end)] if self.ends.contains(end))
+                let holds = |place: usize| matches!(&taken[place + 1], Expression::Local(end) if self.ends[place].contains(end));
+
+                taken.len() == 3 && (holds(0) || holds(1))
             }
             Expression::At(_, value) | Expression::Then(_, value) => self.is_character(value),
             Expression::Conditional(_, one, other) => {
