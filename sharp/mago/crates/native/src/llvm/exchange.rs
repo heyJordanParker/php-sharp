@@ -99,14 +99,16 @@ impl<'body> Writer<'_, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
+        let mut from_start = vec![self.ranges.is_from_start(exchange.index)];
         let mut indexes = vec![self.value(exchange.index)?.into_int_value()];
         if let Other::Element(other) = exchange.other {
+            from_start.push(self.ranges.is_from_start(other));
             indexes.push(self.value(other)?.into_int_value());
         }
         let list = self.list_in(slot, exchange.place)?;
         let (_, length) = self.elements(list)?;
-        for index in &indexes {
-            self.within(*index, length)?;
+        for (index, from_start) in indexes.iter().zip(from_start) {
+            self.within(*index, length, from_start)?;
         }
         self.kept.truncate(mark);
         let list = self.changing(slot, exchange.place, held_as(kind.const_zero()), false)?;

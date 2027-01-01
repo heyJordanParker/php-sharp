@@ -28,9 +28,13 @@
 #include "llvm/Transforms/IPO/FunctionAttrs.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/ConstraintElimination.h"
+#include "llvm/Transforms/Scalar/CorrelatedValuePropagation.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/GVN.h"
 #include "llvm/Transforms/Scalar/JumpThreading.h"
+#include "llvm/Transforms/Scalar/LoopIdiomRecognize.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -250,6 +254,8 @@ ModulePassManager takeMemoryIn(Module &module) {
   FunctionPassManager cleans;
   cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
   cleans.addPass(InstCombinePass());
+  // The code around a call often says how large the memory is at most.
+  cleans.addPass(CorrelatedValuePropagationPass());
   cleans.addPass(SimplifyCFGPass());
   passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
   return passes;
@@ -485,13 +491,18 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     };
     // LLVM adds the parts of a vector to a `float` in their order, so a sum of them is the same as one by one.
     bool ordered = give("force-ordered-reductions", "true");
+    // A sum of a few bytes takes more to gather them in a vector than to add them one by one.
+    bool alone = give("slp-vectorize-hor", "false");
     // A loop that fills a list with the room for it gets a copy that never asks for more.
-    return give("unswitch-threshold", "500") && ordered;
+    return give("unswitch-threshold", "500") && ordered && alone;
   }();
   (void)set;
   PipelineTuningOptions tuning;
   tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
   run(target, module, tuning, [](PassBuilder &builder) {
+    builder.registerPipelineStartEPCallback([](ModulePassManager &passes, OptimizationLevel) {
+      passes.addPass(createModuleToFunctionPassAdaptor(WholeBools()));
+    });
     builder.registerCGSCCOptimizerLateEPCallback(
         [](CGSCCPassManager &passes, OptimizationLevel) { passes.addPass(ShortFunctions()); });
     builder.registerScalarOptimizerLateEPCallback(
@@ -501,11 +512,14 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       FunctionPassManager cleans;
       cleans.addPass(SROAPass(SROAOptions::ModifyCFG));
       cleans.addPass(SplitValues());
+      cleans.addPass(WholeBools());
       cleans.addPass(SureSigns());
       cleans.addPass(EarlyCSEPass(/*UseMemorySSA=*/true));
       cleans.addPass(InstCombinePass());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(GVNPass());
+      // A list's length is one number now, so what the code asked about it before holds for the checks after it.
+      cleans.addPass(ConstraintEliminationPass());
       cleans.addPass(JumpThreadingPass());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
@@ -518,8 +532,11 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       passes.addPass(KeptFields());
       passes.addPass(CheckedLoops());
       passes.addPass(SimplifyCFGPass());
+      passes.addPass(WholeCases());
       passes.addPass(EarlyCSEPass());
       passes.addPass(InstCombinePass());
+      // A loop that fills or copies a list is one that LLVM knows only now that its checks are gone.
+      passes.addPass(createFunctionToLoopPassAdaptor(LoopIdiomRecognizePass()));
     });
     builder.registerOptimizerLastEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
       FunctionPassManager last;

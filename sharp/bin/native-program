@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8194,6 +8194,113 @@ adbdacbdadbcadbdacbdadbcadbdacbdad
 276000002218 name 7 24
 OUTPUT
 echo "native fields of a few bytes keep their places in a list"
+}
+
+whole_cases() {
+# A match over all cases of an enum, the lengths of texts, and the places of a queue, which need no check.
+cd "$project"
+"$sharp" new console whole-cases-app
+cd whole-cases-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private Shape shape(int at) => match (at % 5) {
+        0 => Shape.Dot(at),
+        1 => Shape.Line(at),
+        2 => Shape.Square(at),
+        3 => Shape.Circle(at),
+        default => Shape.Star(at),
+    };
+
+    public ExitCode main()
+    {
+        List<Shape?> shapes = [];
+        for (let at = 0; at < 30; at++) {
+            shapes.add(at % 7 == 3 ? null : this.shape(at));
+        }
+        let corners = 0;
+        for (const shape of shapes) {
+            if (shape != null) {
+                corners += shape.corners();
+            }
+        }
+        this.console.writeLine(`${corners} ${shapes[3] == null} ${shapes[4]?.corners() ?? -1}`);
+        for (const text of ["", "plain", "héllo", "日本語", "a".repeat(40) + "é"]) {
+            this.console.write(`${text.length()} ${(text + text).length()} `);
+        }
+        this.console.writeLine("");
+        const queue = new PriorityQueue<int, int>();
+        for (let at = 0; at < 40; at++) {
+            queue.enqueue(at, at * 7919 % 41);
+        }
+        List<int> order = [];
+        while (!queue.isEmpty()) {
+            order.add(queue.dequeue());
+        }
+        this.console.writeLine(order.map(one => `${one * 7919 % 41}`).join(" "));
+        try {
+            queue.dequeue();
+        } catch (InvalidOperationException exception) {
+            this.console.writeLine(exception.getMessage());
+        }
+        try {
+            const last = order.count() - 41;
+            this.console.writeLine(`${order[last]}`);
+        } catch (ArgumentOutOfRangeException exception) {
+            this.console.writeLine("no such index");
+        }
+
+        return ExitCode.success;
+    }
+
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal enum Shape
+{
+    case Dot(int size);
+    case Line(int size);
+    case Square(int size);
+    case Circle(int size);
+    case Star(int size);
+
+    internal int corners() => match (this) {
+        Shape.Dot(int size) => 1,
+        Shape.Line(int size) => 2,
+        Shape.Square(int size) => 4,
+        Shape.Circle(int size) => 1000,
+        Shape.Star(int size) => 10 + size,
+    };
+}
+SHARP
+"$sharp" debug native "$project/whole-cases" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/whole-cases" > whole-cases.out
+diff - whole-cases.out <<'OUTPUT'
+5162 true 14
+0 0 5 10 5 10 3 6 41 82 
+0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 36 37 38 39 40
+PriorityQueue.dequeue: the queue is empty
+no such index
+OUTPUT
+echo "native matches over all cases, lengths of texts and queues"
 }
 
 cut_texts() {

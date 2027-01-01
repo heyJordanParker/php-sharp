@@ -71,6 +71,8 @@ pub(crate) struct Ranges {
     fields: Vec<Vec<Range>>,
     /// Each read of a list that never holds one object twice, by where the expression stands.
     others: HashSet<*const Expression>,
+    /// Whether an index of a list is never below 0, by where the expression stands.
+    indexes: HashMap<*const Expression, bool>,
 }
 
 impl Ranges {
@@ -99,6 +101,7 @@ impl Ranges {
             fields: finder.fields.iter().map(held).collect(),
             sure: std::mem::take(&mut finder.sure),
             others: std::mem::take(&mut finder.others),
+            indexes: std::mem::take(&mut finder.indexes),
         };
         program.functions = functions;
 
@@ -113,6 +116,11 @@ impl Ranges {
     /// Whether the list that the expression reads an object from never holds one object twice.
     pub(crate) fn is_of_others(&self, read: &Expression) -> bool {
         self.others.contains(&std::ptr::from_ref(read))
+    }
+
+    /// Whether the index of a list is never below 0.
+    pub(crate) fn is_from_start(&self, index: &Expression) -> bool {
+        self.indexes.get(&std::ptr::from_ref(index)).copied().unwrap_or(false)
     }
 
     pub(crate) fn parameter(&self, function: usize, index: usize) -> Range {
@@ -227,6 +235,8 @@ struct Finder<'program> {
     news: Vec<HashSet<usize>>,
     /// Each read of a list that never holds one object twice, by where the expression stands.
     others: HashSet<*const Expression>,
+    /// Whether an index of a list is never below 0, by where the expression stands.
+    indexes: HashMap<*const Expression, bool>,
 }
 
 impl<'program> Finder<'program> {
@@ -379,6 +389,7 @@ impl<'program> Finder<'program> {
             sure: HashMap::default(),
             news: functions.iter().map(news).collect(),
             others: HashSet::default(),
+            indexes: HashMap::default(),
         };
         for function in functions {
             let cells = function.locals.iter().map(|kind| made.cell_of(*kind)).collect();
@@ -1191,7 +1202,7 @@ impl<'program> Finder<'program> {
             }
             Expression::Index(list, index, kind) => {
                 let list = self.value(list).held;
-                self.value(index);
+                self.index(index);
                 let element = self.element(list, *kind);
                 if self.writes && list.is_some_and(|list| !self.collections[self.root(list)].repeats) {
                     self.others.insert(place);
@@ -1214,7 +1225,7 @@ impl<'program> Finder<'program> {
             }
             Expression::SetElement(list, index, value) => {
                 let list = self.place(list);
-                self.value(index);
+                self.index(index);
                 let given = self.value(value);
                 self.adds(given, list);
                 let width = self.width(list);
@@ -1565,6 +1576,15 @@ impl<'program> Finder<'program> {
         }
 
         self.unknown(place)
+    }
+
+    /// The index of a list.
+    fn index(&mut self, index: &mut Expression) {
+        let range = self.value(index).range;
+        if self.writes {
+            let from_start = range.least >= 0 && !range.is_none();
+            self.indexes.entry(std::ptr::from_ref(index)).and_modify(|held| *held &= from_start).or_insert(from_start);
+        }
     }
 
     /// The numbers the operator gives of the two, and what is sure of it.

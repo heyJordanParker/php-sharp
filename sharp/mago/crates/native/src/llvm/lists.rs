@@ -24,10 +24,12 @@ use super::memory;
 use super::value_type;
 use crate::mir::Element;
 use crate::mir::Expression;
+use crate::mir::Flat;
 use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Type;
 use crate::mir::Width;
+use crate::range::Range;
 use crate::walk::Node;
 use crate::walk::each;
 
@@ -114,16 +116,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.keep(list);
         }
         let is_checked = matches!(index, Expression::Within(..));
+        let from_start = self.ranges.is_from_start(index);
         let index = self.value(index)?.into_int_value();
         let (start, length) = self.elements(list.into_pointer_value())?;
         if !is_checked {
-            self.within(index, length)?;
+            self.within(index, length, from_start)?;
         }
         self.kept.truncate(mark);
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.place_at(held, start, index)? };
-        let element = self.load_element(held, slot)?;
+        let element = self.load_element_of(kind, slot)?;
         if self.presence.element(kind) {
             memory::present(self.context, element)?;
         }
@@ -156,14 +159,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let is_checked = matches!(index, Expression::Within(..));
+        let from_start = self.ranges.is_from_start(index);
         let index = self.value(index)?.into_int_value();
         if !is_checked {
-            self.within(index, length)?;
+            self.within(index, length, from_start)?;
         }
         let held = value_type(self.context, kind);
         // SAFETY: the index is one the list has.
         let slot = unsafe { self.place_at(held, start, index)? };
-        let element = self.load_element(held, slot)?;
+        let element = self.load_element_of(kind, slot)?;
         if self.presence.element(kind) {
             memory::present(self.context, element)?;
         }
@@ -180,7 +184,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let index = self.value(index)?.into_int_value();
         let count = self.value(count)?.into_int_value();
-        self.within(index, count)?;
+        self.within(index, count, false)?;
         let start = self.value(start)?.into_int_value();
 
         Ok(self.builder.build_int_nuw_add(start, index, "")?.into())
@@ -197,6 +201,44 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         self.load_parts(held, slot)
+    }
+
+    /// The element of the type at the slot, whose numbers are among those that the fields of its class hold.
+    pub(super) fn load_element_of(
+        &self,
+        kind: Type,
+        slot: PointerValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let held = value_type(self.context, kind);
+        match kind {
+            Type::Struct(flat) => self.load_fields(flat, held, slot),
+            _ => self.load_element(held, slot),
+        }
+    }
+
+    fn load_fields(
+        &self,
+        flat: Flat,
+        held: BasicTypeEnum<'context>,
+        slot: PointerValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let Some(parts) = fields_of(held) else {
+            return self.load_element(held, slot);
+        };
+        let mut value = parts.get_undef();
+        for (index, kind) in (0..).zip(parts.get_field_types_iter()) {
+            let place = self.builder.build_struct_gep(parts, slot, index, "")?;
+            let part = match flat.fields.get(index as usize) {
+                Some(Type::Struct(inner)) => self.load_fields(*inner, kind, place)?,
+                _ => self.load_parts(kind, place)?,
+            };
+            // All fields of no object are 0.
+            memory::among(self.context, part, self.ranges.field(flat.class, index as usize).or(Range::of(0)))?;
+            value = self.builder.build_insert_value(value, part, index, "")?.into_struct_value();
+        }
+        let whole = held.into_struct_type().get_undef();
+
+        Ok(self.builder.build_insert_value(whole, value, 0, "")?.as_basic_value_enum())
     }
 
     fn load_parts(
@@ -338,7 +380,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let list = self.changing(slot, outer, held_by(Element::Counted), false)?;
         let (start, length) = self.elements(list)?;
-        self.within(index, length)?;
+        self.within(index, length, false)?;
         self.kept.truncate(mark);
         let pointer = self.context.ptr_type(AddressSpace::default());
 
@@ -369,7 +411,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let pointer = self.context.ptr_type(AddressSpace::default());
             let list = self.list_in(slot, place)?;
             let (_, length) = self.elements(list)?;
-            self.within(index, length)?;
+            self.within(index, length, self.ranges.is_from_start(at))?;
             self.kept.truncate(mark);
             let list = self.changing(slot, place, held_by(Element::Counted), false)?;
             let (start, _) = self.elements(list)?;
@@ -391,7 +433,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The value may have grown the list, so the slot is read after it.
         let list = self.list_in(slot, place)?;
         let (_, length) = self.elements(list)?;
-        self.within(index, length)?;
+        self.within(index, length, self.ranges.is_from_start(at))?;
         self.kept.truncate(mark);
         let list = self.changing(slot, place, held_as(value), false)?;
         let (start, _) = self.elements(list)?;

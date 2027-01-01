@@ -701,6 +701,19 @@ mod text {
         **encoding == *b"UTF-8" && crate::value::Chars::utf8(text).is_some()
     }
 
+    /// How many characters a text of UTF-8 has, as `mb_strlen` counts them.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_characters(text: Taken) -> i64 {
+        if text.has_one_byte_each() {
+            return text.len() as i64;
+        }
+        if crate::value::Chars::utf8(&*text).is_some() {
+            return places::characters(&text) as i64;
+        }
+
+        quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(b"UTF-8"), warn)).unwrap_or_default()
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
         if one_byte_each(&text, &encoding) {

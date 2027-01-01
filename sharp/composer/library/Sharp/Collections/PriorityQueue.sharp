@@ -41,22 +41,23 @@ public class PriorityQueue<TElement, TPriority>
 
     public TElement dequeue()
     {
-        if (this.heap.isEmpty()) {
+        const end = this.heap.count() - 1;
+        if (end < 0) {
             throw new InvalidOperationException("PriorityQueue.dequeue: the queue is empty");
         }
         const lowest = this.heap[0].element;
-        const end = this.heap.count() - 1;
         let held = this.heap[end];
         // The way down follows the child that goes first, to the bottom. The last element belongs near there, so its
         // place is looked for from the bottom up.
         let at = 0;
-        while (2 * at + 2 < end) {
-            const right = 2 * at + 2;
+        let right = 2;
+        while (right < end) {
             // Which one goes first is a coin toss, so no processor guesses it: it is subtracted.
             at = right - (this.order(this.heap[right].priority, this.heap[right - 1].priority) < 0 ? 0 : 1);
+            right = 2 * at + 2;
         }
-        if (2 * at + 1 < end) {
-            at = 2 * at + 1;
+        if (right - 1 < end) {
+            at = right - 1;
         }
         while (at > 0 && this.order(held.priority, this.heap[at].priority) < 0) {
             at = (at - 1) / 2;

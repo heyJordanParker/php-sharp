@@ -94,7 +94,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = if let Some(pack) = pack {
             let place = self.value(place)?.into_int_value();
             let slot = self.packed_at(table.into_pointer_value(), place, pack, Some(key))?;
-            self.load_element(value_type(self.context, kind), slot)?
+            self.load_element_of(kind, slot)?
         } else {
             let slot = self.entry_part(table, place, if key { WORD } else { VALUE })?;
             self.builder.build_load(value_type(self.context, kind), slot, "")?
@@ -171,7 +171,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             if let Some(object) = object {
                 self.keep(object);
             }
-            self.within(index, length)?;
+            self.within(index, length, false)?;
             self.kept.truncate(mark);
             let taken = self.element_taken(list, index, value_type(self.context, of).const_zero())?;
             if let Some(object) = object {

@@ -15,6 +15,15 @@ void __memset_chk_fail(void) { __builtin_trap(); }
 
 void *sharp_bionic_memmove(void *to, const void *from, size_t length);
 
+/* Reads four vectors that are `step` bytes from each other, to write them later. */
+#define READ_FOUR(vector, load, from, step) \
+    vector first = load((const void *)(from)), second = load((const void *)((from) + (step))); \
+    vector third = load((const void *)((from) + 2 * (step))), fourth = load((const void *)((from) + 3 * (step)));
+#define WRITE_FOUR(store, to, step) { \
+        store((void *)(to), first), store((void *)((to) + (step)), second); \
+        store((void *)((to) + 2 * (step)), third), store((void *)((to) + 3 * (step)), fourth); \
+    }
+
 /* Moves four vectors that are `step` bytes from each other, once all are read. */
 #define MOVE_FOUR(vector, load, store, to, from, step) { \
         vector a = load((const void *)(from)), b = load((const void *)((from) + (step))); \
@@ -26,14 +35,13 @@ void *sharp_bionic_memmove(void *to, const void *from, size_t length);
 /* Moves 512 bytes or more in vectors, from whichever end leaves each byte unread until it is moved. The four at the end
  * it reaches last are read first, and written last. */
 #define WIDE_MOVE(name, target_name, vector, load, store_aligned, store) \
-    __attribute__((target(target_name))) static void *name(void *to, const void *from, size_t length) { \
+    __attribute__((target(target_name), optimize("no-ivopts"))) static void *name(void *to, const void *from, size_t length) { \
         enum { WIDTH = sizeof(vector) }; \
         char *start = to, *end = start + length; \
         const char *source = from, *source_end = source + length; \
-        vector ends[4], one; \
         if ((size_t)(start - source) >= length) { \
-            for (int at = 0; at < 4; at++) ends[at] = load((const void *)(source_end - WIDTH * (at + 1))); \
-            one = load((const void *)source); \
+            READ_FOUR(vector, load, source_end - WIDTH, -WIDTH) \
+            vector one = load((const void *)source); \
             size_t skipped = WIDTH - ((uintptr_t)start & (WIDTH - 1)); \
             size_t at = skipped; \
             for (; at + 8 * WIDTH < length; at += 8 * WIDTH) { \
@@ -41,11 +49,11 @@ void *sharp_bionic_memmove(void *to, const void *from, size_t length);
                 MOVE_FOUR(vector, load, store_aligned, start + at + 4 * WIDTH, source + at + 4 * WIDTH, WIDTH) \
             } \
             if (at + 4 * WIDTH < length) MOVE_FOUR(vector, load, store_aligned, start + at, source + at, WIDTH) \
-            for (int at = 0; at < 4; at++) store((void *)(end - WIDTH * (at + 1)), ends[at]); \
+            WRITE_FOUR(store, end - WIDTH, -WIDTH) \
             store((void *)start, one); \
         } else { \
-            for (int at = 0; at < 4; at++) ends[at] = load((const void *)(source + WIDTH * at)); \
-            one = load((const void *)(source_end - WIDTH)); \
+            READ_FOUR(vector, load, source, WIDTH) \
+            vector one = load((const void *)(source_end - WIDTH)); \
             size_t left = length - ((uintptr_t)end & (WIDTH - 1)); \
             for (; left > 8 * WIDTH; left -= 8 * WIDTH) { \
                 MOVE_FOUR(vector, load, store_aligned, start + left - WIDTH, source + left - WIDTH, -WIDTH) \
@@ -53,7 +61,7 @@ void *sharp_bionic_memmove(void *to, const void *from, size_t length);
             } \
             if (left > 4 * WIDTH) MOVE_FOUR(vector, load, store_aligned, start + left - WIDTH, source + left - WIDTH, -WIDTH) \
             store((void *)(end - WIDTH), one); \
-            for (int at = 0; at < 4; at++) store((void *)(start + WIDTH * at), ends[at]); \
+            WRITE_FOUR(store, start, WIDTH) \
         } \
         return to; \
     }

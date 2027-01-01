@@ -49,6 +49,16 @@ struct Divisions : llvm::PassInfoMixin<Divisions> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a `match` over all cases of an enum end in its last case.
+struct WholeCases : llvm::PassInfoMixin<WholeCases> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
+// Has a `bool` be read and written as a whole byte.
+struct WholeBools : llvm::PassInfoMixin<WholeBools> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has a loop that ends for one of two reasons say which it was by where it ends.
 struct SplitExits : llvm::PassInfoMixin<SplitExits> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

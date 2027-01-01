@@ -3352,10 +3352,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(phi.as_basic_value())
     }
 
-    /// Goes on for an index a list of the length has, and throws for any other.
-    fn within(&self, index: IntValue<'context>, length: IntValue<'context>) -> Result<(), Failure> {
+    /// Goes on for an index a list of the length has, and throws for any other. One that is never below 0 is
+    /// `from_start`.
+    fn within(&self, index: IntValue<'context>, length: IntValue<'context>, from_start: bool) -> Result<(), Failure> {
         // A negative index is past every length, unsigned.
         let missing = self.builder.build_int_compare(IntPredicate::UGE, index, length, "")?;
+        if let Some(compare) = missing.as_instruction_value().filter(|_| from_start) {
+            compare.set_same_sign_flag(true).map_err(|error| Failure(error.to_string()))?;
+        }
         let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
         self.builder.build_conditional_branch(missing, fails, goes_on)?;
         self.builder.position_at_end(fails);
@@ -3574,13 +3578,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The value of the type in a table's slot as a `T?`, which is null where there is no slot.
     fn read_slot(&self, slot: PointerValue<'context>, value: Type) -> Result<BasicValueEnum<'context>, Failure> {
-        let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
         let before = self.current()?;
         let (found, after) = (self.block("found"), self.block("after"));
         self.builder.build_conditional_branch(missing, after, found)?;
         self.builder.position_at_end(found);
-        let mut read = self.load_element(held, slot)?;
+        let mut read = self.load_element_of(value, slot)?;
         self.retain(read)?;
         // The fields of an object say themselves whether there is one.
         let says = value.is_maybe() || matches!(value, Type::Mixed | Type::Struct(_));
@@ -4367,6 +4370,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.square_root(operand)?.into()
             }
             Expression::Runtime(symbol, _, taken) if let Some(value) = self.cut_measured(symbol, taken)? => value,
+            Expression::Runtime("sharp_mb_strlen", _, taken)
+                if let [text, Expression::Text(encoding)] = taken.as_slice()
+                    && encoding == b"UTF-8" =>
+            {
+                self.characters(text)?.into()
+            }
             Expression::Runtime(symbol, returns, arguments) if symbol.starts_with(compact::COMPACT) => {
                 self.of_numbers(symbol, *returns, arguments)?
             }
@@ -4375,7 +4384,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
                 let lent = matches!(*symbol, "sharp_property" | "sharp_property_isset") && arguments.iter().all(steady);
                 // The functions on texts and lists run no code of the program, and let nothing go.
-                let glances = ["sharp_text_", "sharp_list_"].iter().any(|start| symbol.starts_with(start))
+                let glances = ["sharp_text_", "sharp_list_", "sharp_mb_"].iter().any(|start| symbol.starts_with(start))
                     && arguments.iter().all(|argument| self.is_quiet(argument));
                 let mark = self.kept.len();
                 let mut read = Vec::with_capacity(arguments.len());
@@ -5982,11 +5991,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         sure: Sure,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let integer = lhs.get_type();
-        let compare = |writer: &Self, predicate| writer.builder.build_int_compare(predicate, lhs, rhs, "");
+        // LLVM takes what a comparison of two counts says for the checks of an index too, which are unsigned.
+        let compare = |writer: &Self, predicate| {
+            let holds = writer.builder.build_int_compare(predicate, lhs, rhs, "")?;
+            if let Some(instruction) = holds.as_instruction_value().filter(|_| sure.counts) {
+                instruction.set_same_sign_flag(true).map_err(|error| Failure(error.to_string()))?;
+            }
+
+            Ok::<_, Failure>(holds)
+        };
+        let grown = |result: IntValue<'context>| {
+            if let Some(instruction) = result.as_instruction_value().filter(|_| sure.counts) {
+                instruction.set_no_unsigned_wrap_flag(true).map_err(|error| Failure(error.to_string()))?;
+            }
+
+            Ok::<_, Failure>(result)
+        };
         Ok(match operator {
-            Binary::Add if sure.fits => self.builder.build_int_nsw_add(lhs, rhs, "")?,
+            Binary::Add if sure.fits => grown(self.builder.build_int_nsw_add(lhs, rhs, "")?)?,
             Binary::Subtract if sure.fits => self.builder.build_int_nsw_sub(lhs, rhs, "")?,
-            Binary::Multiply if sure.fits => self.builder.build_int_nsw_mul(lhs, rhs, "")?,
+            Binary::Multiply if sure.fits => grown(self.builder.build_int_nsw_mul(lhs, rhs, "")?)?,
             Binary::Add => self.checked("llvm.sadd.with.overflow", lhs, rhs)?,
             Binary::Subtract => self.checked("llvm.ssub.with.overflow", lhs, rhs)?,
             Binary::Multiply => self.checked("llvm.smul.with.overflow", lhs, rhs)?,

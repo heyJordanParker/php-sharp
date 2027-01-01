@@ -81,6 +81,32 @@ enum Value<'context> {
 pub(super) struct Grown<'context>(Parts<'context>);
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// How many characters the `string` has: as many as bytes, where it is known that each is one.
+    pub(super) fn characters(&mut self, text: &'body Expression) -> Result<IntValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let (text, lent) = self.glance(text)?;
+        let word = self.builder.build_struct_gep(layouts::string(self.context), text.into_pointer_value(), 2, "")?;
+        let word = Memory::Word.read(self.context, self.builder.build_load(integer, word, "")?.into_int_value())?;
+        let bytes = self.text_length(word)?;
+        let known = self.builder.build_and(word, integer.const_int(layouts::TEXT_ASCII, false), "")?;
+        let unknown = self.builder.build_int_compare(IntPredicate::EQ, known, integer.const_zero(), "")?;
+        let (counts, after, before) = (self.block("counts"), self.block("after"), self.current()?);
+        self.builder.build_conditional_branch(unknown, counts, after)?;
+        self.builder.position_at_end(counts);
+        let count = self.module.get_function("sharp_text_characters").unwrap_or_else(|| {
+            let signature = integer.fn_type(&[self.context.ptr_type(AddressSpace::default()).into()], false);
+            self.module.add_function("sharp_text_characters", signature, None)
+        });
+        let counted = self.called(count, &[text.into()])?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let characters = self.builder.build_phi(integer, "")?;
+        characters.add_incoming(&[(&bytes, before), (&counted, counts)]);
+        self.let_go(text, lent)?;
+
+        Ok(characters.as_basic_value().into_int_value())
+    }
+
     pub(super) fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
         let mut leaves = Vec::new();
         for part in parts {
