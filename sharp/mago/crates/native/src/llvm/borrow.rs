@@ -6,6 +6,9 @@
 //! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
 //! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
 //! is kept.
+//!
+//! A local that only whole statements change stays as it is while an expression reads it, so the expression counts
+//! nothing for it: the local is the holder of what the expression passes to a call, or reads an element of.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -26,6 +29,8 @@ pub(super) type Written = BTreeSet<(usize, usize)>;
 pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
+    /// Whether nothing inside an expression changes each local.
+    steady: Vec<bool>,
     written: &'program Written,
     /// Whether the function is the copy that `parallel()` runs.
     shared: bool,
@@ -38,7 +43,11 @@ impl<'program> Lender<'program> {
         let lends = !function.asynchronous && function.yields.is_none();
         // Only a copy lends what a local took from elsewhere.
         let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
-        let mut lender = Self { locals, written, shared, constructs };
+        let mut steady = vec![lends; function.locals.len()];
+        for local in changed_inside(&function.body) {
+            steady[local.0] = false;
+        }
+        let mut lender = Self { locals, steady, written, shared, constructs };
         if !lends {
             return lender;
         }
@@ -56,18 +65,34 @@ impl<'program> Lender<'program> {
         self.locals[local.0]
     }
 
-    /// Whether the value of the expression is one that another holder keeps for as long as it is read.
+    /// Whether the local is a holder of its own, which a `return` of it may pass on.
+    pub(super) fn gives_up(&self, local: Local) -> bool {
+        self.steady[local.0] && !self.locals[local.0]
+    }
+
+    /// Whether the value of the expression is one that another holder keeps while the expression around it is worked
+    /// out.
     pub(super) fn lends(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::Local(local) => self.local(*local) || self.steady[local.0],
+            Expression::At(_, value) | Expression::Then(_, value) | Expression::Boxed(_, value) => self.lends(value),
+            Expression::Conditional(_, then, otherwise) => self.lends(then) && self.lends(otherwise),
+            _ => self.keeps(expression),
+        }
+    }
+
+    /// Whether the value of the expression is one that another holder keeps for as long as the function runs.
+    fn keeps(&self, expression: &Expression) -> bool {
         match expression {
             Expression::Local(local) => self.local(*local),
             Expression::Text(_) | Expression::Case(..) | Expression::Statics(_) | Expression::Null(_) => true,
             // A constructor is still writing the fields of its object.
             Expression::Field(object, class, index) => {
-                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.lends(object)
+                self.shared && !self.constructs && !self.written.contains(&(class.0, *index)) && self.keeps(object)
             }
-            Expression::Index(list, ..) => self.shared && self.lends(list),
-            Expression::At(_, value) | Expression::Then(_, value) => self.lends(value),
-            Expression::Conditional(_, then, otherwise) => self.lends(then) && self.lends(otherwise),
+            Expression::Index(list, ..) => self.shared && self.keeps(list),
+            Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value),
+            Expression::Conditional(_, then, otherwise) => self.keeps(then) && self.keeps(otherwise),
             _ => false,
         }
     }
@@ -75,34 +100,90 @@ impl<'program> Lender<'program> {
     /// Adds each local that the node gives a value it holds itself.
     fn owns(&self, node: Node<'_>, parameters: usize, owned: &mut Vec<Local>) {
         // A parameter is its caller's only until it is given another value.
-        let set = |local: &Local, value: &Expression| local.0 < parameters || !self.lends(value);
+        let kept = |local: &Local, value: &Expression| local.0 >= parameters && self.keeps(value);
         match node {
-            Node::Expression(Expression::Assign(local, value)) if set(local, value) => owned.push(*local),
-            Node::Expression(Expression::Replace(local, _) | Expression::Address(local)) => owned.push(*local),
-            Node::Expression(Expression::Parsed(_, _, read, problems)) => owned.extend([*read, *problems]),
-            Node::Expression(Expression::Mutate(_, place, ..)) => owned.extend(local_of(place)),
-            Node::Expression(Expression::Put(place, ..) | Expression::Remove(place, ..)) => {
-                owned.extend(local_of(place));
-            }
-            Node::Expression(Expression::SetElement(place, ..)) => owned.extend(local_of(place)),
-            Node::Statement(Statement::Set(local, value)) if set(local, value) => owned.push(*local),
-            Node::Statement(Statement::Start(local) | Statement::Resume(local)) => owned.push(*local),
-            Node::Statement(Statement::Global(globals)) => owned.extend(globals.iter().map(|(_, local)| *local)),
-            Node::Statement(Statement::ForEach { array, key, value, .. }) => {
-                owned.extend([Some(*array), *key, Some(*value)].into_iter().flatten());
-            }
-            Node::Statement(Statement::Try { catches, .. }) => {
-                owned.extend(catches.iter().filter_map(|catch| catch.local));
-            }
-            Node::Statement(
-                Statement::Clear(place)
-                | Statement::Append(place, _)
-                | Statement::ArraySet(place, ..)
-                | Statement::ArrayPush(place, _)
-                | Statement::ArrayIncrement(place, _),
-            ) => owned.extend(local_of(place)),
-            _ => {}
+            Node::Expression(Expression::Assign(local, value)) if kept(local, value) => {}
+            Node::Statement(Statement::Set(local, value)) if kept(local, value) => {}
+            _ => changes(node, owned),
         }
+    }
+}
+
+/// Adds each local that the node itself changes.
+fn changes(node: Node<'_>, changed: &mut Vec<Local>) {
+    match node {
+        Node::Expression(Expression::Assign(local, _) | Expression::Replace(local, _) | Expression::Address(local)) => {
+            changed.push(*local)
+        }
+        Node::Expression(Expression::Parsed(_, _, read, problems)) => changed.extend([*read, *problems]),
+        Node::Expression(
+            Expression::Mutate(_, place, ..)
+            | Expression::Put(place, ..)
+            | Expression::Remove(place, ..)
+            | Expression::SetElement(place, ..),
+        ) => changed.extend(local_of(place)),
+        Node::Statement(Statement::Set(local, _) | Statement::Start(local) | Statement::Resume(local)) => {
+            changed.push(*local);
+        }
+        Node::Statement(Statement::Global(globals)) => changed.extend(globals.iter().map(|(_, local)| *local)),
+        Node::Statement(Statement::ForEach { array, key, value, .. }) => {
+            changed.extend([Some(*array), *key, Some(*value)].into_iter().flatten());
+        }
+        Node::Statement(Statement::Try { catches, .. }) => {
+            changed.extend(catches.iter().filter_map(|catch| catch.local));
+        }
+        Node::Statement(
+            Statement::Clear(place)
+            | Statement::Append(place, _)
+            | Statement::ArraySet(place, ..)
+            | Statement::ArrayPush(place, _)
+            | Statement::ArrayIncrement(place, _),
+        ) => changed.extend(local_of(place)),
+        _ => {}
+    }
+}
+
+/// The locals that change while an expression of the statements is worked out. One that a statement changes once its
+/// expressions are worked out, as `x = f(x);` and `x.add(f(x));` do, is none of them.
+fn changed_inside(statements: &[Statement]) -> Vec<Local> {
+    let mut changed = Vec::new();
+    let mut whole: Option<*const Expression> = None;
+    each_in(statements, &mut |node| match node {
+        Node::Statement(statement) => match statement {
+            Statement::Set(_, value) | Statement::Evaluate(value) => whole = Some(std::ptr::from_ref(unplaced(value))),
+            Statement::Clear(_)
+            | Statement::Append(..)
+            | Statement::ArraySet(..)
+            | Statement::ArrayPush(..)
+            | Statement::ArrayIncrement(..) => {}
+            _ => changes(node, &mut changed),
+        },
+        Node::Expression(Expression::Around(before, _, after)) => {
+            each_in(before, &mut |node| changes(node, &mut changed));
+            each_in(after, &mut |node| changes(node, &mut changed));
+        }
+        Node::Expression(Expression::Leave(statement, _)) => {
+            each_statement(statement, &mut |node| changes(node, &mut changed));
+        }
+        // The change is the last thing the statement does, and what it takes is counted by then.
+        Node::Expression(
+            expression @ (Expression::Assign(..)
+            | Expression::Mutate(..)
+            | Expression::Put(..)
+            | Expression::Remove(..)
+            | Expression::SetElement(..)),
+        ) if whole == Some(std::ptr::from_ref(expression)) => {}
+        Node::Expression(_) => changes(node, &mut changed),
+    });
+
+    changed
+}
+
+/// The expression without the places in the code that say where it is written.
+fn unplaced(expression: &Expression) -> &Expression {
+    match expression {
+        Expression::At(_, value) => unplaced(value),
+        value => value,
     }
 }
 

@@ -20,6 +20,7 @@ use crate::throw::throwing;
 use crate::value::Header;
 use crate::value::List;
 use crate::value::Reference;
+use crate::value::SHARP_ALONE;
 use crate::value::handles_here;
 
 /// How long the caller runs items itself before it starts threads, which a short list never pays for.
@@ -144,6 +145,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
     };
 
     // The caller counts atomically before the first thread reads what it holds.
+    let alone = SHARP_ALONE.swap(false, Ordering::Relaxed);
     NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
     let roots = std::thread::scope(|scope| {
         let spawn = |_| {
@@ -167,6 +169,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
             .collect()
     });
     NUMBERS.set(std::ptr::null_mut());
+    SHARP_ALONE.store(alone, Ordering::Relaxed);
     cycles::keep_roots(roots);
 
     if let Some((_, thrown)) = first.into_inner().unwrap_or_else(PoisonError::into_inner) {

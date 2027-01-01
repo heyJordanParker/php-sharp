@@ -19,6 +19,7 @@ use std::ptr::NonNull;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
@@ -52,6 +53,13 @@ const APP: i64 = 1 << 59;
 
 /// The bits of the count that count no holder.
 const MARKS: i64 = BUFFERED | APP;
+
+/// Whether one thread alone holds every object, so a count of holders needs no atomic write.
+///
+/// libstdc++'s `shared_ptr` counts so in a program with one thread. A console program's `main` sets it, and
+/// [`crate::parallel::each`] clears it while its threads run. No other program sets it.
+#[unsafe(export_name = "sharp_alone")]
+pub static SHARP_ALONE: AtomicBool = AtomicBool::new(false);
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -102,6 +110,11 @@ impl Header {
         let held = self.holders.load(Ordering::Relaxed);
         if held >= LASTING {
             return held & !MARKS;
+        }
+        if SHARP_ALONE.load(Ordering::Relaxed) {
+            self.holders.store(held + holders, Ordering::Relaxed);
+
+            return (held + holders) & !MARKS;
         }
         if holders > 0 {
             return (self.holders.fetch_add(holders, Ordering::Relaxed) + holders) & !MARKS;
@@ -593,7 +606,8 @@ impl Drop for Reference {
 }
 
 /// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+pub(crate) static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> =
+    LazyLock::new(foldhash::fast::RandomState::default);
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
@@ -1016,6 +1030,7 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, header.table),
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
+        offset_of!(Object<Elements<u64>>, body.capacity),
     ],
     size: None,
 };
@@ -1185,7 +1200,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        self.change(|held| held.push(element));
+        self.own().push(element);
     }
 
     /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.

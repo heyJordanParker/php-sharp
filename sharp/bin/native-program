@@ -4255,6 +4255,7 @@ namespace App;
 import Sharp.Encoding.Query;
 import Sharp.IO.Console;
 import Sharp.Net.Url;
+import Sharp.Security.Hash;
 import Sharp.Text.Html;
 import Sharp.WeakMap;
 
@@ -4293,6 +4294,7 @@ public class Commands
         if (Query.parse<Filter>("page=2&on=true") is Result.Ok(Filter filter)) {
             this.console.writeLine(`${filter.page} ${filter.on}`);
         }
+        this.console.writeLine(Hash.sha256("abc".toBytes()));
     }
 }
 SHARP
@@ -4309,6 +4311,7 @@ a+b=1&c%5B0%5D=d&c%5B1%5D=e
 example.com 8080 /a
 2
 2 true
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 OUTPUT
 echo "The native program called PHP's functions and held a WeakMap's entries."
 }

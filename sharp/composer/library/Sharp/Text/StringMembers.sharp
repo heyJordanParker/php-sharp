@@ -147,10 +147,10 @@ public static class StringMembers
                 return global.str_replace(old, @new, text);
             }
             const characters = text.characters();
-            const replaced = Math.min(limit ?? global.PHP_INT_MAX, characters.count());
+            const replaced = limit is int most && most < characters.count() ? most : characters.count();
             const written = ["", ...characters.slice(0, replaced)].join(@new);
 
-            return limit is int most && most <= characters.count()
+            return limit is int reached && reached <= characters.count()
                 ? written + characters.slice(replaced).join("")
                 : written + @new;
         }

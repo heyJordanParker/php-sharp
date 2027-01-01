@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use crate::base64;
 use crate::bcmath;
 use crate::file;
+use crate::list;
 use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
@@ -1404,6 +1405,54 @@ where
     pairs.into_iter().map(|(_, value)| value.clone()).collect()
 }
 
+/// `values` in the order of their keys' ranks, as [`sorted_by`] orders them.
+fn sorted_by_rank<T>(values: &[T], ranks: impl ExactSizeIterator<Item = u64>, descending: bool) -> Vec<T>
+where
+    T: Clone,
+{
+    match list::order_of(ranks, descending) {
+        Some(places) => places.into_iter().map(|place| values[place].clone()).collect(),
+        None => values.to_vec(),
+    }
+}
+
+/// The functions that give a `List`'s values in the order of the numbers beside them, which each have a rank.
+macro_rules! list_ranked {
+    ($($symbol:ident $element:ty, $key:ty, $rank:path;)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(
+            values: ManuallyDrop<List<$element>>,
+            keys: ManuallyDrop<List<$key>>,
+            descending: bool,
+        ) -> List<$element> {
+            List::new(sorted_by_rank(&values, keys.iter().map(|&key| $rank(key)), descending))
+        }
+    )* };
+}
+
+list_ranked! {
+    sharp_list_sorted_mixed_by_ints Held, i64, list::int_rank;
+    sharp_list_sorted_mixed_by_floats Held, f64, list::float_rank;
+    sharp_list_sorted_words_by_ints i64, i64, list::int_rank;
+    sharp_list_sorted_bytes_by_ints bool, i64, list::int_rank;
+    sharp_list_sorted_references_by_ints Reference, i64, list::int_rank;
+    sharp_list_sorted_words_by_floats i64, f64, list::float_rank;
+    sharp_list_sorted_bytes_by_floats bool, f64, list::float_rank;
+    sharp_list_sorted_references_by_floats Reference, f64, list::float_rank;
+}
+
+/// Each `int` of the list once, where it comes first.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_distinct_words(values: ManuallyDrop<List<i64>>) -> List<i64> {
+    List::new(list::distinct_ints(&values))
+}
+
+/// Each `string` of the list once, where it comes first.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_distinct_references(values: ManuallyDrop<List<Text>>) -> List<Text> {
+    List::new(list::distinct_texts(&values))
+}
+
 /// The functions that give a `List`'s values in the order of the keys beside them.
 macro_rules! list_sorted {
     ($($symbol:ident $element:ty, $key:ty, $compare:expr;)*) => { $(
@@ -1444,15 +1493,7 @@ list_sorted! {
     sharp_list_sorted_bytes_by_nullables bool, Held, nullable;
     sharp_list_sorted_references_by_nullables Reference, Held, nullable;
     sharp_list_sorted_mixed_by_nullables Held, Held, nullable;
-    sharp_list_sorted_mixed_by_ints Held, i64, Ord::cmp;
-    sharp_list_sorted_mixed_by_floats Held, f64, floats;
     sharp_list_sorted_mixed_by_texts Held, Text, texts;
-    sharp_list_sorted_words_by_ints i64, i64, Ord::cmp;
-    sharp_list_sorted_bytes_by_ints bool, i64, Ord::cmp;
-    sharp_list_sorted_references_by_ints Reference, i64, Ord::cmp;
-    sharp_list_sorted_words_by_floats i64, f64, floats;
-    sharp_list_sorted_bytes_by_floats bool, f64, floats;
-    sharp_list_sorted_references_by_floats Reference, f64, floats;
     sharp_list_sorted_words_by_texts i64, Text, texts;
     sharp_list_sorted_bytes_by_texts bool, Text, texts;
     sharp_list_sorted_references_by_texts Reference, Text, texts;

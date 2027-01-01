@@ -6267,3 +6267,91 @@ final class Raises
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code. Each call reads a variable that the same expression, or what it runs,
+/// gives another value.
+#[test]
+fn a_compiled_package_keeps_what_an_expression_read_before_it_changed() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Name
+{
+    public function __construct(public string $text) {}
+}
+
+final class Reads
+{
+    private static function both(string $one, string $two): string
+    {
+        return "{$one}+{$two}";
+    }
+
+    private static function names(Name $one, Name $two): string
+    {
+        return "{$one->text}+{$two->text}";
+    }
+
+    private static function counted(array $values, array $more): int
+    {
+        return \count($values) * 10 + \count($more);
+    }
+
+    private static function renamed(string &$text): string
+    {
+        $text = \str_repeat('z', 3);
+
+        return $text;
+    }
+
+    private static function kept(int $turn): string
+    {
+        $text = "kept{$turn}";
+        try {
+            return $text;
+        } finally {
+            $text = \str_repeat('lost', $turn);
+        }
+    }
+
+    private static function grown(array $values): array
+    {
+        $values[] = \count($values);
+
+        return $values;
+    }
+
+    public static function run(int $turns): string
+    {
+        $text = \str_repeat('a', $turns);
+        $seen = self::both($text, $text = \str_repeat('b', $turns));
+        $seen .= ' ' . self::both($text, self::renamed($text)) . " {$text}";
+        $name = new Name("n{$turns}");
+        $seen .= ' ' . self::names($name, $name = new Name("m{$turns}")) . " {$name->text}";
+        $values = [$turns];
+        $seen .= ' ' . self::counted($values, $values = [1, 2, 3]) . \count($values);
+        $same = $values;
+        $values[] = $turns;
+        $grown = self::grown($values);
+        $values = self::grown($values);
+        $seen .= ' ' . \count($same) . \count($grown) . \count($values) . $values[4];
+        $values['own'] = $values;
+        $seen .= ' ' . \count($values) . \count($values['own']);
+
+        return $seen . ' ' . self::kept($turns);
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(2)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", &source[..])], b"App\\Reads", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "aa+bb bb+zzz zzz n2+m2 m2 133 3554 65 kept2\n");
+    assert!(output.status.success());
+
+    Ok(())
+}

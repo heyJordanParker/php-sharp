@@ -534,6 +534,34 @@ fn table_answer(
     mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(chosen))
 }
 
+/// PHP's `<=>` of two numbers of the type `kind`, where a `NAN` is greater than what it meets.
+fn compared_numbers(body: &mut Body<'_>, kind: Type, [left, right]: [mir::Expression; 2]) -> mir::Expression {
+    if kind == Type::Int {
+        return mir::Expression::Binary(mir::Binary::Compare, kind, Box::new(left), Box::new(right));
+    }
+    let [first, second] = [body.temporary(kind), body.temporary(kind)];
+    let holds = |operator| {
+        let [left, right] = [first, second].map(|local| Box::new(mir::Expression::Local(local)));
+
+        Box::new(mir::Expression::Binary(operator, kind, left, right))
+    };
+    let int = |value| Box::new(mir::Expression::Int(value));
+    let level = mir::Expression::Conditional(holds(mir::Binary::Equal), int(0), int(1));
+    let order = mir::Expression::Conditional(holds(mir::Binary::Less), int(-1), Box::new(level));
+    let kept = mir::Expression::Then(Box::new(mir::Expression::Assign(second, Box::new(right))), Box::new(order));
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(first, Box::new(left))), Box::new(kept))
+}
+
+/// sharp/runtime's function that gives each value of a `List` of `element`s once.
+fn distinct(element: Type) -> Option<&'static str> {
+    match element {
+        Type::Int => Some("sharp_list_distinct_words"),
+        Type::Text => Some("sharp_list_distinct_references"),
+        _ => None,
+    }
+}
+
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
 fn sorting(element: Type, key: Type) -> Option<&'static str> {
     let [words, bytes, references, mixed] = match key {
@@ -5092,12 +5120,11 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
             if let Some(Concrete::List(element)) = self.written(hint, &scope)?.with(body.arguments)
-                && let element @ (Type::Int | Type::Text) = element.kind()
-                && let Some(walk) = body.tables.walk(b"toSet", element, None, None)
+                && let Some(symbol) = distinct(element.kind())
             {
-                let set = Box::new(mir::Expression::Call(walk, vec![list.clone()]));
+                let element = element.kind().element();
 
-                return Ok(mir::Expression::Keys(set, element));
+                return Ok(mir::Expression::Runtime(symbol, Type::List(element), vec![list.clone()]));
             }
         }
         let (values, types): (Vec<_>, Vec<_>) = given.into_iter().unzip();
@@ -13246,6 +13273,16 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 return Ok(mir::Expression::Call(front, vec![context]));
             }
+            if self.names_internal(object)
+                && name.value == b"compare"
+                && let [Argument::Positional(left), Argument::Positional(right)] = arguments.arguments.as_slice()
+                && let kind @ (Type::Int | Type::Float) = self.type_of(body, left.value)?
+                && self.type_of(body, right.value)? == kind
+            {
+                let sides = [self.expression(body, left.value)?, self.expression(body, right.value)?];
+
+                return Ok(compared_numbers(body, kind, sides));
+            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
@@ -14411,12 +14448,8 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 mir::Expression::Call(fold, vec![list, operation, initial])
             }
-            (b"array_unique", _, _) if matches!(element, Type::Int | Type::Text) => {
-                let Some(walk) = body.tables.walk(b"toSet", element, None, None) else {
-                    return self.refuse(expression, "`distinct` of a `List` of these values");
-                };
-
-                mir::Expression::Keys(Box::new(mir::Expression::Call(walk, vec![list])), element)
+            (b"array_unique", _, _) if let Some(symbol) = distinct(element) => {
+                mir::Expression::Runtime(symbol, Type::List(element.element()), vec![list])
             }
             _ => return self.refuse(expression, "`distinct` of a `List` of these values"),
         }))

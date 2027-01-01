@@ -58,11 +58,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Object => COUNTED_TAG + 2,
             _ => return Err(Failure::new("a value of any type has no test for this type")),
         };
-        let value = self.value(value)?;
+        let (value, lent) = self.glance(value)?;
         let [_, found] = self.words(value)?;
         let tag = found.get_type().const_int(tag, false);
         let same = self.builder.build_int_compare(IntPredicate::EQ, found, tag, "")?;
-        self.release(value)?;
+        self.let_go(value, lent)?;
 
         Ok(same)
     }
