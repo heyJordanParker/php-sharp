@@ -194,6 +194,37 @@ if [[ $output != "root 42, power 1024, angle 785, max 9, min 3" ]]; then
 fi
 echo "The native program of the standard library ran as expected."
 
+# sharp.toml's [profile], spec section 35: sharp build writes an unoptimized executable that keeps its symbols, and
+# sharp publish an optimized one without them, unless [profile.release] keeps them.
+local_symbols() { find bin -type f -name cli -exec nm {} + 2> /dev/null | grep -c ' t ' || true; }
+built_output() { find bin -type f -name cli -exec {} \;; }
+# sharp build and sharp publish run from an install, which holds the compiler beside libexec/sharp.
+local install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+cp "$sharp" "$install/bin/sharp"
+: > "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$install/bin/sharp" build
+if [[ $(built_output) != "root 42, power 1024, angle 785, max 9, min 3" || $(local_symbols) == 0 ]]; then
+  echo "sharp build's dev executable printed $(built_output) and holds $(local_symbols) symbols." >&2
+  exit 1
+fi
+"$install/bin/sharp" publish
+if [[ $(built_output) != "root 42, power 1024, angle 785, max 9, min 3" || $(local_symbols) != 0 ]]; then
+  echo "sharp publish's executable printed $(built_output) and holds $(local_symbols) symbols." >&2
+  exit 1
+fi
+printf '\n[profile.release]\nstrip = false\n' >> sharp.toml
+"$install/bin/sharp" publish
+if [[ $(local_symbols) == 0 ]]; then
+  echo "sharp publish stripped the executable that [profile.release] asks to keep its symbols." >&2
+  exit 1
+fi
+echo "sharp build and sharp publish wrote what their profiles ask."
+
 # A native of `Internal` is sharp/runtime's function. Only the standard library names `Internal`, so a project of its
 # package name calls it. That project is the library, with no console to write to, so it throws what it read.
 (cd .. && "$sharp" new console natives)

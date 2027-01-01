@@ -14,7 +14,12 @@ use inkwell::targets::TargetMachine;
 
 unsafe extern "C" {
     fn sharp_split_runtime(machine: LLVMTargetMachineRef, path: *const c_char, folder: *const c_char) -> *mut c_char;
-    fn sharp_optimize(machine: LLVMTargetMachineRef, program: LLVMModuleRef, path: *const c_char) -> *mut c_char;
+    fn sharp_optimize(
+        machine: LLVMTargetMachineRef,
+        program: LLVMModuleRef,
+        path: *const c_char,
+        level: u32,
+    ) -> *mut c_char;
 }
 
 /// Splits the bitcode of a runtime into files of `folder`.
@@ -37,13 +42,18 @@ pub fn split(bitcode: &Path, folder: &Path) -> Result<(), String> {
 }
 
 /// Optimizes `module`, with what it calls of the bitcode beside the `runtime` archive, where there is one.
-pub(super) fn optimize(module: &Module<'_>, machine: &TargetMachine, runtime: &Path) -> Result<(), String> {
+pub(super) fn optimize(
+    module: &Module<'_>,
+    machine: &TargetMachine,
+    runtime: &Path,
+    opt_level: u8,
+) -> Result<(), String> {
     let code = runtime.with_extension("bc");
     let code = if code.exists() { Some(text(&code)?) } else { None };
     let path = code.as_ref().map_or(std::ptr::null(), |code| code.as_ptr());
 
     // SAFETY: the module and the machine are live, and the text ends in zero and outlives the call.
-    said(unsafe { sharp_optimize(machine.as_mut_ptr(), module.as_mut_ptr(), path) })
+    said(unsafe { sharp_optimize(machine.as_mut_ptr(), module.as_mut_ptr(), path, opt_level.into()) })
 }
 
 fn text(path: &Path) -> Result<CString, String> {

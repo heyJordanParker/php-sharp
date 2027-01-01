@@ -459,11 +459,14 @@ static void askByName(Module &module) {
   }
 }
 
-// Optimizes `program`, with the code it calls of the runtime's bitcode at `path`, or alone where `path` is null. It gives
-// null, or a message LLVMDisposeMessage frees.
-extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path) {
+// Optimizes `program` as far as `level` of 0 to 3 says, with the code it calls of the runtime's bitcode at `path`, or
+// alone where `path` is null. Level 0 takes no code of the runtime, which the runtime's objects give. It gives null, or
+// a message LLVMDisposeMessage frees.
+extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *path, unsigned level) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
   Module &module = *unwrap(program);
+  if (level == 0)
+    path = nullptr;
   if (path)
     if (Error failed = take(module, path, /*memory=*/false))
       return refuse(Twine(path) + ": " + toString(std::move(failed)));
@@ -483,7 +486,9 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
   (void)set;
   PipelineTuningOptions tuning;
   tuning.LoopVectorization = tuning.SLPVectorization = tuning.LoopInterleaving = tuning.LoopUnrolling = true;
-  run(target, module, tuning, [](PassBuilder &builder) {
+  run(target, module, tuning, [level](PassBuilder &builder) {
+    if (level == 0)
+      return builder.buildO0DefaultPipeline(OptimizationLevel::O0);
     builder.registerCGSCCOptimizerLateEPCallback(
         [](CGSCCPassManager &passes, OptimizationLevel) { passes.addPass(ShortFunctions()); });
     builder.registerOptimizerEarlyEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
@@ -515,7 +520,8 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       last.addPass(EarlyCSEPass());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(last)));
     });
-    return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
+    const OptimizationLevel levels[] = {OptimizationLevel::O1, OptimizationLevel::O2, OptimizationLevel::O3};
+    return builder.buildPerModuleDefaultPipeline(levels[level - 1]);
   });
   if (!path)
     return nullptr;

@@ -84,6 +84,7 @@ pub fn link(
     libraries: &[Library],
     system: &System,
     executable: &Path,
+    strip: bool,
 ) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let shorter = runtime.with_extension("ending.a");
@@ -114,24 +115,25 @@ pub fn link(
                     "-dead_strip".to_owned(),
                     "-no_exported_symbols".to_owned(),
                 ])
+                .chain(strip.then_some(["-x".to_owned(), "-S".to_owned()]).into_iter().flatten())
                 .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
         // The program names its own functions in a trace, so the executable needs no names beside its code.
-        System::Musl { libraries: musl } => {
-            ["ld.lld", "-static", "--gc-sections", "--strip-all", "--eh-frame-hdr", "-o"]
-                .into_iter()
-                .map(str::to_owned)
-                .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
-                .chain([text(object)])
-                .chain(tables)
-                .chain([text(archive), "--start-group".to_owned()])
-                .chain(called)
-                .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
-                .chain([text(&musl.join("crtn.o"))])
-                .collect()
-        }
+        System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr"]
+            .into_iter()
+            .chain(strip.then_some("--strip-all"))
+            .chain(["-o"])
+            .map(str::to_owned)
+            .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
+            .chain([text(object)])
+            .chain(tables)
+            .chain([text(archive), "--start-group".to_owned()])
+            .chain(called)
+            .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])
+            .chain([text(&musl.join("crtn.o"))])
+            .collect(),
     };
     let arguments = arguments
         .into_iter()
