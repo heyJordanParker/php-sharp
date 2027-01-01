@@ -11238,6 +11238,9 @@ impl<'program, 'check> Front<'program, 'check> {
                         plain.push(class.clone());
                         below
                     }
+                    // No `catch` can be handed a `TimeoutException`: `new` of one is not compiled, and a request's end
+                    // passes every `catch`. So it takes a tag no object has.
+                    None if class == b"sharp\\timeoutexception" => return Ok(vec![u64::MAX]),
                     None => {
                         let construct = "A `catch` of a class that is no exception of `Sharp` or of the program";
                         return self.refuse(hint, construct);
@@ -13759,7 +13762,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut place = *object;
         loop {
             place = match place.unparenthesized() {
-                Expression::Access(Access::Property(access)) => return Ok(Some(access.object)),
+                // A class's name is no object, so nothing of it is held.
+                Expression::Access(Access::Property(access)) => {
+                    return Ok(self.named_class(body, access.object).is_none().then_some(access.object));
+                }
                 Expression::ArrayAccess(access) => access.array,
                 _ => return Ok(None),
             };

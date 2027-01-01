@@ -101,7 +101,7 @@ impl Front<'_> {
         let key = key.map(|key| self.value_of(body, key, Type::Mixed)).transpose()?;
         let value = match value {
             _ if body.yields_reference && matches!(yielded, Yield::From(_)) => {
-                return self.refuse(yielded, "A `yield from` inside a generator declared with `&`");
+                return self.refuse(yielded, "Fatal error: Cannot use \"yield from\" inside a by-reference generator");
             }
             Some(value) if body.yields_reference => self.given_reference(body, value)?,
             Some(value) => self.value_of(body, value, Type::Mixed)?,
@@ -136,11 +136,15 @@ impl Front<'_> {
                 | Expression::ArrayAccess(_)
                 | Expression::Call(Call::Method(_) | Call::StaticMethod(_))
         );
-        if held {
+        if held && self.script {
             return self.refuse(given, "A reference of this form");
         }
         let value = self.value_of(body, given, Type::Mixed)?;
-        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        // A compiled method gives what it has no reference to by value, with no notice of a form it does not take yet.
+        if held {
+            return Ok(shared(value));
+        }
+        let file = boxed(Type::Text, mir::Expression::Text(self.file.as_bytes().to_vec()));
         let line = boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(given))));
 
         Ok(shared(mir::Expression::Runtime("sharp_unreferenced", Type::Mixed, vec![value, file, line])))
@@ -247,7 +251,7 @@ impl Front<'_> {
         Ok(vec![mir::Statement::Set(holder, shared(mir::Expression::Local(value)))])
     }
 
-    /// What a turn of a text's loop by reference does first: over a generator its variable comes to hold what the
+    /// What a turn of a loop by reference does first: over a generator its variable comes to hold what the
     /// generator yields by reference, and over anything else what `entry` binds it to.
     pub(super) fn bound_yield(
         &self,
@@ -261,7 +265,7 @@ impl Front<'_> {
             return self.refuse(each.expression, "A reference of this form");
         };
         let yielded = body.temporary((Type::Mixed, None));
-        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let file = boxed(Type::Text, mir::Expression::Text(self.file.as_bytes().to_vec()));
         let line = boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(each.expression))));
         let passed = vec![mir::Expression::Local(walked), file, line];
         let asked = mir::Expression::Runtime("sharp_yielded", Type::Mixed, passed);

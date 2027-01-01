@@ -3249,7 +3249,7 @@ impl<'program> Front<'program> {
         let returns = if by_reference { Some((Type::Object, None)) } else { returns };
         let text = self.declaring(class, name).map_or(class, |(text, _)| text);
         self.enter((class, text));
-        let yields_reference = self.script && method.ampersand.is_some() && generator::yields(Node::Method(method));
+        let yields_reference = method.ampersand.is_some() && generator::yields(Node::Method(method));
         let mut body = Body { returns, by_reference, yields_reference, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
@@ -4170,14 +4170,16 @@ impl<'program> Front<'program> {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             // The loop's variable that is also its array walks the array it started with, which nothing else names.
             let own = matches!(each.expression, Expression::Variable(Variable::Direct(array)) if array.name == name);
-            let entry = if self.script && matches!(each.expression, Expression::Call(_)) {
+            let entry = if (self.script || loose) && matches!(each.expression, Expression::Call(_)) {
                 self.bound_value(body, each, name, value)?
             } else if own {
                 self.bound_own_entry(body, each, name, (held, read))?
             } else {
                 self.bound_entry(body, each, name, read)?
             };
-            let entry = if self.script { self.bound_yield(body, each, name, held, entry)? } else { entry };
+            // A value of any type of compiled PHP may be a generator too, which only a variable with a shared value takes.
+            let generated = self.script || loose && body.shared.contains_key(name);
+            let entry = if generated { self.bound_yield(body, each, name, held, entry)? } else { entry };
             first.splice(0..0, entry);
         }
         for place in found {

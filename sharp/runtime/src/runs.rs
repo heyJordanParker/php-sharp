@@ -3,8 +3,9 @@
 //! The other tasks go on meanwhile. The program runs from an argument list, so no shell reads it, in a process group of
 //! its own, and its output is read as it comes, so a program that writes a lot never waits on a full pipe.
 //!
-//! A request is `process`, a line, the longest run in milliseconds, empty for none, a line, then the program and each
-//! argument as a `<length>:<bytes>` field. Its answer starts with `+`, the exit code, a line break, then the output and
+//! A request is `process`, a line, the longest run in milliseconds, empty for none, a line, the file a PHP# program it
+//! starts hands its steps to, empty for none, a line, then the program and each argument as a `<length>:<bytes>` field,
+//! as `ext/sharp/src/process.rs` reads it. Its answer starts with `+`, the exit code, a line break, then the output and
 //! the error output as fields. It is `-` for a program that ran past its timeout, which then ends with its whole
 //! process group, and `!` for one that can't start.
 
@@ -65,6 +66,9 @@ fn answer(request: &[u8]) -> Option<Vec<u8>> {
     let end = rest.iter().position(|byte| *byte == b'\n')?;
     let timeout = String::from_utf8_lossy(&rest[..end]).parse().ok().map(Duration::from_millis);
     rest = &rest[end + 1..];
+    let end = rest.iter().position(|byte| *byte == b'\n')?;
+    let steps = OsStr::from_bytes(&rest[..end]);
+    rest = &rest[end + 1..];
     let mut fields = Vec::new();
     while !rest.is_empty() {
         let colon = rest.iter().position(|byte| *byte == b':')?;
@@ -75,6 +79,9 @@ fn answer(request: &[u8]) -> Option<Vec<u8>> {
     }
     let (program, arguments) = fields.split_first()?;
     let mut command = Command::new(program);
+    if !steps.is_empty() {
+        command.env("SHARP_STEPS", steps);
+    }
     command.args(arguments).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = command.spawn().ok()?;
     let output = reader(child.stdout.take());
