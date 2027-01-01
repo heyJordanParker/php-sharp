@@ -3032,6 +3032,21 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
     List::beside(count, values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })))
 }
 
+/// Whether the objects of the list are more than the processor keeps near, and mostly lie far from the one before them,
+/// so that no reader of the list finds the next one where it reads already.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_is_spread(values: ManuallyDrop<List<Reference>>) -> bool {
+    const LOOKS: usize = 16;
+    let places: &[Reference] = &values;
+    let is_far =
+        |run: &[Reference]| matches!(run, [one, next, ..] if one.0.addr().get().abs_diff(next.0.addr().get()) > FAR);
+
+    places.len() >= LONG && places.chunks_exact(places.len() / LOOKS).filter(|run| is_far(run)).count() * 2 > LOOKS
+}
+
+const FAR: usize = 4096;
+const LONG: usize = 4096;
+
 /// The functions that make a `List` ahead of the elements code adds to it one by one, and that give back the room it has
 /// too much of. Room nothing was written to takes no memory where the system gives it page by page.
 macro_rules! rooms {

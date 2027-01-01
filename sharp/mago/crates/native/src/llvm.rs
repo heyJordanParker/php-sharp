@@ -72,6 +72,7 @@ use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
 
+mod ahead;
 mod any;
 mod borrow;
 mod called;
@@ -571,6 +572,7 @@ fn emit<'context>(
         turns::with_turns,
         called::with_called,
         single::with_single,
+        ahead::with_ahead,
     ] {
         program = change(program);
     }
@@ -5647,6 +5649,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     return Err(Failure::new("the code point of other than one character"));
                 };
                 self.letter_point(letter)?
+            }
+            Expression::Runtime(ahead::AHEAD, _, arguments) => {
+                self.ask_ahead(arguments)?;
+                return Ok(None);
             }
             Expression::Runtime(measured::LENGTH, _, arguments) if measured::is_plain(arguments) => {
                 let [text, encoding] = arguments.as_slice() else {
