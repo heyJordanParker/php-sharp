@@ -1,5 +1,6 @@
 use mago_codex::context::ScopeContext;
 use mago_codex::ttype::wrap_atomic;
+use mago_database::script::is_of_a_package;
 use mago_word::Word;
 use mago_word::concat_word;
 use mago_word::word;
@@ -153,13 +154,15 @@ fn check_to_string(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, nam
 
 /// Warns on a PHP# method named out of camel case, spec section 24, unless it keeps a parent's name: a plain PHP class's
 /// or interface's, or a PHP# interface's, which takes no `override`. The constructor, the one method without a return
-/// type, carries its class's name, and semantics reports a `__Something__` name.
+/// type, carries its class's name, and semantics reports a `__Something__` name. What a package from npm exports keeps
+/// the package's own name.
 fn check_method_name(method: &Method<'_>, context: &mut Context<'_, '_>, block_context: &BlockContext<'_>) {
     let name = method.name.value;
     if !context.dialect.is_sharp()
         || method.return_type_hint.is_none()
         || name.starts_with(b"__")
         || mago_casing::is_camel_case(name)
+        || is_of_a_package(&context.source_file.name)
         || block_context
             .scope
             .get_class_like()

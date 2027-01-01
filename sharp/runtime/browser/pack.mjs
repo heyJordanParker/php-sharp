@@ -209,6 +209,8 @@ const declare = async () => {
 
   const flat = (type) => type.isUnion() ? type.types.flatMap(flat) : type.flags & ts.TypeFlags.TypeParameter ? flat(checker.getBaseConstraintOfType(type) ?? checker.getUnknownType()) : [type]
   const empty = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void
+  // A function with members of its own, as `dayjs` has `extend`, is an object that can be called.
+  const hasMembers = (type) => checker.getPropertiesOfType(type).some((one) => !(one.flags & ts.SymbolFlags.Prototype) && !(one.flags & ts.SymbolFlags.Optional))
   const isDate = (type) => type.symbol?.name === 'Date' && !!type.getProperty('getTimezoneOffset')
   // What the members of a type are, each in the word this file has for it.
   const kinds = (type) => {
@@ -218,7 +220,7 @@ const declare = async () => {
         : one.flags & ts.TypeFlags.NumberLike ? 'number'
           : one.flags & ts.TypeFlags.BooleanLike ? 'bool'
             : isDate(one) ? 'date'
-              : one.getCallSignatures().length ? 'function' : 'other'))
+              : one.getCallSignatures().length && !hasMembers(one) ? 'function' : 'other'))
     return { empty: some.length < all.length || some.length === 0, none: some.length === 0, names, some }
   }
   const optional = (type, may) => !may ? type : type.includes('|') ? `(${type})?` : `${type}?`
@@ -369,7 +371,7 @@ const declare = async () => {
   }
 
   // The functions the app's code calls.
-  const asks = new Map()
+  const asks = new Map(), exportsUsed = new Map()
   for (const one of called) {
     const held = asks.get(one.import) ?? { from: one.from, members: new Map() }
     for (const [name, at, given] of one.members) {
@@ -380,17 +382,17 @@ const declare = async () => {
     asks.set(one.import, held)
   }
   const place = program.getSourceFile(join(work, 'modules.ts'))
-  // The one of a function's signatures that takes each call of the app's, and asks for the least.
-  const signatureOf = (type, calls) => {
+  // The signatures of a function, or of a class, that take each call of the app's, the one that asks for the least first.
+  const signaturesOf = (type, calls) => {
     const needs = (signature) => signature.minArgumentCount ?? 0
     const most = (signature) => signature.getParameters().some((one) => one.valueDeclaration?.dotDotDotToken) ? Infinity : signature.getParameters().length
-    const all = type?.getCallSignatures() ?? []
+    const plain = type?.getCallSignatures() ?? [], all = plain.length ? plain : type?.getConstructSignatures() ?? []
     const fit = calls ? all.filter((one) => needs(one) <= calls[0] && most(one) >= calls[1]) : all
-    return (fit.length ? fit : all).toSorted((one, two) => needs(one) - needs(two))[0]
+    return (fit.length ? fit : all).toSorted((one, two) => needs(one) - needs(two))
   }
   for (const [path, { from, members }] of asks) {
     const statement = place.statements[modules.findIndex((one) => one.module === from.module)]
-    let holder = checker.getSymbolAtLocation(statement.moduleSpecifier), reach = `JsValue.package("${from.module}")`
+    const holder = checker.getSymbolAtLocation(statement.moduleSpecifier), whole = `JsValue.package("${from.module}")`
     const symbols = new Map((holder ? checker.getExportsOfModule(holder) : []).map((one) => [one.name, one]))
     if (holder?.exports?.has('export=') && !symbols.has('default')) {
       const defaults = program.getSourceFile(join(work, 'defaults.ts'))
@@ -398,16 +400,41 @@ const declare = async () => {
       symbols.set('default', checker.getSymbolAtLocation(defaults.statements.find((one) => one.declarationList?.declarations[0].name.text === made).declarationList.declarations[0].name))
     }
     const lines = []
+    const exported = exportsUsed.get(from.module) ?? new Set()
+    exportsUsed.set(from.module, exported)
+    // An import that names an export has that export's members. One of a package has the package's exports, and then the
+    // members of its default export.
+    const typeOf = (name) => symbols.has(name) ? checker.getTypeOfSymbolAtLocation(symbols.get(name), place) : undefined
+    const own = from.name && (symbols.has(from.name) ? from.name : same([...symbols.keys()], from.name))
+    if (from.name && !own && symbols.size) {
+      const { file, at } = [...members.values()][0]
+      wrong(file, at, `\`${from.module}\` has no \`${from.name}\`.${closest(from.name, [...symbols.keys()])}`)
+      continue
+    }
     for (const [member, { at, file, given: calls }] of members) {
-      const symbol = symbols.get(member)
-      if (!symbol && symbols.size) { wrong(file, at, `\`${from.module}\` has no \`${member}\`.${closest(member, [...symbols.keys()])}`); continue }
+      let symbol = own ? undefined : symbols.get(member), reach = whole, base = own
+      if (!symbol) {
+        base ??= symbols.has('default') && checker.getPropertyOfType(typeOf('default'), member) ? 'default' : undefined
+        symbol = base && checker.getPropertyOfType(typeOf(base), member)
+        if (base) reach = `${whole}.get("${base}")`
+      }
+      if (!symbol && symbols.size) {
+        const names = own ? checker.getPropertiesOfType(typeOf(own)).map((one) => one.name) : [...symbols.keys()]
+        wrong(file, at, `\`${own ? from.short : from.module}\` has no \`${member}\`.${closest(member, names)}`)
+        continue
+      }
+      exported.add(base ?? member)
       const type = symbol && checker.getTypeOfSymbolAtLocation(symbol, place)
-      const signature = signatureOf(type, calls)
+      const fitting = signaturesOf(type, calls)
+      // What the app never calls is a value, unless it is a function and no more, which the app may pass on.
+      const signature = calls || type && !hasMembers(type) && type.getCallSignatures().length ? fitting[0] : undefined
+      const constructs = signature && !type.getCallSignatures().length
+      const invoked = (given) => constructs ? `${reach}.get("${member}").make(${given})` : `${reach}.call("${member}", ${given})`
       if (!signature && calls) {
         // No type says what it takes, so it takes what the app gives it.
         const types = Array.from({ length: calls[1] }, (_, at) => letters(at))
         const taken = types.map((type, at) => at < calls[0] ? `${type} given${at + 1}` : `JsValue? given${at + 1} = null`)
-        lines.push(`    public static JsValue ${member}${calls[0] ? `<${types.slice(0, calls[0]).join(', ')}>` : ''}(${taken.join(', ')}) => ${reach}.call("${member}", [${types.map((_, at) => `given${at + 1}`).join(', ')}]);`)
+        lines.push(`    public static JsValue ${member}${calls[0] ? `<${types.slice(0, calls[0]).join(', ')}>` : ''}(${taken.join(', ')}) => ${invoked(`[${types.map((_, at) => `given${at + 1}`).join(', ')}]`)};`)
         continue
       }
       if (!signature) { lines.push(`    public static JsValue ${member} => ${reach}.get("${member}");`); continue }
@@ -417,8 +444,12 @@ const declare = async () => {
       const dated = () => date ??= (types.push('TDate'), 'TDate')
       const taken = [], given = [], before = []
       for (const [index, parameter] of signature.getParameters().entries()) {
+        // What no call of the app's gives stays out, since many a package tells `null` from nothing.
+        if (calls && index >= calls[1]) break
         const declaration = parameter.valueDeclaration, local = identifier(parameter.name)
-        const found = kinds(checker.getTypeOfSymbolAtLocation(parameter, place))
+        // Each of the signatures that take the call may ask for another type here.
+        const asked = fitting.map((one) => one.getParameters()[index]).filter(Boolean).map((one) => kinds(checker.getTypeOfSymbolAtLocation(one, place)))
+        const found = { empty: asked.some((one) => one.empty), none: asked.every((one) => one.none), names: new Set(asked.flatMap((one) => [...one.names])), some: asked.flatMap((one) => one.some) }
         if (declaration?.dotDotDotToken) { taken.push(`List<${fresh()}> ${local}`); given.push(null, local); continue }
         // What each call of the app's gives is asked for, whatever the package can do without.
         const always = index < (calls?.[0] ?? 0)
@@ -440,11 +471,12 @@ const declare = async () => {
         given.push(local)
       }
       const rest = given.indexOf(null)
-      const list = rest < 0 ? `[${given.join(', ')}]` : `Packages.spread([${given.slice(0, rest).join(', ')}], ${given[rest + 1]})`
-      const returned = checker.getReturnTypeOfSignature(signature)
-      const promised = returned.symbol?.name === 'Promise' ? checker.getTypeArguments(returned)[0] : undefined
-      const gives = kinds(promised ?? returned)
-      const call = `${reach}.call("${member}", ${list})${promised ? '.settled()' : ''}`
+      const list = rest < 0 ? calls?.[0] === given.length ? `[${given.join(', ')}]` : `Packages.shown([${given.join(', ')}], ${calls?.[0] ?? 0})` : `Packages.spread([${given.slice(0, rest).join(', ')}], ${given[rest + 1]})`
+      const settled = (type) => type.symbol?.name === 'Promise' ? checker.getTypeArguments(type)[0] : undefined
+      const returns = fitting.map((one) => checker.getReturnTypeOfSignature(one)), promised = returns.every(settled)
+      const answers = returns.map((one) => kinds(promised ? settled(one) : one))
+      const gives = { empty: answers.some((one) => one.empty), none: answers.every((one) => one.none), names: new Set(answers.flatMap((one) => [...one.names])) }
+      const call = `${invoked(list)}${promised ? '.settled()' : ''}`
       const answered = promised ? `(await ${call})` : call
       const head = (gives) => `    public static ${promised ? 'async ' : ''}${gives} ${member}${types.length ? `<${types.join(', ')}>` : ''}(${taken.join(', ')})`
       if (gives.none) { lines.push(`${head('void')}\n    {\n        ${promised ? 'await ' : ''}${call};\n    }`); continue }
@@ -466,7 +498,7 @@ const declare = async () => {
       module: tag.from.module, exported: tag.exported, by: tag.framework,
       views: [...new Set(sound.filter((one) => keyOf(one) === keyOf(tag)).map(({ file }) => file))].sort(),
     }])),
-    modules: Object.fromEntries([...asks.values()].map(({ from, members }) => [from.module, [...members.keys()]])),
+    modules: Object.fromEntries([...exportsUsed].map(([module, names]) => [module, [...names]])),
   }
 }
 

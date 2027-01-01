@@ -36,7 +36,7 @@ Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and
 Goes to: the project with the package in sharp.toml and sharp.lock.
 
 ## Add a package from npm
-Sees: `sharp add npm:react-day-picker` prints "Added npm:react-day-picker ^9.11 to sharp.toml." and "Installed 12 packages.", and exits 0. A package written in another framework adds that framework too.
+Sees: `sharp add npm:react-day-picker` prints "Added npm:react-day-picker ^9.11 to sharp.toml. Import it as `ReactDayPicker`." and "Installed 12 packages.", and exits 0. A package written in another framework adds that framework too.
 Goes to: the project, whose pages can import `ReactDayPicker`.
 
 ## Add a component of shadcn's

@@ -335,6 +335,10 @@ impl<'program> Front<'program, '_> {
             {
                 (mir::Expression::IsKind(kind, value.clone()), kind)
             }
+            // A type parameter that stands for `Any` takes each value as it is held.
+            Some(Concrete::Value(Type::Mixed)) if matches!(hint, Hint::Identifier(_)) => {
+                return Ok((mir::Expression::Bool(true), *value, Type::Mixed));
+            }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
             }

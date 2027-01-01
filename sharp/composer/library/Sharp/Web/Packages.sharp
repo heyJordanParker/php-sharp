@@ -69,6 +69,17 @@ public static class Packages
         return made;
     }
 
+    // The values a function is called with, without the last ones that a call left out, past the first `least`.
+    public static List<Any?> shown(List<Any?> given, int least)
+    {
+        let count = given.count();
+        while (count > least && given[count - 1] == null) {
+            count--;
+        }
+
+        return given.slice(0, count);
+    }
+
     // The values a function is called with, whose last ones are a list.
     public static List<Any?> spread<T>(List<Any?> first, List<T> rest)
     {

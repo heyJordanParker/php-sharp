@@ -19,6 +19,9 @@ public final class JsValue
     // The value as a `T`. What JavaScript gives is checked against it, as what a server sends is.
     public T to<T>()
     {
+        if (this.held is string|int|float|bool && this.held is T plain) {
+            return plain;
+        }
         if (this is T same) {
             return same;
         }

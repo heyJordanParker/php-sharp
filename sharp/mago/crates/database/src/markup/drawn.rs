@@ -1272,6 +1272,13 @@ impl Emitter<'_> {
             if written == "@key" {
                 continue;
             }
+            if !written.trim_start_matches('@').bytes().all(super::is_name_part) {
+                self.error(
+                    attribute.name.0,
+                    format!("`{written}` is no name of a parameter of `{name}`. Only an element and a package's component take it."),
+                );
+                continue;
+            }
             let value = format!("sharpA{inner}X{}", given.len());
             self.scaffold(attribute.name.0, &format!("        const {value} = "));
             match attribute.value {

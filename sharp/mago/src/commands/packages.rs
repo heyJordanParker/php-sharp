@@ -21,6 +21,7 @@ use mago_database::project::listed_packages;
 use mago_database::project::read_packages;
 use mago_database::project::read_sharp_toml;
 use mago_database::project::this_platform;
+use mago_database::script::namespace_of;
 use mago_database::workspace::Member;
 use mago_database::workspace::Scope;
 use mago_database::workspace::Workspace;
@@ -323,7 +324,13 @@ pub fn add_npm(workspace: &Path, asked: &[NpmAsked], feature: Option<&str>) -> R
         }
     })?;
     for (name, range) in &added {
-        println!("Added {name} {range} to {file}.");
+        // What a page imports the package as, which its name alone doesn't show.
+        let import = if asked.iter().any(|(held, _)| held == name) {
+            format!(" Import it as `{}`.", namespace_of(name))
+        } else {
+            String::new()
+        };
+        println!("Added npm:{name} {range} to {file}.{import}");
     }
     report(&restored);
 

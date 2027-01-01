@@ -12677,6 +12677,8 @@ Add a package with `sharp add npm:<name>`, and import it as a class.
 
 - **A package's namespace is its name, each word with a capital:** `react-day-picker` is `ReactDayPicker`, `@stripe/stripe-js` is `Stripe.StripeJs`, and the part `swiper/react` is `Swiper.React`. An export is a member of it, and the default export is the import itself as a tag, and `default` as a function. `Tabs.Root` is the member `Root` of the export `Tabs`.
 - **A tag of a component takes the component's own names,** `onSelect` and not `@onselect`, and a function call takes the function's parameters. Both are checked against the package's TypeScript types: a wrong name, a wrong text or a missing value is a compile error.
+- **A class and a member of a default export are called like a function:** `Three.BoxGeometry(1, 2, 3)` makes the object, and `Axios.get("/orders")` calls the default export's `get`. An import may name an export, whose members it then has.
+- **Parts of a Svelte or Vue component that need each other go in one file of the app,** as a `.svelte` file with an `Accordion.Root` and its items. Each tag on a page is a component of its own there. Parts written in React work apart, as `<Tabs.Root><Tabs.List>` does.
 - **The app's own components stand in its folders** as `.tsx`, `.jsx`, `.svelte` or `.vue` files: `app/Orders/WeekChart.tsx` is `App.Orders.WeekChart`.
 - **What draws a framework's components is a package too.** `sharp add npm:<name>` adds the one a component needs.
 - **Markup between the tags is the component's content,** PHP#'s own elements with their handlers among it. Markup for another name says `slot="footer"`.

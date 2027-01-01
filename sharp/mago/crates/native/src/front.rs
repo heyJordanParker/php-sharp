@@ -6063,6 +6063,10 @@ impl<'program, 'check> Front<'program, 'check> {
         if found.types.len() > 1 && found.types.iter().all(class) {
             return Some(Concrete::Value(Type::Object));
         }
+        // And one of both holds a value of any type, as the values of `["name": "Ada", "parent": person]` do.
+        if found.types.len() > 1 && found.types.iter().all(|atomic| built_in(atomic) || class(atomic)) {
+            return Some(Concrete::Value(Type::Mixed));
+        }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
 
