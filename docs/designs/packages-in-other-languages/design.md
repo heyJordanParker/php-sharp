@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core with Rust FFI and sharp bindgen (Revision 16)
+# Foreign packages: one C ABI core with Rust FFI and sharp bindgen (Revision 17)
 
 ## Request
 
@@ -8,7 +8,7 @@
 > Approve
 > (Architect, 01-01)
 
-This design keeps one universal C ABI boundary for C, C++ `extern "C"`, Rust `staticlib`/`cdylib`, and Go `c-archive`, switches precedent from Zig `@cImport` to **Rust FFI (`extern "C"` + `Pointer<T>` + `sharp bindgen`)**, completes the `Sharp.Interop` primitive set, and fixes the Linux static musl, Rust `staticlib`, and Go `c-archive` linker collisions.
+One universal C ABI boundary for C, C++ `extern "C"`, Rust `staticlib`/`cdylib`, and Go `c-archive` via **Rust FFI (`extern "C"` + `Sharp.Interop` + `sharp bindgen`)**.
 
 ## Related requests
 
@@ -40,13 +40,13 @@ C ABI is the only portable cross-compiler native ABI, and parsing host C headers
 
 One mechanism for every native foreign language: **Rust FFI precedent (`extern "C"` + `Sharp.Interop` primitives + `sharp bindgen <header.h>`)**.
 
-1. **Explicit C ABI + `sharp bindgen`:** `sharp` compiles `extern "C"` declarations directly in MIR/LLVM with zero `libclang` in `sharp build`. `sharp bindgen <header.h>` (using bundled Clang from `sharp/llvm/build` or system `clang`) generates editable `.sharp` bindings once so developers write no manual wrappers and handle C macros cleanly.
+1. **Explicit C ABI + `sharp bindgen`:** Body-less `public static extern "C"` methods inside a class carry exact C ABI widths via `Sharp.Interop` parameter/return types (no stringly-typed signature DSL). Optional `[Native(symbol:, library:, variadic:)]` handles symbol aliasing, library pinning, and variadic C functions (calling a variadic C function without `variadic: true` is a compile error). `sharp bindgen <header.h>` loads system `libclang` via `dlopen` (clear install error when absent) and generates editable `.sharp` bindings once.
 2. **`Sharp.Interop` primitives and safety boundary:**
    - `Pointer<T>`, `Pointer<T>?`, opaque marker types (`Pointer<Sqlite3>`), `allocate`, `allocateZeroed`, `free`, `offset`/`[i]`, `fromAddress`, `cast<U>`.
-   - Fixed-width C scalars (`Int8`..`UInt64`, `Float32`, `Float64`, `USize`, `ISize`), C-layout struct/union access through `Pointer<CStruct>` + `sizeof<T>()`/`alignof<T>()` (keeping PHP# `struct`s immutable), non-capturing `CFunction<...>` callbacks, `Bytes.withPointer(...)`, `text(len)`/`bytes(len)`/`cString()`, and `#define` constants.
+   - Fixed-width C scalars (`Int8`..`UInt64`, `Float32`, `Float64`, `USize`, `ISize`), `[CStruct]` field access through `Pointer<CStruct>` + `sizeof<T>()`/`alignof<T>()` (keeping PHP# `struct`s immutable), non-capturing `CFunction<...>` callbacks, `Bytes.withPointer(...)`, `text(len)`/`bytes(len)`/`cString()`/`CString`, and `#define` constants.
    - Imported C functions default to `uses any` (narrowable via `extern`) so C calls never enter pure functions or Z3 laws; thin wrappers expose `Disposable`.
 3. **Sound linking in `link.rs`:**
-   - Vendored C `sources` compile against our bundled musl sysroot on Linux (static single binary) and system SDK on macOS; `pkg-config` system libs on Linux switch that binary to dynamic host libc.
+   - Vendored C `sources` compile with system `clang --target=<arch>-linux-musl --sysroot=<bundled-musl-sysroot> -c` using bundled musl 1.2.5 `include/` headers (~300 KB beside `musl/libc.a`, staying static) on Linux and system SDK on macOS; `pkg-config` system libs on Linux switch that binary to dynamic host libc.
    - Rust `staticlib` forwards `--target`, `rustc --print native-static-libs`, and `panic = "abort"`, and localizes non-exported symbols (or links `cdylib`) to prevent `__rust_alloc`/`rust_eh_personality` clashes with `sharp-runtime`.
    - Go `-buildmode=c-archive` adds C struct-by-value ABI lowering (`GoString`/`GoSlice`), enforces one Go runtime per binary, uses musl `CC` on static Linux, links macOS frameworks, and verifies `SIGURG`/`SIGSEGV` coexistence.
 4. **Transitive target wall:** Analyzer traces calls transitively from server and browser WASM (`csr`/`ssr`) entry points so C calls stay on the server and npm calls stay in the browser.
@@ -251,7 +251,7 @@ none
   - sharp.toml, the project's settings.
     - `cores` and `limit` of a task.
   - .sharp/, the compiled project the runtime reads.
-+ - `Sharp.Interop`: `Pointer<T>`, `CFunction<...>`, fixed-width C scalars, `sizeof<T>()`, `alignof<T>()`, `Bytes.withPointer(...)`.
++ - `Sharp.Interop`: `[Native(symbol:, library:, variadic:)]`, `[CStruct]`, `Pointer<T>`, `CString`, `CFunction<...>`, fixed-width C scalars, `sizeof<T>()`, `alignof<T>()`, `Bytes.withPointer(...)`.
 ```
 
 ### Depends on
@@ -280,6 +280,6 @@ On macOS and Linux CI runners, all three verification checks pass with native ca
 
 ## Revisions
 
-- 16: Switched precedent from Zig `@cImport` to Rust FFI + `sharp bindgen`, added complete `Sharp.Interop` primitives and effect containment, fixed Linux static musl vs dynamic `pkg-config`, Rust `staticlib` symbol localization, and Go `c-archive` contracts, and removed stale `@rendermode` and phantom paths.
-- 15: Replaced legacy crate paths.
-- 11 to 14: Reset from Rev 10 (raw C++, `rustdoc` JSON, runtime borrow-checker, `conda-forge`) to single C ABI core.
+- 17: Settled `public static extern "C"` class-method syntax, `[Native(symbol:, library:, variadic:)]` (compile error on undeclared variadics), system `libclang`/`clang` `dlopen`, and bundled musl 1.2.5 `include/` headers.
+- 16: Switched to Rust FFI + `sharp bindgen`, `Sharp.Interop` primitives, effect containment, and Linux/Rust/Go link contracts.
+- 11 to 15: Reset from Rev 10 to single C ABI core.
