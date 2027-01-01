@@ -1,0 +1,26 @@
+namespace Sharp.Text.Markdown;
+
+import Sharp.Internal;
+
+extern Internal.markdownHtml uses none;
+extern Internal.markdownPlainText uses none;
+
+public static class Markdown
+{
+    public static string toHtml(string markdown, MarkdownOptions? options = null)
+    {
+        const chosen = options ?? new MarkdownOptions();
+
+        return Internal.markdownHtml(
+            markdown,
+            (chosen.allowRawHtml ? 1 : 0)
+            | (chosen.allowUnsafeLinks ? 2 : 0)
+            | (chosen.tables ? 4 : 0)
+            | (chosen.strikethrough ? 8 : 0)
+            | (chosen.taskLists ? 16 : 0)
+            | (chosen.autolinks ? 32 : 0),
+        );
+    }
+
+    public static string toPlainText(string markdown) => Internal.markdownPlainText(markdown);
+}

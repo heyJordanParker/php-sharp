@@ -1,0 +1,13 @@
+namespace Sharp.Text.Markdown;
+
+public struct MarkdownOptions
+{
+    public MarkdownOptions(
+        public bool allowRawHtml { get; } = false,
+        public bool allowUnsafeLinks { get; } = false,
+        public bool tables { get; } = true,
+        public bool strikethrough { get; } = true,
+        public bool taskLists { get; } = true,
+        public bool autolinks { get; } = true,
+    ) {}
+}

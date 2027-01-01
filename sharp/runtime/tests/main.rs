@@ -26,6 +26,7 @@ mod intl;
 mod json;
 mod layout;
 mod letters;
+mod markdown;
 mod math;
 mod mbstring;
 mod memory;

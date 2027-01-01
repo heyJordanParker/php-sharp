@@ -324,6 +324,18 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: PROBLEMS,
             missing: false,
         }),
+        b"markdownHtml" => Some(Builtin {
+            symbol: "sharp_markdown_html",
+            parameters: &[Type::Text, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"markdownPlainText" => Some(Builtin {
+            symbol: "sharp_markdown_plain_text",
+            parameters: &[Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
         b"compare" => Some(Builtin {
             symbol: "sharp_compare",
             parameters: &[Type::Mixed, Type::Mixed],

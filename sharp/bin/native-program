@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents markdown collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4810,6 +4810,187 @@ card 4242
 card 4242
 OUTPUT
 echo "The native program's YAML and TOML ran as expected."
+}
+
+# `Markdown` reads CommonMark and GFM as HTML and as plain text, in a program and in the tests of `sharp test`.
+markdown() {
+cd "$project"
+"$sharp" new console markdown-app
+cd markdown-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Markdown.Markdown;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const post =
+            "# Tom &amp; Jo\n\n- [x] **done**\n- ~~old~~ www.a.example\n\n| a | b |\n| - | -: |\n| 1 | <b>2</b> |\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n";
+        this.console.writeLine(Markdown.toHtml(post));
+        this.console.writeLine(Markdown.toPlainText(post));
+    }
+}
+SHARP
+cat > tests/MarkdownTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Text.Markdown.Markdown;
+import Sharp.Text.Markdown.MarkdownOptions;
+
+public class MarkdownTests
+{
+    [Test]
+    public void headingsAndParagraphs()
+    {
+        Expect.that(Markdown.toHtml("# One\n\nTwo\n---\n\na\nb\n") == "<h1>One</h1>\n<h2>Two</h2>\n<p>a\nb</p>\n");
+    }
+
+    [Test]
+    public void lists()
+    {
+        Expect.that(
+            Markdown.toHtml("- a\n  1. b\n\n3. c\n")
+            == "<ul>\n<li>a\n<ol>\n<li>b</li>\n</ol>\n</li>\n</ul>\n<ol start=\"3\">\n<li>c</li>\n</ol>\n",
+        );
+    }
+
+    [Test]
+    public void fencedCode()
+    {
+        Expect.that(
+            Markdown.toHtml("```php\n<?= \"*a*\" ?>\n```\n")
+            == "<pre><code class=\"language-php\">&lt;?= \"*a*\" ?&gt;\n</code></pre>\n",
+        );
+    }
+
+    [Test]
+    public void tables()
+    {
+        const table = "| a | b |\n| --- | :-: |\n| 1 | *2* |\n";
+        Expect.that(
+            Markdown.toHtml(table)
+            == "<table><thead><tr><th>a</th><th style=\"text-align: center\">b</th></tr></thead><tbody>\n<tr><td>1</td><td style=\"text-align: center\"><em>2</em></td></tr>\n</tbody></table>\n",
+        );
+        Expect.that(!Markdown.toHtml(table, new MarkdownOptions(tables: false)).contains("<table>"));
+    }
+
+    [Test]
+    public void strikethrough()
+    {
+        Expect.that(Markdown.toHtml("~~a~~") == "<p><del>a</del></p>\n");
+        Expect.that(Markdown.toHtml("~~a~~", new MarkdownOptions(strikethrough: false)) == "<p>~~a~~</p>\n");
+    }
+
+    [Test]
+    public void taskLists()
+    {
+        Expect.that(
+            Markdown.toHtml("- [ ] a\n- [x] b\n")
+            == "<ul>\n<li><input disabled=\"\" type=\"checkbox\"/>\na</li>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\"/>\nb</li>\n</ul>\n",
+        );
+        Expect.that(
+            Markdown.toHtml("- [x] b\n", new MarkdownOptions(taskLists: false)) == "<ul>\n<li>[x] b</li>\n</ul>\n",
+        );
+    }
+
+    [Test]
+    public void autolinks()
+    {
+        Expect.that(
+            Markdown.toHtml("See www.a.example, https://b.example/__c__ and d@e.example.")
+            == "<p>See <a href=\"http://www.a.example\">www.a.example</a>, <a href=\"https://b.example/__c\">https://b.example/__c</a>__ and <a href=\"mailto:d@e.example\">d@e.example</a>.</p>\n",
+        );
+        Expect.that(
+            Markdown.toHtml("www.a.example", new MarkdownOptions(autolinks: false)) == "<p>www.a.example</p>\n",
+        );
+    }
+
+    [Test(arguments: [
+        "<script>alert(1)</script>",
+        "<img src=x onerror=alert(1)>",
+        "a <img src=x onerror=alert(1)>",
+        "[click](javascript:alert(1))",
+        "[click](JaVa&#10;ScRiPt&colon;alert(1))",
+        "![click](data:text/html,x)",
+        "<vbscript:x>",
+        "[a][b]\n\n[b]: javascript:alert(1)",
+    ])]
+    public void aVisitorRunsNoScript(string text)
+    {
+        const html = Markdown.toHtml(text).lowercase();
+        Expect.that(!html.contains("<script") && !html.contains("<img") && !html.contains("<a "));
+    }
+
+    [Test]
+    public void anAppAllowsItsOwnHtmlAndLinks()
+    {
+        const html = "<div class=\"a\">b</div>\n";
+        Expect.that(Markdown.toHtml(html) == "");
+        Expect.that(Markdown.toHtml(html, new MarkdownOptions(allowRawHtml: true)) == html);
+        Expect.that(
+            Markdown.toHtml("[a](javascript:b)", new MarkdownOptions(allowUnsafeLinks: true))
+            == "<p><a href=\"javascript:b\">a</a></p>\n",
+        );
+    }
+
+    [Test]
+    public void plainText()
+    {
+        Expect.that(
+            Markdown.toPlainText(
+                "# Tom &amp; Jo\n\n*One*\ntwo <b>three</b>.\n\n- a\n- [x] [b](https://c.example)\n\n| d | e |\n| - | - |\n| 1 | 2 |\n\n```\n  f\n```\n",
+            ) == "Tom & Jo\n\nOne two three.\n\na\nb\n\nd e\n1 2\n\n  f",
+        );
+        Expect.that(Markdown.toPlainText("") == "");
+    }
+}
+SHARP
+"$sharp" debug native "$project/markdown" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/markdown" > markdown.out
+diff - markdown.out <<'OUTPUT'
+<h1>Tom &amp; Jo</h1>
+<ul>
+<li><input disabled="" type="checkbox" checked=""/>
+<strong>done</strong></li>
+<li><del>old</del> <a href="http://www.a.example">www.a.example</a></li>
+</ul>
+<table><thead><tr><th>a</th><th style="text-align: right">b</th></tr></thead><tbody>
+<tr><td>1</td><td style="text-align: right">2</td></tr>
+</tbody></table>
+<p>click</p>
+
+Tom & Jo
+
+done
+old www.a.example
+
+a b
+1 2
+
+click
+OUTPUT
+"$sharp" debug native "$project/markdown-tests" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local test tests=()
+for test in $(sed -n 's/^    public void \([a-zA-Z]*\)(.*/\1/p' tests/MarkdownTests.sharp); do
+  tests+=("\"Tests\\\\MarkdownTests::$test\"")
+done
+(IFS=,; printf '[%s]' "${tests[*]}") > list.json
+SHARP_TEST_LIST=list.json "$project/markdown-tests" run 0 1 > tests.out
+# Each test that held gives one line with no failure, and the eight texts of a visitor one each.
+if [[ "$(grep -c '"failure":null' tests.out)" != $((${#tests[@]} + 7)) ]] || grep '"failure":"' tests.out; then
+  cat tests.out >&2
+  exit 1
+fi
+echo "The native program's Markdown and its tests ran as expected."
 }
 
 # A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.

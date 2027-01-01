@@ -5210,6 +5210,16 @@ Ip.toBinary("::1").length();               // 16
 
 PHP's backtick shell execution is removed, and so is `shell_exec()`. A program runs through `Process.run(program, arguments)` (section 29), which takes its arguments as a list, so no shell reads them.
 
+### Markdown
+
+`Markdown.toHtml(text)` gives the HTML of a Markdown text, and `Markdown.toPlainText(text)` what a reader sees of it. Both stand in `Sharp.Text.Markdown`.
+
+**`Markdown.toHtml` reads CommonMark, and GFM's tables, strikethrough, task lists and autolinks.** Each of the four has a field of `MarkdownOptions` that turns it off, so `Markdown.toHtml(text, new MarkdownOptions(tables: false))` reads no table: `tables`, `strikethrough`, `taskLists` and `autolinks`. An autolink is a bare address in a text, such as `www.example.com`, `https://example.com` or `me@example.com`.
+
+**The HTML is safe for a text a visitor wrote.** Raw HTML is left out, a tag inside a paragraph on its own and a block of HTML whole, so `a <b>b</b>` gives `<p>a b</p>`, and `<script>alert(1)</script>` gives nothing. A link or an image whose address has the scheme `javascript`, `vbscript` or `data` leaves only its text, so `[click](javascript:alert(1))` gives `<p>click</p>`. `new MarkdownOptions(allowRawHtml: true)` keeps the HTML, and `new MarkdownOptions(allowUnsafeLinks: true)` keeps the links, for a text the app wrote itself.
+
+**`Markdown.toPlainText` leaves the syntax and the raw HTML out,** for a search index, a preview or an email, and writes each entity as its character. A blank line stands between two blocks, each item of a list and each row of a table has a line, and a space stands between two cells, so `"# Tom &amp; Jo\n\n- **a**\n- [b](https://example.com)"` gives `"Tom & Jo\n\na\nb"`. Both are in the native build alone.
+
 ## 19. Equality, comparison and operators
 
 Compare strings, numbers, enums, structs and collections with `==`. A class has `==` only when it or a parent declares `operator ==` with `hash()`.
@@ -7382,6 +7392,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 **The standard library lives under one root, `Sharp`,** with one standard library namespace per domain:
 
 - `Sharp.Text` holds the members of `string`, `Regex` and `Html`.
+- `Sharp.Text.Markdown` holds `Markdown` and `MarkdownOptions`.
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess`, `PosixSignal` and `Environment`.

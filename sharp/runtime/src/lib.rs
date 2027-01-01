@@ -52,6 +52,7 @@ pub mod json;
 pub mod layout;
 pub mod library;
 pub mod listed;
+pub mod markdown;
 pub mod math;
 pub mod mbstring;
 pub mod memory;

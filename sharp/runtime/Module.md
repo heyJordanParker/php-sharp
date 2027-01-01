@@ -3,7 +3,7 @@
 The library every native PHP# executable links. No released sharp links one yet.
 
 ## Public API
-- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`. Beside them, `document` reads YAML and TOML into the tree `json` reads, with each value's line and column, and writes a stored form as either.
+- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `password`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `normalizer`, `var`, `ini`, `ini_file`, `memory`, `version`, `scan`, `signal`, `socket`, `syslog`, `iconv`, `idn`, `grapheme` and `array`. Beside them, `document` reads YAML and TOML into the tree `json` reads, with each value's line and column, and writes a stored form as either, and `markdown` writes a Markdown text as HTML or as plain text.
 - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
 - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object, whose count is atomic, so any thread may hold a value, and `shared` the value that variables hold together, as PHP's reference.
 - What compiled code and interpreted code find each other by: `names` declares a function, a class and its methods, and calls one by its name, and `names::Run` gives a run of a text on one thread names of its own.
@@ -28,4 +28,5 @@ The library every native PHP# executable links. No released sharp links one yet.
 - `sharp-yaml`, PHP#'s YAML 1.2 reader on saphyr-parser, which `sharp.lock` shares.
 - serde-saphyr's serializer, which writes `Yaml.encode`.
 - toml, the crate `sharp` builds with, which reads and writes `Toml`.
+- pulldown-cmark, which reads `Markdown`'s CommonMark and GFM and writes its HTML.
 - libmbfl and php_unicode.c, the copies PHP's engine compiles in ext/mbstring.

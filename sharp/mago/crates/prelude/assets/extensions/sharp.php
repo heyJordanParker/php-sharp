@@ -361,6 +361,18 @@ function tomlEncode(mixed $value): string {}
 function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
 
 /**
+ * The HTML of the Markdown text `$markdown`. `$options` is the sum of 1 to keep raw HTML, 2 to keep a link that runs
+ * script, 4 for tables, 8 for strikethrough, 16 for task lists and 32 for autolinks. The standard library's
+ * `Markdown.toHtml` writes by it.
+ */
+function markdownHtml(string $markdown, int $options): string {}
+
+/**
+ * The text a reader sees of the Markdown text `$markdown`. The standard library's `Markdown.toPlainText` writes by it.
+ */
+function markdownPlainText(string $markdown): string {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name
