@@ -1,4 +1,4 @@
-namespace Sharp.IO.Storage;
+namespace Sharp.Cloud.Aws;
 
 public struct SigningVector
 {

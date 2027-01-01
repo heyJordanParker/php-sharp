@@ -1,0 +1,87 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.Json;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Hash;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// One service of AWS at one region: it signs each request with the credentials its provider gives, and sends it.
+internal final class AwsService
+{
+    internal string host => `${this.service}.${this.region}.amazonaws.com`;
+
+    public AwsService(
+        private Http http,
+        private Clock clock,
+        private AwsCredentialProvider credentials,
+        private string region,
+        private string service,
+    ) {
+        if (global.preg_match("/\\A[A-Za-z0-9-]+\\z/", region) != 1) {
+            throw new ArgumentException(`AwsService: "${region}" is no region`);
+        }
+    }
+
+    // The answer of a request that succeeded, or why it did not.
+    internal async Result<HttpResponse, AwsError> send(
+        string path,
+        string contentType,
+        Bytes body,
+        string? target = null,
+        Duration? timeout = null,
+    ) {
+        const credentials = try await this.credentials.credentials();
+        const hash = Hash.sha256(body);
+        List<[string name, string value]> headers = [["host", this.host], ["content-type", contentType]];
+        if (target != null) {
+            headers.add(["x-amz-target", target]);
+        }
+        Map<string, string> signed = [:];
+        for (const [name, value] of new AwsSignature(credentials, this.region, this.service).headers(
+            "POST",
+            path,
+            [],
+            headers,
+            hash,
+            this.clock.now(),
+        )) {
+            if (name != "host") {
+                signed[name] = value;
+            }
+        }
+        try {
+            const answer =
+                await this.http.send(
+                    new HttpRequest(HttpMethod.Post, `https://${this.host}${path}`, signed, body, timeout),
+                );
+
+            return answer.successful ? Result.Ok(answer) : Result.Err(AwsService.refused(answer));
+        } catch (IOException failure) {
+            return Result.Err(AwsError.Network(`${this.host} gave no answer: ${failure.getMessage()}`));
+        }
+    }
+
+    private static AwsError refused(HttpResponse answer)
+    {
+        const text = answer.body.toText();
+        if (AwsXml.text(text, "Code") is string code) {
+            return AwsError.Refused(answer.status, code, AwsXml.text(text, "Message") ?? "no message");
+        }
+        if (Json.parse<AwsFailure>(text).ok() is AwsFailure failure) {
+            const type = failure.type ?? failure.code ?? "no code";
+            const at = type.lastIndexOf("#");
+
+            return AwsError.Refused(
+                answer.status,
+                at == null ? type : type.substring(at + 1),
+                failure.message ?? failure.capitalMessage ?? "no message",
+            );
+        }
+
+        return AwsError.Refused(answer.status, "no code", "no message");
+    }
+}

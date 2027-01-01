@@ -1,0 +1,41 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Net.Http;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+import Sharp.Testing.FakeClock;
+import Sharp.Time.Instant;
+
+// What the tests of every client share: the keys AWS's documentation uses, a clock at the time its examples sign at, and
+// answers as AWS gives them.
+public final class AwsFixtures
+{
+    public const string KEY = "AKIAIOSFODNN7EXAMPLE";
+
+    public const string SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+    // 2013-05-24T00:00:00Z.
+    public const int AT = 1_369_353_600;
+
+    public static AwsCredentials credentials() =>
+        new AwsCredentials(AwsFixtures.KEY, new Secret<string>(AwsFixtures.SECRET));
+
+    public static FakeClock clock() => new FakeClock(new Instant(AwsFixtures.AT));
+
+    public static HttpResponse json(string body, int status = 200) =>
+        new HttpResponse(status, ["content-type" : ["application/x-amz-json-1.0"]], body.toBytes());
+
+    // Whether two texts are one JSON value, whatever the order of an object's keys.
+    public static bool sameJson(string a, string b) =>
+        Json.parse<JsonValue>(a).unwrap() == Json.parse<JsonValue>(b).unwrap();
+
+    public static string authorization(HttpRequest request) => request.headers["authorization"] ?? "";
+
+    public static AwsError? failure<T>(Result<T, AwsError> result) => match (result) {
+            Result.Ok(T value) => null,
+            Result.Err(AwsError error) => error,
+        };
+}

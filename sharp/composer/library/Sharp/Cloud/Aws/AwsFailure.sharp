@@ -1,0 +1,14 @@
+namespace Sharp.Cloud.Aws;
+
+// What the JSON services of AWS put in a refused request's body, each under the key its protocol names.
+internal struct AwsFailure
+{
+    public AwsFailure(
+        [Key("__type")]
+        public string? type { get; },
+        public string? code { get; },
+        public string? message { get; },
+        [Key("Message")]
+        public string? capitalMessage { get; },
+    ) {}
+}

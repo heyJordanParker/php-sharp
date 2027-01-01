@@ -1,0 +1,19 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+
+// An Http that reaches nothing, as one does when the network is down.
+public class FailingHttp : Http
+{
+    public override async HttpResponse get(string url)
+    {
+        throw new IOException("connection reset");
+    }
+
+    public override async HttpResponse send(HttpRequest request)
+    {
+        throw new IOException("connection reset");
+    }
+}

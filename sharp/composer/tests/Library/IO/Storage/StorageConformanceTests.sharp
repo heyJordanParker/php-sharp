@@ -1,5 +1,6 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentials;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.Security.Secret;
@@ -27,8 +28,7 @@ module : Sharp.IO.Storage
         new S3Config(
             "bucket",
             "us-east-1",
-            "mock-key",
-            new Secret<string>(MockS3.SECRET),
+            new AwsCredentials("mock-key", new Secret<string>(MockS3.SECRET)),
             endpoint: "http://127.0.0.1:9000",
             pathStyle: true,
             partSize: MockS3.SMALLEST_PART,

@@ -1,4 +1,4 @@
-namespace Sharp.IO.Storage;
+namespace Sharp.Cloud.Aws;
 
 import Sharp.Encoding.Hex;
 import Sharp.Net.Url;
@@ -8,21 +8,19 @@ import Sharp.Security.Secret;
 import Sharp.Time.Instant;
 
 // AWS Signature Version 4: a pure function of the credentials, the region, the time and the request.
-internal final class AwsSignature
+public final class AwsSignature
 {
     private const string ALGORITHM = "AWS4-HMAC-SHA256";
 
     public AwsSignature(
-        private string accessKeyId,
-        private Secret<string> secretAccessKey,
-        private Secret<string>? sessionToken,
+        private AwsCredentials credentials,
         private string region,
         private string service,
         private bool normalizesPath = false,
     ) {}
 
     // The headers, with those that sign them.
-    internal List<[string name, string value]> headers(
+    public List<[string name, string value]> headers(
         string method,
         string path,
         List<[string name, string value]> query,
@@ -32,11 +30,11 @@ internal final class AwsSignature
     ) {
         let signed = headers;
         signed.add(["x-amz-date", AwsSignature.time(at)]);
-        if (this.sessionToken is Secret<string> token) {
+        if (this.credentials.sessionToken is Secret<string> token) {
             signed.add(["x-amz-security-token", token.value]);
         }
         const canonical = this.canonicalRequest(method, path, query, signed, payloadHash);
-        const credential = `${this.accessKeyId}/${this.scope(at)}`;
+        const credential = `${this.credentials.accessKeyId}/${this.scope(at)}`;
         const names = AwsSignature.signedNames(signed);
         const signature = this.signature(this.stringToSign(canonical, at), at);
         signed.add([
@@ -48,7 +46,7 @@ internal final class AwsSignature
     }
 
     // The query of a presigned URL, whose last pair is its signature.
-    internal string presigned(
+    public string presigned(
         string method,
         string path,
         List<[string name, string value]> query,
@@ -74,11 +72,11 @@ internal final class AwsSignature
     ) {
         let signing = query;
         signing.add(["X-Amz-Algorithm", AwsSignature.ALGORITHM]);
-        signing.add(["X-Amz-Credential", `${this.accessKeyId}/${this.scope(at)}`]);
+        signing.add(["X-Amz-Credential", `${this.credentials.accessKeyId}/${this.scope(at)}`]);
         signing.add(["X-Amz-Date", AwsSignature.time(at)]);
         signing.add(["X-Amz-Expires", `${expires}`]);
         signing.add(["X-Amz-SignedHeaders", AwsSignature.signedNames(headers)]);
-        if (this.sessionToken is Secret<string> token) {
+        if (this.credentials.sessionToken is Secret<string> token) {
             signing.add(["X-Amz-Security-Token", token.value]);
         }
 
@@ -102,7 +100,7 @@ internal final class AwsSignature
 
         return [
             method,
-            StorageArguments.path(resource),
+            AwsSignature.encodePath(resource),
             AwsSignature.canonicalQuery(query),
             fields,
             AwsSignature.signedNames(headers),
@@ -124,7 +122,7 @@ internal final class AwsSignature
     internal Bytes signingKey(Instant at)
     {
         const date = AwsSignature.time(at).substring(0, 8);
-        let key = `AWS4${this.secretAccessKey.value}`.toBytes();
+        let key = `AWS4${this.credentials.secretAccessKey.value}`.toBytes();
         for (const part of [date, this.region, this.service, "aws4_request"]) {
             key = Hex.decode(Hmac.sha256(part.toBytes(), key)).unwrap();
         }
@@ -132,7 +130,7 @@ internal final class AwsSignature
         return key;
     }
 
-    internal static string canonicalQuery(List<[string name, string value]> query)
+    public static string canonicalQuery(List<[string name, string value]> query)
     {
         List<[string name, string value]> encoded = [];
         for (const pair of query) {
@@ -148,6 +146,9 @@ internal final class AwsSignature
         `${AwsSignature.time(at).substring(0, 8)}/${this.region}/${this.service}/aws4_request`;
 
     private static string time(Instant at) => at.toString().substring(0, 19).replace("-", "").replace(":", "") + "Z";
+
+    // The path as a URL writes it, each part percent-encoded.
+    public static string encodePath(string path) => path.split("/").map(part => Url.encode(part)).join("/");
 
     private static string signedNames(List<[string name, string value]> headers) =>
         AwsSignature.names(headers).join(";");

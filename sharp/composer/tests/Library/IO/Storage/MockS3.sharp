@@ -1,5 +1,8 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentials;
+import Sharp.Cloud.Aws.AwsSignature;
+import Sharp.Cloud.Aws.AwsXml;
 import Sharp.Net.Http;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
@@ -95,7 +98,8 @@ public synchronized class MockS3 : Http
         if (host != this.host) {
             return "WrongHost";
         }
-        const signer = new AwsSignature("mock-key", new Secret<string>(MockS3.SECRET), null, "us-east-1", "s3");
+        const signer =
+            new AwsSignature(new AwsCredentials("mock-key", new Secret<string>(MockS3.SECRET)), "us-east-1", "s3");
         const given = MockS3.value(query, "X-Amz-Signature");
         const text = given == null ? request.headers["x-amz-date"] : MockS3.value(query, "X-Amz-Date");
         if (text == null) {
@@ -109,11 +113,12 @@ public synchronized class MockS3 : Http
             if (now.epochSeconds > at.epochSeconds + expires) {
                 return "ExpiredRequest";
             }
-            const signed = query.filter(pair => pair.name != "X-Amz-Signature");
+            const own = query.filter(pair => !pair.name.startsWith("X-Amz-"));
             const List<[string name, string value]> headers = [["host", host]];
-            const canonical = signer.canonicalRequest(request.method.value, path, signed, headers, "UNSIGNED-PAYLOAD");
+            const expected =
+                signer.presigned(request.method.value, path, own, headers, "UNSIGNED-PAYLOAD", at, expires);
 
-            return signer.signature(signer.stringToSign(canonical, at), at) == given ? null : "SignatureDoesNotMatch";
+            return expected.endsWith(`&X-Amz-Signature=${given}`) ? null : "SignatureDoesNotMatch";
         }
         const hash = Hash.sha256(body);
         if (request.headers["x-amz-content-sha256"] != hash) {
@@ -145,7 +150,7 @@ public synchronized class MockS3 : Http
         this.uploads[upload] = [contentType, []];
 
         return MockS3.xml(
-            `<InitiateMultipartUploadResult><Key>${S3Xml.escape(key)}</Key><UploadId>${S3Xml.escape(
+            `<InitiateMultipartUploadResult><Key>${AwsXml.escape(key)}</Key><UploadId>${AwsXml.escape(
                 upload,
             )}</UploadId></InitiateMultipartUploadResult>`,
         );
@@ -187,7 +192,7 @@ public synchronized class MockS3 : Http
         this.stored(key, contents, held.contentType);
 
         return MockS3.xml(
-            `<CompleteMultipartUploadResult><Key>${S3Xml.escape(key)}</Key></CompleteMultipartUploadResult>`,
+            `<CompleteMultipartUploadResult><Key>${AwsXml.escape(key)}</Key></CompleteMultipartUploadResult>`,
         );
     }
 
@@ -239,12 +244,12 @@ public synchronized class MockS3 : Http
         string last = "";
         for (const [index, key] of keys.entries()) {
             if (index == limit) {
-                token = `<NextContinuationToken>after ${S3Xml.escape(last)}</NextContinuationToken>`;
+                token = `<NextContinuationToken>after ${AwsXml.escape(last)}</NextContinuationToken>`;
                 break;
             }
             if (this.objects.get(key) is [Bytes contents, string contentType, string etag, Instant at] held) {
-                const named = `<Key>${S3Xml.escape(key)}</Key><LastModified>${held.at.toString()}</LastModified>`;
-                const sized = `<ETag>${S3Xml.escape(held.etag)}</ETag><Size>${held.contents.length()}</Size>`;
+                const named = `<Key>${AwsXml.escape(key)}</Key><LastModified>${held.at.toString()}</LastModified>`;
+                const sized = `<ETag>${AwsXml.escape(held.etag)}</ETag><Size>${held.contents.length()}</Size>`;
                 entries += `<Contents>${named}${sized}</Contents>`;
             }
             last = key;

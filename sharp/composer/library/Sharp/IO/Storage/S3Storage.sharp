@@ -1,5 +1,9 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentials;
+import Sharp.Cloud.Aws.AwsError;
+import Sharp.Cloud.Aws.AwsSignature;
+import Sharp.Cloud.Aws.AwsXml;
 import Sharp.Net.Http;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
@@ -13,21 +17,11 @@ public effect class S3Storage : ObjectStorage
 {
     private const int MOST_PARTS = 10_000;
 
-    private AwsSignature signature;
-
     public S3Storage(
         private Http http,
         private Clock clock,
         private S3Config config,
-    ) {
-        this.signature = new AwsSignature(
-            config.accessKeyId,
-            config.secretAccessKey,
-            config.sessionToken,
-            config.region,
-            "s3",
-        );
-    }
+    ) {}
 
     public override async void put(string key, Bytes contents, string contentType = "application/octet-stream")
     {
@@ -121,11 +115,11 @@ public effect class S3Storage : ObjectStorage
         if (!xml.contains("<ListBucketResult")) {
             throw new IOException(`ObjectStorage.list: the store answered "${prefix}" with no list`);
         }
-        const objects = S3Xml.elements(xml, "Contents").map(entry => S3Storage.listed(entry));
+        const objects = AwsXml.elements(xml, "Contents").map(entry => S3Storage.listed(entry));
 
         return new ListPage(
             objects,
-            S3Xml.text(xml, "IsTruncated") == "true" ? S3Xml.text(xml, "NextContinuationToken") : null,
+            AwsXml.text(xml, "IsTruncated") == "true" ? AwsXml.text(xml, "NextContinuationToken") : null,
         );
     }
 
@@ -138,9 +132,15 @@ public effect class S3Storage : ObjectStorage
     private string presigned(string member, HttpMethod method, string key, Duration expiresAfter)
     {
         StorageArguments.key(member, key);
+        const credentials =
+            this.config.provider.current() ?? throw new StorageError(
+                StorageErrorKind.PermissionDenied,
+                key,
+                `ObjectStorage.${member}: the credential provider holds no credentials yet, so one request, or its own credentials(), comes first`,
+            );
         const List<[string name, string value]> headers = [["host", this.config.host]];
         const query =
-            this.signature.presigned(
+            new AwsSignature(credentials, this.config.region, "s3").presigned(
                 method.value,
                 this.path(key),
                 [],
@@ -158,7 +158,7 @@ public effect class S3Storage : ObjectStorage
         const List<[string name, string value]> query = [["uploads", ""]];
         const answer = await this.send("putStream", HttpMethod.Post, key, query, null, contentType);
 
-        return S3Xml.text(answer.body.toText(), "UploadId") ?? throw new IOException(
+        return AwsXml.text(answer.body.toText(), "UploadId") ?? throw new IOException(
             `ObjectStorage.putStream: the store gave no upload for "${key}"`,
         );
     }
@@ -186,7 +186,7 @@ public effect class S3Storage : ObjectStorage
     {
         string parts = "";
         for (const [index, etag] of etags.entries()) {
-            parts += `<Part><PartNumber>${index + 1}</PartNumber><ETag>${S3Xml.escape(etag)}</ETag></Part>`;
+            parts += `<Part><PartNumber>${index + 1}</PartNumber><ETag>${AwsXml.escape(etag)}</ETag></Part>`;
         }
         const body = `<CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`;
         const List<[string name, string value]> query = [["uploadId", upload]];
@@ -214,13 +214,20 @@ public effect class S3Storage : ObjectStorage
         Bytes? body = null,
         string? contentType = null,
     ) {
+        const credentials = match (await this.config.provider.credentials()) {
+                Result.Ok(AwsCredentials found) => found,
+                Result.Err(AwsError error) => throw new StorageError(match (error) {
+                    AwsError.Network(string reason) => StorageErrorKind.Network,
+                    default => StorageErrorKind.PermissionDenied,
+                }, key, `ObjectStorage.${member}: ${error.message}`),
+            };
         const hash = Hash.sha256(body ?? "".toBytes());
         List<[string name, string value]> headers = [["host", this.config.host], ["x-amz-content-sha256", hash]];
         if (contentType != null) {
             headers.add(["content-type", contentType]);
         }
         Map<string, string> signed = [:];
-        for (const [name, value] of this.signature.headers(
+        for (const [name, value] of new AwsSignature(credentials, this.config.region, "s3").headers(
             method.value,
             this.path(key),
             query,
@@ -255,8 +262,8 @@ public effect class S3Storage : ObjectStorage
     private IOException refused(string member, string key, HttpResponse answer)
     {
         const xml = answer.body.toText();
-        const code = S3Xml.text(xml, "Code") ?? "no code";
-        const reason = S3Xml.text(xml, "Message") ?? "no message";
+        const code = AwsXml.text(xml, "Code") ?? "no code";
+        const reason = AwsXml.text(xml, "Message") ?? "no message";
         const message = `ObjectStorage.${member}: "${key}" was refused with ${answer.status}, ${code}: ${reason}`;
         const kind = match (answer.status) {
                 404 => StorageErrorKind.NotFound,
@@ -271,7 +278,7 @@ public effect class S3Storage : ObjectStorage
     private string path(string key) => `${this.config.folder}/${key}`;
 
     private string url(string key) =>
-        `${this.config.scheme}://${this.config.host}${StorageArguments.path(this.path(key))}`;
+        `${this.config.scheme}://${this.config.host}${AwsSignature.encodePath(this.path(key))}`;
 
     // The stream in parts of `size` bytes, the last one with what is left.
     private static Iterable<Bytes> parts(Iterable<Bytes> contents, int size)
@@ -300,14 +307,14 @@ public effect class S3Storage : ObjectStorage
 
     private static ObjectMeta listed(string entry)
     {
-        const key = S3Xml.text(entry, "Key");
-        const size = Int.parse(S3Xml.text(entry, "Size") ?? "").ok();
-        const modified = Instant.parse(S3Xml.text(entry, "LastModified") ?? "").ok();
+        const key = AwsXml.text(entry, "Key");
+        const size = Int.parse(AwsXml.text(entry, "Size") ?? "").ok();
+        const modified = Instant.parse(AwsXml.text(entry, "LastModified") ?? "").ok();
         if (key == null || size == null || modified == null) {
             throw new IOException("ObjectStorage.list: the store listed an object with no key, size or date");
         }
 
-        return new ObjectMeta(key, size, S3Storage.unquoted(S3Xml.text(entry, "ETag") ?? ""), null, modified);
+        return new ObjectMeta(key, size, S3Storage.unquoted(AwsXml.text(entry, "ETag") ?? ""), null, modified);
     }
 
     private static string? header(HttpResponse response, string name) => response.headers.get(name)?.getOrNull(0);

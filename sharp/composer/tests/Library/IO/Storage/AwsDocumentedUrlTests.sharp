@@ -1,5 +1,6 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentials;
 import Sharp.Security.Secret;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeClock;
@@ -16,8 +17,7 @@ module : Sharp.IO.Storage
         new S3Config(
             "examplebucket",
             "us-east-1",
-            "AKIAIOSFODNN7EXAMPLE",
-            new Secret<string>("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            new AwsCredentials("AKIAIOSFODNN7EXAMPLE", new Secret<string>("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")),
             endpoint: "https://s3.amazonaws.com",
         ),
     );

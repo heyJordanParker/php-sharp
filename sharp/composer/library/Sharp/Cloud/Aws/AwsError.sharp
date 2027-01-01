@@ -1,0 +1,20 @@
+namespace Sharp.Cloud.Aws;
+
+public enum AwsError : Error
+{
+    case NoCredentials(string reason);
+    case Refused(int status, string code, string reason);
+    case Network(string reason);
+    case Malformed(string reason);
+
+    public string message => match (this) {
+        AwsError.NoCredentials(string reason) => `no AWS credentials: ${reason}`,
+        AwsError.Refused(
+            int status,
+            string code,
+            string reason
+        ) => `AWS refused the request with ${status}, ${code}: ${reason}`,
+        AwsError.Network(string reason) => `AWS gave no answer: ${reason}`,
+        AwsError.Malformed(string reason) => `AWS gave an answer this library can't read: ${reason}`,
+    };
+}

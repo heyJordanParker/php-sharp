@@ -1,14 +1,15 @@
-namespace Sharp.IO.Storage;
+namespace Sharp.Cloud.Aws;
 
 import Sharp.Text.Html;
 
-// The XML of S3's answers, whose elements carry no attribute this library reads. No entity is ever fetched or expanded.
-internal static class S3Xml
+// The XML of AWS's answers, which S3 and STS give, whose elements carry no attribute this library reads. No entity is
+// ever fetched or expanded.
+public static class AwsXml
 {
-    internal static string? text(string xml, string element) =>
-        S3Xml.elements(xml, element).getOrNull(0) is string held ? S3Xml.unescape(held) : null;
+    public static string? text(string xml, string element) =>
+        AwsXml.elements(xml, element).getOrNull(0) is string held ? AwsXml.unescape(held) : null;
 
-    internal static List<string> elements(string xml, string element)
+    public static List<string> elements(string xml, string element)
     {
         const open = `<${element}>`;
         const close = `</${element}>`;
@@ -24,7 +25,7 @@ internal static class S3Xml
         return found;
     }
 
-    internal static string escape(string text) => Html.escape(text);
+    public static string escape(string text) => Html.escape(text);
 
     private static string unescape(string text) => Html.decodeEntities(text.replace("&apos;", "'"));
 }

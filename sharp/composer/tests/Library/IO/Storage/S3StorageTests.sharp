@@ -1,5 +1,6 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentials;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
 import Sharp.Net.HttpResponse;
@@ -20,8 +21,7 @@ module : Sharp.IO.Storage
         new S3Config(
             "bucket",
             "us-east-1",
-            "mock-key",
-            new Secret<string>(MockS3.SECRET),
+            new AwsCredentials("mock-key", new Secret<string>(MockS3.SECRET)),
             partSize: MockS3.SMALLEST_PART,
         ),
     );
@@ -206,12 +206,24 @@ public final class S3StorageTests
     }
 
     private static S3Config config(string bucket, string region, string key, string endpoint, int partSize) =>
-        new S3Config(bucket, region, key, new Secret<string>("s"), endpoint: endpoint, partSize: partSize);
+        new S3Config(
+            bucket,
+            region,
+            new AwsCredentials(key, new Secret<string>("s")),
+            endpoint: endpoint,
+            partSize: partSize,
+        );
 
     private static string address(string region, string? endpoint, bool pathStyle)
     {
         const config =
-            new S3Config("bucket", region, "id", new Secret<string>("s"), endpoint: endpoint, pathStyle: pathStyle);
+            new S3Config(
+                "bucket",
+                region,
+                new AwsCredentials("id", new Secret<string>("s")),
+                endpoint: endpoint,
+                pathStyle: pathStyle,
+            );
 
         return `${config.scheme}://${config.host}${config.folder}/`;
     }

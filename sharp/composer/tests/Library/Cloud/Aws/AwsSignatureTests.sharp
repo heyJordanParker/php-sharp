@@ -1,4 +1,4 @@
-namespace Sharp.IO.Storage;
+namespace Sharp.Cloud.Aws;
 
 import Sharp.Encoding.Hex;
 import Sharp.Security.Hash;
@@ -69,7 +69,11 @@ public final class AwsSignatureTests
     public void theSigningKeyIsTheOneAwsDocuments()
     {
         const signature =
-            new AwsSignature("AKIDEXAMPLE", new Secret<string>(AwsSignatureTests.SECRET), null, "us-east-1", "iam");
+            new AwsSignature(
+                new AwsCredentials("AKIDEXAMPLE", new Secret<string>(AwsSignatureTests.SECRET)),
+                "us-east-1",
+                "iam",
+            );
         const key = signature.signingKey(Instant.parse("2015-08-30T12:36:00Z").unwrap());
 
         Expect.that(Hex.encode(key) == "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
@@ -77,9 +81,11 @@ public final class AwsSignatureTests
 
     private static AwsSignature signer(SigningVector vector) =>
         new AwsSignature(
-            "AKIDEXAMPLE",
-            new Secret<string>(AwsSignatureTests.SECRET),
-            vector.sessionToken is string token ? new Secret<string>(token) : null,
+            new AwsCredentials(
+                "AKIDEXAMPLE",
+                new Secret<string>(AwsSignatureTests.SECRET),
+                vector.sessionToken is string token ? new Secret<string>(token) : null,
+            ),
             "us-east-1",
             "service",
             vector.normalizesPath,

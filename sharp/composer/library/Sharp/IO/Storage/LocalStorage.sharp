@@ -1,6 +1,7 @@
 namespace Sharp.IO.Storage;
 
 import Sharp.Async;
+import Sharp.Cloud.Aws.AwsSignature;
 import Sharp.Encoding.Json;
 import Sharp.IO.Files;
 import Sharp.IO.Path;
@@ -255,7 +256,7 @@ public effect class LocalStorage : ObjectStorage
     {
         const folder = this.folder.startsWith("/") ? this.folder : Path.absolute(this.folder);
 
-        return `file://${StorageArguments.path(folder)}`;
+        return `file://${AwsSignature.encodePath(folder)}`;
     }
 
     private async void discard(string path)

@@ -1,7 +1,8 @@
 namespace Sharp.IO.Storage;
 
+import Sharp.Cloud.Aws.AwsCredentialProvider;
+import Sharp.Cloud.Aws.AwsCredentials;
 import Sharp.Net.Url;
-import Sharp.Security.Secret;
 
 public struct S3Config
 {
@@ -13,13 +14,12 @@ public struct S3Config
     internal string scheme { get; }
     internal string host { get; }
     internal string folder { get; }
+    internal AwsCredentialProvider provider { get; }
 
     public S3Config(
         public string bucket { get; },
         public string region { get; },
-        public string accessKeyId { get; },
-        public Secret<string> secretAccessKey { get; },
-        public Secret<string>? sessionToken { get; } = null,
+        AwsCredentials|AwsCredentialProvider credentials,
         public string? endpoint { get; } = null,
         public bool pathStyle { get; } = false,
         public int partSize { get; } = 8_388_608,
@@ -29,9 +29,6 @@ public struct S3Config
         }
         if (global.preg_match("/\\A[A-Za-z0-9-]+\\z/", region) != 1) {
             throw new ArgumentException(`S3Config: "${region}" is no region`);
-        }
-        if (global.preg_match("/\\A[\\x21-\\x7e]+\\z/", accessKeyId) != 1) {
-            throw new ArgumentException("S3Config: the access key id is empty or holds a space");
         }
         if (partSize < S3Config.SMALLEST_PART || partSize > S3Config.LARGEST_PART) {
             throw new ArgumentOutOfRangeException(
@@ -62,6 +59,7 @@ public struct S3Config
                 .filter(part => part != "")
                 .map(part => `/${part}`)
                 .join("");
+        this.provider = AwsCredentialProvider.of(credentials);
         this.scheme = url.scheme;
         this.host = pathStyle ? server : `${bucket}.${server}`;
         this.folder = pathStyle ? `${path}/${bucket}` : path;

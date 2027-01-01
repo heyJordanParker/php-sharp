@@ -1,4 +1,4 @@
-namespace Sharp.IO.Storage;
+namespace Sharp.Cloud.Aws;
 
 // AWS's Signature Version 4 test suite, which awslabs/aws-c-auth publishes in tests/aws-signing-test-suite/v4 at commit
 // 24bae874ee6964b56f1ccc9aac6cae220f699907 under the Apache License 2.0. Every request is signed for the service
