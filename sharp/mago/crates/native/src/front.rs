@@ -9477,40 +9477,6 @@ impl<'program, 'check> Front<'program, 'check> {
         self.checked.types().call_target(call).is_some_and(|target| target.class.as_bytes().eq_ignore_ascii_case(class))
     }
 
-    /// The `List` of what the function gives of each run `source` cuts a `List` into, which makes one run at a time.
-    fn mapped_runs(
-        &self,
-        body: &mut Body<'_>,
-        source: mir::Expression,
-        (kind, element): (Cutting, Type),
-        argument: &Expression<'_>,
-    ) -> Result<Option<mir::Expression>, Unsupported> {
-        let function = self.type_of(body, argument)?;
-        let given = match function_of(function) {
-            Some((parameters, Some(given))) if *parameters == [element] && given != Type::Mixed => given,
-            _ => return Ok(None),
-        };
-        let mut written = Vec::new();
-        let Some((place, part, cut)) = cut_list(body, source, kind, element, &mut written) else {
-            return Ok(None);
-        };
-        let change = body.temporary(function);
-        written.push(mir::Statement::Set(change, self.expression_as(body, argument, Some(function))?));
-        let result = body.temporary(Type::List(given.element()));
-        written.push(mir::Statement::Set(result, mir::Expression::List(given.element(), Vec::new())));
-        let taken = [change, part].map(mir::Expression::Local).to_vec();
-        let changed = mir::Expression::Invoke(0, Some(given), taken);
-        written.push(mir::Statement::Loop {
-            condition: is_left(place),
-            body: vec![cut, mir::Statement::Append(mir::Place::Local(result), changed)],
-            step: Vec::new(),
-            test_first: true,
-        });
-        written.push(mir::Statement::End(part));
-
-        Ok(Some(mir::Expression::Around(written, Box::new(mir::Expression::Local(result)), Vec::new())))
-    }
-
     /// Whether the expression calls `split` of a `string`.
     fn splits(&self, expression: &Expression<'_>) -> bool {
         let expression = expression.unparenthesized();
@@ -13718,14 +13684,6 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some(argument),
                     None,
                 ) => {
-                    if walked == b"map"
-                        && let Some(kind) = self.runs_of(object)
-                        && self.element_of(body, expression)? != Type::Mixed
-                        && let Some(mapped) =
-                            self.mapped_runs(body, (*list).clone(), (kind, element), argument.value)?
-                    {
-                        return Ok(mapped);
-                    }
                     let gives_one = matches!(walked, b"first" | b"firstOrNull");
                     let found = self.walked(body, expression, walked, *list, element, Some(argument.value))?;
                     if !gives_one {
