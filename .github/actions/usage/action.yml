@@ -8,7 +8,7 @@ description: >-
   self-hosted Mac runs other work beside the job, so there the job is the runner's Runner.Worker process and every
   process under it: the CPU is each live one's time plus the time of every child it reaped, as proc_pid_rusage reports
   it, and the memory the sum of their physical footprints, the memory each one owns, so the clean pages of a file
-  they map, which every law checker maps of Lean's library, count in none of them (#1719). The sampler runs while the
+  they map count in none of them (#1719). The sampler runs while the
   job's Runner.Worker lives, so it ends with its job even when the end step never runs. On Linux the notice also gives
   steal_seconds, the time the hypervisor ran other machines on the job's CPUs, from /proc/stat. On each system it gives
   peak_top, the five processes that held the most memory at the sample that set the peak, largest first, each as its

@@ -169,9 +169,9 @@ pub const DB_SET: &str = "Sharp\\Data\\DbSet";
 /// `invalid-event` error says what the method takes when it isn't.
 pub const TAKES_EVENT: &str = "Sharp\\Internal\\TakesEvent";
 
-/// The attribute the standard library marks a method with that a law's proof reads as the Lean function the
-/// attribute's argument names, folded over the call's arguments, as `Math.max` is Lean's `max`.
-pub const LEAN_FUNCTION: &str = "Sharp\\Internal\\LeanFunction";
+/// The attribute the standard library marks a method with that a law's proof reads as the solver's function the
+/// attribute's argument names, folded over the call's arguments, as `Math.max` is the solver's `max`.
+pub const LAW_FUNCTION: &str = "Sharp\\Internal\\LawFunction";
 
 /// The built-in bound of every type that has `==`, spec section 11, as a `.sharp` file writes it.
 ///

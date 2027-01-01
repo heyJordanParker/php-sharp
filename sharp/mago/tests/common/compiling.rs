@@ -310,15 +310,6 @@ pub const LAWFUL_MONEY: &str = "namespace App.Shared;\n\npublic class Money\n{\n
 /// `app/Shop/Module.sharp`, the folder's module, with one law.
 pub const SHOP_MODULE: &str = "namespace App.Shop;\n\nmodule\n{\n    law same(int a) => a == a;\n}\n";
 
-/// The `.lean` files of the project outside `.sharp/`. A law is proven from its `.sharp` file alone, so the compile
-/// writes none.
-pub fn source_lean_files(root: &Path) -> Vec<PathBuf> {
-    files_under(root)
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "lean") && !path.starts_with(".sharp"))
-        .collect()
-}
-
 /// A library whose `composer.json` maps `App\` to `app/`, holding `files`.
 pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -369,65 +360,15 @@ pub fn analyze(root: &Path) -> Output {
     .unwrap()
 }
 
-/// A cache folder whose `mago` is a file, so Mago cannot unpack the law checker into it.
-fn unwritable_cache() -> PathBuf {
-    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unwritable-cache");
-    write(&cache, "mago", "");
-    cache
-}
+/// `sharp build`, with each issue on one line, which asks the solver no law: each is refused before, or ended in an
+/// earlier build and is as it was.
+pub fn compile_that_asks_no_law(root: &Path) -> Output {
+    let output =
+        process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs").env("MAGO_LOG", "debug")).unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(!log.lines().any(|line| line.contains("DEBUG The law ")), "a law was asked: {log}");
 
-/// `sharp build` with no program on the `PATH` and a cache folder Mago cannot unpack the law checker into.
-pub fn compile_without_lean(root: &Path) -> Output {
-    let empty = tempfile::tempdir().unwrap();
-    process::output(
-        command(root, "never")
-            .env("MAGO_REPORTING_FORMAT", "emacs")
-            .env("PATH", empty.path())
-            .env("XDG_CACHE_HOME", unwritable_cache()),
-    )
-    .unwrap()
-}
-
-/// A cache folder in `folder` whose law checker build is the tests' own, with a runner that runs the shell commands
-/// `script` in its place, which `$real` names the tests' runner in. Every other file of the build is a link to the
-/// tests' build, so a compile with this cache builds nothing.
-#[cfg(unix)]
-pub fn cache_with_runner(folder: &Path, script: &str) -> PathBuf {
-    compile_succeeds(lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]).path());
-    let builds = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/lean");
-    let runner = Path::new(".lake/build/bin/sharp-lean");
-    let built = std::fs::read_dir(&builds)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|build| build.join(runner).is_file())
-        .unwrap();
-    let cache = folder.join("cache");
-    let library = cache.join("mago/lean").join(built.file_name().unwrap());
-    let mut parts = runner.ancestors().skip(1).collect::<Vec<_>>();
-    parts.reverse();
-    for part in parts {
-        std::fs::create_dir_all(library.join(part)).unwrap();
-        for entry in std::fs::read_dir(built.join(part)).unwrap() {
-            let name = Path::new(part).join(entry.unwrap().file_name());
-            if !runner.starts_with(&name) {
-                std::os::unix::fs::symlink(built.join(&name), library.join(&name)).unwrap();
-            }
-        }
-    }
-    let real = built.join(runner);
-    crate::common::script(&library.join(runner), &format!("real='{}'\n{script}\n", real.display()));
-
-    cache
-}
-
-/// A cache folder in `folder` whose runner runs the tests' runner, and leaves a file in `started` in `folder` for each
-/// runner it starts, which holds the runner's request.
-#[cfg(unix)]
-pub fn counting_cache(folder: &Path) -> PathBuf {
-    let started = folder.join("started");
-    std::fs::create_dir_all(&started).unwrap();
-
-    cache_with_runner(folder, &format!("tee '{}/'$$ | \"$real\" \"$@\"", started.display()))
+    output
 }
 
 /// One edit of a project: each file it writes, by its name, and its new code, or none to delete the file.

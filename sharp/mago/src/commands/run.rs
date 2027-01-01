@@ -220,7 +220,7 @@ fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, Strin
     let path = std::fs::canonicalize(file).map_err(unreadable)?;
     let hash: String =
         unit::source_hash(path.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-    let cache = mago_sharp_lean::cache_root(environment).map_err(|error| format!("error: no cache: {error}."))?;
+    let cache = mago_sharp_laws::cache_root(environment).map_err(|error| format!("error: no cache: {error}."))?;
     let root = cache.join("run").join(hash);
     let manifest = format!("[workspace]\nname = \"sharp/run\"\nnamespace = \"{namespace}\"\n");
     // A project folder an earlier release wrote holds a composer.json that names its sources, which sharp.toml replaces.

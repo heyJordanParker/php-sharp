@@ -564,7 +564,7 @@ pub(crate) fn analyze_php_shape<'ctx, 'arena>(
         typed?;
     }
     // Each arm of a `match` reads a local it tests anew, so the PHP never reads the local where the `match` writes it,
-    // and the translation to Lean reads its type there: it is typed there too, in the same way.
+    // and the law checker's translation reads its type there: it is typed there too, in the same way.
     if let Expression::ConstantAccess(_) = tested_value(node).unparenthesized() {
         let mut typing = block_context.clone();
         let (typed, _) = context.record(|context| tested_value(node).analyze(context, &mut typing, artifacts));

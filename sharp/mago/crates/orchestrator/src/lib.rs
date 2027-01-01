@@ -495,7 +495,7 @@ impl<'cfg> Orchestrator<'cfg> {
     /// This method scans the workspace directory and builds a database of all PHP files
     /// according to the configured paths, includes, excludes, and extensions. The database
     /// provides fast access to file contents and metadata for all tools. The workspace's `.sharp`
-    /// folder, which `mago compile` writes, is never loaded: its Lean package links to source folders.
+    /// folder, which `mago compile` writes, is never loaded.
     ///
     /// # Arguments
     ///

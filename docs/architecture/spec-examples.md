@@ -199,7 +199,7 @@ A value is a number, `true`, `false`, `null`, a quoted string, or a balanced `[�
 
 A block's own variables, such as `lines` or `p`, are its setup lines, next to the block, because each block needs different ones.
 
-**Each example compiles as its own project:** a temporary folder with `sharp/harness/`, the example's files, a `composer.json` that maps `App\` to `app/`, and `sharp/composer/` at `vendor/heyjordanparker/php-sharp-composer/`, where a Composer project has it. Mago treats a `.sharp` file as the standard library only when the nearest `composer.json` names that package, so the library can't sit anywhere else, and a law's Lean module name comes from the project's PSR-4 folder. A harness file is left out when the example declares a class it declares, and an example file at a harness file's path replaces it, so the example's `Order` replaces the harness's `Order`. One project per example also keeps one crash from failing the rest: `value as List<string>` panicked `mago compile` (task #456), and a crash fails only its own example.
+**Each example compiles as its own project:** a temporary folder with `sharp/harness/`, the example's files, a `composer.json` that maps `App\` to `app/`, and `sharp/composer/` at `vendor/heyjordanparker/php-sharp-composer/`, where a Composer project has it. Mago treats a `.sharp` file as the standard library only when the nearest `composer.json` names that package, so the library can't sit anywhere else, and a law's name comes from the project's PSR-4 folder. A harness file is left out when the example declares a class it declares, and an example file at a harness file's path replaces it, so the example's `Order` replaces the harness's `Order`. One project per example also keeps one crash from failing the rest: `value as List<string>` panicked `mago compile` (task #456), and a crash fails only its own example.
 
 `sharp/bin/spec` first compiles the harness alone, and fails when the harness has any error, so a broken setup never shows up as a failing example.
 
@@ -255,7 +255,7 @@ No checker of the pull request judges it. Neither job builds anything. A base wi
 
 `SPEC_GUARD` and `COMPLETES` join the `master merge gate` ruleset after this lands. Until then a pull request's guard runs only from a base that has this workflow, so this pull request, whose base has none, proves the guard locally.
 
-**A law needs Lean.** mago proves a law (section 28) with Lean 4.34.1, so the `sharp/docker/` image installs Debian's `elan` beside `rustup`, and `sharp/docker/run` sets `ELAN_HOME=/src/sharp/build/elan`, as it sets `CARGO_HOME`. It also sets `XDG_CACHE_HOME=/src/sharp/build/cache`, because mago builds its Lean runtime library in its cache folder, and the container's user has no writable home. The first law example a run compiles downloads the toolchain, which took 31 seconds and 3.0 GB in `debian:trixie`. CI caches none of it, because restoring 3 GB is no faster than the download. When mago installs elan into its own cache folder, the §28 Slice removes `elan` from the image.
+**A law needs nothing but sharp,** which carries the solver that proves it (section 28).
 
 **`Completes:` runs in the same workflow,** on the `pull_request` types `opened`, `edited`, `synchronize` and `reopened`. Its job, `COMPLETES`, runs the base's `sharp/bin/spec --completes` with the messages of the pull request's commits on its standard input, which it reads through the API, on the merge commit's checkout. They go through a pipe because Linux takes no single argument or environment variable over 128 KiB, which `next`'s pull request #576 passed with 109 commits. A claim sits in the message of the commit that completes the section, so the pull request that lands the commit checks it, whichever commits of `next` it lands with. It builds nothing, so it reruns in seconds. Messages with no claim pass. A line is a claim when the word `completes`, in any case, starts it after only non-letters, such as `-`, `1.`, `*`, `>` or backticks, and only non-letters follow it before a section start: `§`, a digit or `README`. Prose that names the `COMPLETES` job goes on with a letter, so it stays prose. `COMPLETES` fails:
 
@@ -319,8 +319,8 @@ sharp/
 ├── baseline/spec/        # one empty file per example that fails, absent while every example passes
 ├── spec-self-test.md     # one example for each rule sharp/bin/spec applies, with the problems it must report
 ├── docker/
-│   ├── Dockerfile        # installs elan, for the law examples
-│   └── run               # ELAN_HOME and XDG_CACHE_HOME under sharp/build/
+│   ├── Dockerfile        # the checker's own tools
+│   └── run               # XDG_CACHE_HOME under sharp/build/
 └── harness/              # new: the classes and plain PHP stubs the examples share, reviewed in every pull request that changes them
 docs/
 ├── spec.md               # a marker above every csharp, ts and php block

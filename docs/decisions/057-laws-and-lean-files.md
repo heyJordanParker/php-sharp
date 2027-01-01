@@ -1,5 +1,7 @@
 # 57. Laws and structure in PHP#
 
+Superseded: [decision 122](122-a-solver-proves-the-laws.md) has the solver Z3 prove the laws in place of Lean. What a developer writes and reads stays as this decision says.
+
 Superseded: [section 32, Modules](../spec.md#32-modules) holds the current rule for two `imports` lists. A list allows imports and never makes a cycle, so two lists may name each other, and the cycle check runs on the imports the code writes ([section 23, Namespaces and imports](../spec.md#23-namespaces-and-imports)). The rest of this decision holds.
 
 ## Decision
@@ -191,5 +193,5 @@ This was the previous design: Lean ran each rule over the code's namespaces, imp
 
 - [Section 27, PHP# files](../spec.md#27-php-files)
 - [Section 28, Verification](../spec.md#28-verification)
-- [Section 28.1, Lean files](../spec.md#281-lean-files)
+- [Section 28.1, Where a law and its proof are written](../spec.md#281-where-a-law-and-its-proof-are-written)
 - [Section 32, Modules](../spec.md#32-modules)

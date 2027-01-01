@@ -1777,7 +1777,7 @@ fn compile_writes_a_read_of_a_plain_php_constant_and_refuses_a_read_that_reaches
     }
 }
 
-/// Spec section 20: Lean models a case that carries data as a constructor of its fields, and a law reads a field of a
+/// Spec section 20: the law checker models a case that carries data as a constructor of its fields, and a law reads a field of a
 /// value of the case as the constructor's field.
 #[test]
 fn compile_proves_a_law_that_reads_a_field_of_a_case() {

@@ -18,7 +18,7 @@ set -euo pipefail
 #
 # `sharp/bin/mac-runner image` builds a machine from Cirrus Labs' vanilla macOS 26 image, and builds it again from that
 # image when what it installs changes: the Command Line Tools, Homebrew with the formulae the Mac jobs build and test
-# with, rustup, elan and the GitHub Actions runner. It then makes each place's image from a clone of that machine, which
+# with, rustup and the GitHub Actions runner. It then makes each place's image from a clone of that machine, which
 # shares its blocks, and registers the clone's runner. Its standard input is the runner's
 # registration token, which the MacBook's gh mints, so the build host keeps no GitHub credential:
 #
@@ -41,7 +41,7 @@ set -euo pipefail
 # labels, and `--replace` takes the registration another host held.
 #
 # `sharp/bin/mac-runner host` sets up the build host itself, from a terminal on it: it installs there what the image
-# installs, the Command Line Tools, the Homebrew formulae, rustup and elan, then clones the repository to
+# installs, the Command Line Tools, the Homebrew formulae and rustup, then clones the repository to
 # ~/lanes/<lane>/tree for each lane that has no tree yet.
 #
 # The machine runs with System Integrity Protection off, as GitHub's hosted Mac runners do, since it is a CI runner's
@@ -58,7 +58,7 @@ usage() {
 }
 # Each step of a build, in order. `image` runs them all, and `image <step>` runs one, so each runs as a command of its
 # own on the build host, where every command ends within 5 minutes.
-steps=(free clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path stop place-1 place-2)
+steps=(free clone sip boot sudoers tcc autologin work clt homebrew formulae runner path stop place-1 place-2)
 runner=php-sharp-runner
 runner_name=php-sharp-mac
 lanes=(engine laws speed bugs)
@@ -133,11 +133,11 @@ MACHINE
 
 formulae() {
   # What the Mac jobs run: the engine's build formulae, which their first step checks, CMake for the libraries
-  # sharp/bin/build-mago builds, gh for the packages it publishes, Composer and its PHP, rustup and elan, and bash,
+  # sharp/bin/build-mago builds, gh for the packages it publishes, Composer and its PHP, rustup, and bash,
   # since sharp/bin's scripts run on `#!/usr/bin/env bash` and read bash 5's EPOCHREALTIME, where macOS's is 3.2.
   "$machine" bash -s << 'MACHINE'
 set -euo pipefail
-HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install autoconf bison re2c pkgconf cmake gh composer rustup elan-init bash
+HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew install autoconf bison re2c pkgconf cmake gh composer rustup bash
 MACHINE
 }
 
@@ -366,12 +366,6 @@ CARGO_BUILD_JOBS=$cpus
 HOME=$toolchain/home
 ENV
 GUEST
-}
-
-lean() {
-  # The Lean the checkout this script runs from pins, since MAC_TESTS builds sharp, whose law checker's build script
-  # requires that Lean, before its step that installs Lean.
-  guest "HOME=/Volumes/Work/toolchain/home /opt/homebrew/bin/elan toolchain install $(cat "$(dirname "$0")/../mago/crates/sharp-lean/lean/lean-toolchain")"
 }
 
 path() {

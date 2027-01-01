@@ -364,11 +364,6 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: tar --zstd -xf "$RUNNER_TEMP/engine/mago-engine.tar.zst"
 
-      # The pinned Lean, whose lake sharp-lean's build script builds the law checker sharp embeds with. The Mac keeps it,
-      # so the step downloads none there.
-      - name: Install elan and Lean
-        uses: ./.github/actions/setup-lean
-
       # A Linux archive ships the release sharp the run of master built, with the standard library's code it wrote, which the
       # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
       # "build once" asks (#2825). BUILD_RELEASE packs each, stripped, in the tar
@@ -522,7 +517,7 @@ jobs:
           ARCHIVE_DIR="${PKG_STAGING}/sharp-${VERSION}-${TARGET}/"
 
           # Docs and licenses
-          cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "$ARCHIVE_DIR" || true
+          cp "README.md" "LICENSE-MIT" "LICENSE-APACHE" "LICENSE-Z3" "$ARCHIVE_DIR" || true
 
           pushd "${PKG_STAGING}/" >/dev/null
           tar czf "${PKG_NAME}" "sharp-${VERSION}-${TARGET}"/*

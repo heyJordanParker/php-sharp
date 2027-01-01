@@ -691,7 +691,7 @@ check_install() {
   local step=$1 script=$2
   shift 2
   run_step "$step" "$root" env -i HOME="$HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-}" \
-    PATH="$HOME/.elan/bin:/usr/bin:/bin" ".github/actions/archive/$script" "$TMPDIR/install" "$root" "$@"
+    PATH=/usr/bin:/bin ".github/actions/archive/$script" "$TMPDIR/install" "$root" "$@"
 }
 # The units of --install and --native. Each weighs about the seconds it took when added, and one that others wait for
 # weighs the longest of theirs too, so it starts before them in time. A build of sharp lays out the library that every
@@ -764,14 +764,9 @@ add_check_units() {
 # of its slice by skipping the others by exact name, which both libtest and libtest-mimic's harnesses take as often as
 # needed.
 if $mago; then
-  # The tests run a PHP SDK worker from sharp/mago's vendor folder. sharp-lean's build.rs builds the law checker with
-  # the pinned Lean, which the sharp/docker image's build target carries in its ELAN_HOME, so no run on Linux downloads
-  # it, and no test on Linux reads it.
-  part "composer install in sharp/mago, and the pinned Lean"
+  # The tests run a PHP SDK worker from sharp/mago's vendor folder.
+  part "composer install in sharp/mago"
   composer install --no-interaction --no-progress --quiet --working-dir="$root/sharp/mago"
-  if [[ $os != linux ]]; then
-    "$root/sharp/bin/network" elan toolchain install "$(cat "$root/sharp/mago/crates/sharp-lean/lean/lean-toolchain")"
-  fi
   if $build; then
     part "sharp/bin/build-mago"
     "$root/sharp/bin/build-mago" --quiet

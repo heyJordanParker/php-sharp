@@ -118,9 +118,8 @@ use mago_reporting::reporter::ReporterConfig;
 use mago_server::Server;
 use mago_server::server::reported_file;
 use mago_sharp_bridge::unit;
-use mago_sharp_lean::Lean;
-use mago_sharp_lean::PACKAGE_FOLDER;
-use mago_sharp_lean::PROOFS;
+use mago_sharp_laws::LawChecker;
+use mago_sharp_laws::PROOFS;
 use mago_span::Position;
 use mago_span::Span;
 use mago_syntax::dialect::Dialect;
@@ -290,7 +289,7 @@ fn unused_folders(folder: &Path, now: SystemTime) -> impl Iterator<Item = PathBu
 pub(crate) fn hosts_folder_of(configuration: &Configuration, root: &Path) -> Result<PathBuf, Error> {
     let key = [root.as_os_str().as_encoded_bytes(), &configuration_hash(configuration)].concat();
     let project = hex(unit::source_hash(&key));
-    let folder = mago_sharp_lean::cache_root(&configuration.environment)
+    let folder = mago_sharp_laws::cache_root(&configuration.environment)
         .map_err(|error| OrchestratorError::General(error.to_string()))?
         .join(HOSTS)
         .join(project);
@@ -361,7 +360,7 @@ fn mark_used(store: &Path, now: SystemTime) {
 /// records, as Cargo's `gc.auto` cleans its cache. A project compiled again after its folder is gone builds it again,
 /// as a first compile does. A folder it can't delete stays for the next clean, and no error fails the command.
 pub(crate) fn clean_hosts(environment: &Environment, now: SystemTime) {
-    let Ok(cache) = mago_sharp_lean::cache_root(environment) else {
+    let Ok(cache) = mago_sharp_laws::cache_root(environment) else {
         return;
     };
     let hosts = cache.join(HOSTS);
@@ -1008,7 +1007,7 @@ fn write_hosts(
             .collect();
     kept.extend(record.as_ref().and_then(Record::marker_path));
     let deleted = if outputs.is_empty() {
-        delete_all_but(folder, &kept, None, SystemTime::now())?
+        delete_all_but(folder, &kept, SystemTime::now())?
     } else {
         delete_outputs_but(root, folder, outputs, &kept)?
     };
@@ -3142,10 +3141,10 @@ fn compiled_unless_overtaken(
     let tail = move || -> Result<WrittenProject, Error> {
         let hosts_failed = OnceCell::new();
         let hosts_failed = || *hosts_failed.get_or_init(|| hosts_loaded.recv().unwrap_or(false));
-        let lean = Lean::new(&root, configuration.threads, &configuration.environment);
-        // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
-        // checker that couldn't be installed, or a law a generated module refused, depends on what no record holds, so such a
-        // compile keeps no record, and the next one checks the law again.
+        let laws = LawChecker::new(&root, configuration.threads);
+        // A law that is not proven is an error of its program, which `PROOFS` keeps, as the record keeps every other
+        // refusal. A law whose question the solver refused is a bug in the checker, so such a compile keeps no record, and
+        // the next one checks the law again.
         let mut outcomes_kept = true;
         let stamped = Mutex::new(Vec::new());
         let compiled_files_path = kept_folder.join(COMPILED_FILES);
@@ -3197,7 +3196,7 @@ fn compiled_unless_overtaken(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
-                lean.check(translations, reach, errored).map(|checked| {
+                laws.check(translations, reach, errored).map(|checked| {
                     outcomes_kept = checked.outcomes_kept;
                     checked.issues
                 })
@@ -3416,7 +3415,7 @@ fn compiled_unless_overtaken(
                 )
                 .collect();
             clean_sources(&compiled_folder, SystemTime::now());
-            delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)), SystemTime::now())?;
+            delete_all_but(&compiled_folder, &kept, SystemTime::now())?;
         }
 
         for folder in package_compiled_folders(&root, database) {
@@ -5176,26 +5175,20 @@ fn is_young_temporary(entry: &std::fs::DirEntry, now: SystemTime) -> Result<bool
     }
 }
 
-/// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns
-/// when there is one, then every folder left empty, `folder` included. A temporary file younger than
+/// Deletes every file under `folder` that is not in `kept`, then every folder left empty, `folder` included. A temporary file younger than
 /// [`TEMPORARY_AGE`] at `now` stays, since a build still running may rename it: one of another machine holds no write
 /// lock this one sees. Returns how many files it deleted.
-fn delete_all_but(
-    folder: &Path,
-    kept: &BTreeSet<PathBuf>,
-    owned: Option<&Path>,
-    now: SystemTime,
-) -> Result<usize, DatabaseError> {
+fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, now: SystemTime) -> Result<usize, DatabaseError> {
     let open = |error| DatabaseError::io(IOAction::OpenFolder, folder, error);
     let mut deleted = 0;
     for entry in std::fs::read_dir(folder).map_err(open)? {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
         let path = entry.path();
-        if owned == Some(path.as_path()) || kept.contains(&path) || is_young_temporary(&entry, now)? {
+        if kept.contains(&path) || is_young_temporary(&entry, now)? {
             continue;
         }
         if entry.file_type().map_err(|error| DatabaseError::io(IOAction::ReadMetadata, &path, error))?.is_dir() {
-            deleted += delete_all_but(&path, kept, owned, now)?;
+            deleted += delete_all_but(&path, kept, now)?;
         } else {
             std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
             deleted += 1;

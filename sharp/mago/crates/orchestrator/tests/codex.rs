@@ -6,7 +6,7 @@ use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
-use mago_sharp_lean::Translation;
+use mago_sharp_laws::Translation;
 use mago_word::word;
 use std::sync::Arc;
 

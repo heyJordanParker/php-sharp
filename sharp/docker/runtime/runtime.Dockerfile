@@ -17,7 +17,7 @@ ARG REGISTRY=public.ecr.aws/docker/library
 ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 # The tools image sharp/docker/tools/Dockerfile builds, the one place that pins each file a build would otherwise
-# download from github.com, so the image ships the PHP-Parser and the Lean its tests ran with, and builds from the
+# download from github.com, so the image ships the PHP-Parser its tests ran with, and builds from the
 # sources and scripts its /runtime holds with no download from github.com. The IMAGE job of
 # .github/workflows/sharp.yml replaces this stage with --build-context tools=…, the image base-images.yml pushes under
 # the blob hash of sharp/docker/tools/Dockerfile.
@@ -25,7 +25,7 @@ FROM php-sharp-tools AS tools
 
 # PHP#: the images' layers go from the ones whose input is fixed across releases to the ones each release's build
 # writes. Docker's default store keys a layer by every layer beneath it, so a version raise downloads every layer above
-# the first one that changed, and the 770.8 MB Lean layer above PHP's build came again on every raise (#1936). base is
+# the first one that changed, and a 770.8 MB layer above PHP's build came again on every raise (#1936). base is
 # the fixed bottom: one layer of every Debian package the images run with, which are phpize's build packages, as
 # docker-library's image keeps them, the libraries the engine's CLI loads, and the libraries imagick, gd and the
 # PostgreSQL drivers link, each named here. The IMAGE jobs of .github/workflows/image.yml replace this stage with

@@ -9,7 +9,7 @@
 //! kept starting processes still took a write, and none did under this lock. Go's `syscall.ForkLock` holds the same
 //! steps apart. This crate is the lowest one every crate that starts a process depends on.
 //!
-//! A program Mago just wrote, as the Lean it unpacks into its cache folder, can fail to start with `ETXTBSY` ("Text file
+//! A program Mago just wrote, as one it unpacks into its cache folder, can fail to start with `ETXTBSY` ("Text file
 //! busy") on Linux. A process another thread started while the program was open for writing holds a copy of that
 //! descriptor until its `exec` closes it, and the thread that started it can go on before that close, so the lock below
 //! doesn't cover the window. A start that fails with it is retried after a pause that doubles each time, from 1 ms, for

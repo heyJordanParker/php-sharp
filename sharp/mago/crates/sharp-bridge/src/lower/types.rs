@@ -67,7 +67,7 @@ use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
 use mago_database::file::File;
 use mago_names::IMPORT;
-use mago_names::LEAN_FUNCTION;
+use mago_names::LAW_FUNCTION;
 use mago_names::ResolvedNames;
 use mago_names::binding::php_operator_name;
 use mago_span::HasSpan;
@@ -1751,6 +1751,12 @@ impl<'analysis> Types<'analysis> {
             .map_or(&[], |constructor| constructor.parameters.as_slice())
     }
 
+    /// The declaration of `class`'s method `method`, its own or an inherited one.
+    #[must_use]
+    pub fn method_signature(&self, class: Word, method: &[u8]) -> Option<&'analysis FunctionLikeMetadata> {
+        self.codebase.get_declaring_method(class, word(method))
+    }
+
     /// The module the scanner recorded at `span`, with its bindings in the order the module declares them.
     #[must_use]
     pub fn module(&self, span: Span) -> &'analysis ModuleMetadata {
@@ -2439,10 +2445,10 @@ impl<'analysis> Types<'analysis> {
             .then_some(family.original_name)
     }
 
-    /// The Lean function the method the call `call` runs is marked [`LEAN_FUNCTION`] with, as `max` for `Math.max(…)`.
+    /// The solver's function the method the call `call` runs is marked [`LAW_FUNCTION`] with, as `max` for `Math.max(…)`.
     /// None for a call of an unmarked method.
     #[must_use]
-    pub fn lean_function(&self, call: &Expression) -> Option<Word> {
+    pub fn law_function(&self, call: &Expression) -> Option<Word> {
         let Some(CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. }) =
             self.artifacts.get_callees(call).next()
         else {
@@ -2454,11 +2460,11 @@ impl<'analysis> Types<'analysis> {
             .get_method(*class, *method)?
             .attributes
             .iter()
-            .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(LEAN_FUNCTION.as_bytes()))?;
+            .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(LAW_FUNCTION.as_bytes()))?;
 
         match mark.arguments.first().and_then(|argument| argument.value.as_ref()) {
             Some(ConstantExpression::String(function)) => Some(*function),
-            _ => unreachable!("the standard library writes a `LeanFunction` mark with a literal string: {mark:?}"),
+            _ => unreachable!("the standard library writes a `LawFunction` mark with a literal string: {mark:?}"),
         }
     }
 

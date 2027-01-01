@@ -107,7 +107,7 @@ fn hosts(
         return Ok(Some(boxed(&hosts)));
     }
 
-    let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
+    let cache = mago_sharp_laws::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
     let files = enabled.iter().map(|(name, host)| host.host_file(name)).collect();
     let library = crate::config::standard_library_folder().map(|library| library.join("autoload.php"));
     let autoload = mago_database::loader::vendor_folder(first.directory()).join("autoload.php");

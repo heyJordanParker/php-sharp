@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 use mago_reporting::Issue;
 use regex::Regex;
 
-/// What a `.sharp` message must not name, each with the pattern that finds it. Lean stays where a message is about the
-/// developer's own `.lean` file or the Lean install, and `sharp build` stays as the command.
+/// What a `.sharp` message must not name, each with the pattern that finds it. `sharp build` stays as
+/// the command.
 static BANNED: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
         ("`mixed`", r"\bmixed\b"),
@@ -18,7 +18,7 @@ static BANNED: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         ("PHP member access", r"(->|::)\$?[A-Za-z_]"),
         ("a spec section", r"(?i)\bsections?\s+\d|§"),
         ("the checker's own name", r"\bMago\b"),
-        ("Lean as the checker's translation", r"\b(?:to|in) Lean\b|\bLean (?:models|declares|cannot (?:prove|see))\b"),
+        ("the solver", r"\bZ3\b"),
         ("a hidden variable of a pattern's PHP", r"\b(?:match|as)#\d"),
     ]
     .into_iter()

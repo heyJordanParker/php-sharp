@@ -26,9 +26,9 @@ use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::source_hash;
-use mago_sharp_lean::Reach;
-use mago_sharp_lean::Translation;
-use mago_sharp_lean::refusals;
+use mago_sharp_laws::Reach;
+use mago_sharp_laws::Translation;
+use mago_sharp_laws::refusals;
 use mago_word::word;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -181,7 +181,7 @@ fn database_stamp(database: &Database<'static>) -> impl Fn(&[u8]) -> Result<Opti
     }
 }
 
-/// Proves every law, as a Lean step that refuses nothing.
+/// Proves every law, as a law checker that refuses nothing.
 fn proved(
     _: Vec<Arc<Translation>>,
     _: &Reach,
@@ -3828,7 +3828,7 @@ fn a_program_names_the_module_file_each_folder_of_its_namespaces_would_hold() {
 }
 
 #[test]
-fn a_file_the_lean_step_refuses_gets_its_issues_and_no_compiled_file() {
+fn a_file_the_law_checker_refuses_gets_its_issues_and_no_compiled_file() {
     let database = lawful_project();
     let mut service = analyzed(&database);
     let money = FileId::new(b"app/Shared/Money.sharp");

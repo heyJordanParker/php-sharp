@@ -487,7 +487,7 @@ fn law_span(codebase: &CodebaseMetadata, class: Word, member: Word, span: Span) 
     }
 }
 
-/// Spec section 28: a law holds only over pure code, which is the code Lean reads.
+/// Spec section 28: a law holds only over pure code, which is the code the law checker reads.
 pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
         .impure_bodies()

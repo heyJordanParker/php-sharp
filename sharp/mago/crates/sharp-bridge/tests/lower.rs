@@ -19126,16 +19126,16 @@ fn a_call_the_inlining_rule_does_not_take_keeps_its_call() {
     }
 }
 
-/// A call of a method the standard library marks `LeanFunction`, as `Math.max`, names the Lean function a law's proof
+/// A call of a method the standard library marks `LawFunction`, as `Math.max`, names the solver's function a law's proof
 /// reads it as. A call of an unmarked method, as `Math.sqrt`, and of a plain PHP function through its namespace, as
 /// `Lib.capitalize`, name none.
 #[test]
-fn a_call_names_the_lean_function_its_method_is_marked_with() {
+fn a_call_names_the_law_function_its_method_is_marked_with() {
     let code = "namespace App;\n\nimport Lib;\n\nclass Bounds\n{\n    public int largest(int a, int b) => Math.max(a, b);\n\n    public float root(float x) => Math.sqrt(x);\n\n    public string loud(string text) => Lib.capitalize(text);\n}\n";
     let functions = common::checked("src/App/Bounds.sharp", code, &[LOUD, LOUD_HELPERS, LOUD_EXTERNS], |checked| {
         Node::Program(checked.program()).filter_map(|node| match node {
             Node::Expression(expression @ Expression::Call(Call::Method(_))) => {
-                Some(checked.types().lean_function(expression).map(|function| function.to_string()))
+                Some(checked.types().law_function(expression).map(|function| function.to_string()))
             }
             _ => None,
         })

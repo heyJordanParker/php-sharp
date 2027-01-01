@@ -49,7 +49,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The image the Linux test jobs run in: the base layer alone. It has no C++ compiler, no cmake, no library headers, no
-# Rust, no Go and no Lean, which only the build jobs run.
+# Rust, and no Go, which only the build jobs run.
 FROM base AS test
 
 # What a native program that calls a function ICU answers links: ICU built for musl, which Debian has no package of,
@@ -97,7 +97,7 @@ FROM base AS build
 # links from its archive, and sharp's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
 # The lib*-dev packages are the headers it builds against. actionlint checks each workflow's scripts with shellcheck when
 # it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
-# elan and rustup install the toolchains below. linux-perf's perf samples where a run spends its CPU, with the software
+# rustup installs the toolchain below. linux-perf's perf samples where a run spends its CPU, with the software
 # cpu-clock event, since the VM a test host runs Docker in exposes no hardware counter, and strace -f -e futex counts
 # where a run's threads wait (#3081). nodejs runs the upload action's retry.js on a fake upload in sharp/bin/check
 # workflows, as the runner's Node runs it in a job.
@@ -111,7 +111,6 @@ RUN apt-get update \
       bison \
       build-essential \
       cmake \
-      elan \
       gh \
       linux-perf \
       nodejs \
@@ -137,18 +136,15 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The pinned tools: the tools image's PHP-Parser, which sharp/bin/check links where gen_stub.php reads it, its
-# actionlint, which sharp/bin/check workflows runs, and its Lean, as elan's toolchain in ELAN_HOME, where sharp finds it,
-# and the Rust the repository's rust-toolchain.toml pins, in
-# RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads and writes ELAN_HOME,
-# and reads RUSTUP_HOME, so a container run with sharp/docker/run's --user finds both. A Rust pin that moves without
-# this file fails rustup, which can't install the new toolchain into a RUSTUP_HOME the run's user can't write.
+# actionlint, which sharp/bin/check workflows runs, and the Rust the repository's rust-toolchain.toml pins, in
+# RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads RUSTUP_HOME, so a
+# container run with sharp/docker/run's --user finds it. A Rust pin that moves without this file fails rustup, which can't install the new toolchain into a RUSTUP_HOME the run's user can't write.
 ARG RUST_TOOLCHAIN=1.97.1
-ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
+ENV RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 COPY --from=intl /intl/ /opt/sharp-intl/
 COPY --from=curl /curl/ /opt/sharp-curl/
-RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
- && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
+RUN rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-unknown-linux-musl \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"

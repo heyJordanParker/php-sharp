@@ -68,7 +68,7 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
-use mago_sharp_lean::Lean;
+use mago_sharp_laws::LawChecker;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
@@ -487,7 +487,7 @@ impl AnalyzeCommand {
         // A whole project's compile ran the law checks, whose refusals its outcome holds below, so only a run with no
         // compile of its own checks the laws here.
         if compiled.is_none() {
-            issues.extend(server.law_refusals(&lean_of(&configuration)?, in_scope(scope.as_ref()))?);
+            issues.extend(server.law_refusals(&laws_of(&configuration)?, in_scope(scope.as_ref()))?);
         }
         let report = Phase::start("report");
         // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven. A
@@ -666,11 +666,11 @@ fn analyze_again(
     Ok(result.issues)
 }
 
-fn lean_of(configuration: &Configuration) -> Result<Lean, Error> {
+fn laws_of(configuration: &Configuration) -> Result<LawChecker, Error> {
     let workspace = &configuration.source.workspace;
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
 
-    Ok(Lean::new(&root, configuration.threads, &configuration.environment))
+    Ok(LawChecker::new(&root, configuration.threads))
 }
 
 /// Projects the orchestrator's resolved configuration down to what an analysis server needs.

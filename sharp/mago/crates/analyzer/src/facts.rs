@@ -143,7 +143,7 @@ pub(crate) fn check_calls<'arena>(
         FunctionLikeBody::Expression(expression) | FunctionLikeBody::ExpressionStatement(expression) => {
             path.expression(expression, &mut facts);
         }
-        // A law states what its code is given, and Lean reads it.
+        // A law states what its code is given, and the law checker reads it.
         FunctionLikeBody::Law(_) => {}
     }
 }

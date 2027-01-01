@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 /*
  * Measures what proving and compiling cost, in counts that don't depend on the machine's load, and compares them with
- * a baseline: each law's Lean heartbeats, which Lean counts within a few thousand on every run of the same input, and
+ * a baseline: the steps the solver takes to prove each law, which are the same on every run of the same input, and
  * the instructions sharp's own process retires for a one-file edit, on one worker thread, so no scheduling changes its
  * work.
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
- * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
+ * on macOS. The solver's work, the cold compiles' proving, is what the steps count.
  *
  * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>] [--refused <count>]]
  *        [--baseline <file> [--messages <file>]] [--write <file>]
@@ -18,20 +18,21 @@ declare(strict_types=1);
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
- * --baseline, it prints each rise it finds: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
- * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
+ * --baseline, it prints each rise it finds: any law of the baseline counting more than LAW_STEP_NOISE steps above its own or ending unproven
+ * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its steps, or, when the
  * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
  * `rises`, which the SPEED job prints in the run's summary and Landed opens an issue for.
  *
- * It exits 1 when a rise passes its failing bar: a law counting more than LAW_FAILING_GROWTH times its heartbeats and
- * more than LAW_HEARTBEAT_NOISE above them, or the corpus, an edit's instructions or the peak resident set passing
+ * It exits 1 when a rise passes its failing bar: a law counting more than LAW_FAILING_GROWTH times its steps and
+ * more than LAW_STEP_NOISE above them, or the corpus, an edit's instructions or the peak resident set passing
  * FAILING_GROWTH times the baseline's, or its bar above where that is wider. A wanted rise passes when a line of
  * --messages, the commit messages since the baseline's commit, reads `Speed rise: <row>, <why>`, the row each failing
  * line names, and it prints the reason. A law the baseline proved and this run didn't fails whatever the messages say.
  * The edit's counted run sets HEAP_STATS, and the
  * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
- * cachegrind it counts valgrind's process, sharp in it. A baseline without peak_rss_bytes compares no memory.
+ * cachegrind it counts valgrind's process, sharp in it. A baseline without peak_rss_bytes compares no memory,
+ * and one without corpus_steps no law's count.
  *
  * With --project, it measures that folder in place of c2ks and the law corpus, so a real project's before and after is
  * counted as the SPEED job counts, and never waits for a quiet machine (#773). It measures a working copy kept beside
@@ -44,9 +45,8 @@ declare(strict_types=1);
  * and gives sharp an empty cache, deleted at the end. It puts this checkout's `sharp/composer` in place of the standard library package the folder
  * installed, as a path repository installs it, so sharp and its library come from one commit, compiles that package, as
  * a release compiles the one it ships. A cold `compile` on every thread, as the generated projects' cold compiles run,
- * gives each law's heartbeats and their sum: on the frozen project, eight threads against one moved 22 of 792 laws by
- * 1 thousand heartbeats and the sum by 0.0009%, inside LAW_HEARTBEAT_NOISE and CORPUS_GROWTH, and cut the laws phase
- * from 118.8 s to 37.5 s (#1909). A no-change `compile` and an `analyze` after a newline is appended to the file --edit
+ * gives each law's steps and their sum: on the frozen project, one, four and eight threads each counted 878,649 steps
+ * for its 795 laws, and the same for each law. A no-change `compile` and an `analyze` after a newline is appended to the file --edit
  * names, by its path in the project, so a project's reshape can't change which file a target measures, run on one
  * thread, so no scheduling changes their work, and give the instructions they retire. The edit's run also gives its user plus
  * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
@@ -65,15 +65,15 @@ declare(strict_types=1);
  * With --project, --scenarios names, comma-separated, which of the scenarios, `no-change`, `edit`, `method`, `constructor` and `feedback`, the run
  * measures, so a
  * round whose criterion names one count never spends its minutes on the others: the reset, the library's compile and
- * the cold compile always run, since every scenario needs the warm cache they leave, and the cold compile's heartbeats
+ * the cold compile always run, since every scenario needs the warm cache they leave, and the cold compile's steps
  * print as ever. Without it every scenario runs, as the SPEED job's baseline holds every count, so --scenarios with
  * --write or without --project is refused. --baseline compares only the counts the run measured.
  */
 
-// Each bar is twice the largest move SPEED counted between 70 consecutive master commits that changed no Rust, C,
-// header or Lean file (#1690): the edit's instructions moved at most 0.0495%, the corpus's heartbeats at most 0.0022%,
-// and one law at most 3 heartbeats. A count past its bar is listed, and one past its failing bar fails the run.
-const LAW_HEARTBEAT_NOISE = 6;
+// Each bar is twice the largest move SPEED counted between 70 consecutive master commits that changed no Rust, C
+// or header file (#1690): the edit's instructions moved at most 0.0495%. The solver takes the same steps for the same
+// laws, and LAW_STEP_NOISE is about a millisecond of its work. A count past its bar is listed, and one past its failing bar fails the run.
+const LAW_STEP_NOISE = 1000;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
 // MEMORY_GROWTH is twice the larger move of the edit's peak_rss_bytes between two binaries of one source, as CI's SPEED
@@ -193,26 +193,27 @@ function rises(array $measured, array $baseline, bool $project): array
     $rise = static function (string $row, string $line, bool $fails, bool $unproven = false) use (&$rises): void {
         $rises[] = ['row' => $row, 'line' => $line, 'fails' => $fails, 'unproven' => $unproven];
     };
+    $counts_steps = isset($baseline['corpus_steps']);
     foreach ($baseline['laws'] as $law => $before) {
         $now = $measured['laws'][$law] ?? null;
         if ($before['proved'] && !($now['proved'] ?? false)) {
             $rise($law, $now === null
-                ? sprintf("%s was proved with %s thousand heartbeats and is now unjudged.", $law, number_format($before['heartbeats']))
-                : sprintf("%s was proved with %s thousand heartbeats and now ends %s after %s.", $law,
-                    number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats'])), true, true);
-        } elseif ($now !== null && $now['heartbeats'] > $before['heartbeats'] + LAW_HEARTBEAT_NOISE) {
-            $rise($law, sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
-                number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats'])),
-                $now['heartbeats'] > LAW_FAILING_GROWTH * $before['heartbeats']);
+                ? sprintf("%s was proved and is now unjudged.", $law)
+                : sprintf("%s was proved and now ends %s after %s steps.", $law, $now['ended'],
+                    number_format($now['steps'])), true, true);
+        } elseif ($counts_steps && $now !== null && $now['steps'] > $before['steps'] + LAW_STEP_NOISE) {
+            $rise($law, sprintf("%s counts %s steps, %s more than its %s.", $law, number_format($now['steps']),
+                number_format($now['steps'] - $before['steps']), number_format($before['steps'])),
+                $now['steps'] > LAW_FAILING_GROWTH * $before['steps']);
         }
     }
-    if ($measured['corpus_heartbeats'] > CORPUS_GROWTH * max($baseline['corpus_heartbeats'], 1)) {
-        $rise('corpus_heartbeats', sprintf($project
-            ? "The project's laws count %s thousand heartbeats, %.3f times their %s."
-            : "The law corpus counts %s thousand heartbeats, %.3f times its %s.",
-            number_format($measured['corpus_heartbeats']), $measured['corpus_heartbeats'] / max($baseline['corpus_heartbeats'], 1),
-            number_format($baseline['corpus_heartbeats'])),
-            $measured['corpus_heartbeats'] > FAILING_GROWTH * max($baseline['corpus_heartbeats'], 1));
+    if ($counts_steps && $measured['corpus_steps'] > CORPUS_GROWTH * max($baseline['corpus_steps'], 1)) {
+        $rise('corpus_steps', sprintf($project
+            ? "The project's laws count %s steps, %.3f times their %s."
+            : "The law corpus counts %s steps, %.3f times its %s.",
+            number_format($measured['corpus_steps']), $measured['corpus_steps'] / max($baseline['corpus_steps'], 1),
+            number_format($baseline['corpus_steps'])),
+            $measured['corpus_steps'] > FAILING_GROWTH * max($baseline['corpus_steps'], 1));
     }
     $before = $baseline['instructions'];
     $now = $measured['instructions'];
@@ -249,7 +250,7 @@ function measure_generated(string $mago, string $root): array
     $measured = [
         'commit' => commit(),
         'laws' => [],
-        'corpus_heartbeats' => 0,
+        'corpus_steps' => 0,
         'instructions' => [],
         'peak_rss_bytes' => null,
     ];
@@ -270,7 +271,7 @@ function measure_generated(string $mago, string $root): array
         }
         $measured['laws'] += $laws;
         if ($kind === 'laws') {
-            $measured['corpus_heartbeats'] = array_sum(array_column($laws, 'heartbeats'));
+            $measured['corpus_steps'] = array_sum(array_column($laws, 'steps'));
         } else {
             run_mago($mago, ['build'], $project, $environment);
             $score = "{$project}/app/M66/Score.sharp";
@@ -286,10 +287,10 @@ function measure_generated(string $mago, string $root): array
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
-    printf("edit %s instructions, refused edit %s, %s peak RSS bytes, corpus %s thousand heartbeats\n",
+    printf("edit %s instructions, refused edit %s, %s peak RSS bytes, corpus %s steps\n",
         number_format($measured['instructions']['edit']), number_format($measured['instructions']['refused_edit']),
         number_format($measured['peak_rss_bytes'] ?? 0),
-        number_format($measured['corpus_heartbeats']));
+        number_format($measured['corpus_steps']));
 
     return $measured;
 }
@@ -326,8 +327,8 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
         fwrite(STDERR, "The cold compile of {$folder} logged no law:\n{$log}\n");
         exit(1);
     }
-    $heartbeats = array_sum(array_column($laws, 'heartbeats'));
-    printf("cold compile: %d laws, %s thousand heartbeats, %.1f s\n", count($laws), number_format($heartbeats),
+    $steps = array_sum(array_column($laws, 'steps'));
+    printf("cold compile: %d laws, %s steps, %.1f s\n", count($laws), number_format($steps),
         microtime(true) - $started);
 
     $instructions = ['platform' => PHP_OS_FAMILY . '-' . php_uname('m')];
@@ -368,7 +369,7 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
         'commit' => commit(),
         'project' => basename(realpath($folder)),
         'laws' => $laws,
-        'corpus_heartbeats' => $heartbeats,
+        'corpus_steps' => $steps,
         'instructions' => $instructions,
     ] + $measured;
 }
@@ -930,18 +931,18 @@ function mago(string $mago, array $arguments, string $folder, array $counter, ar
 }
 
 /**
- * Each law the compile's log judged, by name, with how its proof ended, whether that is proved, and the thousands of
- * heartbeats Lean counted for it.
+ * Each law the compile's log judged, by name, with how its proof ended, whether that is proved, and the steps the
+ * solver took for it.
  *
- * @return array<string, array{ended: string, proved: bool, heartbeats: int}>
+ * @return array<string, array{ended: string, proved: bool, steps: int}>
  */
 function laws(string $log): array
 {
-    preg_match_all('/The law (\S+) ended (.+?) after [\d.]+ s and (\d+) thousand heartbeats of the provers\' time\./', $log,
+    preg_match_all('/The law (\S+) ended (\S+) after (\d+) steps and /', $log,
         $matches, PREG_SET_ORDER);
     $laws = [];
-    foreach ($matches as [, $law, $ended, $heartbeats]) {
-        $laws[$law] = ['ended' => $ended, 'proved' => $ended === 'proved', 'heartbeats' => (int) $heartbeats];
+    foreach ($matches as [, $law, $ended, $steps]) {
+        $laws[$law] = ['ended' => $ended, 'proved' => $ended === 'proved', 'steps' => (int) $steps];
     }
 
     return $laws;

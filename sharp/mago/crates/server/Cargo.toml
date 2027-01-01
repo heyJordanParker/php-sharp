@@ -29,7 +29,7 @@ mago-objects = { workspace = true }
 mago-orchestrator = { workspace = true }
 mago-reporting = { workspace = true }
 mago-sharp-bridge = { workspace = true }
-mago-sharp-lean = { workspace = true }
+mago-sharp-laws = { workspace = true }
 mago-syntax = { workspace = true }
 mago-word = { workspace = true }
 mago-hash = { workspace = true }

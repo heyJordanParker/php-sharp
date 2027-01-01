@@ -1,0 +1,42 @@
+[package]
+name = "mago-sharp-laws"
+description = "Writes each law of PHP# code as questions of the solver Z3, and asks them."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mago-hash = { workspace = true }
+mago-analyzer = { workspace = true }
+mago-codex = { workspace = true }
+mago-database = { workspace = true }
+mago-names = { workspace = true }
+mago-reporting = { workspace = true }
+mago-sharp-bridge = { workspace = true }
+mago-span = { workspace = true, features = ["serde"] }
+mago-syntax = { workspace = true }
+mago-text-edit = { workspace = true }
+mago-word = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tracing = { workspace = true }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[build-dependencies]
+sha2 = { workspace = true }
+
+[dev-dependencies]
+mago-allocator = { workspace = true }
+mago-database = { workspace = true }

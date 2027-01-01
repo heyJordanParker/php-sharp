@@ -675,6 +675,15 @@ build_engine() {
       && rm -f '$deps/install'/lib/libpq.so* '$deps/install'/lib/libpq*.dylib \
       && sed -i.orig 's/-lpgcommon -lpgport/-lpgcommon_shlib -lpgport_shlib/' '$deps/install/lib/pkgconfig/libpq.pc' \
       && rm '$deps/install/lib/pkgconfig/libpq.pc.orig'"
+  # From https://github.com/Z3Prover/z3/archive/refs/tags/z3-5.5.0.tar.gz: the solver sharp proves laws with, which
+  # crates/sharp-laws links into sharp. Z3's own Linux archive asks for a newer glibc than sharp starts on. PHP's
+  # configure reads nothing of it.
+  static_library z3 5.5.0 z3-5.5.0.tar.gz \
+    9de78863789c12a2ff50e6498634aee51590b022593cddbf03c5b645c53c9ff2 \
+    sh -c "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX='$deps/install' \
+      -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DZ3_BUILD_LIBZ3_SHARED=OFF \
+      -DZ3_BUILD_EXECUTABLE=OFF -DZ3_BUILD_TEST_EXECUTABLES=OFF -DZ3_ENABLE_EXAMPLE_TARGETS=OFF -DZ3_USE_LIB_GMP=OFF \
+      && cmake --build build -j\$jobs && cmake --install build"
   if [[ "$(uname -s)" == Darwin ]]; then
     # From https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz. Its data builds
     # into a static archive, libicudata.a, as Homebrew's does.
@@ -1314,6 +1323,8 @@ build_engine() {
   # takes SQLite from whichever comes first and no binary holds a second copy or the system's (#2703).
   cp -p "$deps/install/lib/libsqlite3.a" "$library/libsqlite3.a"
   cp -p "$deps/install/include/sqlite3.h" "$deps/install/include/sqlite3ext.h" "$install/include/"
+  # The solver, which no PHP binary holds and crates/sharp-laws links from here.
+  cp -p "$deps/install/lib/libz3.a" "$library/libz3.a"
 
   # bin/php of a release engine, linked as PHP links it: every object of the engine and the CLI's own, so a shared
   # extension finds each symbol it needs in bin/php, which exports them, then the libraries libphp.a holds, ext/sharp's

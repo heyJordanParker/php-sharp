@@ -2089,7 +2089,7 @@ speed_project_needs_edit() {
 }
 # The SPEED job fails a rise past its failing bar, so it never reaches master unseen, and passes one below it, or one its
 # commit's message names as wanted, but never a law that is no longer proven (th_sf53fzfxu3e5). A stub sharp logs one law
-# with the heartbeats and the ending each case names.
+# with the steps and the ending each case names.
 speed_fails_a_rise() {
   local folder="$TMPDIR/speed-fails-a-rise"
   rm -rf "$folder"
@@ -2099,32 +2099,32 @@ speed_fails_a_rise() {
   touch "$folder/project/a"
   printf '#!/bin/sh\n' > "$folder/bin/composer"
   # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
-  printf '#!/bin/sh\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) echo "The law App.Money.sum ended $ENDED after 0.1 s and $HEARTBEATS thousand heartbeats of the provers'\'' time." >&2 ;;\nesac\n' \
+  printf '#!/bin/sh\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) echo "The law App.Money.sum ended $ENDED after $STEPS steps and 0.1 s of the solver'\''s time, with 1 cases." >&2 ;;\nesac\n' \
     > "$folder/sharp"
   chmod +x "$folder/bin/composer" "$folder/sharp"
-  echo '{"laws": {"App.Money.sum": {"proved": true, "heartbeats": 10000}}, "corpus_heartbeats": 10000, "instructions": []}' \
+  echo '{"laws": {"App.Money.sum": {"proved": true, "steps": 10000}}, "corpus_steps": 10000, "instructions": []}' \
     > "$folder/baseline.json"
   echo 'refactor: sum money' > "$folder/plain"
-  printf 'feat: sum money\n\nSpeed rise: App.Money.sum, it now proves overflow\nSpeed rise: corpus_heartbeats, the same law\n' \
+  printf 'feat: sum money\n\nSpeed rise: App.Money.sum, it now proves overflow\nSpeed rise: corpus_steps, the same law\n' \
     > "$folder/wanted"
-  # Exits with speed.php's status when the law logs $1 heartbeats and ends $2, under the commit messages $3.
+  # Exits with speed.php's status when the law logs $1 steps and ends $2, under the commit messages $3.
   judged() {
-    PATH="$folder/bin:$PATH" HEARTBEATS="$1" ENDED="$2" php "$root/benchmark/speed.php" "$folder/sharp" \
+    PATH="$folder/bin:$PATH" STEPS="$1" ENDED="$2" php "$root/benchmark/speed.php" "$folder/sharp" \
       --project "$folder/project" --edit a --scenarios feedback --baseline "$folder/baseline.json" \
       --messages "$folder/$3" > "$folder/printed" 2>&1
   }
-  local heartbeats ended messages expected line status
-  while IFS='|' read -r heartbeats ended messages expected line; do
+  local steps ended messages expected line status
+  while IFS='|' read -r steps ended messages expected line; do
     status=0
-    judged "$heartbeats" "$ended" "$messages" || status=$?
+    judged "$steps" "$ended" "$messages" || status=$?
     if [[ $status != "$expected" ]] || ! grep -qF -- "$line" "$folder/printed"; then
-      echo "speed_fails_a_rise: a law of $heartbeats heartbeats that ended $ended, under the $messages message, exited $status, where $expected and '$line' belong, and printed:" >&2
+      echo "speed_fails_a_rise: a law of $steps steps that ended $ended, under the $messages message, exited $status, where $expected and '$line' belong, and printed:" >&2
       cat "$folder/printed" >&2
       return 1
     fi
   done <<'CASES'
 18000|proved|plain|1|Speed rise: App.Money.sum, <why>
-10050|proved|plain|0|App.Money.sum counts 10,050 thousand heartbeats
+10050|proved|plain|0|The project's laws count 10,050 steps
 18000|proved|wanted|0|Wanted: it now proves overflow
 18000|refused|wanted|1|is no longer proven
 CASES
@@ -3423,7 +3423,7 @@ gate_plain_php() {
 }
 
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
-# as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
+# as speed_baseline finds it: each law's steps, the law corpus's, and the instructions of a one-file edit, as
 # benchmark/speed.php explains. It measures the release sharp that build-release builds, or that CI's SPEED downloads
 # from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,

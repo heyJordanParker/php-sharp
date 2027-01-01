@@ -467,7 +467,7 @@ fn print_table(heads: &[&str], rows: Vec<Vec<String>>, nothing: &str) {
 }
 
 fn cache() -> Result<PathBuf, String> {
-    mago_sharp_lean::cache_root(&crate::config::process_environment())
+    mago_sharp_laws::cache_root(&crate::config::process_environment())
         .map(|cache| cache.join("packages"))
         .map_err(|error| format!("sharp can't find its cache folder: {error}."))
 }

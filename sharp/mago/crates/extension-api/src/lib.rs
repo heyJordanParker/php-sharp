@@ -1,6 +1,6 @@
 //! What an extension host's callers use of it, without the engine that runs it.
 //!
-//! The analyzer, the linter and the Lean runner call a host through [`ExtensionHost`], and pass it the [`Value`]s, the
+//! The analyzer and the linter call a host through [`ExtensionHost`], and pass it the [`Value`]s, the
 //! source snapshots and the payloads this crate defines. `mago-extension` implements the trait on the PHP# engine, and
 //! the `mago` binary, which links the engine, chooses that implementation. A crate that only calls a host never links
 //! what runs it, as rust-analyzer's analysis calls its macro expander through a trait of `base-db`.

@@ -209,7 +209,7 @@ mago-extension = { path = "crates/extension" }
 mago-extension-api = { path = "crates/extension-api" }
 mago-sharp-bridge = { path = "crates/sharp-bridge" }
 mago-converter = { path = "crates/converter" }
-mago-sharp-lean = { path = "crates/sharp-lean" }
+mago-sharp-laws = { path = "crates/sharp-laws" }
 mago-native = { path = "crates/native" }
 mago-build-id = { path = "crates/build-id" }
 mago-engine = { path = "crates/engine" }
@@ -251,7 +251,6 @@ self-replace = "1"
 semver = "1"
 tar = "0.4"
 flate2 = "1"
-zstd = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tempfile = "3.15.0"
 colored = "3.0.0"
@@ -324,7 +323,7 @@ mago-orchestrator = { workspace = true }
 mago-server = { workspace = true }
 mago-sharp-bridge = { workspace = true }
 mago-converter = { workspace = true }
-mago-sharp-lean = { workspace = true }
+mago-sharp-laws = { workspace = true }
 mago-native = { workspace = true, optional = true }
 mago-extension = { workspace = true }
 mago-extension-api = { workspace = true }
@@ -449,7 +448,7 @@ strip = 'none'
 # Since each crate links one integration test binary, a fresh build holds 4.4 GiB where it held 5.8 GiB, and builds in
 # 437 CPU-seconds where it took 565, at 2 Cargo jobs on the same Mac. It held 6.2 GiB on 2026-11-23, in 740
 # CPU-seconds at 6 jobs, and stayed within 3.3% of that through one-line edits in mago-analyzer, mago-codex,
-# mago-syntax, mago-linter and mago-sharp-lean, since sharp/bin/build-mago deletes every unit no build named (#730).
+# mago-syntax, mago-linter and mago-sharp-laws, since sharp/bin/build-mago deletes every unit no build named (#730).
 #
 # It splits no debug info (macOS's default is unpacked, which keeps every compilation's object files in deps for the
 # debugger, and Linux's is off) and keeps none: without the object files no line table reached a backtrace, which names
@@ -577,16 +576,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.serde_core]
-opt-level = 3
-
-# zstd's C code builds optimized in every profile, both for crates/sharp-lean/build.rs, which compresses the law
-# checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law. A build script's
-# dependencies otherwise build at opt-level 0 in release. Of the build script's 84.3 s in a clean build
-# on the build host, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
-[profile.dev.package.zstd-sys]
-opt-level = 3
-
-[profile.release.package.zstd-sys]
 opt-level = 3
 
 # blake3 builds optimized in the dev build, its SIMD C code included. It hashes each object the analysis store writes,

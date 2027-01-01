@@ -16,7 +16,7 @@ use mago_objects::ObjectId;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::LibraryForms;
 use mago_sharp_bridge::unit;
-use mago_sharp_lean::Translation;
+use mago_sharp_laws::Translation;
 use mago_word::Word;
 
 use crate::error::OrchestratorError;
@@ -39,9 +39,9 @@ type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body,
 /// The standard library as one release compiled it.
 ///
 /// It holds the scan of its files, each method's return as the analysis of its body gave it, what each of its bodies
-/// does by itself, the inline forms its lowering gave, which a project's lowering inlines, and the Lean translation of
-/// each of its files with every declaration a project's law may reach, which a project's laws take as Lean's compiled
-/// modules are imported by what a downstream file uses.
+/// does by itself, the inline forms its lowering gave, which a project's lowering inlines, and the law
+/// checker's translation of each of its files with every declaration a project's law may reach, which a project's laws
+/// take.
 ///
 /// The effect summaries and the inline forms are each encoded alone, in a section of entries after the scan, and
 /// [`Self::summary`] and [`Self::form`] decode one when it is first read, as a crate's metadata decodes a value when it
@@ -210,7 +210,7 @@ impl LibraryCodex {
         self.form_cells[slot].get_or_init(|| self.entry(self.form_table[slot].1))
     }
 
-    /// The Lean translation of each library file, decoded and relocated on the first call, and the same ones on each
+    /// The law checker's translation of each library file, decoded and relocated on the first call, and the same ones on each
     /// call after it.
     ///
     /// # Errors

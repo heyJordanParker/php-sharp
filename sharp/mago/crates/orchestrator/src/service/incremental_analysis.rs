@@ -112,7 +112,7 @@ use mago_semantics::drop_follow_on_issues;
 use mago_semantics::refuse_sharp_issues;
 use mago_sharp_bridge::unit;
 #[cfg(not(target_arch = "wasm32"))]
-use mago_sharp_lean::Reach;
+use mago_sharp_laws::Reach;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::built_in_generic_arity;

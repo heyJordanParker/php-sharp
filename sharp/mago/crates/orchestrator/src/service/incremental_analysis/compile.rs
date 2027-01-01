@@ -82,10 +82,10 @@ use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::with_inputs;
-use mago_sharp_lean::KeptTranslation;
-use mago_sharp_lean::Reach;
-use mago_sharp_lean::Translation;
-use mago_sharp_lean::translate;
+use mago_sharp_laws::KeptTranslation;
+use mago_sharp_laws::Reach;
+use mago_sharp_laws::Translation;
+use mago_sharp_laws::translate;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
 use mago_syntax::error::SYNTAX_ERROR_CODE;
@@ -127,7 +127,7 @@ pub enum Compilation<Written = Vec<u8>> {
     Kept,
 }
 
-/// A `.sharp` file lowered and its Lean translation, or the errors that refused it.
+/// A `.sharp` file lowered and its translation for the law checker, or the errors that refused it.
 type Lowered = Result<(LoweredUnit, Translation), IssueCollection>;
 
 /// A file that keeps its compiled file: the compiled file's bytes, none when the compile keeps it unread, and what the
@@ -160,7 +160,7 @@ pub type CompiledWriter<'folder, Written> = dyn Fn(&File, Vec<u8>) -> Written + 
 /// compile into the folder keeps files by.
 pub type Compiled<Written = Vec<u8>> = (Vec<(FileId, Compilation<Written>)>, CompiledFiles);
 
-/// A `.sharp` file lowered, or the errors that refused it, and its Lean translation until the laws' check takes it.
+/// A `.sharp` file lowered, or the errors that refused it, and its translation for the law checker until the laws' check takes it.
 type Lowering = (Result<LoweredUnit, IssueCollection>, Option<Translation>);
 
 /// A file a folder keeps or lowered, its compilation there, and what the next compile into the folder keeps of it.
@@ -3210,7 +3210,7 @@ impl IncrementalAnalysisService {
         Ok(LibraryCodex::new(metadata, effect_summaries, forms, translations))
     }
 
-    /// The Lean translation of each standard library file, in name order, with every declaration a project's law may
+    /// The law checker's translation of each standard library file, in name order, with every declaration a project's law may
     /// reach: each of the library's class-likes and each of their methods and properties, and all they reach.
     fn library_translations(&self) -> Result<Vec<Translation>, OrchestratorError> {
         let files = self.sharp_files();
@@ -3504,7 +3504,7 @@ impl IncrementalAnalysisService {
     }
 
     /// Lowers each of `files` with `forms` to inline, gives a standard library file's own inline forms, and translates
-    /// it to Lean as far as `reach` asks, as [`Self::checked_all`] checks it.
+    /// it for the law checker as far as `reach` asks, as [`Self::checked_all`] checks it.
     fn lower_all(
         &self,
         files: &[&Arc<File>],

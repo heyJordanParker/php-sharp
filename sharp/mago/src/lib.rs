@@ -351,7 +351,7 @@ mod tests {
     }
 
     /// A thread's first call into the allocator can be a realloc of memory another thread allocated, as when rustls's
-    /// read thread first resizes its buffer during Lean's download (#1088). mimalloc 3.3.2 leaves a thread's heap NULL
+    /// read thread first resizes its buffer during a download (#1088). mimalloc 3.3.2 leaves a thread's heap NULL
     /// until its first malloc, and a realloc that keeps its block reads that heap unchecked, so such a thread crashed
     /// with SIGSEGV. The thread is a POSIX one, because a Rust thread's start allocates before its closure runs.
     #[test]

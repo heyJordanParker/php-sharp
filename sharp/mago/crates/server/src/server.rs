@@ -41,9 +41,9 @@ use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
-use mago_sharp_lean::Lean;
-use mago_sharp_lean::Reach;
-use mago_sharp_lean::Translation;
+use mago_sharp_laws::LawChecker;
+use mago_sharp_laws::Reach;
+use mago_sharp_laws::Translation;
 use mago_word::Word;
 
 use crate::error::ServerError;
@@ -341,7 +341,7 @@ impl Server {
     /// holds changed, and is [`Compilation::Kept`] otherwise. `hosts`, when given, is the folder the extension hosts
     /// load the project's classes from, where no error and no law refuses a file, compiled from the same lowerings.
     /// `stamp` gives the size, modification time and hash of the file at a workspace-relative path, or none when no
-    /// file is there, once for each path, called from several threads at once. `check` gets the Lean translation of
+    /// file is there, once for each path, called from several threads at once. `check` gets the translation of
     /// each file whose laws are checked again and of each file they reach, with the reach and each file the analysis
     /// reported an error in, and returns the issues of each file whose law is not proved. `standard_library` is the
     /// standard library the workspace compiles against. `refusing` keeps the analysis's errors that refuse their file.
@@ -418,7 +418,7 @@ impl Server {
     }
 
     /// The issues that refuse the laws of the last analysis, as `mago compile` reports them: the refusals of each law
-    /// file that `in_scope` holds or whose laws reach a file it holds, with each proof `lean` judges for them.
+    /// file that `in_scope` holds or whose laws reach a file it holds, with each proof `laws` finds for them.
     ///
     /// # Errors
     ///
@@ -426,13 +426,13 @@ impl Server {
     /// checked.
     pub fn law_refusals(
         &mut self,
-        lean: &Lean,
+        laws: &LawChecker,
         in_scope: impl Fn(&File) -> bool,
     ) -> Result<IssueCollection, ServerError> {
         let database = &self.database;
         let refused = self.service.law_refusals(
             |file_id| database.get_ref(&file_id).is_ok_and(&in_scope),
-            |translations, reach, errored| lean.check(translations, reach, errored).map(|checked| checked.issues),
+            |translations, reach, errored| laws.check(translations, reach, errored).map(|checked| checked.issues),
         )?;
 
         Ok(refused.into_values().flatten().collect())

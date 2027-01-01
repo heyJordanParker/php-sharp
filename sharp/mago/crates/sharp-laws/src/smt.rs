@@ -1,0 +1,419 @@
+//! The code laws reach as the solver's terms, in SMT-LIB's text, and each law's questions of them.
+
+use crate::translate::Declaration;
+use crate::translate::Law;
+use crate::translate::names;
+
+pub(crate) const ELSE: &str = "E";
+pub(crate) const END: &str = "F";
+pub(crate) const THROW: &str = "T";
+
+const PRELUDE: &str = "(set-logic ALL)
+(set-option :produce-models true)
+(declare-datatype Res (par (A) ((ok (got A)) (thrown))))
+(declare-datatype Option (par (A) ((none) (some (val A)))))
+(declare-datatype Map (par (K V) ((Map.mk (Map.keys (Seq K)) (Map.at (Array K (Option V)))))))
+(define-fun int.ofInt ((x Int)) (Res Int)
+  (ite (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)) (ok x) (as thrown (Res Int))))
+(define-fun int.add ((x Int) (y Int)) (Res Int) (int.ofInt (+ x y)))
+(define-fun int.sub ((x Int) (y Int)) (Res Int) (int.ofInt (- x y)))
+(define-fun int.mul ((x Int) (y Int)) (Res Int) (int.ofInt (* x y)))
+(declare-sort |Sharp.Any| 0)
+(declare-sort |Sharp.Class| 0)
+(declare-sort |Sharp.Object| 0)
+(declare-sort Unknown 0)
+(define-fun int.neg ((x Int)) (Res Int) (int.ofInt (- x)))
+(define-fun int.text ((x Int)) String
+  (ite (>= x 0) (str.from_int x) (str.++ \"-\" (str.from_int (- x)))))
+(define-fun-rec Sharp.join ((separator String) (list (Seq String)) (at Int)) String
+  (ite (>= at (seq.len list)) \"\"
+    (str.++ (ite (= at 0) \"\" separator) (seq.nth list at) (Sharp.join separator list (+ at 1)))))
+(define-fun int.count ((length Int)) Int (ite (<= length 9223372036854775807) length 9223372036854775807))
+(define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
+(define-fun min ((a Int) (b Int)) Int (ite (<= a b) a b))
+(define-fun-rec max.over ((list (Seq Int)) (at Int) (held Int)) Int
+  (ite (>= at (seq.len list)) held (max.over list (+ at 1) (max held (seq.nth list at)))))
+(define-fun-rec min.over ((list (Seq Int)) (at Int) (held Int)) Int
+  (ite (>= at (seq.len list)) held (min.over list (+ at 1) (min held (seq.nth list at)))))
+(declare-fun text.characters.of (String) Int)
+(define-fun text.characters ((text String)) Int (let ((held (text.characters.of text)))
+  (ite (and (<= 0 held) (<= held (str.len text)) (= (= held 0) (= text \"\"))) held (str.len text))))
+(define-fun int.quot ((x Int) (y Int)) Int (ite (>= x 0) (div x y) (- (div (- x) y))))
+(define-fun int.div ((x Int) (y Int)) (Res Int)
+  (ite (= y 0) (as thrown (Res Int)) (int.ofInt (int.quot x y))))
+(define-fun int.mod ((x Int) (y Int)) (Res Int)
+  (ite (= y 0) (as thrown (Res Int)) (ok (ite (>= x 0) (mod x y) (- (mod (- x) y))))))
+";
+
+pub(crate) fn int(value: i64) -> String {
+    if value < 0 { format!("(- {})", value.unsigned_abs()) } else { value.to_string() }
+}
+
+pub(crate) fn apply(parts: &[String]) -> String {
+    match parts {
+        [only] => only.clone(),
+        _ => format!("({})", parts.join(" ")),
+    }
+}
+
+pub(crate) fn all(terms: &[String]) -> String {
+    match terms {
+        [] => "true".to_owned(),
+        [only] => only.clone(),
+        _ => format!("(and {})", terms.join(" ")),
+    }
+}
+
+/// The value of the arm of `arms`, pairs of a pattern of `subject` and a value, whose pattern `subject` matches: the
+/// last arm's where no earlier one does.
+pub(crate) fn chosen(subject: &str, arms: &[(String, String)]) -> String {
+    let Some(((_, last), earlier)) = arms.split_last() else {
+        return "true".to_owned();
+    };
+
+    earlier
+        .iter()
+        .rev()
+        .fold(last.clone(), |rest, (pattern, value)| format!("(ite {} {value} {rest})", is(subject, pattern)))
+}
+
+/// `define-fun`, or `define-fun-rec` for a definition that uses itself.
+pub(crate) fn define(key: &str, binders: &str, sort: &str, term: &str, recursive: bool) -> String {
+    let define = if recursive { "define-fun-rec" } else { "define-fun" };
+
+    format!("({define} {key} ({binders}) {sort} {term})")
+}
+
+/// `read`, of a value of the sort `domain` named `parameter`: what `read.«$given»` gives of it, of the sort `sort`,
+/// where `range` holds of that as `given`, and `empty` elsewhere.
+pub(crate) fn kept_read(read: &str, (parameter, domain): (&str, &str), sort: &str, range: &str, empty: &str) -> String {
+    let raw = names::member(read, b"$given");
+    let binder = format!("({parameter} {domain})");
+    let term = format!("(let ((given ({raw} {parameter}))) (ite {range} given {empty}))");
+
+    define(read, &binder, sort, &term, false)
+}
+
+pub(crate) fn list(elements: &[String], sort: &str) -> String {
+    match elements {
+        [] => format!("(as seq.empty {sort})"),
+        [only] => format!("(seq.unit {only})"),
+        _ => format!(
+            "(seq.++ {})",
+            elements.iter().map(|element| format!("(seq.unit {element})")).collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+
+/// The value `map` holds for `key`, or `none` of `sort`. A `Map` of nullable values, `nullable`, gives the value it
+/// holds itself, so a missing key and a stored null read alike.
+pub(crate) fn map_get(map: &str, key: &str, sort: &str, nullable: bool) -> String {
+    let held = format!("(select (Map.at {map}) {key})");
+    if !nullable {
+        return held;
+    }
+
+    format!("(let ((map.got {held})) (ite ((_ is some) map.got) (val map.got) (as none {sort})))")
+}
+
+/// The `Map` with no entry, whose keys are of the sort `key` and whose values are of the sort `value`.
+pub(crate) fn empty_map(key: &str, value: &str) -> String {
+    format!(
+        "(Map.mk (as seq.empty (Seq {key})) ((as const (Array {key} (Option {value}))) (as none (Option {value}))))"
+    )
+}
+
+/// That each value the `Map` `map` holds, of keys of the sort `key`, passes `valid`, as `held`.
+pub(crate) fn all_values(held: &str, map: &str, key: &str, valid: &str) -> String {
+    format!(
+        "(forall ((map.k {key})) (=> true (let ((map.got (select (Map.at {map}) map.k))) \
+         (or (not ((_ is some) map.got)) (let (({held} (val map.got))) {valid})))))"
+    )
+}
+
+/// The `Map` `map` with `value` for `key`: in the place of an equal key, or added last.
+pub(crate) fn map_set(map: &str, key: &str, value: &str) -> String {
+    format!(
+        "(let ((map.held {map}) (map.key {key})) (Map.mk \
+         (ite ((_ is some) (select (Map.at map.held) map.key)) (Map.keys map.held) \
+         (seq.++ (Map.keys map.held) (seq.unit map.key))) \
+         (store (Map.at map.held) map.key (some {value}))))"
+    )
+}
+
+/// The `Map` `map` with each entry of `more` set in turn.
+pub(crate) fn map_merge(map: &str, more: &str) -> String {
+    format!("(Map.merge {map} {more})")
+}
+
+/// Whether `term` matches `pattern`: `_`, `some (P)`, `none`, or a constructor, which may name the one pattern its
+/// value matches, as `(Shop.Status.order (Shop.Order.Paid ..))`.
+pub(crate) fn is(term: &str, pattern: &str) -> String {
+    // A match of several values has one pattern of each, separated by commas.
+    let patterns = listed(pattern);
+    if patterns.len() > 1 {
+        let tests: Vec<String> = listed(term).iter().zip(patterns).map(|(term, pattern)| is(term, pattern)).collect();
+
+        return all(&tests);
+    }
+    let pattern = pattern.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(pattern);
+    if pattern == "_" {
+        return "true".to_owned();
+    }
+
+    let (case, inner) = pattern.split_once(' ').unwrap_or((pattern, ""));
+    let test = format!("((_ is {case}) {term})");
+
+    match inner {
+        "" | "_" | ".." => test,
+        inner if case == "some" => all(&[test, is(&format!("(val {term})"), inner)]),
+        inner => all(&[test, is(&format!("({case}.value {term})"), inner)]),
+    }
+}
+
+/// The parts of `text` its commas separate outside any parentheses.
+fn listed(text: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0u32, 0);
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                parts.push(text[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[from..].trim());
+
+    parts
+}
+
+pub(crate) fn r#let(name: &str, value: &str) -> String {
+    format!("L\t{name}\t{value}")
+}
+
+pub(crate) fn bind(name: &str, effect: &str) -> String {
+    format!("B\t{name}\t{effect}")
+}
+
+pub(crate) fn ret(value: &str) -> String {
+    format!("R\t{value}")
+}
+
+pub(crate) fn pure(value: &str) -> String {
+    format!("P\t{value}")
+}
+
+pub(crate) fn branch(condition: &str) -> String {
+    format!("I\t{condition}")
+}
+
+pub(crate) fn block(name: &str, sort: &str) -> String {
+    format!("D\t{name}\t{sort}")
+}
+
+pub(crate) fn pure_term(line: &str) -> Option<&str> {
+    line.strip_prefix("P\t")
+}
+
+/// The one term the statements of a body compute, a value or a throw.
+pub(crate) fn fold(lines: &[String], sort: &str) -> String {
+    let thrown = format!("(as thrown (Res {sort}))");
+    let next = |lines: &[String]| fold(lines, sort);
+    let Some((line, rest)) = lines.split_first() else {
+        return "(ok unit)".to_owned();
+    };
+    let mut fields = line.split('\t');
+    let tag = fields.next().unwrap_or_default();
+    let first = fields.next().unwrap_or_default();
+    let second = fields.next().unwrap_or_default();
+    match tag {
+        "L" => format!("(let (({first} {second})) {})", next(rest)),
+        "B" => format!("(match {second} (((ok {first}) {}) (thrown {thrown})))", next(rest)),
+        "R" | "P" => format!("(ok {first})"),
+        "T" => thrown,
+        "I" => {
+            let (then, otherwise, after) = split(rest);
+            let otherwise = otherwise.unwrap_or_default();
+            let then: Vec<String> = then.iter().chain(after).cloned().collect();
+            let otherwise: Vec<String> = otherwise.iter().chain(after).cloned().collect();
+            format!("(ite {first} {} {})", next(&then), next(&otherwise))
+        }
+        "D" => {
+            let (inner, _, after) = split(rest);
+            format!("(match {} (((ok {first}) {}) (thrown {thrown})))", fold(inner, second), next(after))
+        }
+        _ => format!("(unsupported {line})"),
+    }
+}
+
+/// The lines of a block up to its `ELSE`, those after it, and the lines after its `END`.
+fn split(lines: &[String]) -> (&[String], Option<&[String]>, &[String]) {
+    let (mut depth, mut middle) = (0usize, None);
+    for (at, line) in lines.iter().enumerate() {
+        if line.starts_with("I\t") || line.starts_with("D\t") {
+            depth += 1;
+        } else if line == ELSE && depth == 0 {
+            middle = Some(at);
+        } else if line == END {
+            if depth == 0 {
+                return match middle {
+                    Some(middle) => (&lines[..middle], Some(&lines[middle + 1..at]), &lines[at + 1..]),
+                    None => (&lines[..at], None, &lines[at + 1..]),
+                };
+            }
+            depth -= 1;
+        }
+    }
+
+    (lines, None, &[])
+}
+
+/// Whether the computed `term` is true, `or` when its computation throws.
+pub(crate) fn holds(term: &str, or: bool) -> String {
+    format!("(match {term} (((ok holds) holds) (thrown {or})))")
+}
+
+/// The term `call` of the recursive function `define` makes of a name its own text gives, marked so the written question
+/// declares it before the text that calls it.
+pub(crate) fn recursive(define: impl Fn(&str) -> String, call: impl Fn(&str) -> String) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut hasher, define("").as_bytes());
+    let name = format!("«$lambda.{:x}»", std::hash::Hasher::finish(&hasher));
+
+    format!("\u{1}{}\u{2}{}", define(&name), call(&name))
+}
+
+/// The function of the engine `name` names applied to `arguments`, each with its sort, giving a `result`: nothing is
+/// known of it but that equal arguments give equal results.
+pub(crate) fn opaque(name: &str, arguments: &[(String, String)], result: &str) -> String {
+    let sorts: Vec<&str> = arguments.iter().map(|(sort, _)| sort.as_str()).collect();
+
+    recursive(
+        |function| format!("(declare-fun {function} ({}) {result}) ; {name}", sorts.join(" ")),
+        |function| {
+            apply(
+                &std::iter::once(function.to_owned())
+                    .chain(arguments.iter().map(|(_, term)| term.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        },
+    )
+}
+
+/// `text` with each definition it marks on a line of its own before it, an inner one before the one that calls it.
+fn hoisted(text: &str) -> String {
+    let (mut rest, mut definitions) = (text.to_owned(), Vec::new());
+    while let Some(end) = rest.find('\u{2}') {
+        let Some(start) = rest[..end].rfind('\u{1}') else {
+            unreachable!("a marked definition has a start");
+        };
+        definitions.push(rest[start + 1..end].to_owned());
+        rest.replace_range(start..=end, "");
+    }
+    definitions.push(rest);
+
+    definitions.join("\n")
+}
+
+/// A declaration as the solver reads it: its name, the names it uses, and its commands, each refused construct a
+/// comment above them.
+pub(crate) fn declaration(declaration: &Declaration) -> (String, Vec<String>, String) {
+    let refused = declaration.unmodeled.iter().map(|construct| format!("; refused: {}\n", construct.what));
+
+    (
+        plain(&declaration.key),
+        declaration.uses.iter().map(|used| plain(&used.key)).collect(),
+        format!("{}{}", refused.collect::<String>(), quote(&hoisted(&declaration.text))),
+    )
+}
+
+/// A law's questions as the solver reads them: the names they use, and one scope for each case.
+pub(crate) fn questions(law: &Law) -> (Vec<String>, String) {
+    (used(law), asked(&law.proof.closes))
+}
+
+/// The names a law's questions use. A law the body calls is asked beside it, with no use of it, so laws that call each
+/// other are no recursion.
+pub(crate) fn used(law: &Law) -> Vec<String> {
+    let called = law.proof.laws.iter().map(|(called, ..)| called);
+
+    law.proof.uses.iter().map(|used| &used.key).chain(called).chain([&law.statement]).map(|key| plain(key)).collect()
+}
+
+/// The questions of `cases`, each in its own scope.
+fn scoped(cases: &[String]) -> String {
+    cases.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect::<Vec<_>>().concat()
+}
+
+/// The questions of `cases`, as the solver reads them.
+pub(crate) fn asked(cases: &[String]) -> String {
+    quote(&hoisted(&scoped(cases)))
+}
+
+/// The names an invariant's traces use and their questions, as [`questions`] writes a law's cases.
+pub(crate) fn traces(law: &Law) -> (Vec<String>, String) {
+    let used = law.proof.uses.iter().map(|used| plain(&used.key)).collect();
+
+    (used, asked(&law.proof.traces))
+}
+
+pub(crate) fn plain(key: &str) -> String {
+    quote(key).replace('|', "")
+}
+
+pub(crate) fn prelude() -> &'static str {
+    PRELUDE
+}
+
+/// Writes each name, `«App».«Money».add`, as the solver's symbol `|App.Money.add|`.
+fn quote(text: &str) -> String {
+    let mut out = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '«' {
+            out.push(character);
+            continue;
+        }
+        if characters.peek() == Some(&'$') {
+            characters.next();
+            out.push_str("t.");
+            for inner in characters.by_ref() {
+                if inner == '»' {
+                    break;
+                }
+                out.push(inner);
+            }
+            continue;
+        }
+        out.push('|');
+        for inner in characters.by_ref() {
+            if inner == '»' {
+                break;
+            }
+            out.push(inner);
+        }
+        while characters.peek() == Some(&'.') {
+            out.push('.');
+            characters.next();
+            if characters.peek() == Some(&'«') {
+                characters.next();
+                for inner in characters.by_ref() {
+                    if inner == '»' {
+                        break;
+                    }
+                    out.push(inner);
+                }
+            } else {
+                while characters.peek().is_some_and(|next| next.is_alphanumeric() || *next == '_' || *next == '$') {
+                    out.extend(characters.next());
+                }
+            }
+        }
+        out.push('|');
+    }
+
+    out
+}

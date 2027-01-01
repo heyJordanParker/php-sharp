@@ -78,7 +78,7 @@ jobs:
         with:
           driver-opts: image=${{ env.BUILDKIT }}
           cleanup: false
-      # The Dockerfile's tools stage, which gives the images PHP-Parser, Lean and the sources and scripts they build, is
+      # The Dockerfile's tools stage, which gives the images PHP-Parser and the sources and scripts they build, is
       # the tools image base-images.yml pushes for both platforms under the blob hash of sharp/docker/tools/Dockerfile.
       # A Dockerfile with no pushed image yet, as on the pull request that changes it, builds here from the same base, as
       # sharp/docker/run builds it then.
@@ -208,7 +208,7 @@ jobs:
       # engine BUILD_MAGO_ENGINE built reports. SOURCE_DATE_EPOCH=0 sets the image config's and history's times to
       # the epoch, and rewrite-timestamp clamps each layer entry newer than it to it, so a layer whose files are the same
       # bytes keeps its digest from one release to the next, and a raise pulls only the layers whose files changed. The
-      # epoch is the constant 0, never the commit's time: on 0.13.60 and 0.13.62 the 770.8 MB Lean layer's 17,737 files
+      # epoch is the constant 0, never the commit's time: on 0.13.60 and 0.13.62 a 770.8 MB layer's 17,737 files
       # were the same bytes, and only the build-time mtimes of 4 folders gave it a new digest (#1936).
       - name: Build and push the image by digest
         id: build

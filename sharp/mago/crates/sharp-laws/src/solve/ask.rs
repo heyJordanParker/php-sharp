@@ -1,0 +1,273 @@
+//! Asks the questions of one job, and reads how each of its laws ended.
+
+#![allow(clippy::float_arithmetic)]
+
+use mago_hash::HashSetExt as _;
+use serde::Deserialize;
+use serde::Serialize;
+
+use super::build;
+use super::build::Answer;
+use super::build::Asked;
+use super::shown::Shown;
+use super::term;
+use super::term::Term;
+
+/// How many steps of the solver a case of a law may take to prove it, and as many to find the values that break it. A
+/// law that multiplies unknowns can ask for a proof that no procedure finds, so a build that waited for each answer could
+/// wait forever: Dafny stops a proof by the same count, its resource limit. It counts steps and never time, so a law ends
+/// the same way on every machine.
+const CASE_STEPS: u64 = 1_282_000;
+
+/// The steps of the check whether the facts of a proven case contradict each other.
+const CONTRADICTION_STEPS: u64 = 25_000;
+
+/// How one case of a law ended that is not proven.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Ended {
+    /// The values of the case's names that break it, where they are confirmed.
+    Broken(Option<String>),
+    /// Neither a proof nor a value that breaks it was found, and why.
+    Unknown(String),
+}
+
+/// A case of a law that is not proven.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Failing {
+    /// Its place among the law's cases.
+    pub(crate) at: usize,
+    pub(crate) ended: Ended,
+    /// What is still to show of it, in PHP#.
+    pub(crate) goal: Option<String>,
+}
+
+/// How one law ended.
+pub(crate) struct Solved {
+    /// Each case that is not proven, in their order.
+    pub(crate) failing: Vec<Failing>,
+    pub(crate) cases: usize,
+    /// The steps and the processor seconds the solver took for it.
+    pub(crate) steps: u64,
+    pub(crate) seconds: f64,
+}
+
+impl Solved {
+    /// Whether the solver proved each of its cases, of which it has one at least.
+    pub(crate) fn is_proven(&self) -> bool {
+        self.cases > 0 && self.failing.is_empty()
+    }
+}
+
+/// Whether the solver gave up for `why` because it took all the steps it had.
+pub(crate) fn is_out_of_steps(why: &str) -> bool {
+    why == "canceled" || why.contains("resource limit")
+}
+
+/// The processor seconds this thread spent, so far.
+fn spent() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the clock writes one `timespec`.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+
+        time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+    }
+    #[cfg(not(unix))]
+    {
+        0.0
+    }
+}
+
+/// The commands of each case of `commands`, between its `push` and its `check-sat`.
+fn cases_of(commands: &[Term]) -> Vec<&[Term]> {
+    let mut opened = 0;
+    let mut found = Vec::new();
+    for (at, command) in commands.iter().enumerate() {
+        match command.head() {
+            Some("push") => opened = at,
+            Some("check-sat") => found.push(&commands[opened + 1..at]),
+            _ => {}
+        }
+    }
+
+    found
+}
+
+/// The commands before each `push` of `commands` outside every scope: what each case can use.
+fn shared(commands: &[Term]) -> Vec<&Term> {
+    let mut depth = 0usize;
+    commands
+        .iter()
+        .filter(|command| match command.head() {
+            Some("push") => {
+                depth += 1;
+                false
+            }
+            Some("pop") => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect()
+}
+
+fn is_definition(command: &Term) -> bool {
+    matches!(command.head(), Some("define-fun" | "define-fun-rec" | "declare-fun-rec"))
+}
+
+/// The solver of a job, with what every case of it can use.
+struct Asker<'job> {
+    shared: Vec<&'job Term>,
+    builder: build::Builder,
+    /// Keeps the builder's terms until it is gone.
+    _context: build::Context,
+}
+
+impl<'job> Asker<'job> {
+    /// A solver told `shared`. With `exact`, the text of an int is its digits.
+    fn new(shared: Vec<&'job Term>, exact: bool) -> Result<Self, String> {
+        let context = build::Context::new();
+        let mut builder = build::Builder::new(&context, exact);
+        for command in &shared {
+            builder.command(command)?;
+        }
+
+        Ok(Asker { shared, builder, _context: context })
+    }
+
+    /// Opens the scope of `case` and asks it, within `left` steps, which its own come out of.
+    fn ask(&mut self, case: &[Term], left: &mut u64) -> Result<Answer, String> {
+        self.builder.open(case)?;
+
+        Ok(self.builder.check(Asked::Proof, left))
+    }
+}
+
+/// Whether `case`, or a definition of `shared`, writes the text of an int.
+fn writes_int(shared: &[&Term], case: &[Term]) -> bool {
+    shared.iter().copied().filter(|command| command.declares() != Some("int.text")).chain(case).any(|command| {
+        let mut named = mago_hash::HashSet::new();
+        command.atoms(&mut named);
+        named.contains("int.text")
+    })
+}
+
+/// Asks the commands of one job, whose laws have `counts` cases each, and gives how each law ended, in their order.
+/// Where the job `proofs` laws, a proof from facts that contradict each other is none.
+pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Vec<Solved>, String> {
+    let unfolded = term::unfold(written.to_vec());
+    let definitions: Vec<Term> = written.iter().filter(|command| is_definition(command)).cloned().collect();
+    let printer = Shown::new(written);
+    // A value found where a method is written out only a few calls deep is checked against the whole method.
+    let shallow = unfolded.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
+
+    let mut asker = Asker::new(shared(&unfolded), false)?;
+    let mut exact: Option<Asker<'_>> = None;
+    let mut cases = cases_of(&unfolded).into_iter().zip(cases_of(written));
+    let mut solved = Vec::with_capacity(counts.len());
+    for &count in counts {
+        let began = spent();
+        let mut steps = 0;
+        let mut failing = Vec::new();
+        for (at, (case, as_written)) in cases.by_ref().take(count).enumerate() {
+            let mut left = CASE_STEPS;
+            let mut asking = &mut asker;
+            let mut answer = asking.ask(case, &mut left)?;
+            // The text of an int is a function of it that nothing more is known of, until a question is not proven so.
+            if !matches!(answer, Answer::Proven) && writes_int(&asking.shared, case) {
+                if exact.is_none() {
+                    exact = Some(Asker::new(shared(&unfolded), true)?);
+                }
+                if let Some(exact) = &mut exact {
+                    asking = exact;
+                    answer = asking.ask(case, &mut left)?;
+                }
+            }
+            steps += CASE_STEPS - left;
+            // Values that break the case are another question, so a case that took each step to prove still gets them.
+            let mut left = CASE_STEPS;
+            let builder = &mut asking.builder;
+            // Values found where the solver knew less than the case says are checked against all of it.
+            let unsure = shallow || !matches!(answer, Answer::Broken(_));
+            let mut short = None;
+            if matches!(answer, Answer::Unknown(_)) {
+                // A false law over lists of any length often shows on short ones.
+                for length in 1..=3 {
+                    let Some(within) = builder.check_within(case, length, &mut left)? else {
+                        break;
+                    };
+                    if matches!(within, Answer::Broken(_)) {
+                        answer = within;
+                        short = Some(length);
+                        break;
+                    }
+                }
+            }
+            if proofs && matches!(answer, Answer::Proven) && states(&asking.shared, case) {
+                let mut left = CONTRADICTION_STEPS;
+                if builder.contradicts(case, &mut left)? {
+                    answer = Answer::Unknown("the facts of its question contradict each other".to_owned());
+                }
+            }
+            let ended = match answer {
+                Answer::Proven => continue,
+                Answer::Unknown(why) => Ended::Unknown(why),
+                Answer::Broken(values) => {
+                    let smallest = if values.is_empty() { None } else { builder.smallest(case, short, &mut left)? };
+                    let mut broken = None;
+                    for values in smallest.iter().chain([&values]) {
+                        let mut left = CASE_STEPS;
+                        // The smallest were looked for where equal arrays can be two, so each is checked.
+                        let confirmed = (!unsure && smallest.is_none())
+                            || values.is_empty()
+                            || builder.confirm(&definitions, as_written, values, &mut left)?;
+                        // A value deeper than any the solver was told of can be one that no program makes.
+                        let text = written_out(&printer, values);
+                        if confirmed && !text.contains(build::BASE) {
+                            broken = Some(text);
+                            break;
+                        }
+                    }
+                    Ended::Broken(broken)
+                }
+            };
+            steps += CASE_STEPS - left;
+            failing.push(Failing { at, ended, goal: printer.goal(as_written) });
+        }
+        solved.push(Solved { failing, cases: count, steps, seconds: spent() - began });
+    }
+    term::forget();
+
+    Ok(solved)
+}
+
+/// Whether what `case` and `shared` hold beside the claim states a fact, or defines a method that calls itself and so
+/// states one for each call: only those can contradict each other.
+fn states(shared: &[&Term], case: &[Term]) -> bool {
+    let facts = case.split_last().map_or(&[][..], |(_, facts)| facts);
+
+    shared
+        .iter()
+        .copied()
+        .chain(facts)
+        .any(|command| matches!(command.head(), Some("assert" | "define-fun-rec" | "declare-fun-rec")))
+}
+
+/// Each of `values` as PHP# writes it, by its name.
+fn written_out(printer: &Shown, values: &[build::Value]) -> String {
+    let lines: Vec<String> = values
+        .iter()
+        .map(|value| {
+            let written = if value.name.starts_with("trace!state") {
+                printer.state(&value.text)
+            } else {
+                printer.value(&value.text)
+            };
+            format!("{} = {written}", value.name)
+        })
+        .collect();
+
+    lines.join(", ")
+}

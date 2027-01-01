@@ -30,5 +30,5 @@ This was the old text. It listed APIs that the spec never decides, beside the qu
 
 - [Section 12, Collections](../spec.md#12-collections)
 - [Section 15, Events](../spec.md#15-events)
-- [Section 28.1, Lean files](../spec.md#281-lean-files)
+- [Section 28.1, Where a law and its proof are written](../spec.md#281-where-a-law-and-its-proof-are-written)
 - [Undecided, in order](../spec.md#undecided-in-order)

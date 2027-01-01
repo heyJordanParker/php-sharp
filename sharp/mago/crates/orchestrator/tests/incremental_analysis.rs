@@ -1648,7 +1648,7 @@ fn a_law_check_after_an_edit_checks_only_the_laws_it_reaches() {
     ]);
     let refusals = |service: &mut IncrementalAnalysisService| {
         let mut messages: Vec<String> = service
-            .law_refusals(|_| true, |translations, _, errored| Ok(mago_sharp_lean::refusals(&translations, errored)))
+            .law_refusals(|_| true, |translations, _, errored| Ok(mago_sharp_laws::refusals(&translations, errored)))
             .expect("the laws are checked")
             .into_values()
             .flatten()

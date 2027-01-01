@@ -54,7 +54,6 @@
 96	sharp/mago/tests/laws.rs::an_entry_point_keeps_a_machine_s_invariant_from_the_value_it_takes
 46	sharp/mago/tests/laws.rs::a_law_without_a_body_reports_each_enum_case_it_does_not_prove
 29	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_body_matches_every_case_of_an_enum
-28	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it
 27	sharp/mago/tests/laws.rs::a_law_formats_an_instant_as_its_utc_text
 27	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_list_index_read
 26	sharp/mago/tests/laws.rs::a_law_body_s_if_splits_its_cases_on_an_enum_s_cases
@@ -64,7 +63,6 @@
 20	sharp/mago/src/lib.rs::commands::convert::tests::a_proof_that_cannot_finish_keeps_its_files_plain_php_and_the_run_reports_the_rest
 20	sharp/mago/tests/laws.rs::compile_proves_a_law_over_list_patterns_with_a_binding_arm_and_a_type_only_arm
 19	sharp/mago/tests/laws.rs::a_law_reasons_about_math_max_and_math_min_as_the_largest_and_the_smallest_int
-19	sharp/mago/tests/main.rs::compile::compiles_that_start_together_on_an_empty_cache_each_prove_their_law_and_leave_one_library_build
 18	sharp/mago/src/lib.rs::commands::convert::tests::a_proof_of_the_written_files_that_cannot_finish_still_reports_them_and_fails
 18	sharp/mago/tests/laws.rs::a_law_comparing_structs_whose_field_is_a_list_of_a_class_s_values_proves
 18	sharp/mago/tests/laws.rs::compile_proves_a_law_over_an_interface_that_extends_equatable
@@ -73,13 +71,11 @@
 15	sharp/mago/tests/laws.rs::a_call_of_a_when_law_where_its_condition_is_not_known_names_the_condition_to_show
 14	sharp/mago/tests/laws.rs::a_call_of_a_when_law_where_each_part_of_its_condition_is_known_proves
 14	sharp/mago/tests/laws.rs::compile_proves_a_law_that_orders_two_instants_through_their_own_comparison
-14	sharp/mago/tests/main.rs::compile::compile_deletes_the_staging_folder_a_dead_build_left_and_proves_its_law
 14	sharp/mago/tests/main.rs::compile::compiles_that_start_together_take_turns_on_the_sharp_folder
 14	sharp/mago/tests/main.rs::sharp::compile_proves_a_law_that_reads_a_field_of_a_case
 13	sharp/mago/tests/laws.rs::a_law_over_an_instant_it_takes_reads_the_checks_of_instant_s_constructor
 13	sharp/mago/tests/laws.rs::a_law_whose_body_joins_cases_with_or_is_refused_in_the_case_it_does_not_prove
 13	sharp/mago/tests/laws.rs::compile_proves_a_law_over_recursion_on_a_list_rest
-13	sharp/mago/tests/main.rs::compile::lean_work_that_never_ends_stops_once_at_its_limit_or_deadline
 12	sharp/mago/tests/laws.rs::a_false_law_over_an_enum_s_case_a_move_copies_is_not_proven
 12	sharp/mago/tests/laws.rs::a_law_compares_structs_whose_field_is_a_nullable_instant
 12	sharp/mago/tests/laws.rs::a_law_follows_an_enum_s_case_a_move_copies_through_a_test_that_names_one_case
@@ -113,14 +109,12 @@
 9	sharp/mago/tests/laws.rs::compile_proves_a_law_over_an_is_test
 9	sharp/mago/tests/laws.rs::compile_proves_a_law_over_mutual_recursion
 9	sharp/mago/tests/main.rs::compile::a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing
-8	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_module_that_lost_an_import_is_rejected_alone_and_beside_the_module_it_needs
 8	sharp/mago/tests/laws.rs::a_law_reaching_a_pattern_that_names_a_value_outside_an_if_or_a_conditional_is_refused
 8	sharp/mago/tests/laws.rs::a_law_reaching_a_state_of_two_sealed_interfaces_is_refused
 8	sharp/mago/tests/laws.rs::a_law_reasons_about_a_machine_value_s_case_tests_and_equality
 8	sharp/mago/tests/laws.rs::a_law_reasons_about_a_union_of_one_machine_s_cases
 8	sharp/mago/tests/laws.rs::a_law_whose_proof_runs_out_of_time_is_not_proven_and_its_other_cases_still_run
 8	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_calls_leave_out_defaulted_arguments
-7	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_theorem_counts_the_same_heartbeats_on_every_run
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_constructor_body_that_does_more_than_check_and_throw_is_refused
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_float_is_refused
 7	sharp/mago/tests/laws.rs::a_law_reaching_a_loop_is_refused
@@ -131,7 +125,6 @@
 7	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_state_beside_one_that_holds_an_instant
 7	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_body_tests_its_bound_with_a_comparison_arm
 7	sharp/mago/tests/laws.rs::compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_its_law
-7	sharp/mago/tests/main.rs::compile::a_signal_that_ends_a_compile_ends_the_lean_it_waits_on
 7	sharp/mago/tests/main.rs::compile::an_extern_line_of_a_trait_member_covers_each_class_that_takes_the_member_from_the_trait
 7	sharp/mago/tests/main.rs::compile::an_extern_parameter_takes_the_functions_whose_effects_its_function_type_lists
 6	sharp/mago/crates/analyzer/tests/main.rs::sharp::an_event_or_a_class_gives_every_property_its_interfaces_state
@@ -152,8 +145,6 @@
 6	sharp/mago/tests/laws.rs::a_law_reads_a_nullable_int_with_coalesce_and_equality_as_the_integer_it_holds
 6	sharp/mago/tests/laws.rs::a_law_s_call_shows_that_each_instant_it_passes_keeps_instant_s_checks
 6	sharp/mago/tests/laws.rs::a_law_testing_the_identity_of_objects_is_refused
-4	sharp/mago/tests/main.rs::compile::compile_rebuilds_a_library_build_that_lost_its_memory_or_its_runner_and_proves_its_law
-3	sharp/mago/tests/main.rs::compile::compiles_that_start_together_on_a_library_build_that_lost_its_memory_each_prove_their_law_and_leave_one_build
 1	sharp/mago/tests/laws.rs::a_law_that_reads_into_a_value_of_the_type_any_is_not_proven
 6	sharp/mago/tests/laws.rs::a_list_s_is_empty_proves_what_its_count_proves
 6	sharp/mago/tests/laws.rs::a_struct_states_a_law
@@ -169,7 +160,6 @@
 5	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_parameter_default_read_is_pure_and_an_initial_value_read_has_the_effects_it_can_run
 5	sharp/mago/crates/orchestrator/tests/main.rs::compile::a_compile_after_a_class_an_extension_receiver_is_gains_or_loses_its_member_matches_a_clean_compile
 5	sharp/mago/crates/orchestrator/tests/main.rs::compile::a_compile_after_each_edit_matches_a_clean_compile
-5	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_theorem_past_its_heartbeats_is_out_of_time_and_the_others_still_prove
 5	sharp/mago/src/lib.rs::commands::convert::tests::the_files_that_can_bring_an_issue_in_another_file_are_proven_apart_from_the_rest
 5	sharp/mago/tests/laws.rs::a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes
 5	sharp/mago/tests/laws.rs::a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds
@@ -260,7 +250,6 @@
 3	sharp/mago/tests/main.rs::compile::a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_creates_renames_and_edits
 3	sharp/mago/tests/main.rs::compile::compile_deletes_the_compiled_file_of_a_renamed_or_removed_source
 3	sharp/mago/tests/main.rs::compile::compile_names_the_app_module_that_binds_the_dispatcher
-3	sharp/mago/tests/main.rs::compile::compile_proves_the_laws_of_two_stale_files_with_one_runner
 3	sharp/mago/tests/main.rs::compile::compile_refuses_a_plain_php_class_that_changed_or_appeared_since_the_last_compile
 3	sharp/mago/tests/main.rs::compile::compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interface_it_implements
 3	sharp/mago/tests/main.rs::compile::compile_reports_a_sharp_folder_that_appeared_inside_a_package
@@ -312,7 +301,6 @@
 2	sharp/mago/tests/laws.rs::compile_proves_a_transition_law_with_a_class_as_its_event
 2	sharp/mago/tests/main.rs::compile::a_host_sees_each_php_sharp_file_compiled_from_its_current_source
 2	sharp/mago/tests/main.rs::compile::a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree
-2	sharp/mago/tests/main.rs::compile::a_second_compile_leaves_the_compiled_file_byte_identical_and_starts_no_lean_process
 2	sharp/mago/tests/main.rs::compile::a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree
 2	sharp/mago/tests/main.rs::compile::a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_watching
 2	sharp/mago/tests/main.rs::compile::an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is

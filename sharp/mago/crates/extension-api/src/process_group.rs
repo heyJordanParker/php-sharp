@@ -1,7 +1,7 @@
 //! How Mago ends the processes it started when a signal ends Mago.
 //!
 //! Mago starts some in a process group of their own, so it can end each with every process it started, as the
-//! `docker compose` process a `docker compose exec` wrapper starts on the host, or each `lean` a `lake` starts. The
+//! `docker compose` process a `docker compose exec` wrapper starts on the host. The
 //! group is not Mago's own, so a terminal's Ctrl-C reaches it only through `forward`, which ends every such group on
 //! each signal that ends Mago, as the signal ended them while they ran in Mago's group.
 //!
@@ -42,7 +42,7 @@ const MAXIMUM_END_POLL_INTERVAL: Duration = Duration::from_millis(1);
 /// The longest `ProcessGroup::end` signals a group again whose processes still run. A process that SIGKILL cannot end,
 /// as one the kernel holds on a stalled disk, keeps it signalling past this, and it fails with an error that names the
 /// group. On the CI Mac beside the workspace's tests, 13,500 ends of a shell and two `sleep`s took at most 753 ms, and
-/// 900 ends of a process holding 1 GiB, as a Lean process does, at most 44 ms.
+/// 900 ends of a process holding 1 GiB at most 44 ms.
 #[cfg(target_os = "macos")]
 const END_TIMEOUT: Duration = Duration::from_secs(10);
 

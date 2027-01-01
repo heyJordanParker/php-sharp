@@ -2204,7 +2204,7 @@ dependencies = [
  "mago-reporting",
  "mago-server",
  "mago-sharp-bridge",
- "mago-sharp-lean",
+ "mago-sharp-laws",
  "mago-span",
  "mago-syntax",
  "mago-syntax-core",
@@ -2683,7 +2683,7 @@ dependencies = [
  "mago-reporting",
  "mago-semantics",
  "mago-sharp-bridge",
- "mago-sharp-lean",
+ "mago-sharp-laws",
  "mago-syntax",
  "mago-word",
  "rayon",
@@ -2822,7 +2822,7 @@ dependencies = [
  "mago-orchestrator",
  "mago-reporting",
  "mago-sharp-bridge",
- "mago-sharp-lean",
+ "mago-sharp-laws",
  "mago-syntax",
  "mago-word",
  "workspace-hack",
@@ -2859,7 +2859,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mago-sharp-lean"
+name = "mago-sharp-laws"
 version = "0.0.0"
 dependencies = [
  "libc",
@@ -2867,7 +2867,6 @@ dependencies = [
  "mago-analyzer",
  "mago-codex",
  "mago-database",
- "mago-extension-api",
  "mago-hash",
  "mago-names",
  "mago-reporting",
@@ -2879,11 +2878,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "tar",
  "tempfile",
  "tracing",
  "workspace-hack",
- "zstd",
 ]
 
 [[package]]
@@ -6266,32 +6263,4 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zocket",
-]
-
-[[package]]
-name = "zstd"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50adf04cf3ec914b0b9905c9dde90c80fe74bfd701e331fc80a39c512c525278"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "7.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "498d94ad68720c89b4fbe41b9090850651e68cb2dd9210ce7ffbff3a94653819"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.1.3+zstd.1.5.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f729a06d0257428fd9d997ac8db7e1407bd0262ab016b085b36bc52957c0052d"
-dependencies = [
- "cc",
- "pkg-config",
 ]

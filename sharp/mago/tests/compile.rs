@@ -31,18 +31,16 @@ use crate::common::compiling::MONEY_PATH;
 use crate::common::compiling::ORDER;
 use crate::common::compiling::analyze;
 #[cfg(unix)]
-use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
 use crate::common::compiling::command_with;
 use crate::common::compiling::compile;
 use crate::common::compiling::compile_lines;
 use crate::common::compiling::compile_succeeds;
+use crate::common::compiling::compile_that_asks_no_law;
 use crate::common::compiling::compile_with;
-use crate::common::compiling::compile_without_lean;
 use crate::common::compiling::compiled;
 use crate::common::compiling::copied_install;
 #[cfg(unix)]
-use crate::common::compiling::counting_cache;
 use crate::common::compiling::each_edit_builds_as_a_first_build;
 use crate::common::compiling::files_under;
 use crate::common::compiling::generation_file;
@@ -50,7 +48,6 @@ use crate::common::compiling::generation_files;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
 use crate::common::compiling::linked_install;
-use crate::common::compiling::money_and_wallet;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::printed;
 use crate::common::compiling::project;
@@ -59,7 +56,6 @@ use crate::common::compiling::release_library;
 use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::sharp_settings;
-use crate::common::compiling::source_lean_files;
 use crate::common::compiling::write;
 
 /// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
@@ -5503,27 +5499,23 @@ fn a_compile_overtaken_by_another_publish_starts_again_from_the_saved_sources() 
         ("app/Shared/Word.sharp", &word("before-the-save")),
     ]);
     let root = directory.path();
-    let lean = tempfile::tempdir().unwrap();
-    let (held, hold) = (lean.path().join("held"), lean.path().join("hold"));
-    let cache = cache_with_runner(
-        lean.path(),
-        &format!(
-            "if mkdir '{}' 2>/dev/null; then while [ -e '{}' ]; do sleep 0.01; done; fi\n\"$real\" \"$@\"",
-            held.display(),
-            hold.display()
-        ),
-    );
-    std::fs::write(&hold, "").unwrap();
+    // The law checker waits in its read of a record that is a pipe, until its writer closes it.
+    std::fs::create_dir_all(root.join(".sharp")).unwrap();
+    let record = root.join(".sharp/proofs.json");
+    let pipe = std::ffi::CString::new(record.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a path that ends in its one NUL.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
 
     let output = std::thread::scope(|scope| {
-        let run = scope.spawn(|| process::output(command(root, "never").env("XDG_CACHE_HOME", &cache)).unwrap());
-        assert!(poll_until(std::time::Duration::from_secs(300), || held.is_dir()), "the law checker never started");
+        let run = scope.spawn(|| process::output(&mut command(root, "never")).unwrap());
+        // It opens once the law checker reads it.
+        let held = std::fs::File::options().write(true).open(&record).unwrap();
         write(root, "app/Shared/Word.sharp", &word("after-the-save"));
         let objects = mago_objects::Objects::at(root.join(".sharp").join(sharp::OBJECTS));
         let tree = objects.write_tree(&mago_objects::Tree::new()).unwrap();
         std::fs::create_dir_all(root.join(".sharp/generations")).unwrap();
         mago_objects::write_ref(&root.join(".sharp/generations/1"), tree).unwrap();
-        std::fs::remove_file(&hold).unwrap();
+        drop(held);
         run.join().unwrap()
     });
 
@@ -6703,115 +6695,16 @@ fn compile_quotes_each_input_path_of_the_listener_table() {
     assert!(registry["inputs"].as_array().unwrap().contains(&input), "{registry}");
 }
 
-/// The folders in `cache`'s `mago/lean/`: the library builds and any staging folder, without `build.lock`.
-fn library_builds(cache: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(cache.join("mago/lean")).unwrap();
-    entries.map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()).collect()
-}
-
 #[test]
-fn compiles_that_start_together_on_an_empty_cache_each_prove_their_law_and_leave_one_library_build() {
-    let cache = tempfile::tempdir().unwrap();
-    let projects: Vec<_> = (0..4).map(|_| lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)])).collect();
-
-    let outputs: Vec<Output> = std::thread::scope(|scope| {
-        let compiles: Vec<_> = projects
-            .iter()
-            .map(|project| {
-                scope.spawn(|| {
-                    process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
-                })
-            })
-            .collect();
-        compiles.into_iter().map(|compile| compile.join().unwrap()).collect()
-    });
-
-    for (project, output) in projects.iter().zip(&outputs) {
-        assert!(output.status.success(), "{}", printed(output));
-        assert_eq!(source_lean_files(project.path()), Vec::<PathBuf>::new());
-    }
-    assert_eq!(library_builds(cache.path()).len(), 1, "one library build is left");
-}
-
-#[test]
-fn compile_rebuilds_a_library_build_that_lost_its_memory_or_its_runner_and_proves_its_law() {
-    // One cache keeps its library build through both losses, as a user's does, so the library builds from an empty
-    // cache once. Each compile is a new project, whose law has no proof yet, so each compile reaches the library build
-    // (#1233).
-    let cache = tempfile::tempdir().unwrap();
-    let compile_in_cache = |project: &tempfile::TempDir| {
-        process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap()
-    };
-    let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
-    assert!(output.status.success(), "{}", printed(&output));
-    for lost in [".lake/build/bin/library.image", ".lake/build/bin"] {
-        let lost_path = library_builds(cache.path()).remove(0).join(lost);
-        if lost_path.is_dir() {
-            std::fs::remove_dir_all(&lost_path).unwrap();
-        } else {
-            std::fs::remove_file(&lost_path).unwrap();
-        }
-
-        let project = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-        let output = compile_in_cache(&project);
-
-        assert!(output.status.success(), "{lost}: {}", printed(&output));
-        assert_eq!(source_lean_files(project.path()), Vec::<PathBuf>::new());
-        assert!(lost_path.exists(), "the library build has {lost} again");
-        assert_eq!(library_builds(cache.path()).len(), 1, "one library build is left");
-    }
-}
-
-#[test]
-fn compile_deletes_the_staging_folder_a_dead_build_left_and_proves_its_law() {
-    let cache = tempfile::tempdir().unwrap();
-    let stale = cache.path().join("mago/lean/0123456789abcdef0123456789abcdef.staging");
-    std::fs::create_dir_all(&stale).unwrap();
-    let project = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-
-    let output = process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert_eq!(source_lean_files(project.path()), Vec::<PathBuf>::new());
-    assert!(!stale.exists(), "the staging folder a dead build left is deleted");
-    assert_eq!(library_builds(cache.path()).len(), 1, "one library build is left");
-}
-
-#[test]
-fn compiles_that_start_together_on_a_library_build_that_lost_its_memory_each_prove_their_law_and_leave_one_build() {
-    let cache = tempfile::tempdir().unwrap();
-    let compile_in_cache =
-        |project: &Path| process::output(command(project, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    let output = compile_in_cache(lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]).path());
-    assert!(output.status.success(), "{}", printed(&output));
-    let library = library_builds(cache.path()).remove(0);
-    std::fs::remove_file(library.join(".lake/build/bin/library.image")).unwrap();
-    let projects: Vec<_> = (0..4).map(|_| lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)])).collect();
-
-    let outputs: Vec<Output> = std::thread::scope(|scope| {
-        let compiles: Vec<_> =
-            projects.iter().map(|project| scope.spawn(|| compile_in_cache(project.path()))).collect();
-        compiles.into_iter().map(|compile| compile.join().unwrap()).collect()
-    });
-
-    for (project, output) in projects.iter().zip(&outputs) {
-        assert!(output.status.success(), "{}", printed(output));
-        assert_eq!(source_lean_files(project.path()), Vec::<PathBuf>::new());
-    }
-    assert!(library.join(".lake/build/bin/library.image").is_file(), "the library build has its memory again");
-    assert_eq!(library_builds(cache.path()), [library], "one library build is left, with no staging folder");
-}
-
-#[test]
-fn a_second_compile_leaves_the_compiled_file_byte_identical_and_starts_no_lean_process() {
+fn a_second_compile_leaves_the_compiled_file_byte_identical_and_asks_no_law_again() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
     let root = directory.path();
     compile_succeeds(root);
     let before = generation_file(&compiled(root, "app/Shared/Money.sharp")).unwrap();
 
-    let output = compile_without_lean(root);
+    let output = compile_that_asks_no_law(root);
 
-    assert!(output.status.success(), "the compile needed lake: {}", printed(&output));
+    assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(generation_file(&compiled(root, "app/Shared/Money.sharp")).unwrap(), before);
 }
 
@@ -6826,42 +6719,22 @@ fn a_second_compile_of_the_whole_workspace_reads_no_source_through_the_sharp_fol
     assert!(output.status.success(), "{}", printed(&output));
 }
 
-/// One runner proves the laws of every stale file of a compile, so the compile imports Lean once.
+/// `sharp` carries the solver, so a machine with nothing else installed proves its first law from an empty cache folder,
+/// and unpacks nothing into it.
 #[cfg(unix)]
 #[test]
-fn compile_proves_the_laws_of_two_stale_files_with_one_runner() {
-    let directory = money_and_wallet();
-    let root = directory.path();
-    let lake = tempfile::tempdir().unwrap();
-
-    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", counting_cache(lake.path()))).unwrap();
-
-    assert!(output.status.success(), "{}", printed(&output));
-    assert_eq!(std::fs::read_dir(lake.path().join("started")).unwrap().count(), 1, "one runner started");
-    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
-    assert!(generation_file(&compiled(root, "app/Shared/Wallet.sharp")).is_some());
-}
-
-/// `sharp` carries the law checker ready to prove, so a machine with no Lean and no elan proves its first law from an
-/// empty cache folder, and downloads no Lean into it: the one folder there is the checker's build.
-#[cfg(unix)]
-#[test]
-fn compile_proves_a_law_from_an_empty_cache_folder_with_no_lean_on_the_machine() {
+fn compile_proves_a_law_from_an_empty_cache_folder_with_no_program_on_the_machine() {
     let cache = tempfile::tempdir().unwrap();
     let none = tempfile::tempdir().unwrap();
     let project = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
 
-    let output = process::output(
-        command(project.path(), "never")
-            .env("XDG_CACHE_HOME", cache.path())
-            .env("PATH", none.path())
-            .env("ELAN_HOME", none.path()),
-    )
-    .unwrap();
+    let output =
+        process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path()).env("PATH", none.path()))
+            .unwrap();
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(project.path(), "app/Shared/Money.sharp")).is_some());
-    assert_eq!(library_builds(cache.path()).len(), 1, "the checker's build alone");
+    assert!(!cache.path().join("mago/lean").exists());
 }
 
 /// A project of `kind`, `"project"` or `"library"`, with `app/` under `autoload` and `tests/` under `autoload-dev`,
@@ -7018,32 +6891,31 @@ fn a_string_comparison_compiles_in_the_folder_autoload_dev_lists_and_nowhere_els
 }
 
 #[test]
-fn compile_needs_no_lean_for_a_project_with_no_law() {
+fn compile_asks_nothing_for_a_project_with_no_law() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
 
-    let output = compile_without_lean(root);
+    let output = compile_that_asks_no_law(root);
 
     assert!(output.status.success(), "{}", printed(&output));
-    assert!(!root.join(".sharp/.lean").exists());
+    assert!(!root.join(".sharp/proofs.json").exists());
 }
 
 #[test]
-fn an_edit_to_a_file_no_law_reaches_starts_no_lean_process() {
+fn an_edit_to_a_file_no_law_reaches_asks_no_law_again() {
     let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY), ("app/Order.sharp", ORDER)]);
     let root = directory.path();
     compile_succeeds(root);
 
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
-    let output = compile_without_lean(root);
+    let output = compile_that_asks_no_law(root);
 
-    assert!(output.status.success(), "the compile needed lake: {}", printed(&output));
+    assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 /// Spec section 23: "`Store.sharp` beside a `Store/` folder is a compile error, because both would be
-/// `App.Tenant.Store`." The class is refused on its name with one message, whether or not it states a law that Lean
-/// would declare under the same name as the namespace.
+/// `App.Tenant.Store`." The class is refused on its name with one message, whether or not it states a law.
 #[test]
 fn compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law() {
     for store in [
@@ -7147,192 +7019,6 @@ fn a_module_with_an_imports_line_imports_a_php_root_class() {
 
     assert_eq!(issue_lines(&output), Vec::<String>::new(), "{}", printed(&output));
     assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
-}
-
-/// `sharp build` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
-/// processor-time limit of `seconds`, which each Lean process it starts inherits, so a row reaches the limit long before
-/// 120 seconds and the deadline long before 480 seconds, and the processor seconds it and every process it waited for
-/// used. The limit is soft, as `ulimit -S -t` sets it. The runner runs under it as Mago does.
-#[cfg(unix)]
-// `wait4` reaps the compile, which clippy can't see.
-#[allow(clippy::zombie_processes)]
-fn compile_lines_within(root: &Path, seconds: u64, cache: &Path) -> (Output, f64) {
-    use std::io::Read;
-    use std::os::unix::process::CommandExt;
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::ExitStatus;
-    use std::process::Stdio;
-
-    let mut command = command(root, "never");
-    command
-        .env("MAGO_REPORTING_FORMAT", "emacs")
-        .env("XDG_CACHE_HOME", cache)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
-    unsafe {
-        command.pre_exec(move || {
-            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            if libc::getrlimit(libc::RLIMIT_CPU, &raw mut limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            limit.rlim_cur = seconds;
-            if libc::setrlimit(libc::RLIMIT_CPU, &raw const limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    };
-
-    let mut child = process::spawn(&mut command).unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let stderr = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).unwrap();
-        bytes
-    });
-    let mut stdout = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut stdout).unwrap();
-    // `wait4` reports what the compile used with every process it waited for, and no other test's processes.
-    let pid = i32::try_from(child.id()).unwrap();
-    let mut status = 0;
-    // SAFETY: `rusage` is plain data, which zeroes make valid.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `status` and `usage` are valid for `wait4` to fill, and `pid` is a child no one else waits for.
-    assert_eq!(unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) }, pid);
-    let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1_000_000.0;
-
-    (
-        Output { status: ExitStatus::from_raw(status), stdout, stderr: stderr.join().unwrap() },
-        seconds(usage.ru_utime) + seconds(usage.ru_stime),
-    )
-}
-
-/// A cache folder in `folder` whose runner reads the request, reports that it elaborates the generated module of
-/// `app/Shared/Money.sharp`, as the runner does, leaves `stalled` in `folder` and runs the shell commands `work`, which
-/// stand in for Lean work in that module that never ends. The runner's path names each process it runs `work` in.
-#[cfg(unix)]
-fn stalling_cache(folder: &Path, work: &str) -> PathBuf {
-    cache_with_runner(
-        folder,
-        &format!(
-            "cat > /dev/null\necho 'module 0 Code.App.Shared.Money' >&2\ntouch '{}'\n{work}",
-            folder.join("stalled").display()
-        ),
-    )
-}
-
-/// Lean work that runs past the processor-time limit, or waits until the deadline, stops there once instead of holding
-/// the compile, and refuses the law whose code it was checking with what stopped it. Each row runs after a compile that
-/// built the runtime library. Each limit holds the whole compile too, so both rows run under 3 processor seconds, twice
-/// the most the compile itself used beside the rest of this test binary, rounded up. Work that never ends costs the
-/// compile less than two limits. It spins, and an alarm on the clock makes it write a line each second, as the runner
-/// reports each module and check it starts, so the deadline, which counts from the last thing written or the last
-/// processor time used, never stops it, however little of a core a busy machine gives it. It spins with no system call,
-/// since macOS lets a process that spends its time in system calls run past its limit. It ends with no answer once it
-/// has used 15 processor seconds, so a limit that no longer stops it fails the row. The deadline of work that waits is
-/// four times the limit, 12 seconds, and it ends with no answer after 60 seconds, so a deadline that no longer stops it
-/// fails the row. It uses almost no processor time, so it runs on its own thread meanwhile.
-#[cfg(unix)]
-#[test]
-fn lean_work_that_never_ends_stops_once_at_its_limit_or_deadline() {
-    compile_succeeds(lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]).path());
-    let refused = |why: &str| {
-        vec![format!(
-            "app/Shared/Money.sharp:8:5:error - law-unproven: Law addKeepsCurrency is not proven: {why}. Make the code it reaches end sooner."
-        )]
-    };
-    let stops = |limit: u64, work: &str, expected: &[String]| {
-        let lake = tempfile::tempdir().unwrap();
-        let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-
-        let (output, seconds) = compile_lines_within(directory.path(), limit, &stalling_cache(lake.path(), work));
-
-        assert!(lake.path().join("stalled").exists(), "{work}: {}", printed(&output));
-        assert_eq!(issue_lines(&output), expected, "{work}, after {seconds} processor seconds: {}", printed(&output));
-        assert!(seconds < 2.0 * limit as f64, "{work} used {seconds} processor seconds: {}", printed(&output));
-        assert!(generation_file(&compiled(directory.path(), "app/Shared/Money.sharp")).is_none(), "{work}");
-    };
-
-    std::thread::scope(|scope| {
-        let waits = scope.spawn(|| stops(3, "sleep 60", &refused("it did not finish within 12 seconds")));
-        stops(
-            3,
-            "exec perl -e '$| = 1; $SIG{ALRM} = sub { exit if (times)[0] + (times)[1] >= 15; print time, qq(\\n); alarm 1 }; alarm 1; 1 while 1'",
-            &refused("it ran past 3 processor seconds, the processor-time limit Mago runs under"),
-        );
-        waits.join().unwrap();
-    });
-}
-
-/// Each signal that ends a compile from a terminal or `kill` ends the Lean it waits on too, though Mago runs Lake in a
-/// process group of its own so it can end Lake's at the deadline: the signal reaches the compile's group, and Mago
-/// ends Lake's before it ends. Its rows are Ctrl-C's SIGINT, Ctrl-\'s SIGQUIT, a closed terminal's SIGHUP, and `kill`'s
-/// SIGTERM.
-#[cfg(unix)]
-#[test]
-fn a_signal_that_ends_a_compile_ends_the_lean_it_waits_on() {
-    use std::os::unix::process::CommandExt;
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::Stdio;
-    use std::time::Duration;
-
-    let signals =
-        [(libc::SIGINT, "SIGINT"), (libc::SIGQUIT, "SIGQUIT"), (libc::SIGHUP, "SIGHUP"), (libc::SIGTERM, "SIGTERM")];
-    for (signal, name) in signals {
-        let lake = tempfile::tempdir().unwrap();
-        let cache = stalling_cache(lake.path(), "while :; do sleep 1; done");
-        let script = lake.path().join("cache/mago/lean").display().to_string();
-        let leans =
-            || String::from_utf8(process::output(Command::new("pgrep").args(["-f", &script])).unwrap().stdout).unwrap();
-        let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-        let mut compiling = command(directory.path(), "never");
-        compiling.env("XDG_CACHE_HOME", &cache).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        // SAFETY: `signal` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
-        unsafe {
-            compiling.pre_exec(move || {
-                for (signal, _) in signals {
-                    if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                // SIGQUIT dumps no core.
-                let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-                if libc::setrlimit(libc::RLIMIT_CORE, &raw const none) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            })
-        };
-        let mut compile = process::spawn(&mut compiling).unwrap();
-        assert!(
-            poll_until(Duration::from_secs(300), || lake.path().join("stalled").exists()),
-            "{name}: the stalled Lean never started"
-        );
-
-        let group = -i32::try_from(compile.id()).unwrap();
-        // SAFETY: `kill` only sends a signal, to the group the compile leads, as a terminal does.
-        assert_eq!(unsafe { libc::kill(group, signal) }, 0);
-
-        let mut ended = None;
-        let in_time = poll_until(Duration::from_secs(60), || {
-            ended = compile.try_wait().unwrap();
-            ended.is_some()
-        });
-        if !in_time {
-            // SAFETY: `kill` only sends a signal, to the group the compile leads.
-            unsafe { libc::kill(group, libc::SIGKILL) };
-            compile.wait().unwrap();
-        }
-        assert!(in_time, "{name}: the compile outlived the signal");
-        assert_eq!(ended.and_then(|status| status.signal()), Some(signal), "{name}: the compile ended another way");
-        poll_until(Duration::from_secs(10), || leans().is_empty());
-        let left = leans();
-        if !left.is_empty() {
-            process::status(Command::new("pkill").args(["-f", &script])).unwrap();
-        }
-        assert_eq!(left, "", "{name}: Lean outlived the compile");
-    }
 }
 
 /// An extension host that stalls in its analysis of a file while the file `stall` exists in the project.

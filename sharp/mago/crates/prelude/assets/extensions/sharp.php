@@ -694,11 +694,11 @@ final class EntityType {}
 final class TakesEvent {}
 
 /**
- * Marks a standard library method that a law's proof reads as the Lean function `$function` folded over its
- * arguments, as `Math.max` is Lean's `max`, so a law reasons about it as it does about `<`.
+ * Marks a standard library method that a law's proof reads as the solver's function `$function` folded over its
+ * arguments, as `Math.max` is the solver's `max`, so a law reasons about it as it does about `<`.
  */
 #[\Attribute(\Attribute::TARGET_METHOD)]
-final class LeanFunction
+final class LawFunction
 {
     public function __construct(public string $function) {}
 }

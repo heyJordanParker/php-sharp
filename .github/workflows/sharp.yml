@@ -59,7 +59,6 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
-      lean: ${{ steps.lean.outputs.changed }}
       version: ${{ steps.version.outputs.version }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
@@ -91,7 +90,7 @@ jobs:
             /sharp/mago/crates/orchestrator/tests/**/*.rs
             /sharp/mago/crates/prelude/src/**/*.rs
             /sharp/mago/crates/sharp-bridge/tests/**/*.rs
-            /sharp/mago/crates/sharp-lean/src/**/*.rs
+            /sharp/mago/crates/sharp-laws/src/**/*.rs
             /sharp/mago/crates/converter/tests/project.sh
             /Zend/tests/sharp/**/*.phpt
       - name: git checkout, again after a failed first attempt
@@ -129,21 +128,6 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "This push's changes start at $sha."
-      # A land that changes what Sharp/Lean/Imports.lean is made from writes it again in MAC_TESTS: Lean's version,
-      # PHP#'s Lean library, and the translator's files, whose names generate-imports.lean reads.
-      - name: Find whether the land changes what the law checker's lists are made from
-        id: lean
-        if: *land
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          files=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" --jq '.files[].filename')
-          library='lean/(lean-toolchain|Sharp/Lean/(Int|Interface|Law|Map|Proof|Steps|String)\.lean)'
-          translator='src/(translate/[^/]+|lean|library|package)\.rs'
-          made_from="^sharp/mago/crates/sharp-lean/($library|$translator)\$"
-          if grep -qE "$made_from" <<< "$files"; then changed=true; else changed=false; fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       # A commit of master builds at the version its release takes, which sharp/bin/version works out from its history,
       # and BUILD_MAGO_ENGINE, BUILD_RELEASE, PLAIN_PHP and IMAGE build at it, so PUBLISH tags the images this run built.
       # A land's own build is never released, so it carries a number no release uses.
@@ -242,6 +226,7 @@ jobs:
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
             /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
+            /sharp/engine-deps/z3-5.5.0.tar.gz
             /.gitignore
             /sharp/.gitignore
             /sharp/.cargo/
@@ -531,6 +516,7 @@ jobs:
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
             /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
+            /sharp/engine-deps/z3-5.5.0.tar.gz
             /sharp/mago/Cargo.toml
             /sharp/mago/crates/objects/
             /buildconf
@@ -664,8 +650,6 @@ jobs:
         run: sharp/bin/download-artifact mago-engine-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
       - name: Unpack the engine mago links
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
-      - name: Install elan and Lean
-        uses: ./.github/actions/setup-lean
       - name: Build the release sharp and write the standard library's code for the engine sharp links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -898,7 +882,7 @@ jobs:
           end: true
 
   # What proving and compiling cost, against what SPEED counted in the newest green push run of a commit master holds,
-  # in counts no load changes, as benchmark/speed.php explains: each law's Lean heartbeats, and the instructions sharp's
+  # in counts no load changes, as benchmark/speed.php explains: each law's steps in the solver, and the instructions sharp's
   # own process retires for a one-file edit on one thread, under valgrind's cachegrind, since a hosted runner exposes no
   # hardware counter to perf. It counts the release sharp BUILD_RELEASE built, which is the binary users run, as
   # PLAIN_PHP runs it, so it builds nothing: building that sharp again took 272 of its 408 s on run 45122643706. It runs
@@ -919,7 +903,7 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
+      # The test target of sharp/docker's image, with no Rust and no Go, which no test runs.
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
@@ -1029,7 +1013,7 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
+      # The test target of sharp/docker's image, with no Rust and no Go, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
     # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
@@ -1150,7 +1134,7 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
+      # The test target of sharp/docker's image, with no Rust and no Go, which no test runs.
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
@@ -1198,7 +1182,7 @@ jobs:
       - name: Test a third of the workspace's tests
         env:
           TEST_PARTS: |
-            composer install in sharp/mago, and the pinned Lean
+            composer install in sharp/mago
             the list of each test binary's tests
             mago's workspace tests, slice ${{ matrix.shard }} of 3
         run: sharp/bin/test --linux --mago --no-build --shard ${{ matrix.shard }}/3
@@ -1282,7 +1266,7 @@ jobs:
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
       ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
-      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
+      # The test target of sharp/docker's image, with no Rust and no Go, which no test runs.
       SHARP_IMAGE: test
     steps:
       - name: git checkout
@@ -2055,10 +2039,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine --debug
-      # The Lean the checkout's lean-toolchain pins, before the build, since the law checker's build script requires it
-      # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
-      - name: Install elan and Lean
-        uses: ./.github/actions/setup-lean
       - name: Install the LLVM the native compiler links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2075,15 +2055,6 @@ jobs:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
           LLVM_SYS_231_PREFIX: ${{ github.workspace }}/sharp/build/darwin-arm64-llvm/install
         run: sharp/bin/build-mago --quiet --features mago/native --exclude mago-native
-      # The law checker reads its lists of modules and names from Sharp/Lean/Imports.lean, which generate-imports.lean
-      # writes from Lean, PHP#'s Lean library and the translator, on the library the build above compiled.
-      - name: Sharp/Lean/Imports.lean is what generate-imports.lean writes
-        if: needs.CHANGES.outputs.lean == 'true'
-        run: |
-          crate="$GITHUB_WORKSPACE/sharp/mago/crates/sharp-lean"
-          cd sharp/build/darwin-arm64/mago/debug/build/sharp-lean-checker
-          lake env lean --run "$crate/generate-imports.lean" "$crate/src" "$RUNNER_TEMP/Imports.lean"
-          diff "$crate/lean/Sharp/Lean/Imports.lean" "$RUNNER_TEMP/Imports.lean"
       # One sharp/bin/test runs the PHP# suite and sharp's workspace tests in one pool of the Mac's cores, the
       # whole-project proof of sharp convert among them, as sharp/bin/test explains. The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
       # binary took 73.2 s and 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page
@@ -2101,7 +2072,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           TEST_PARTS: |
-            composer install in sharp/mago, and the pinned Lean
+            composer install in sharp/mago
             the list of each test binary's tests
             composer install in Zend/tests/sharp
             sharp test --no-run, built from sharp/mago

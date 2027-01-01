@@ -98,7 +98,7 @@ impl Install {
 /// `bin/composer` does, written to mago's cache folder when the file there differs.
 fn composer_bootstrap() -> std::io::Result<PathBuf> {
     const SCRIPT: &str = include_str!("composer.php");
-    let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())?.join("composer");
+    let cache = mago_sharp_laws::cache_root(&crate::config::process_environment())?.join("composer");
     let script = cache.join("start.php");
     if std::fs::read_to_string(&script).is_ok_and(|current| current == SCRIPT) {
         return Ok(script);
