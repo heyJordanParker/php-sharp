@@ -4031,7 +4031,7 @@ impl<'program> Front<'program> {
                     None => after = Some(body.set.clone()),
                 }
             }
-            catches.push(mir::Catch { types, local, body: taken });
+            catches.push(mir::Catch { types, plain: Vec::new(), local, body: taken });
         }
         body.set = after.unwrap_or_else(|| before.clone());
         let finally = match &attempt.finally_clause {

@@ -554,6 +554,7 @@ fn emit<'context>(
         "sharp_call_static",
         "sharp_new_built_in",
         "sharp_offset_get",
+        "sharp_engine_ask",
         "sharp_offset_isset",
         "sharp_offset_set",
         "sharp_object_offset_set",

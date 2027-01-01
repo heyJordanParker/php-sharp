@@ -2824,6 +2824,20 @@ pub fn raise(class: &[u8], message: &str) -> bool {
     made(class, message).is_some_and(throw)
 }
 
+/// `Engine.ask` of the analysis SDK, which PHP#'s engine answers. A compiled program runs in no engine, so it throws
+/// what the engine throws outside a call from mago.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `RuntimeException`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_engine_ask() -> Words {
+    let message = "\\Mago\\Engine\\ask() was called outside a call from Mago";
+    assert!(raise(b"runtimeexception", message), "{message}");
+
+    Words::default()
+}
+
 /// What a call by name that can't be made gives: it throws PHP's `Error`, and takes the arguments the call gave up.
 ///
 /// # Panics
