@@ -1,0 +1,8 @@
+namespace App;
+
+public class ClassOf // expect: unused-class
+{
+    public string listed() => Class.of([1.5]); // expect: template-constraint-violation, too-wide-member
+
+    public string object() => Class.of(this); // expect: too-wide-member
+}

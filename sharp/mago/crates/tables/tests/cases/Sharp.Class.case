@@ -5,4 +5,6 @@ public class Class<T>
     public string name() => "";
 
     public string fields() => "";
+
+    public static string of(Object value) => "";
 }
