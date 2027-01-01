@@ -3,8 +3,10 @@
 - A PHP# developer can store an app's objects in a database.
 - A PHP# developer can find stored objects by a condition the build checks.
 - A PHP# developer can load an object's related objects with it.
+- A PHP# developer can define, load, and save many-to-many relations between entities, and the build refuses unmapped entity lists.
 - A PHP# developer can read a list one page at a time.
 - A PHP# developer can change several things together or not at all.
+- A PHP# developer can recover from a caught statement error inside an open transaction via nested `Database.transaction` savepoints.
 - A PHP# developer can run SQL of their own.
 - A PHP# developer can change a database's tables with migrations.
 - A PHP# developer can keep a value in a cache that several servers share.
@@ -19,6 +21,7 @@
 - A PHP# developer can store which case an object is in, with that case's own values.
 - A PHP# developer can store several classes in one table, and read each row as its own class.
 - A PHP# developer can store a value type in one column.
+- A PHP# developer can store and read back `Hashed<string>` columns and verify standard bcrypt and argon2id hashes.
 - A PHP# developer can keep a property of a row out of its table.
 - A PHP# developer can set a value on the connection of each request.
 - A PHP# developer can pick how much a transaction sees of the others.

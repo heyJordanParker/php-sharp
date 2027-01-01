@@ -5,8 +5,9 @@ set -euo pipefail
 # console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it, and sharp/bin/native-programs the programs of Zend/tests/sharp/Tests. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 #
-# --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
-# and nothing else, as each of CI's Linux library jobs does. SHARP_NATIVE_LIBRARIES names a folder that already holds the
+# --libraries builds the three libraries a native program links into sharp/build/<os>-<arch>/native-libraries, and nothing
+# else, as CI's Linux library job of each architecture does, in one target folder whose third-party crates
+# sharp/bin/build-mago --crates native-libraries installs from their package. SHARP_NATIVE_LIBRARIES names a folder that already holds the
 # three, which the script then links and builds none of.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -61,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web web_completed statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web web_completed statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -72,8 +73,11 @@ mode=all
 shard=
 case ${1:-} in
   '') ;;
-  --library)
-    build_library "$2" "$build/native-library"
+  --libraries)
+    "$root/sharp/bin/build-mago" --crates native-libraries
+    for library in runtime interpreter web; do
+      build_library "$library" "$build/native-library"
+    done
     exit
     ;;
   --sections)
@@ -84,7 +88,7 @@ case ${1:-} in
   --build) mode=build ;;
   --section) mode=section section=${2:?--section names one of the sections --sections prints} shard=${3:-} ;;
   *)
-    echo "usage: sharp/bin/native-program [--library <name> | --sections | --bin | --build | --section <name> [<i>/<n>]]" >&2
+    echo "usage: sharp/bin/native-program [--libraries | --sections | --bin | --build | --section <name> [<i>/<n>]]" >&2
     exit 2
     ;;
 esac
@@ -3343,6 +3347,46 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "Package code of the native web program read each request's own superglobals."
+# `sharp publish` of a new web app writes its one file, which serves the app, with the project's `public/` files, from
+# whatever folder it starts in, and the app alone from a copy outside the project. `sharp` runs from an install folder.
+cd "$project"
+local install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native" "$project/alone"
+cp "$sharp" "$install/bin/sharp"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s /usr/bin/true "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$web_runtime" "$install/libexec/sharp/native/libsharp_web.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$sharp" new web shop
+cd shop
+output="$("$install/bin/sharp" publish 2>&1)" || { echo "sharp publish of a new web app failed: $output" >&2; exit 1; }
+if [[ $output != *"Published bin/shop, "*" MB."* ]]; then
+  echo "sharp publish of a new web app said: $output" >&2
+  exit 1
+fi
+cp bin/shop "$project/alone/shop"
+cd "$project"
+local program flag given status page
+for program in "shop/bin/shop --listen 127.0.0.1:0" "alone/shop --urls http://127.0.0.1:0"; do
+  read -r program flag given <<< "$program"
+  rm -f shop-address
+  mkfifo shop-address
+  "$project/$program" "$flag" "$given" > shop-address &
+  server=$!
+  read -r -t 30 _ _ _ address < shop-address
+  page="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out '%{http_code}' "${address%/}/")"
+  status="$("$root/sharp/bin/network" curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
+    "${address%/}/favicon.ico")"
+  kill "$server"
+  wait "$server"
+  # The copy has no `public/` beside it, so it serves the app's routes alone.
+  if [[ $page != '<!doctype html>'*200 || $status != "$([[ $program == shop/* ]] && echo 200 || echo 404)" ]]; then
+    echo "The published web app $program answered: $page, and $status for /favicon.ico." >&2
+    exit 1
+  fi
+done
+echo "The published web app served its page and its public files from its one file."
 }
 
 timeouts() {
@@ -10681,6 +10725,31 @@ public class Label
     public string loud { get => `${this.text}!`; }
 }
 SHARP
+# Plain PHP's `new` runs the constructor, also one that takes an `int?` or a function.
+cat > app/Tally.sharp <<'SHARP'
+namespace App;
+
+public class Tally
+{
+    private Map<string, int> seen = [:];
+
+    public Tally(private int? start = null, private float? step = null, private bool? on = null) {}
+
+    public string told() => `${this.start ?? -1} ${this.step ?? 0.5} ${this.on ?? false} ${this.seen.count()}`;
+}
+SHARP
+cat > app/Later.sharp <<'SHARP'
+namespace App;
+
+public class Later
+{
+    private List<string> log = [];
+
+    public Later(private Function<void()>? after = null) {}
+
+    public string told() => `${this.after == null} ${this.log.count()}`;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -10702,6 +10771,9 @@ public class Commands
         this.globals.include("new.php");
         const ticket = new Ticket();
         ticket.show();
+        this.show(new Tally().told());
+        this.show(new Later().told());
+        this.globals.include("made.php");
         this.globals.set("greeting", "hello");
         this.globals.write(Superglobal.Get, "q", "shoes");
         this.globals.include("globals.php");
@@ -10788,6 +10860,20 @@ echo $label->shout(), " ", $label->text, "\n";
 echo (new App\Label("thrice", 3))->shout(), "\n";
 echo $label->loud, "\n";
 PHP
+cat > made.php <<'PHP'
+<?php
+
+echo (new App\Tally())->told(), "\n";
+echo (new App\Tally(5, 1.5, true))->told(), "\n";
+echo (new App\Tally(null))->told(), "\n";
+echo (new App\Later())->told(), "\n";
+echo (new App\Later(null))->told(), "\n";
+try {
+    new App\Later(fn () => 1);
+} catch (TypeError $error) {
+    echo "refused\n";
+}
+PHP
 # A class of a file that also runs is made by the program and by the file itself.
 cat > app/Ticket.php <<'PHP'
 <?php
@@ -10828,6 +10914,14 @@ thrice x3
 made!
 ran
 App\Ticket
+-1 0.5 false 0
+true 0
+-1 0.5 false 0
+5 1.5 true 0
+-1 0.5 false 0
+true 0
+true 0
+refused
 hello shoes
 hello back
 shoes
@@ -10858,7 +10952,9 @@ use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
 use Sharp\Analysis\Analyzer\Plugin;
 use Sharp\Analysis\Analyzer\PluginDefinition;
 use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\TypeComparator;
 use Sharp\Analysis\Extension;
+use Sharp\Analysis\Type;
 use Sharp\Analysis\Worker;
 
 final class Probe implements Plugin, BeforeAnalysisHook
@@ -10881,6 +10977,13 @@ var_dump((new Probe()) instanceof Plugin);
 // The library's constructors take a list of objects, a named argument and any number of extensions.
 $extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
 echo $extension->identifier, "\n";
+
+// A comparator that plain PHP makes keeps its answers, and asks mago for one it lacks, which sends none here.
+try {
+    new TypeComparator()->equals(Type::int(), Type::bool());
+} catch (\Throwable $failure) {
+    var_dump($failure instanceof \Sharp\Analysis\ProtocolViolationException);
+}
 new Worker($extension)->run();
 PHP
 "$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
@@ -10893,9 +10996,10 @@ Probe
 Probe
 bool(true)
 app/probe
+bool(true)
 registered
 OUTPUT
-diff "$project/sent" <(printf '22\na:1:{i:0;s:5:"ready";}')
+[[ $(< "$project/sent") == *$'22\na:1:{i:0;s:5:"ready";}' ]]
 echo "The native program compiled an extension host, which ran its worker and was ready for requests."
 }
 
@@ -12883,7 +12987,7 @@ SHARP
 "$sharp" debug native "$project/database" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/database" > database.out
 {
-    printf '%s\n' begin outer inner commit '2 rows' begin refused rollback refused
+    printf '%s\n' begin outer 'SAVEPOINT sharp_sp_1' inner 'RELEASE SAVEPOINT sharp_sp_1' commit '2 rows' begin refused rollback refused
     for attempt in 1 2 3 4 5; do printf '%s\n' begin conflict rollback; done
     echo 'Database.transaction: the transaction conflicted with another 5 times, so it was not run again'
     for attempt in 1 2 3 4 5; do printf '%s\n' begin save rollback; done
@@ -17455,6 +17559,134 @@ $project/php
 status 4
 OUTPUT
 echo "The native program answered to the name php."
+}
+
+# A console project's other files that declare a program run by their path as the first argument, and the program reads
+# the arguments after it. With no path, the project's own `app/Commands.sharp` runs.
+second_program() {
+cd "$project"
+"$sharp" new console second-app
+cd second-app
+mkdir -p app/Console
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+
+public class Commands
+{
+    public Commands(private Console console, private Environment environment) {}
+
+    public void main()
+    {
+        this.console.writeLine(`the app: ${this.environment.arguments().count()}`);
+    }
+}
+SHARP
+cat > app/Console/Import.sharp <<'SHARP'
+namespace App.Console;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Import
+{
+    public Import(private Console console, private Environment environment) {}
+
+    public ExitCode main()
+    {
+        const arguments = this.environment.arguments();
+        this.console.writeLine(`import: ${arguments.count()} ${arguments[1]}`);
+
+        return new ExitCode(3);
+    }
+}
+SHARP
+"$sharp" debug native "$project/second" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+"$project/second" > second.out || status=$?
+"$project/second" one >> second.out || status=$?
+"$project/second" app/Console/Import.sharp data.csv >> second.out || status=$?
+echo "status $status" >> second.out
+diff - second.out <<'OUTPUT'
+the app: 1
+the app: 2
+import: 2 data.csv
+status 3
+OUTPUT
+echo "The native program ran the program its first argument named."
+}
+
+# A web project builds, runs and watches with no PHP engine: the install's engine program is one that records its use, and
+# none runs in the process list while the app serves.
+web_project() {
+cd "$project"
+install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+ln "$sharp" "$install/bin/sharp" 2> /dev/null || cp "$sharp" "$install/bin/sharp"
+printf '#!/bin/sh\necho used >> "%s/engine-used"\nexit 1\n' "$project" > "$install/libexec/sharp/php-http"
+chmod +x "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_WEB_ARCHIVE" "$install/libexec/sharp/native/libsharp_web.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+installed="$install/bin/sharp"
+"$installed" new web shop
+cd shop
+engine_running() { ps -eo comm | grep -qx 'php\|php-http'; }
+# The address a program prints once it listens, read from the lines of `fifo`.
+address_in() {
+  local line
+  while read -r -t 120 line; do
+    case $line in *istening*) echo "${line##* }"; return ;; esac
+  done < "$1"
+  return 1
+}
+"$installed" build
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp build used PHP's engine." >&2
+  exit 1
+fi
+echo "A web project built into its one executable."
+mkfifo run-output
+"$installed" run --no-build --urls http://127.0.0.1:0 > run-output &
+runner=$!
+address=$(address_in run-output)
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp run used PHP's engine." >&2
+  exit 1
+fi
+kill "$runner"
+wait "$runner" || true
+if [[ $output != *"<h1>shop</h1>"* ]]; then
+  echo "sharp run served: $output" >&2
+  exit 1
+fi
+echo "sharp run served the page of the new project."
+mkfifo watch-output
+"$installed" watch --urls http://127.0.0.1:0 > watch-output &
+watcher=$!
+address=$(address_in watch-output)
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+sed 's/title: "shop"/title: "shop two"/' app/Home/HomeRoutes.sharp > app/Home/HomeRoutes.edited
+mv app/Home/HomeRoutes.edited app/Home/HomeRoutes.sharp
+address=$(address_in watch-output)
+after="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp watch used PHP's engine." >&2
+  exit 1
+fi
+kill "$watcher"
+wait "$watcher" || true
+if [[ $output != *"<h1>shop</h1>"* || $after != *"<h1>shop two</h1>"* ]]; then
+  echo "sharp watch served: $output, then $after" >&2
+  exit 1
+fi
+echo "sharp watch served the page again after a save."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which

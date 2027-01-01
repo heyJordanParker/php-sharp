@@ -4,7 +4,7 @@
 //! A console program has no loop of its own, so [`wait`] runs one while every paused call waits. A server's request
 //! waits on its worker's loop with [`waited`].
 
-#![expect(clippy::big_endian_bytes, reason = "PostgreSQL's binary format is big-endian")]
+#![expect(clippy::big_endian_bytes, reason = "the counts and places of an answer are big-endian")]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -230,6 +230,10 @@ pub unsafe extern "C" fn sharp_database_hold(key: ManuallyDrop<Text>, value: *co
     true
 }
 
+/// The text of a value depends on these settings, whatever the server's defaults are, so each connection sets them.
+const SESSION: &str =
+    "SET datestyle = 'ISO'; SET intervalstyle = 'postgres'; SET bytea_output = 'hex'; SET extra_float_digits = 1";
+
 /// Opens a connection of `driver` from PDO's settings, as "host=db;dbname=shop".
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_open(
@@ -264,6 +268,7 @@ pub extern "C" fn sharp_database_open(
                 }
             }
         });
+        client.batch_execute(SESSION).await?;
         let mut calls = lock(&here.calls);
         calls.last += 1;
         let number = calls.last;
@@ -315,44 +320,82 @@ fn parameter(value: &Held) -> Parameter {
     })
 }
 
-/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside quotes and comments.
+/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside texts, names and comments.
 fn numbered(sql: &str) -> String {
+    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut count = 0;
-    let mut characters = sql.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\'' | '"' => {
-                out.push(character);
-                for inner in characters.by_ref() {
-                    out.push(inner);
-                    if inner == character {
-                        break;
-                    }
-                }
-            }
-            '-' if characters.peek() == Some(&'-') => {
-                out.push(character);
-                for inner in characters.by_ref() {
-                    out.push(inner);
-                    if inner == '\n' {
-                        break;
-                    }
-                }
-            }
-            '?' if characters.peek() == Some(&'?') => {
-                characters.next();
-                out.push('?');
-            }
-            '?' => {
-                count += 1;
-                let _ = write!(out, "${count}");
-            }
-            _ => out.push(character),
+    let (mut at, mut copied) = (0, 0);
+    while at < bytes.len() {
+        if bytes[at] != b'?' {
+            at += unread(bytes, at);
+            continue;
         }
+        out.push_str(&sql[copied..at]);
+        if bytes.get(at + 1) == Some(&b'?') {
+            out.push('?');
+            at += 2;
+        } else {
+            count += 1;
+            let _ = write!(out, "${count}");
+            at += 1;
+        }
+        copied = at;
     }
+    out.push_str(&sql[copied..]);
 
     out
+}
+
+/// How many bytes from `at` hold no placeholder: a whole text, quoted name or comment as PostgreSQL reads it, else one.
+fn unread(sql: &[u8], at: usize) -> usize {
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii();
+    let follows_a_name = |place: usize| place > 0 && named(sql[place - 1]);
+    let rest = &sql[at..];
+    // Where the first `end` from `from` on ends, or the statement's end.
+    let past = |from: usize, end: &[u8]| {
+        rest[from..]
+            .windows(end.len())
+            .position(|window| window == end)
+            .map_or(rest.len(), |found| from + found + end.len())
+    };
+    match rest {
+        [quote @ (b'\'' | b'"'), ..] => {
+            // A backslash escapes only in a text written as `E'...'`.
+            let escapes = *quote == b'\'' && at > 0 && matches!(sql[at - 1], b'e' | b'E') && !follows_a_name(at - 1);
+            let mut end = 1;
+            while end < rest.len() && rest[end] != *quote {
+                end += if escapes && rest[end] == b'\\' { 2 } else { 1 };
+            }
+
+            rest.len().min(end + 1)
+        }
+        [b'-', b'-', ..] => past(2, b"\n"),
+        [b'/', b'*', ..] => {
+            let (mut end, mut depth) = (2, 1);
+            while end < rest.len() && depth > 0 {
+                let (step, deeper) = match &rest[end..] {
+                    [b'/', b'*', ..] => (2, 1),
+                    [b'*', b'/', ..] => (2, -1),
+                    _ => (1, 0),
+                };
+                end += step;
+                depth += deeper;
+            }
+
+            end
+        }
+        // A text between dollars, as `$$...$$` or `$tag$...$tag$`. A `$` inside a name starts none.
+        [b'$', tail @ ..] if !follows_a_name(at) => {
+            let tag = tail.iter().take_while(|byte| named(**byte) && **byte != b'$').count();
+            if tail.get(tag) != Some(&b'$') || tail.first().is_some_and(u8::is_ascii_digit) {
+                return 1;
+            }
+
+            past(tag + 2, &rest[..tag + 2])
+        }
+        _ => 1,
+    }
 }
 
 impl Connection {
@@ -523,7 +566,8 @@ fn answer(rows: &[Row]) -> Vec<u8> {
     };
     word(&mut held, rows.len());
     word(&mut held, columns);
-    for column in rows.first().map(Row::columns).unwrap_or_default() {
+    let columns_of = rows.first().map(Row::columns).unwrap_or_default();
+    for column in columns_of {
         word(&mut held, column.type_().oid() as usize);
     }
     held.resize(start, 0);
@@ -534,7 +578,7 @@ fn answer(rows: &[Row]) -> Vec<u8> {
             let length = match row.try_get::<_, Cell<'_>>(at) {
                 Ok(Cell(Some(raw))) => {
                     held.extend_from_slice(raw);
-                    u32::try_from(raw.len()).unwrap_or(NULL_LENGTH)
+                    u32::try_from(held.len() - offset).unwrap_or(NULL_LENGTH)
                 }
                 _ => NULL_LENGTH,
             };
@@ -630,7 +674,7 @@ pub extern "C" fn sharp_database_scalar(call: i64) -> Words {
     Words::of(rows_of(call).first().filter(|row| !row.is_empty()).map_or(Mixed::Null, |row| cell(row, 0)))
 }
 
-/// A cell's bytes in PostgreSQL's binary format.
+/// The text PostgreSQL writes of a cell.
 struct Cell<'row>(Option<&'row [u8]>);
 
 impl<'row> FromSql<'row> for Cell<'row> {
@@ -656,123 +700,89 @@ fn cell(row: &Row, at: usize) -> Mixed {
     decoded(Some(row.columns()[at].type_()), raw)
 }
 
-/// A signed integer from its bytes, the most significant first.
-fn integer(bytes: &[u8]) -> i64 {
-    let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
-
-    bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
-}
-
-/// A value from its bytes and its column's type, or as its text for a type that is not built in.
+/// A value from its text and its column's type: a bool, an int, a float, the bytes of a `bytea`, and the text of every
+/// other type.
 fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
     let Some(kind) = kind else {
         return Mixed::text(raw);
     };
     match *kind {
-        Type::BOOL => Mixed::Bool(raw.first() == Some(&1)),
-        Type::INT2 | Type::INT4 | Type::INT8 => Mixed::Int(integer(raw)),
-        Type::OID => Mixed::Int(integer(raw) & 0xFFFF_FFFF),
-        Type::FLOAT4 => Mixed::Float(f64::from(f32::from_be_bytes(raw.try_into().unwrap_or_default()))),
-        Type::FLOAT8 => Mixed::Float(f64::from_be_bytes(raw.try_into().unwrap_or_default())),
-        Type::NUMERIC => Mixed::text(numeric(raw).as_bytes()),
-        Type::TIMESTAMPTZ => Mixed::text(timestamp(integer(raw), true).as_bytes()),
-        Type::TIMESTAMP => Mixed::text(timestamp(integer(raw), false).as_bytes()),
-        Type::DATE => Mixed::text(date(integer(raw)).as_bytes()),
-        Type::TIME => Mixed::text(time_of_day(integer(raw)).as_bytes()),
-        Type::JSONB => Mixed::text(raw.get(1..).unwrap_or_default()),
-        Type::UUID => {
-            let mut text = String::with_capacity(36);
-            for (position, byte) in raw.iter().enumerate() {
-                if matches!(position, 4 | 6 | 8 | 10) {
-                    text.push('-');
-                }
-                let _ = write!(text, "{byte:02x}");
-            }
-
-            Mixed::text(text.as_bytes())
-        }
+        Type::BOOL => Mixed::Bool(raw == b"t"),
+        Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => Mixed::Int(integer(raw)),
+        Type::FLOAT4 | Type::FLOAT8 => Mixed::Float(String::from_utf8_lossy(raw).parse().unwrap_or(f64::NAN)),
+        Type::BYTEA => Mixed::text(&unhexed(raw)),
+        Type::TIMESTAMPTZ => match in_utc(&String::from_utf8_lossy(raw)) {
+            Some(text) => Mixed::text(text.as_bytes()),
+            None => Mixed::text(raw),
+        },
         _ => Mixed::text(raw),
     }
 }
 
-/// PostgreSQL's binary `numeric` as its text, with its scale's digits.
-fn numeric(raw: &[u8]) -> String {
-    let word =
-        |at: usize| u16::from_be_bytes([raw.get(at).copied().unwrap_or(0), raw.get(at + 1).copied().unwrap_or(0)]);
-    let count = usize::from(word(0));
-    let weight = i32::from(word(2).cast_signed());
-    let sign = word(4);
-    let scale = usize::from(word(6));
-    if sign == 0xC000 {
-        return "NaN".to_owned();
-    }
-    let group = |at: i32| usize::try_from(at).ok().filter(|at| *at < count).map_or(0, |at| word(8 + at * 2));
-    let mut text = if sign == 0x4000 { "-".to_owned() } else { String::new() };
-    if weight < 0 {
-        text.push('0');
-    } else {
-        let _ = write!(text, "{}", group(0));
-        for at in 1..=weight {
-            let _ = write!(text, "{:04}", group(at));
-        }
-    }
-    if scale > 0 {
-        let mut fraction = String::new();
-        let mut at = weight + 1;
-        while fraction.len() < scale {
-            let _ = write!(fraction, "{:04}", group(at));
-            at += 1;
-        }
-        fraction.truncate(scale);
-        text.push('.');
-        text.push_str(&fraction);
-    }
-
-    text
+/// The `int` of an `int2`, `int4`, `int8` or `oid` from its text.
+fn integer(raw: &[u8]) -> i64 {
+    std::str::from_utf8(raw).ok().and_then(|text| text.parse().ok()).unwrap_or(0)
 }
 
-const DAY: i64 = 86_400_000_000;
-
-/// The date `days` after 2000-01-01.
-fn date(days: i64) -> String {
-    match days {
-        0x7FFF_FFFF => return "infinity".to_owned(),
-        -0x8000_0000 => return "-infinity".to_owned(),
-        _ => {}
+/// A `timestamptz`'s text in UTC, as `2027-01-01 10:00:00+00`, from its text in the session's time zone. None for one
+/// that is already there, and for `infinity`.
+fn in_utc(text: &str) -> Option<String> {
+    let (text, before_christ) = match text.strip_suffix(" BC") {
+        Some(text) => (text, true),
+        None => (text, false),
+    };
+    let (date, time) = text.split_once(' ')?;
+    let (clock, zone) = time.split_at(time.find(['+', '-'])?);
+    if zone == "+00" {
+        return None;
     }
-    let shifted = days + 10_957 + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let (clock, fraction) = clock.split_at(clock.find('.').unwrap_or(clock.len()));
+    let seconds = |parts: &str| {
+        parts
+            .split(':')
+            .zip([3600, 60, 1])
+            .try_fold(0i64, |sum, (part, unit)| Some(sum + part.parse::<i64>().ok()? * unit))
+    };
+    let ahead = seconds(&zone[1..])? * if zone.starts_with('-') { -1 } else { 1 };
+    let mut parts = date.splitn(3, '-').map(str::parse::<i64>);
+    let (year, month, day) = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+    let year = if before_christ { 1 - year } else { year };
+
+    // Howard Hinnant's days of a civil date and back, counted from 0000-03-01.
+    let march_year = year - i64::from(month <= 2);
+    let in_era = march_year.rem_euclid(400);
+    let days = march_year.div_euclid(400) * 146_097 + in_era * 365 + in_era / 4 - in_era / 100
+        + (153 * (month + 9).rem_euclid(12) + 2) / 5
+        + day
+        - 1;
+    let total = days * 86_400 + seconds(clock)? - ahead;
+    let (days, of_day) = (total.div_euclid(86_400), total.rem_euclid(86_400));
+    let (era, in_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year_of_era = (in_era - in_era / 1460 + in_era / 36_524 - in_era / 146_096) / 365;
+    let of_year = in_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2).rem_euclid(12) + 1;
     let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let (year, era) = if year > 0 { (year, "") } else { (1 - year, " BC") };
 
-    format!("{year:04}-{month:02}-{day:02}")
+    Some(format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}{fraction}+00{era}",
+        of_day / 3600,
+        (of_day / 60).rem_euclid(60),
+        of_day.rem_euclid(60)
+    ))
 }
 
-fn time_of_day(micros: i64) -> String {
-    let seconds = micros / 1_000_000;
-    let fraction = micros.rem_euclid(1_000_000);
-    let mut text = format!("{:02}:{:02}:{:02}", seconds / 3600, (seconds / 60).rem_euclid(60), seconds.rem_euclid(60));
-    if fraction != 0 {
-        let digits = format!("{fraction:06}");
-        let _ = write!(text, ".{}", digits.trim_end_matches('0'));
-    }
+/// The bytes of a `bytea`'s text, which is `\x` and two hex digits a byte.
+fn unhexed(text: &[u8]) -> Vec<u8> {
+    let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as u8;
 
-    text
-}
-
-/// A timestamp as PostgreSQL's ISO output in UTC gives it, with `+00` for one with a time zone.
-fn timestamp(micros: i64, zoned: bool) -> String {
-    match micros {
-        i64::MAX => return "infinity".to_owned(),
-        i64::MIN => return "-infinity".to_owned(),
-        _ => {}
-    }
-    let zone = if zoned { "+00" } else { "" };
-
-    format!("{} {}{zone}", date(micros.div_euclid(DAY)), time_of_day(micros.rem_euclid(DAY)))
+    text.get(2..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| (digit(*high) << 4) | digit(*low))
+        .collect()
 }

@@ -28,7 +28,7 @@ public static class Constructions
 
     private static Class<Object> pure() => typeof(PureConnection);
 
-    private static string read(Result<Object, ParseError> result) => match (result) {
+    internal static string read(Result<Object, ParseError> result) => match (result) {
             Result.Ok(Object built) => "Ok",
             Result.Err(ParseError error) => `Err ${error.message}`,
         };

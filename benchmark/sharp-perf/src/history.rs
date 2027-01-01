@@ -60,7 +60,7 @@ pub fn add(database: &Path, results: &[std::path::PathBuf]) -> Result<()> {
     let results = results.iter().map(|path| read(path)).collect::<Result<Vec<Counted>>>()?;
     for counted in &results {
         for (name, metric) in &counted.metrics {
-            if metric.bar.is_some() && metric.value <= 0.0 {
+            if metric.bar.is_some() && !metric.zero_ok && metric.value <= 0.0 {
                 bail!(
                     "{} counted {} {} on {}; the run measured nothing, so the history keeps none of it",
                     counted.suite.name(),
@@ -98,30 +98,28 @@ pub fn add(database: &Path, results: &[std::path::PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// The newest `count` runs of `suite` that are not `commit`'s, newest first. A history that doesn't exist yet has none.
-pub fn last(database: &Path, suite: Suite, commit: &str, count: usize) -> Result<Vec<Past>> {
+/// The counts of `suite` on `commit`, none when the history holds no run of it.
+pub fn at(database: &Path, suite: Suite, commit: &str) -> Result<Option<Past>> {
     if !database.exists() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let connection = open(database)?;
-    let mut runs = connection
-        .prepare("SELECT id, commit_sha FROM runs WHERE suite = ?1 AND commit_sha != ?2 ORDER BY id DESC LIMIT ?3")?;
-    let runs = runs
-        .query_map(params![suite.name(), commit, i64::try_from(count)?], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    let run: Option<i64> = connection
+        .query_row("SELECT id FROM runs WHERE suite = ?1 AND commit_sha = ?2", params![suite.name(), commit], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let Some(run) = run else { return Ok(None) };
+    let mut statement = connection.prepare("SELECT name, value, spread, bar FROM metrics WHERE run = ?1")?;
+    let metrics = statement
+        .query_map(params![run], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Metric { value: row.get(1)?, spread: row.get(2)?, bar: row.get(3)?, zero_ok: false, floor: 0.0 },
+            ))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut past = Vec::new();
-    for (run, commit) in runs {
-        let mut statement = connection.prepare("SELECT name, value, spread, bar FROM metrics WHERE run = ?1")?;
-        let metrics = statement
-            .query_map(params![run], |row| {
-                Ok((row.get::<_, String>(0)?, Metric { value: row.get(1)?, spread: row.get(2)?, bar: row.get(3)? }))
-            })?
-            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        past.push(Past { commit, metrics });
-    }
-    Ok(past)
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    Ok(Some(Past { commit: commit.to_owned(), metrics }))
 }
 
 /// The functions `commit` profiled for `suite`, none when the history holds no run of it.

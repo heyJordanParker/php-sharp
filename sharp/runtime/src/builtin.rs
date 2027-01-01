@@ -470,13 +470,29 @@ pub(crate) mod text {
         JSON_FAILURE.set(Some(error));
     }
 
-    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
+    /// The text a `Hashed` hashes: a string as it is, as other systems hash a password, and any other value's stored
+    /// text, or null where JSON can't hold it, as `sharp_json_encode` gives.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_hashed_text(value: *const Slot, flags: i64) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        match Mixed::of_slot(unsafe { &*value }) {
+            Mixed::String(text) => Some(text),
+            // SAFETY: the caller's contract above.
+            _ => unsafe { sharp_json_encode(value, flags, 0) },
+        }
+    }
+
+    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's text.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {
         Text::new(hash::password_hash(&stored).into_bytes())
     }
 
-    /// `Internal.verifyHash`: whether `hashed` is the hash of the stored text `stored`.
+    /// `Internal.verifyHash`: whether `hashed` is the hash of the text `stored`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
         hash::password_verify(&stored, &hashed)
@@ -1670,7 +1686,26 @@ pub(crate) fn binary() -> Vec<u8> {
 /// The process's arguments, as `Environment.arguments` gives them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_command_line() -> List<Text> {
-    List::new(ARGUMENTS.get().into_iter().flatten().map(|argument| Text::new(argument.clone())).collect())
+    List::new(arguments().iter().map(|argument| Text::new(argument.clone())).collect())
+}
+
+/// Whether the first argument names the program file, as `sharp run` is given one. The program then reads the arguments
+/// after that name as its own, behind the path the process started by.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_program_is(file: ManuallyDrop<Text>) -> bool {
+    let started = started_with();
+    let Some(named) = started.get(1) else {
+        return false;
+    };
+    let wanted: &[u8] = &file;
+    let given = named.strip_prefix(b"./").unwrap_or(named);
+    let same = given == wanted || given.strip_suffix(wanted).is_some_and(|folder| folder.ends_with(b"/"));
+    if same {
+        let rest = started.iter().take(1).chain(started.iter().skip(2)).cloned().collect();
+        keep_script_arguments(rest);
+    }
+
+    same
 }
 
 /// Whether `SHARP_ENV` picks the environment modules of the name.

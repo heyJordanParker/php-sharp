@@ -149,8 +149,12 @@ fn measure(
     for (prefix, command) in [("", &php), ("rust_", &rust)] {
         let (instructions, spread) = instructions(command, project)?;
         let (cpu_ms, peak_rss_bytes) = resources(command, project)?;
-        let bar = if prefix.is_empty() { Some(1.0) } else { None };
-        metrics.insert(format!("{program}_{prefix}instructions"), Metric { value: instructions, spread, bar });
+        let metric = if prefix.is_empty() {
+            instruction_metric(instructions, spread)
+        } else {
+            Metric { value: instructions, spread, bar: None, zero_ok: false, floor: 0.0 }
+        };
+        metrics.insert(format!("{program}_{prefix}instructions"), metric);
         metrics.insert(format!("{program}_{prefix}cpu_ms"), shown(cpu_ms));
         metrics.insert(format!("{program}_{prefix}peak_rss_bytes"), shown(peak_rss_bytes));
     }
@@ -160,8 +164,19 @@ fn measure(
     Ok(metrics)
 }
 
+/// What a change may add to a program's instructions: 0.05% and 10,000 of them. One build of one commit retires up to 9,060
+/// more or fewer on some runs, since libxml2 seeds its hash tables from the clock, so a stricter bar fails changes that
+/// touch nothing the program runs.
+const INSTRUCTION_BAR: f64 = 1.0005;
+const INSTRUCTION_FLOOR: f64 = 10_000.0;
+
+/// A PHP# program's instruction count, with the noise a change may add to it.
+pub fn instruction_metric(value: f64, spread: f64) -> Metric {
+    Metric { value, spread, bar: Some(INSTRUCTION_BAR), zero_ok: false, floor: INSTRUCTION_FLOOR }
+}
+
 fn shown(value: f64) -> Metric {
-    Metric { value, spread: 0.0, bar: None }
+    Metric { value, spread: 0.0, bar: None, zero_ok: false, floor: 0.0 }
 }
 
 fn output(command: &[OsString], folder: &Path) -> Result<String> {

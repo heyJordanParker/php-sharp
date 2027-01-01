@@ -159,7 +159,7 @@ fn calculate_modifier_signature(modifiers: &Sequence<'_, Modifier<'_>>) -> u32 {
             Modifier::Virtual(_) => 1 << 10,
             Modifier::Override(_) => 1 << 11,
             Modifier::Required(_) => 1 << 12,
-            Modifier::Extern(_) => 1 << 13,
+            Modifier::Extern(_) | Modifier::ExternC(..) => 1 << 13,
             Modifier::Lazy(_) => 1 << 14,
             Modifier::Internal(_) => 1 << 15,
             Modifier::Effect(_) => 1 << 16,

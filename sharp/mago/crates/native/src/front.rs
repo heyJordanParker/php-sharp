@@ -938,7 +938,7 @@ const LINES: &[u8] = br"/\r\n|\n|\r/";
 const JSON_SERIALIZABLE: &[u8] = b"jsonserializable";
 const JSON_SERIALIZE: &[u8] = b"jsonSerialize";
 /// The `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE` and `JSON_PRESERVE_ZERO_FRACTION` that write a value's stored
-/// text, which a `Hashed` hashes.
+/// text, which a `Hashed` hashes where its value is no string.
 const STORED_JSON_FLAGS: i64 = 64 | 256 | 1024;
 
 /// The field of a case of a backed machine that holds its value, which `Json.encode` writes.
@@ -1922,6 +1922,7 @@ impl Tables {
         let mut holds = Vec::new();
         let mut equality_functions = Vec::new();
         let mut entry_point = None;
+        let mut other_points = Vec::new();
         let mut front_point = None;
         let mut tested = Vec::new();
         let mut next = 0;
@@ -1941,6 +1942,7 @@ impl Tables {
             .chain([web::FEATURE.as_bytes()])
             .collect();
         let entry = program.unwrap_or_else(|| web::entry(templates.values().map(|template| template.file.as_slice())));
+        let others = program.is_none() && !tests && entry == PROGRAM;
         // Each body an interface gives is one function, which every class that leaves it in place runs.
         for instance in &implemented {
             let Some(interface) = interfaces.get(&instance.class) else {
@@ -2083,7 +2085,10 @@ impl Tables {
             methods.sort_by(|left, right| left.name.cmp(&right.name));
             let mut constructor = None;
             let mut main = None;
+            let mut other_main = None;
             let mut front_main = None;
+            // A console project's other files that declare a program run by the file's path, as `sharp run` is given one.
+            let other = others && template.file != entry.as_bytes() && is_other_program(&template.file);
             for method in methods {
                 if method.is_abstract {
                     continue;
@@ -2091,7 +2096,7 @@ impl Tables {
                 let service = method.name == CONSTRUCTOR && served.contains(template.key.as_slice());
                 // The class the program starts in runs though no code calls it, as one of the standard library may, and a
                 // file the program includes may call any method.
-                let starts = template.file == entry.as_bytes() || includes_files(used);
+                let starts = template.file == entry.as_bytes() || other || includes_files(used);
                 let copies: Vec<Vec<Concrete>> =
                     if method.type_parameters.is_empty() && (!method.when_used || service || starts) {
                         vec![Vec::new()]
@@ -2127,6 +2132,13 @@ impl Tables {
                         && (exits || matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int)))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static, exits));
+                    }
+                    if other
+                        && method.name == PROGRAM_ENTRY.as_bytes()
+                        && taken.parameters.is_empty()
+                        && (exits || matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int)))
+                    {
+                        other_main = Some((function, taken.gives, taken.returns, method.is_static, exits));
                     }
                     // A test of a web project runs the app's front controller, which `TestServer` gives a context.
                     if tests
@@ -2193,6 +2205,9 @@ impl Tables {
             }
             if let (Some(main), Some(_)) = (main, constructor) {
                 entry_point = Some((instance.clone(), main));
+            }
+            if let (Some(main), Some(_)) = (other_main, constructor) {
+                other_points.push((template.file.clone(), instance.clone(), main));
             }
             if let (Some(main), Some(_)) = (front_main, constructor) {
                 front_point = Some((instance.clone(), main));
@@ -2844,6 +2859,54 @@ impl Tables {
                     next += 1;
                 }
             }
+        }
+        // A project's other programs each start as the first does, and the one the first argument names runs.
+        let mut start = start;
+        if !other_points.is_empty()
+            && let Some(default) = start.take()
+        {
+            let mut chosen = Vec::new();
+            for (file, instance, (main, gives, returns, is_static, exits)) in other_points {
+                let mut container = Container {
+                    bindings,
+                    templates: &templates,
+                    interfaces: &interfaces,
+                    signatures: &signatures,
+                    classes: &classes,
+                    kept: None,
+                    starting: false,
+                    keeping: None,
+                    locals: Vec::new(),
+                    built: HashMap::default(),
+                    choices: 0,
+                    test: None,
+                    disposed: Vec::new(),
+                    expressions: &mut expressions,
+                    next: &mut next,
+                };
+                let receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+                let call = mir::Expression::Call(main, receiver);
+                let mut function = match gives {
+                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                    None => start_of(call, returns),
+                };
+                if exits {
+                    exit_with_code(&mut function, &classes)?;
+                }
+                let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+                let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
+                function.body = disposing(std::mem::take(&mut function.body), disposed);
+                function.locals = std::mem::take(&mut container.locals);
+                let id = mir::FunctionId(next);
+                next += 1;
+                chosen.push((file, id, function.returns));
+                equality_functions.push((id, function));
+            }
+            let id = mir::FunctionId(next);
+            next += 1;
+            let returns = default.returns;
+            equality_functions.push((id, default));
+            start = Some(choosing_start(&chosen, (id, returns)));
         }
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `ExitCode`, an `int` or nothing."));
@@ -4455,6 +4518,50 @@ fn exit_with_code(start: &mut mir::Function, classes: &HashMap<Instance, Arc<Cla
     start.returns = Some(Type::Int);
 
     Ok(())
+}
+
+/// Whether a file of a console project may declare a program that runs by its path: one of the project's own folder
+/// `app/`, but for the files a web app or the standard library gives the program.
+fn is_other_program(file: &[u8]) -> bool {
+    file.starts_with(b"app/") && file.ends_with(b".sharp") && file != web::ENTRY.as_bytes()
+}
+
+/// The start of a project of several programs: the one whose file the first argument names, else the first, each of
+/// them a function of no parameter that gives a status or nothing.
+fn choosing_start(
+    others: &[(Vec<u8>, mir::FunctionId, Option<Type>)],
+    first: (mir::FunctionId, Option<Type>),
+) -> mir::Function {
+    let runs = |(id, returns): (mir::FunctionId, Option<Type>)| -> Vec<mir::Statement> {
+        let call = mir::Expression::Call(id, Vec::new());
+        match returns {
+            Some(_) => vec![mir::Statement::Return(Some(call))],
+            None => vec![mir::Statement::Evaluate(call), mir::Statement::Return(Some(mir::Expression::Int(0)))],
+        }
+    };
+    let mut body: Vec<mir::Statement> = others
+        .iter()
+        .map(|(file, id, returns)| mir::Statement::If {
+            condition: mir::Expression::Runtime(
+                "sharp_program_is",
+                Type::Bool,
+                vec![mir::Expression::Text(file.clone())],
+            ),
+            then: runs((*id, *returns)),
+            otherwise: Vec::new(),
+        })
+        .collect();
+    body.extend(runs(first));
+
+    mir::Function {
+        name: b"start".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body,
+    }
 }
 
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
@@ -13963,17 +14070,13 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
-            // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.
+            // A `Hashed` hashes and checks a string as it is, and any other value's stored text.
             if matches!(builtin.symbol, "sharp_hash_value" | "sharp_verify_hash")
                 && let Some(value) = values.pop()
             {
                 let flags = mir::Expression::Int(STORED_JSON_FLAGS);
-                let encoded = vec![value, flags, mir::Expression::Int(0)];
-                values.push(json_written(
-                    body,
-                    mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded),
-                    Type::Text,
-                ));
+                let text = mir::Expression::Runtime("sharp_hashed_text", Type::Text, vec![value, flags]);
+                values.push(json_written(body, text, Type::Text));
             }
 
             if builtin.symbol == "sharp_byte_values" {

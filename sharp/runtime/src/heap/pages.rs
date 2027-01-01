@@ -11,12 +11,11 @@
 use std::cell::Cell;
 use std::ptr::null_mut;
 use std::ptr::without_provenance_mut;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use super::MOST;
+use super::lock::Lock;
 use super::map_plain;
 use super::signed;
 use super::unmap;
@@ -71,7 +70,7 @@ const LISTS: usize = PAGES.ilog2() as usize + 1;
 // SAFETY: the runs are the program's, and only who holds the lock reads or writes the table.
 unsafe impl Send for Free {}
 
-static FREE: Mutex<Free> = Mutex::new(Free { lists: [null_mut(); LISTS], given: 0, fewest: 0 });
+static FREE: Lock<Free> = Lock::new(Free { lists: [null_mut(); LISTS], given: 0, fewest: 0 });
 
 thread_local! {
     /// One free run of each length up to [`OWN`] pages, which no other thread sees.
@@ -336,7 +335,7 @@ pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> bool {
 }
 
 fn free<T>(with: impl FnOnce(&mut Free) -> T) -> T {
-    with(&mut FREE.lock().unwrap_or_else(PoisonError::into_inner))
+    with(&mut FREE.lock())
 }
 
 /// A run of so many pages, or null, and whether it is all zeros.

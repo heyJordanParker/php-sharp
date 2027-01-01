@@ -156,11 +156,11 @@ public class Front
     {
         Php.ignoreUserAbort(true);
         response.flush();
+        Words.read(`http://127.0.0.1:${Front.get(request, "report")}/sent`);
         for (let written = 0; written < before; written++) {
             response.write(text);
             response.flush();
         }
-        Words.read(`http://127.0.0.1:${Front.get(request, "report")}/sent`);
         for (let polls = 0; polls < 3000 && Php.aborted() == 0; polls++) {
             response.write("y");
             response.flush();

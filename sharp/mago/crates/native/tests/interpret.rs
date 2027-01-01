@@ -1984,16 +1984,22 @@ fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dy
     use sharp_runtime::value::Text;
 
     let text = |held: &str| Text::new(held.as_bytes().to_vec());
-    let declaring = b"class Held { public function seven(): int { return 7; } } return new Held();";
-    let this = mago_native::eval::run(declaring, &mut Vec::new())?;
+    // The class is declared as compiled code declares one, so the next text finds it.
+    let declaring = text("class Held { public function seven(): int { return 7; } } return new Held();");
+    let mut empty = Words::new(Mixed::Array(Array::new()));
+    let none = Words::new(Mixed::Null);
+    // SAFETY: `empty` holds an array.
+    let this =
+        unsafe { mago_native::eval::sharp_eval(declaring, text("eval"), &raw mut empty, none, text(""), text("")) };
+    // SAFETY: the call puts an array back.
+    drop(unsafe { empty.take() });
     let mut variables = Array::new();
     variables.insert(Key::Text(text("x")), Mixed::Int(5));
     let mut scope = Words::new(Mixed::Array(variables));
     let code = text("$sum = $this->seven() + $x; return $sum;");
     // SAFETY: `scope` holds an array.
-    let returned = unsafe {
-        mago_native::eval::sharp_eval(code, text("eval"), &raw mut scope, Words::new(this), text("Held"), text("Held"))
-    };
+    let returned =
+        unsafe { mago_native::eval::sharp_eval(code, text("eval"), &raw mut scope, this, text("Held"), text("Held")) };
     // SAFETY: the call gives one holder of its result.
     assert!(matches!(unsafe { returned.take() }, Mixed::Int(12)));
     // SAFETY: the call puts an array back.
@@ -4686,7 +4692,10 @@ class Made
         $refused = self::said('$a = ;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
-        $all = $refused . ' ' . $stopped . ' ' . $twice;
+        $keyed = self::said('$a[[]] = 1;');
+        $inside = self::said('try { $a[[]] = 1; } catch (TypeError $e) {}');
+        $deeper = self::said('function keyed() { $a[[]] = 1; } try { keyed(); } catch (TypeError $e) { echo 1; }');
+        $all = $refused . ' ' . $stopped . ' ' . $twice . ' ' . $keyed . ' ' . $inside . ' ' . $deeper;
         eval('echo $all, PHP_EOL;');
         return 0;
     }
@@ -4697,7 +4706,7 @@ class Made
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
-    assert_eq!(compiled(&program)?, "error type error\n0\n");
+    assert_eq!(compiled(&program)?, "1error type error type none none\n0\n");
 
     Ok(())
 }
@@ -15624,6 +15633,69 @@ class Made
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     assert_eq!(compiled(&program)?, "1\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_answers_each_operator_on_ints_and_on_what_is_none_in_a_loop() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function answers($a, $b): string {
+    $all = '';
+    for ($turn = 0; $turn < 2; $turn++) {
+        $sum = $a + $b;
+        $difference = 10 - $a;
+        $product = $sum * 3;
+        $remainder = $product % 4;
+        $all .= $sum . ' ' . $difference . ' ' . $product . ' ' . $remainder . ' ';
+        if ($a == $b) { $all .= 'eq '; }
+        if ($a != $b) { $all .= 'ne '; }
+        if ($a < $b) { $all .= 'lt '; }
+        if ($a <= $b) { $all .= 'le '; }
+        if ($a > $b) { $all .= 'gt '; }
+        if ($a >= $b) { $all .= 'ge '; }
+    }
+    return $all;
+}
+echo answers(7, 2), '|', answers(2, 2), '|', answers(1.5, '2');
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let turn = |answers: &str| answers.repeat(2);
+    let expected = [turn("9 3 27 3 ne gt ge "), turn("4 8 12 0 eq le ge "), turn("3.5 8.5 10.5 2 ne lt le ")].join("|");
+    assert_eq!(String::from_utf8(output)?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_text_s_loop_works_out_ints_in_any_variable_and_leaves_them_past_the_range()
+-> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function loops(int $n, $held): string {
+    $i = 5;
+    $w = 2;
+    $turns = 0;
+    while ($i * $i <= $n) {
+        if ($n % $i == 0) { break; }
+        $i += $w;
+        $w = 6 - $w;
+        $turns++;
+    }
+    $big = 1;
+    for ($k = 0; $k < 70; $k++) { $big = $big * 2; }
+    for ($k = 0; $k < 3; $k++) { $held = $held + 1; }
+    return $turns . ' ' . $i . ' ' . var_export($big, true) . ' ' . var_export($held, true);
+}
+echo loops(10007, 9223372036854775806);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "32 101 1.1805916207174113E+21 9.223372036854776E+18");
 
     Ok(())
 }

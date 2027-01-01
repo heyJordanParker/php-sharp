@@ -14,15 +14,16 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::ptr::null;
 use std::ptr::null_mut;
-use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 mod chunks;
+mod lock;
 mod pages;
+
+use lock::Lock;
 
 /// The largest piece the lists hold.
 const LARGEST: usize = 16 * 1024;
@@ -108,7 +109,7 @@ impl Drop for Leaves {
 }
 
 /// Lists that threads handed on, for each size.
-static HANDED: [Mutex<Handed>; SIZES] = [const { Mutex::new(Handed(null())) }; SIZES];
+static HANDED: [Lock<Handed>; SIZES] = [const { Lock::new(Handed(null())) }; SIZES];
 
 /// The first piece of the last list handed on. The second piece of a list holds the list handed on before it in place
 /// of its count, so handing one on takes no memory.
@@ -221,7 +222,7 @@ fn hand_on(bin: &Bin, index: usize) {
         return;
     }
     bin.free.set(&raw const END);
-    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let mut handed = HANDED[index].lock();
     // SAFETY: the pieces are free, and in this thread's list alone.
     unsafe {
         chunks::LISTED.fetch_add((*first).count * size_of_bin(index), Ordering::Relaxed);
@@ -232,7 +233,7 @@ fn hand_on(bin: &Bin, index: usize) {
 
 /// Takes a list some thread handed on, and gives its first piece.
 fn take_handed(bin: &Bin, index: usize) -> Option<*mut u8> {
-    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let mut handed = HANDED[index].lock();
     let first = handed.0;
     if first.is_null() {
         return None;
@@ -290,7 +291,7 @@ fn cut(index: usize) -> *mut u8 {
 /// program that makes a few large lists over and over has the kernel clear no memory for them. What the next one leaves
 /// of it stays after it, so it grows into that. All of it goes before anything else is mapped, so a program never holds
 /// more for it.
-static SPARES: Mutex<[Spare; 4]> = Mutex::new([Spare::NONE; 4]);
+static SPARES: Lock<[Spare; 4]> = Lock::new([Spare::NONE; 4]);
 
 /// How many bytes they have.
 static SPARE: AtomicUsize = AtomicUsize::new(0);
@@ -322,7 +323,7 @@ impl Spare {
 }
 
 fn spares<T>(with: impl FnOnce(&mut [Spare; 4]) -> T) -> T {
-    let mut spares = SPARES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut spares = SPARES.lock();
     let given = with(&mut spares);
     SPARE.store(spares.iter().map(|spare| spare.size).sum(), Ordering::Relaxed);
 
@@ -360,6 +361,7 @@ fn mapped(size: usize) -> Option<NonNull<u8>> {
 }
 
 /// Whether spared memory gave the mapping that ends at `end` its next `more` bytes.
+#[cfg(target_os = "linux")]
 fn grows_into_spare(end: usize, more: usize) -> bool {
     spares(|spares| {
         let after = spares.iter_mut().find(|spare| spare.start == end && spare.size >= more);
@@ -523,7 +525,7 @@ static MOST: AtomicIsize = AtomicIsize::new(0);
 static UNWRITTEN: AtomicIsize = AtomicIsize::new(0);
 
 /// The mappings that grew last, by where they start, and how many bytes each grew by.
-static GROWN: Mutex<[(usize, usize); 8]> = Mutex::new([(0, 0); 8]);
+static GROWN: Lock<[(usize, usize); 8]> = Lock::new([(0, 0); 8]);
 
 /// The bytes the program holds that were written to, or may be.
 fn written() -> isize {
@@ -539,7 +541,7 @@ fn unwritten(before: usize, after: usize) {
 
 /// Says that the mapping at `old` is at `start` now and grew by `more` bytes, or is gone where that is nothing.
 fn mapping_grew(old: usize, start: usize, more: usize) {
-    let mut grown = GROWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut grown = GROWN.lock();
     let known = grown.iter().position(|&(start, _)| start == old);
     let place = match known {
         None if more == 0 => return,
@@ -636,9 +638,11 @@ enum Source {
 #[inline(always)]
 const fn source(layout: Layout) -> Source {
     let (size, align) = (layout.size(), layout.align());
-    if is_piece(if align > 8 { size.next_multiple_of(16) } else { size }) && align <= 16 {
-        // A piece for a size that is a multiple of 16 starts at one.
-        return Source::Piece(if align > 8 { size.next_multiple_of(16) } else { size });
+    // What Rust allocates starts at a multiple of 16, as `malloc`'s does, which the unwinder's exception needs. A piece
+    // for a size that is a multiple of 16 starts at one.
+    let rounded = size.next_multiple_of(16);
+    if is_piece(rounded) && align <= 16 {
+        return Source::Piece(rounded);
     }
     if align > pages::PAGE || align > 16 && size + align <= pages::PAGE {
         return Source::Within;
@@ -884,6 +888,50 @@ mod tests {
             assert!(piece >= size, "{size} bytes take {piece}");
             assert!(size < 16 || piece < size * 5 / 4 + 8, "{size} bytes take {piece}");
             assert!(!size.is_multiple_of(16) || piece.is_multiple_of(16), "{size} bytes take {piece}");
+        }
+    }
+
+    /// What C's `malloc` gives, which the unwinder's exception and vector code read as 16 bytes at a time.
+    #[test]
+    fn every_block_of_rust_starts_at_a_multiple_of_16() {
+        for align in [1, 2, 4, 8, 16] {
+            let mut blocks = Vec::new();
+            for size in (1..=LARGEST + 100).step_by(7).chain([MAPPED, MAPPED + 8]) {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                // SAFETY: the layout has some bytes, and the test frees the block below with it.
+                let block = unsafe { Heap.alloc(layout) };
+                assert!(block.addr().is_multiple_of(16), "{size} bytes of alignment {align} start at {}", block.addr());
+                // SAFETY: as above.
+                let zeros = unsafe { Heap.alloc_zeroed(layout) };
+                assert!(
+                    zeros.addr().is_multiple_of(16),
+                    "{size} zeroed bytes of alignment {align} start at {}",
+                    zeros.addr()
+                );
+                // SAFETY: the block is the test's own, and the new size is one the alignment takes.
+                let grown = unsafe { Heap.realloc(zeros, layout, size + 24) };
+                assert!(
+                    grown.addr().is_multiple_of(16),
+                    "{size} grown bytes of alignment {align} start at {}",
+                    grown.addr()
+                );
+                blocks.push((block, layout));
+                blocks.push((grown, Layout::from_size_align(size + 24, align).unwrap()));
+            }
+            for (block, layout) in blocks {
+                // SAFETY: each block came from this heap for its layout.
+                unsafe { Heap.dealloc(block, layout) };
+            }
+        }
+    }
+
+    /// The panic object is the unwinder's, and it reads the object 16 bytes at a time.
+    #[test]
+    fn a_panic_is_caught_after_blocks_of_each_size_were_given_and_taken() {
+        for size in 1..200usize {
+            std::hint::black_box(vec![0u8; size]);
+            let caught = std::panic::catch_unwind(|| std::panic::resume_unwind(Box::new(size)));
+            assert_eq!(*caught.unwrap_err().downcast::<usize>().unwrap(), size);
         }
     }
 

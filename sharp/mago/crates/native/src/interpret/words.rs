@@ -1,6 +1,7 @@
-//! The loop over the instructions that read and write words alone. It calls nothing of the runtime, and so holds the
-//! next instruction and the register window in registers. What each of those instructions does is written here once,
-//! and inlined into this loop and into the loop over every instruction.
+//! The loop over the instructions that read and write words, and those that answer two `int`s held by values of any
+//! type. It calls nothing of the runtime, and so holds the next instruction and the register window in registers. What
+//! each of those instructions does is written here once, and inlined into this loop and into the loop over every
+//! instruction.
 
 use super::Binary;
 use super::Fault;
@@ -11,16 +12,19 @@ use super::bits;
 use super::float;
 use super::floats;
 use super::integers;
+use super::of_ints;
 use super::unary;
 use sharp_runtime::ending;
+use sharp_runtime::mixed::Mixed;
 
-/// Runs from `next` to the first instruction that is not on words alone, and gives where that one is. A fault gives
-/// where the run goes on after the instruction that made it.
+/// Runs from `next` to the first instruction this loop doesn't run, and gives where that one is. A fault gives where
+/// the run goes on after the instruction that made it.
 #[inline(never)]
 pub(super) fn run<const WINDOW: usize>(
     instructions: &[Instruction],
     mut next: *const Instruction,
     w: &mut [i64; WINDOW],
+    v: &mut [Mixed],
 ) -> (*const Instruction, Result<(), Fault>) {
     loop {
         // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns, and no
@@ -68,7 +72,172 @@ pub(super) fn run<const WINDOW: usize>(
                 }
             }};
         }
+        // Each goes on at the instructions after it, which do the same for any value, where this one has no answer.
+        macro_rules! arithmetic {
+            ($checked:ident, $to:expr, $one:expr, $two:expr, $done:expr) => {{
+                if plain(v, $to)
+                    && let (Some(one), Some(two)) = ($one, $two)
+                    && let Some(result) = one.$checked(two)
+                {
+                    v[usize::from($to)] = Mixed::Int(result);
+                    go!($done as usize);
+                }
+            }};
+        }
+        macro_rules! answered {
+            ($operator:expr, $to:expr, $one:expr, $two:expr, $done:expr) => {{
+                if plain(v, $to)
+                    && let (Some(one), Some(two)) = ($one, $two)
+                    && let Some(result) = of_ints($operator, one, two)
+                {
+                    v[usize::from($to)] = result;
+                    go!($done as usize);
+                }
+            }};
+        }
+        macro_rules! jump_ints {
+            ($holds:tt, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                if let (Some(one), Some(two)) = ($one, $two) {
+                    let target = if one $holds two { $yes } else { $no } as usize;
+                    // Only a loop jumps back.
+                    if target < here!() && ending::asked() {
+                        return (next, Err(Fault::Ended));
+                    }
+                    go!(target);
+                }
+            }};
+        }
         match *instruction {
+            Instruction::Box { to, from } if plain(v, to) => v[usize::from(to)] = Mixed::Int(*at(w, from)),
+            Instruction::AddInts { to, left, right, done } => {
+                arithmetic!(checked_add, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::AddIntsImmediate { to, left, right, done } => {
+                arithmetic!(checked_add, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::AddIntsWord { to, left, right, done } => {
+                arithmetic!(checked_add, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::AddWordInts { to, left, right, done } => {
+                arithmetic!(checked_add, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::AddIntsFrom { to, left, right, done } => {
+                arithmetic!(checked_add, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::SubtractInts { to, left, right, done } => {
+                arithmetic!(checked_sub, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::SubtractIntsImmediate { to, left, right, done } => {
+                arithmetic!(checked_sub, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::SubtractIntsWord { to, left, right, done } => {
+                arithmetic!(checked_sub, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::SubtractWordInts { to, left, right, done } => {
+                arithmetic!(checked_sub, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::SubtractIntsFrom { to, left, right, done } => {
+                arithmetic!(checked_sub, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::MultiplyInts { to, left, right, done } => {
+                arithmetic!(checked_mul, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::MultiplyIntsImmediate { to, left, right, done } => {
+                arithmetic!(checked_mul, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::MultiplyIntsWord { to, left, right, done } => {
+                arithmetic!(checked_mul, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::MultiplyWordInts { to, left, right, done } => {
+                arithmetic!(checked_mul, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::MultiplyIntsFrom { to, left, right, done } => {
+                arithmetic!(checked_mul, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::RemainderInts { to, left, right, done } => {
+                arithmetic!(checked_rem, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::RemainderIntsImmediate { to, left, right, done } => {
+                arithmetic!(checked_rem, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::RemainderIntsWord { to, left, right, done } => {
+                arithmetic!(checked_rem, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::RemainderWordInts { to, left, right, done } => {
+                arithmetic!(checked_rem, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::RemainderIntsFrom { to, left, right, done } => {
+                arithmetic!(checked_rem, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::Ints { operator, to, left, right, done } => {
+                answered!(operator, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::IntsImmediate { operator, to, left, right, done } => {
+                answered!(operator, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::IntsWord { operator, to, left, right, done } => {
+                answered!(operator, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::WordInts { operator, to, left, right, done } => {
+                answered!(operator, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::IntsFrom { operator, to, left, right, done } => {
+                answered!(operator, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::JumpEqual { left, right, yes, to } => {
+                jump_ints!(==, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpEqualImmediate { left, right, yes, to } => {
+                jump_ints!(==, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpEqualWord { left, right, yes, to } => {
+                jump_ints!(==, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpNotEqual { left, right, yes, to } => {
+                jump_ints!(!=, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpNotEqualImmediate { left, right, yes, to } => {
+                jump_ints!(!=, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpNotEqualWord { left, right, yes, to } => {
+                jump_ints!(!=, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpLess { left, right, yes, to } => {
+                jump_ints!(<, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpLessImmediate { left, right, yes, to } => {
+                jump_ints!(<, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpLessWord { left, right, yes, to } => {
+                jump_ints!(<, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpLessOrEqual { left, right, yes, to } => {
+                jump_ints!(<=, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpLessOrEqualImmediate { left, right, yes, to } => {
+                jump_ints!(<=, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpLessOrEqualWord { left, right, yes, to } => {
+                jump_ints!(<=, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpGreater { left, right, yes, to } => {
+                jump_ints!(>, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpGreaterImmediate { left, right, yes, to } => {
+                jump_ints!(>, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpGreaterWord { left, right, yes, to } => {
+                jump_ints!(>, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpGreaterOrEqual { left, right, yes, to } => {
+                jump_ints!(>=, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpGreaterOrEqualImmediate { left, right, yes, to } => {
+                jump_ints!(>=, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
+            Instruction::JumpGreaterOrEqualWord { left, right, yes, to } => {
+                jump_ints!(>=, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
             Instruction::Constant { to, word } => constant(w, to, word),
             Instruction::Copy { to, from } => copy(w, to, from),
             Instruction::Add { to, left, right } => divided!(add(w, to, left, right)),
@@ -128,6 +297,21 @@ pub(super) fn run<const WINDOW: usize>(
             _ => return (next.wrapping_sub(1), Ok(())),
         }
     }
+}
+
+/// The `int` a value of any type holds.
+#[inline(always)]
+pub(super) fn int_in(v: &[Mixed], register: Register) -> Option<i64> {
+    match v[usize::from(register)] {
+        Mixed::Int(held) => Some(held),
+        _ => None,
+    }
+}
+
+/// Whether writing over the value runs nothing of the program, as dropping an object may.
+#[inline(always)]
+fn plain(v: &[Mixed], register: Register) -> bool {
+    matches!(v[usize::from(register)], Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
 }
 
 /// The word of a register, which the window holds.

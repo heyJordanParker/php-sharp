@@ -1,4 +1,5 @@
 use crate::T;
+use crate::cst::cst::Literal;
 use crate::cst::cst::Modifier;
 use crate::cst::sequence::Sequence;
 use crate::error::ParseError;
@@ -182,6 +183,14 @@ impl<'arena> Parser<'_, 'arena> {
                     Some(b"virtual") => Modifier::Virtual(self.expect_any_keyword()?),
                     Some(b"override") => Modifier::Override(self.expect_any_keyword()?),
                     Some(b"required") => Modifier::Required(self.expect_any_keyword()?),
+                    Some(b"extern") if self.stream.peek_kind(1)? == Some(T![LiteralString]) => {
+                        let keyword = self.expect_any_keyword()?;
+                        let Literal::String(abi) = self.parse_literal()? else {
+                            return Ok(None);
+                        };
+
+                        Modifier::ExternC(keyword, abi)
+                    }
                     Some(b"extern") => Modifier::Extern(self.expect_any_keyword()?),
                     Some(b"lazy") => Modifier::Lazy(self.expect_any_keyword()?),
                     Some(b"late") => Modifier::Late(self.expect_any_keyword()?),

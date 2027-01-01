@@ -5,6 +5,7 @@ use mago_hash::HashSet;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::Member;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
@@ -36,6 +37,7 @@ use mago_codex::ttype::is_sharp_received_either_list;
 use mago_codex::ttype::template::GenericTemplate;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::union::TUnion;
+use mago_codex::visibility::Visibility;
 use mago_names::binding::Binding;
 use mago_names::binding::php_variable_name;
 use mago_names::display_sharp_member;
@@ -105,8 +107,10 @@ use crate::utils::names::sharp_method_declaration;
 use crate::utils::quoted_source;
 use crate::utils::template::check_private_method_reach;
 use crate::visibility::check_method_visibility;
+use crate::visibility::declared_namespace;
 use crate::visibility::is_method_visible;
 use crate::visibility::is_visible_from_scope;
+use crate::visibility::is_within_namespace;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedMethod {
@@ -2204,12 +2208,14 @@ pub(crate) fn report_non_existent_method(
     });
 
     let method_name = display_method_name(context, classname, method_name);
+    let classname_key = classname;
     let classname = display_class_like_name(context, classname);
     let issue = if context.dialect.is_sharp() {
         let method = display_sharp_member(classname, method_name);
         let help = match parsed {
             Some((replacement, value)) => format!("`{classname}.{replacement}(…).ok()` gives `{value}?`."),
-            None => format!("Ensure the method `{method}` is defined."),
+            None => accessible_methods(context, obj_span, classname_key)
+                .unwrap_or_else(|| format!("Ensure the method `{method}` is defined.")),
         };
 
         Issue::error(format!("Method `{method}` does not exist."))
@@ -2228,6 +2234,39 @@ pub(crate) fn report_non_existent_method(
     };
 
     context.collector.report_with_code(IssueCode::NonExistentMethod, issue);
+}
+
+/// The help that names the methods of the class `classname` the code at `at` calls, so a wrong name is fixed without
+/// opening the class: each public one, and inside the class's own declaration every one it declares or inherits.
+fn accessible_methods(context: &Context<'_, '_>, at: Span, classname: Word) -> Option<String> {
+    let codebase = context.codebase;
+    let class = codebase.get_class_like(classname)?;
+    let inside = class.span.file_id == at.file_id && class.span.start <= at.start && at.end <= class.span.end;
+    let namespace = context.scope.namespace_name().unwrap_or_default();
+
+    let mut names: Vec<String> = class
+        .declaring_method_ids
+        .iter()
+        .filter_map(|(key, id)| {
+            let declaring = codebase.get_class_like(id.get_class_name())?;
+            let name = codebase.get_method_by_id(id)?.original_name;
+            let reached = match codebase.get_method_visibility(classname, *key)? {
+                Visibility::Public => true,
+                Visibility::Protected => inside,
+                Visibility::Private => inside && declaring.name == class.name,
+            };
+            let held = codebase.is_held_to_namespace(declaring.name, Member::Method(*key))
+                && !is_within_namespace(namespace, declared_namespace(declaring));
+
+            (reached && !held && !name.as_bytes().starts_with(b"__")).then(|| format!("`{name}`"))
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_unstable();
+
+    Some(format!("`{}` has {}.", display_class_like_name(context, classname), joined_with_and(&names)))
 }
 
 pub(crate) fn report_non_documented_method(

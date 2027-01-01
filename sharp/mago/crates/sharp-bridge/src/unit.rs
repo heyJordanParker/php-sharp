@@ -62,7 +62,10 @@ pub const COMPILED_FOLDER: &str = ".sharp";
 pub const GENERATIONS: &str = "generations";
 
 /// The newest generation of the `.sharp` folder `compiled_folder`: its [`GENERATIONS`] entry with the highest number,
-/// or the entry numbered 1, which holds no file, while it has none.
+/// or the entry numbered 0 while it has none.
+///
+/// No compile publishes that one, so a run that found no generation reads no file through it, also once another run
+/// publishes the first one.
 #[must_use]
 pub fn newest_generation(compiled_folder: &Path) -> PathBuf {
     let generations = compiled_folder.join(GENERATIONS);
@@ -71,7 +74,7 @@ pub fn newest_generation(compiled_folder: &Path) -> PathBuf {
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
         .max()
-        .unwrap_or(1);
+        .unwrap_or(0);
 
     generations.join(newest.to_string())
 }
@@ -638,8 +641,8 @@ pub struct Stamps {
     /// Whether a stamp holds its file's modification time, which only the checkout the run is in shares.
     timed: bool,
     /// The [`newest_generation`] of the root's `.sharp` folder, which holds the compiled files the run reads, as the run
-    /// started or as [`Stamps::read_generation_again`] last found it.
-    generation: Mutex<PathBuf>,
+    /// started.
+    generation: PathBuf,
     /// The stamp of each file the run loaded, by its path, once the load ends.
     loaded: OnceLock<HashMap<Vec<u8>, Input>>,
     /// The stamp of each other input path the run asked for, taken from the disk.
@@ -657,7 +660,7 @@ impl Stamps {
         Self {
             root: root.to_path_buf(),
             timed: true,
-            generation: Mutex::new(newest_generation(&root.join(COMPILED_FOLDER))),
+            generation: newest_generation(&root.join(COMPILED_FOLDER)),
             loaded: OnceLock::new(),
             taken: Mutex::default(),
             declarations: Mutex::default(),
@@ -704,14 +707,7 @@ impl Stamps {
     /// The [`newest_generation`] of the root's `.sharp` folder, which holds the compiled files the run reads.
     #[must_use]
     pub fn generation(&self) -> PathBuf {
-        self.generation.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// Finds the [`newest_generation`] again, once the run holds the write lock another run's compile may have
-    /// published a newer one under.
-    pub fn read_generation_again(&self) {
-        *self.generation.lock().unwrap_or_else(PoisonError::into_inner) =
-            newest_generation(&self.root.join(COMPILED_FOLDER));
+        self.generation.clone()
     }
 
     /// The size, modification time and hash of the file at `path`, or none when no file of exactly that name is there,

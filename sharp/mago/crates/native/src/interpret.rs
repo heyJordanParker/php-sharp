@@ -16,6 +16,9 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::io::Write;
 use std::mem::ManuallyDrop;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::panic::resume_unwind;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
@@ -546,18 +549,234 @@ enum Instruction {
         right: i32,
         done: u32,
     },
-    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value.
-    JumpInts {
-        operator: u8,
+    /// `Ints` and its forms below for each operator of arithmetic, which a loop runs without reading which it is.
+    AddInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    AddIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    SubtractInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    SubtractIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    MultiplyInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    MultiplyIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    RemainderInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    RemainderIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value. Each comparison has its
+    /// own, against a value, a number written in the text, or a word.
+    JumpEqual {
         left: Register,
         right: Register,
         yes: u32,
         to: u32,
     },
-    JumpIntsImmediate {
-        operator: u8,
+    JumpEqualImmediate {
         left: Register,
         right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLess {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreater {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqualWord {
+        left: Register,
+        right: Register,
         yes: u32,
         to: u32,
     },
@@ -584,14 +803,6 @@ enum Instruction {
         left: i32,
         right: Register,
         done: u32,
-    },
-    /// `JumpInts` whose right `int` is a word.
-    JumpIntsWord {
-        operator: u8,
-        left: Register,
-        right: Register,
-        yes: u32,
-        to: u32,
     },
     Operator {
         operator: u8,
@@ -1128,6 +1339,60 @@ pub(crate) fn enters(construct: &'static [u8]) {
     ENTERED.set(construct);
 }
 
+/// What of a run outlives the turns a failure in the runtime leaves, so that a `try` it holds open can take it.
+#[derive(Default)]
+struct Kept {
+    /// The callers of the running function.
+    frames: Vec<Frame>,
+    tries: Vec<Handler>,
+    /// What the runtime failed with, until the run throws it.
+    failed: Option<String>,
+}
+
+/// Notes in the run where its turns stood when a panic leaves them.
+struct Leaving<'run>(&'run Stand);
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // SAFETY: it is declared after the pointer it reads, so it is dropped while that still lives.
+            if let Some(&next) = unsafe { self.0.next.get().as_ref() } {
+                self.0.stopped.set(next);
+            }
+        }
+    }
+}
+
+/// Gives back the globals of each frame an exception leaves, and gives the `try` that takes it, where one is open. The
+/// run stands in that one's frame from then.
+fn taken(
+    written: &Written,
+    (function, base, value_base): &mut (usize, usize, usize),
+    frames: &mut Vec<Frame>,
+    tries: &mut Vec<Handler>,
+    values: &mut [Mixed],
+) -> Option<Handler> {
+    let kept = tries.last().map_or(0, |handler| handler.depth);
+    let catches = !tries.is_empty();
+    let running = (*function, *value_base);
+    let left = frames.iter().skip(kept).map(|frame| (frame.function, frame.values));
+    for (function, first) in std::iter::once(running).chain(left) {
+        if let Some(code) = written.functions.get(function)
+            && !code.globals.is_empty()
+            && let Some(registers) = values.get_mut(first..)
+        {
+            publish(&code.globals, function, registers, NONE, !catches);
+        }
+    }
+    let handler = tries.pop()?;
+    if let Some(frame) = frames.get(handler.depth) {
+        (*function, *base, *value_base) = (frame.function, frame.words, frame.values);
+        frames.truncate(handler.depth);
+    }
+
+    Some(handler)
+}
+
 /// Where a run stands, which a trace taken while it calls out reads.
 struct Stand {
     written: Rc<Written>,
@@ -1143,6 +1408,8 @@ struct Stand {
     values: Cell<*const Mixed>,
     /// The callers of the running function.
     frames: Cell<*const Vec<Frame>>,
+    /// The instruction after the one a panic left the run at.
+    stopped: Cell<*const Instruction>,
     /// How many arguments the call that started the run gave, and those past its function's parameters.
     given: usize,
     /// The parameters a call by names gave nothing, a bit for each place.
@@ -1402,7 +1669,7 @@ const TO_TEXT: &[u8] = b"__toString";
 
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
-#[inline]
+#[inline(always)]
 fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
     Some(match operator {
         0 => Mixed::Int(one.checked_add(two)?),
@@ -1457,17 +1724,30 @@ fn run_frames(
         words: Cell::new(std::ptr::null()),
         values: Cell::new(std::ptr::null()),
         frames: Cell::new(std::ptr::null()),
+        stopped: Cell::new(std::ptr::null()),
         given: arguments.len(),
         gaps: suspension.as_ref().map_or_else(names::take_gaps, |held| held.gaps),
         extra: OnceCell::new(),
     };
 
+    let turns = if written.narrow { turns::<NARROW> } else { turns::<WIDE> };
+    let mut kept = Kept::default();
+    let mut arguments = arguments;
+    let mut suspension = suspension;
     let turned = nesting.on_enough_stack(|| {
         interpreting(&stand, || {
-            if written.narrow {
-                turns::<NARROW>(&stand, main, arguments, values, words, suspension, runs, output)
-            } else {
-                turns::<WIDE>(&stand, main, arguments, values, words, suspension, runs, output)
+            loop {
+                let ran = catch_unwind(AssertUnwindSafe(|| {
+                    let arguments = std::mem::take(&mut arguments);
+                    let suspension = suspension.as_deref_mut();
+                    turns(&stand, main, arguments, values, words, suspension, runs, &mut kept, output)
+                }));
+                match ran {
+                    Ok(ran) => break ran,
+                    // A `try` of this run takes it, so the run goes on to throw it.
+                    Err(failure) if !kept.tries.is_empty() => kept.failed = Some(eval::why(failure.as_ref())),
+                    Err(failure) => resume_unwind(failure),
+                }
             }
         })
     });
@@ -1485,6 +1765,7 @@ fn turns<const WINDOW: usize>(
     mut suspension: Option<&mut generator::Suspension>,
     // The class the first function's code is in, when it is a text a method runs, and that method's object.
     (class, this): (&[u8], &Mixed),
+    kept: &mut Kept,
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let written = &stand.written;
@@ -1494,15 +1775,18 @@ fn turns<const WINDOW: usize>(
     let mut at = 0;
     let mut next: *const Instruction = std::ptr::null();
     stand.next.set(&raw const next);
+    let _leaving = Leaving(stand);
     let (mut base, mut value_base) = (0, 0);
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut tries: Vec<Handler> = Vec::new();
+    let Kept { frames, tries, failed } = kept;
+    let failed = failed.take();
     // The exception a `try` takes, which its register holds once the window is that function's again.
     let mut held: Option<(Register, Mixed)> = None;
     let returns = code.returns;
     let mut arguments = arguments.into_iter();
     // A generator that goes on holds its parameters in its registers already.
-    let parameters = if suspension.as_ref().is_some_and(|held| held.at > 0) { &[] } else { code.parameters.as_slice() };
+    // So does one whose turns a failure left.
+    let started = failed.is_some() || suspension.as_ref().is_some_and(|held| held.at > 0);
+    let parameters = if started { &[] } else { code.parameters.as_slice() };
     for &(slot, kind) in parameters {
         let given = arguments.next().unwrap_or(Mixed::Null);
         let at = usize::from(slot.at);
@@ -1516,7 +1800,9 @@ fn turns<const WINDOW: usize>(
     if arguments.len() > 0 {
         let _ = stand.extra.set(arguments.by_ref().collect());
     }
-    if let Some(resumed) = suspension.as_deref_mut() {
+    if let Some(resumed) = suspension.as_deref_mut()
+        && failed.is_none()
+    {
         at = resumed.at;
         let open = resumed.tries.drain(..);
         tries.extend(open.map(|(at, exception)| Handler { depth: 0, at, exception }));
@@ -1535,7 +1821,34 @@ fn turns<const WINDOW: usize>(
         }
     }
     let mut line = Vec::new();
-    stand.frames.set(&raw const frames);
+    stand.frames.set(&raw const *frames);
+    if let Some(why) = failed {
+        function = stand.function.get();
+        code = written.functions.get(function).ok_or(Fault::Form)?;
+        (base, value_base) = stand.bases.get();
+        // SAFETY: the run stopped in this function's instructions, or one past them.
+        at = unsafe { stand.stopped.get().offset_from_unsigned(code.instructions.as_ptr()) };
+        // The error's trace is taken where the run stopped.
+        let stopped = stand.stopped.get();
+        stand.next.set(&raw const stopped);
+        stand.words.set(words.get(base..).ok_or(Fault::Form)?.as_ptr());
+        stand.values.set(values.get(value_base..).ok_or(Fault::Form)?.as_ptr());
+        let raised = eval::raise_failure(&why);
+        stand.next.set(&raw const next);
+        if !raised {
+            resume_unwind(Box::new(why));
+        }
+        if ending::exiting() {
+            return Err(Fault::Ended);
+        }
+        let exception = placed(names::thrown().ok_or(Fault::Thrown)?, written, code, at);
+        let mut stands = (function, base, value_base);
+        let handler = taken(written, &mut stands, frames, tries, values).ok_or(Fault::Form)?;
+        (function, base, value_base) = stands;
+        code = written.functions.get(function).ok_or(Fault::Form)?;
+        at = handler.at;
+        held = Some((handler.exception, exception));
+    }
     'functions: loop {
         if words.len() < base + WINDOW {
             // The pages a new allocation never writes take no memory, which growing by `resize` would.
@@ -1588,17 +1901,6 @@ fn turns<const WINDOW: usize>(
                     v[$register as usize]
                 };
             }
-            macro_rules! jump_ints {
-                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
-                    let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
-                    let target = if holds { $yes } else { $no } as usize;
-                    // Only a loop jumps back.
-                    if target < here!() && ending::asked() {
-                        return Err(Fault::Ended);
-                    }
-                    go!(target);
-                }};
-            }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
                     let entered = written.functions.get($callee as usize).ok_or(Fault::Form)?;
@@ -1635,28 +1937,13 @@ fn turns<const WINDOW: usize>(
             macro_rules! throw {
                 ($exception:expr) => {{
                     let exception: Mixed = placed($exception, written, code, here!());
-                    // Each frame the exception leaves gives its globals back.
-                    let kept = tries.last().map_or(0, |handler| handler.depth);
-                    let catches = !tries.is_empty();
-                    if !code.globals.is_empty() {
-                        publish(&code.globals, function, v, NONE, !catches);
-                    }
-                    for frame in frames.iter().skip(kept) {
-                        if let Some(held) = written.functions.get(frame.function)
-                            && let Some(registers) = values.get_mut(frame.values..)
-                        {
-                            publish(&held.globals, frame.function, registers, NONE, !catches);
-                        }
-                    }
-                    let Some(handler) = tries.pop() else {
+                    let mut stands = (function, base, value_base);
+                    let Some(handler) = taken(written, &mut stands, frames, tries, values) else {
                         let thrown = names::throw(exception);
                         return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
                     };
-                    if let Some(frame) = frames.get(handler.depth) {
-                        (function, base, value_base) = (frame.function, frame.words, frame.values);
-                        code = written.functions.get(function).ok_or(Fault::Form)?;
-                        frames.truncate(handler.depth);
-                    }
+                    (function, base, value_base) = stands;
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
                     at = handler.at;
                     held = Some((handler.exception, exception));
                     continue 'functions;
@@ -1757,6 +2044,17 @@ fn turns<const WINDOW: usize>(
                     }
                 }};
             }
+            // The words and `int`s after a jump back are run where the next instruction and the window stay in
+            // registers.
+            macro_rules! on_words {
+                () => {{
+                    let (reached, ran) = words::run::<WINDOW>(instructions, next, w, v);
+                    next = reached;
+                    if let Err(fault) = ran {
+                        divided!(Err::<(), Fault>(fault));
+                    }
+                }};
+            }
             macro_rules! loop_if {
                 ($holds:expr, $to:expr) => {{
                     let holds: bool = $holds;
@@ -1765,12 +2063,7 @@ fn turns<const WINDOW: usize>(
                             return Err(Fault::Ended);
                         }
                         go!($to as usize);
-                        // The loop's words are run where the next instruction and the window stay in registers.
-                        let (reached, ran) = words::run::<WINDOW>(instructions, next, w);
-                        next = reached;
-                        if let Err(fault) = ran {
-                            divided!(Err::<(), Fault>(fault));
-                        }
+                        on_words!();
                     }
                 }};
             }
@@ -2382,7 +2675,7 @@ fn turns<const WINDOW: usize>(
                 }
                 Instruction::Join { to, first, count } => {
                     let mut joined = Vec::new();
-                    for at in first as usize..first as usize + count as usize {
+                    for at in (first as usize..).take(count as usize) {
                         // An object joins as what its `__toString` gives.
                         if matches!(&v[at], held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT))
                         {
@@ -2418,60 +2711,51 @@ fn turns<const WINDOW: usize>(
                 }
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
-                Instruction::Ints { operator, to, left, right, done } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
-                        && let Some(result) = of_ints(operator, one, two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
-                }
-                Instruction::IntsImmediate { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, i64::from(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
-                }
-                Instruction::IntsWord { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, word!(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
-                }
-                Instruction::WordInts { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, word!(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
-                }
-                Instruction::IntsFrom { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, i64::from(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
-                }
-                Instruction::JumpIntsWord { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, word!(right), yes, to);
-                    }
-                }
-                Instruction::JumpInts { operator, left, right, yes, to } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
-                        jump_ints!(operator, one, two, yes, to);
-                    }
-                }
-                Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, i64::from(right), yes, to);
-                    }
+                Instruction::AddInts { .. }
+                | Instruction::AddIntsImmediate { .. }
+                | Instruction::AddIntsWord { .. }
+                | Instruction::AddWordInts { .. }
+                | Instruction::AddIntsFrom { .. }
+                | Instruction::SubtractInts { .. }
+                | Instruction::SubtractIntsImmediate { .. }
+                | Instruction::SubtractIntsWord { .. }
+                | Instruction::SubtractWordInts { .. }
+                | Instruction::SubtractIntsFrom { .. }
+                | Instruction::MultiplyInts { .. }
+                | Instruction::MultiplyIntsImmediate { .. }
+                | Instruction::MultiplyIntsWord { .. }
+                | Instruction::MultiplyWordInts { .. }
+                | Instruction::MultiplyIntsFrom { .. }
+                | Instruction::RemainderInts { .. }
+                | Instruction::RemainderIntsImmediate { .. }
+                | Instruction::RemainderIntsWord { .. }
+                | Instruction::RemainderWordInts { .. }
+                | Instruction::RemainderIntsFrom { .. }
+                | Instruction::Ints { .. }
+                | Instruction::IntsImmediate { .. }
+                | Instruction::IntsWord { .. }
+                | Instruction::WordInts { .. }
+                | Instruction::IntsFrom { .. }
+                | Instruction::JumpEqual { .. }
+                | Instruction::JumpEqualImmediate { .. }
+                | Instruction::JumpEqualWord { .. }
+                | Instruction::JumpNotEqual { .. }
+                | Instruction::JumpNotEqualImmediate { .. }
+                | Instruction::JumpNotEqualWord { .. }
+                | Instruction::JumpLess { .. }
+                | Instruction::JumpLessImmediate { .. }
+                | Instruction::JumpLessWord { .. }
+                | Instruction::JumpLessOrEqual { .. }
+                | Instruction::JumpLessOrEqualImmediate { .. }
+                | Instruction::JumpLessOrEqualWord { .. }
+                | Instruction::JumpGreater { .. }
+                | Instruction::JumpGreaterImmediate { .. }
+                | Instruction::JumpGreaterWord { .. }
+                | Instruction::JumpGreaterOrEqual { .. }
+                | Instruction::JumpGreaterOrEqualImmediate { .. }
+                | Instruction::JumpGreaterOrEqualWord { .. } => {
+                    next = next.wrapping_sub(1);
+                    on_words!();
                 }
                 Instruction::Operator { operator, to, left, right } => {
                     // Two `int`s whose answer is in range need none of what follows.

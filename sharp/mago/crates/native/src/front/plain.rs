@@ -706,7 +706,8 @@ impl Tables {
             .into_bytes();
             let convert = self.collection_taken(&written, &told);
             let object = self.accepted_by(&written).map(|classes| mir::ClassCheck { classes, name: shown, told });
-            let plain = matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
+            let plain = kind.is_maybe()
+                || matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
             if checked && !plain && convert.is_none() && object.is_none() {
                 return None;
             }

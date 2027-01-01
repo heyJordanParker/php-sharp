@@ -2,4 +2,7 @@ namespace Tests.Fakes;
 
 import App.Mail.Mailer;
 
-public class FakeMailer : Mailer {}
+public class FakeMailer : Mailer
+{
+    public List<string> sent { get; set; } = [];
+}

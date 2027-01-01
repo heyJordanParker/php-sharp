@@ -490,7 +490,7 @@ fn divided(high: u64, low: u64, divisor: u64) -> (u64, u64) {
 #[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn divided(high: u64, low: u64, divisor: u64) -> (u64, u64) {
-    let both = u128::from(high) << 64 | u128::from(low);
+    let both = (u128::from(high) << 64) | u128::from(low);
 
     ((both / u128::from(divisor)) as u64, (both % u128::from(divisor)) as u64)
 }

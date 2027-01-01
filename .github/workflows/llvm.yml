@@ -3,12 +3,11 @@ name: LLVM
 # LLVM and lld's static libraries, which the native build links. sharp/llvm/build installs each version's package, and
 # builds it from LLVM's source only when no release holds it, which took about 30 minutes on 6 cores, so one run builds
 # it once for each version of the recipe, and publishes it. It is a workflow of its own, since a move of master cancels
-# every land run of sharp.yml that master left behind, as landed.yml explains, and that would stop the build each time.
+# the run of sharp.yml that master left behind, and that would stop the build each time.
 on:
   push:
     branches:
       - master
-      - 'land/**'
     paths:
       - 'sharp/llvm/**'
       - '.github/workflows/llvm.yml'

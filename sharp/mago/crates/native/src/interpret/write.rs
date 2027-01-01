@@ -209,9 +209,24 @@ fn target(instruction: &mut Instruction) -> Option<&mut u32> {
     match instruction {
         Instruction::Jump { to, .. }
         | Instruction::JumpIfZero { to, .. }
-        | Instruction::JumpInts { to, .. }
-        | Instruction::JumpIntsImmediate { to, .. }
-        | Instruction::JumpIntsWord { to, .. }
+        | Instruction::JumpEqual { to, .. }
+        | Instruction::JumpEqualImmediate { to, .. }
+        | Instruction::JumpEqualWord { to, .. }
+        | Instruction::JumpNotEqual { to, .. }
+        | Instruction::JumpNotEqualImmediate { to, .. }
+        | Instruction::JumpNotEqualWord { to, .. }
+        | Instruction::JumpLess { to, .. }
+        | Instruction::JumpLessImmediate { to, .. }
+        | Instruction::JumpLessWord { to, .. }
+        | Instruction::JumpLessOrEqual { to, .. }
+        | Instruction::JumpLessOrEqualImmediate { to, .. }
+        | Instruction::JumpLessOrEqualWord { to, .. }
+        | Instruction::JumpGreater { to, .. }
+        | Instruction::JumpGreaterImmediate { to, .. }
+        | Instruction::JumpGreaterWord { to, .. }
+        | Instruction::JumpGreaterOrEqual { to, .. }
+        | Instruction::JumpGreaterOrEqualImmediate { to, .. }
+        | Instruction::JumpGreaterOrEqualWord { to, .. }
         | Instruction::JumpIfNotZero { to, .. }
         | Instruction::JumpUnlessEqual { to, .. }
         | Instruction::JumpUnlessNotEqual { to, .. }
@@ -240,7 +255,27 @@ fn target(instruction: &mut Instruction) -> Option<&mut u32> {
         | Instruction::IntsImmediate { done: to, .. }
         | Instruction::IntsWord { done: to, .. }
         | Instruction::WordInts { done: to, .. }
-        | Instruction::IntsFrom { done: to, .. } => Some(to),
+        | Instruction::IntsFrom { done: to, .. }
+        | Instruction::AddInts { done: to, .. }
+        | Instruction::AddIntsImmediate { done: to, .. }
+        | Instruction::AddIntsWord { done: to, .. }
+        | Instruction::AddWordInts { done: to, .. }
+        | Instruction::AddIntsFrom { done: to, .. }
+        | Instruction::SubtractInts { done: to, .. }
+        | Instruction::SubtractIntsImmediate { done: to, .. }
+        | Instruction::SubtractIntsWord { done: to, .. }
+        | Instruction::SubtractWordInts { done: to, .. }
+        | Instruction::SubtractIntsFrom { done: to, .. }
+        | Instruction::MultiplyInts { done: to, .. }
+        | Instruction::MultiplyIntsImmediate { done: to, .. }
+        | Instruction::MultiplyIntsWord { done: to, .. }
+        | Instruction::MultiplyWordInts { done: to, .. }
+        | Instruction::MultiplyIntsFrom { done: to, .. }
+        | Instruction::RemainderInts { done: to, .. }
+        | Instruction::RemainderIntsImmediate { done: to, .. }
+        | Instruction::RemainderIntsWord { done: to, .. }
+        | Instruction::RemainderWordInts { done: to, .. }
+        | Instruction::RemainderIntsFrom { done: to, .. } => Some(to),
         _ => None,
     }
 }
@@ -1144,9 +1179,24 @@ impl Writer<'_> {
                 }
                 // Two `int`s that pass the test go back at once.
                 for instruction in self.instructions.iter_mut().skip(test) {
-                    if let Instruction::JumpInts { yes, .. }
-                    | Instruction::JumpIntsImmediate { yes, .. }
-                    | Instruction::JumpIntsWord { yes, .. } = instruction
+                    if let Instruction::JumpEqual { yes, .. }
+                    | Instruction::JumpEqualImmediate { yes, .. }
+                    | Instruction::JumpEqualWord { yes, .. }
+                    | Instruction::JumpNotEqual { yes, .. }
+                    | Instruction::JumpNotEqualImmediate { yes, .. }
+                    | Instruction::JumpNotEqualWord { yes, .. }
+                    | Instruction::JumpLess { yes, .. }
+                    | Instruction::JumpLessImmediate { yes, .. }
+                    | Instruction::JumpLessWord { yes, .. }
+                    | Instruction::JumpLessOrEqual { yes, .. }
+                    | Instruction::JumpLessOrEqualImmediate { yes, .. }
+                    | Instruction::JumpLessOrEqualWord { yes, .. }
+                    | Instruction::JumpGreater { yes, .. }
+                    | Instruction::JumpGreaterImmediate { yes, .. }
+                    | Instruction::JumpGreaterWord { yes, .. }
+                    | Instruction::JumpGreaterOrEqual { yes, .. }
+                    | Instruction::JumpGreaterOrEqualImmediate { yes, .. }
+                    | Instruction::JumpGreaterOrEqualWord { yes, .. } = instruction
                         && *yes == back
                     {
                         *yes = top;
@@ -1322,18 +1372,7 @@ impl Writer<'_> {
                     if !matches!(left.side, Side::Value(_)) {
                         left = self.boxed_operand(left)?;
                     }
-                    let test = match (left.side, right.side) {
-                        (Side::Value(left), Side::Value(right)) => {
-                            Instruction::JumpInts { operator, left, right, yes: 0, to: 0 }
-                        }
-                        (Side::Value(left), Side::Number(right)) => {
-                            Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 }
-                        }
-                        (Side::Value(left), Side::Word(right)) => {
-                            Instruction::JumpIntsWord { operator, left, right, yes: 0, to: 0 }
-                        }
-                        _ => return Err("A comparison with no value on its left".to_owned()),
-                    };
+                    let test = jump_of_ints(operator, left.side, right.side)?;
                     let test = self.jump(test);
                     no.push(test);
                     let answer = self.take(File::Value)?;
@@ -1343,9 +1382,24 @@ impl Writer<'_> {
                     no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
                     let past = self.here();
                     if let Some(
-                        Instruction::JumpInts { yes, .. }
-                        | Instruction::JumpIntsImmediate { yes, .. }
-                        | Instruction::JumpIntsWord { yes, .. },
+                        Instruction::JumpEqual { yes, .. }
+                        | Instruction::JumpEqualImmediate { yes, .. }
+                        | Instruction::JumpEqualWord { yes, .. }
+                        | Instruction::JumpNotEqual { yes, .. }
+                        | Instruction::JumpNotEqualImmediate { yes, .. }
+                        | Instruction::JumpNotEqualWord { yes, .. }
+                        | Instruction::JumpLess { yes, .. }
+                        | Instruction::JumpLessImmediate { yes, .. }
+                        | Instruction::JumpLessWord { yes, .. }
+                        | Instruction::JumpLessOrEqual { yes, .. }
+                        | Instruction::JumpLessOrEqualImmediate { yes, .. }
+                        | Instruction::JumpLessOrEqualWord { yes, .. }
+                        | Instruction::JumpGreater { yes, .. }
+                        | Instruction::JumpGreaterImmediate { yes, .. }
+                        | Instruction::JumpGreaterWord { yes, .. }
+                        | Instruction::JumpGreaterOrEqual { yes, .. }
+                        | Instruction::JumpGreaterOrEqualImmediate { yes, .. }
+                        | Instruction::JumpGreaterOrEqualWord { yes, .. },
                     ) = self.instructions.get_mut(test)
                     {
                         *yes = past;
@@ -2042,7 +2096,7 @@ impl Writer<'_> {
                         }
                         _ => return Err("An operator with no value".to_owned()),
                     };
-                    let place = self.jump(instruction);
+                    let place = self.jump(of_one_operator(instruction));
                     self.operator(operator, to, left, right)?;
                     let past = self.here();
                     if let Some(
@@ -2050,7 +2104,27 @@ impl Writer<'_> {
                         | Instruction::IntsImmediate { done, .. }
                         | Instruction::IntsWord { done, .. }
                         | Instruction::WordInts { done, .. }
-                        | Instruction::IntsFrom { done, .. },
+                        | Instruction::IntsFrom { done, .. }
+                        | Instruction::AddInts { done, .. }
+                        | Instruction::AddIntsImmediate { done, .. }
+                        | Instruction::AddIntsWord { done, .. }
+                        | Instruction::AddWordInts { done, .. }
+                        | Instruction::AddIntsFrom { done, .. }
+                        | Instruction::SubtractInts { done, .. }
+                        | Instruction::SubtractIntsImmediate { done, .. }
+                        | Instruction::SubtractIntsWord { done, .. }
+                        | Instruction::SubtractWordInts { done, .. }
+                        | Instruction::SubtractIntsFrom { done, .. }
+                        | Instruction::MultiplyInts { done, .. }
+                        | Instruction::MultiplyIntsImmediate { done, .. }
+                        | Instruction::MultiplyIntsWord { done, .. }
+                        | Instruction::MultiplyWordInts { done, .. }
+                        | Instruction::MultiplyIntsFrom { done, .. }
+                        | Instruction::RemainderInts { done, .. }
+                        | Instruction::RemainderIntsImmediate { done, .. }
+                        | Instruction::RemainderIntsWord { done, .. }
+                        | Instruction::RemainderWordInts { done, .. }
+                        | Instruction::RemainderIntsFrom { done, .. },
                     ) = self.instructions.get_mut(place)
                     {
                         *done = past;
@@ -2238,4 +2312,102 @@ fn counted(condition: &Expression, otherwise: &[Statement]) -> Option<(Local, Lo
         }
         _ => None,
     }
+}
+
+/// The instruction of the operator alone, where it is one of arithmetic.
+fn of_one_operator(instruction: Instruction) -> Instruction {
+    match instruction {
+        Instruction::Ints { operator: 0, to, left, right, done } => Instruction::AddInts { to, left, right, done },
+        Instruction::IntsImmediate { operator: 0, to, left, right, done } => {
+            Instruction::AddIntsImmediate { to, left, right, done }
+        }
+        Instruction::IntsWord { operator: 0, to, left, right, done } => {
+            Instruction::AddIntsWord { to, left, right, done }
+        }
+        Instruction::WordInts { operator: 0, to, left, right, done } => {
+            Instruction::AddWordInts { to, left, right, done }
+        }
+        Instruction::IntsFrom { operator: 0, to, left, right, done } => {
+            Instruction::AddIntsFrom { to, left, right, done }
+        }
+        Instruction::Ints { operator: 1, to, left, right, done } => Instruction::SubtractInts { to, left, right, done },
+        Instruction::IntsImmediate { operator: 1, to, left, right, done } => {
+            Instruction::SubtractIntsImmediate { to, left, right, done }
+        }
+        Instruction::IntsWord { operator: 1, to, left, right, done } => {
+            Instruction::SubtractIntsWord { to, left, right, done }
+        }
+        Instruction::WordInts { operator: 1, to, left, right, done } => {
+            Instruction::SubtractWordInts { to, left, right, done }
+        }
+        Instruction::IntsFrom { operator: 1, to, left, right, done } => {
+            Instruction::SubtractIntsFrom { to, left, right, done }
+        }
+        Instruction::Ints { operator: 2, to, left, right, done } => Instruction::MultiplyInts { to, left, right, done },
+        Instruction::IntsImmediate { operator: 2, to, left, right, done } => {
+            Instruction::MultiplyIntsImmediate { to, left, right, done }
+        }
+        Instruction::IntsWord { operator: 2, to, left, right, done } => {
+            Instruction::MultiplyIntsWord { to, left, right, done }
+        }
+        Instruction::WordInts { operator: 2, to, left, right, done } => {
+            Instruction::MultiplyWordInts { to, left, right, done }
+        }
+        Instruction::IntsFrom { operator: 2, to, left, right, done } => {
+            Instruction::MultiplyIntsFrom { to, left, right, done }
+        }
+        Instruction::Ints { operator: 4, to, left, right, done } => {
+            Instruction::RemainderInts { to, left, right, done }
+        }
+        Instruction::IntsImmediate { operator: 4, to, left, right, done } => {
+            Instruction::RemainderIntsImmediate { to, left, right, done }
+        }
+        Instruction::IntsWord { operator: 4, to, left, right, done } => {
+            Instruction::RemainderIntsWord { to, left, right, done }
+        }
+        Instruction::WordInts { operator: 4, to, left, right, done } => {
+            Instruction::RemainderWordInts { to, left, right, done }
+        }
+        Instruction::IntsFrom { operator: 4, to, left, right, done } => {
+            Instruction::RemainderIntsFrom { to, left, right, done }
+        }
+        other => other,
+    }
+}
+
+/// The jump of the comparison on two `int`s, for the sides its operands are on, yet to be told where it goes.
+fn jump_of_ints(operator: u8, left: Side, right: Side) -> Result<Instruction, String> {
+    Ok(match (operator, left, right) {
+        (5 | 7, Side::Value(left), Side::Value(right)) => Instruction::JumpEqual { left, right, yes: 0, to: 0 },
+        (5 | 7, Side::Value(left), Side::Number(right)) => {
+            Instruction::JumpEqualImmediate { left, right, yes: 0, to: 0 }
+        }
+        (5 | 7, Side::Value(left), Side::Word(right)) => Instruction::JumpEqualWord { left, right, yes: 0, to: 0 },
+        (6 | 8, Side::Value(left), Side::Value(right)) => Instruction::JumpNotEqual { left, right, yes: 0, to: 0 },
+        (6 | 8, Side::Value(left), Side::Number(right)) => {
+            Instruction::JumpNotEqualImmediate { left, right, yes: 0, to: 0 }
+        }
+        (6 | 8, Side::Value(left), Side::Word(right)) => Instruction::JumpNotEqualWord { left, right, yes: 0, to: 0 },
+        (9, Side::Value(left), Side::Value(right)) => Instruction::JumpLess { left, right, yes: 0, to: 0 },
+        (9, Side::Value(left), Side::Number(right)) => Instruction::JumpLessImmediate { left, right, yes: 0, to: 0 },
+        (9, Side::Value(left), Side::Word(right)) => Instruction::JumpLessWord { left, right, yes: 0, to: 0 },
+        (10, Side::Value(left), Side::Value(right)) => Instruction::JumpLessOrEqual { left, right, yes: 0, to: 0 },
+        (10, Side::Value(left), Side::Number(right)) => {
+            Instruction::JumpLessOrEqualImmediate { left, right, yes: 0, to: 0 }
+        }
+        (10, Side::Value(left), Side::Word(right)) => Instruction::JumpLessOrEqualWord { left, right, yes: 0, to: 0 },
+        (11, Side::Value(left), Side::Value(right)) => Instruction::JumpGreater { left, right, yes: 0, to: 0 },
+        (11, Side::Value(left), Side::Number(right)) => {
+            Instruction::JumpGreaterImmediate { left, right, yes: 0, to: 0 }
+        }
+        (11, Side::Value(left), Side::Word(right)) => Instruction::JumpGreaterWord { left, right, yes: 0, to: 0 },
+        (12, Side::Value(left), Side::Value(right)) => Instruction::JumpGreaterOrEqual { left, right, yes: 0, to: 0 },
+        (12, Side::Value(left), Side::Number(right)) => {
+            Instruction::JumpGreaterOrEqualImmediate { left, right, yes: 0, to: 0 }
+        }
+        (12, Side::Value(left), Side::Word(right)) => {
+            Instruction::JumpGreaterOrEqualWord { left, right, yes: 0, to: 0 }
+        }
+        _ => return Err("A comparison with no value on its left".to_owned()),
+    })
 }

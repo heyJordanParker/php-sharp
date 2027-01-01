@@ -65,7 +65,24 @@ pub fn command(root: &Path, colors: &str) -> Command {
 }
 
 pub fn compile(root: &Path) -> Output {
-    process::output(&mut command(root, "never")).unwrap()
+    without_build_table(process::output(&mut command(root, "never")).unwrap())
+}
+
+/// `output` of a `sharp build`, without the table of its time that ends its standard error, which differs from one
+/// build to the next. A build that doesn't end with the table fails the test.
+pub fn without_build_table(mut output: Output) -> Output {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+    match lines.as_slice() {
+        [before @ .., columns, row]
+            if columns.trim_start().starts_with("all cores") && row.starts_with("sharp build, on 8 cores ") =>
+        {
+            output.stderr = before.concat().into_bytes();
+        }
+        _ => panic!("the build doesn't end with the table of its time:\n{stderr}"),
+    }
+
+    output
 }
 
 /// A copy of the `sharp` under test with the standard library beside it, in a temporary folder, so a test changes
@@ -119,7 +136,7 @@ pub fn linked_install() -> CopiedInstall {
 
 /// `sharp build` of `root` with the copy `install`, which reads the library beside it.
 pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
-    process::output(&mut command_with(install, root)).unwrap()
+    without_build_table(process::output(&mut command_with(install, root)).unwrap())
 }
 
 /// [`command`] that runs the `sharp` of `install`.
@@ -203,15 +220,17 @@ pub fn files_under(folder: &Path) -> Vec<PathBuf> {
 pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = files_under(&root.join(".sharp"))
         .into_iter()
-        .filter(|path| {
-            !path.starts_with("objects") && !path.starts_with("analysis-objects") && !path.starts_with("generations")
-        })
+        .filter(|path| !path.starts_with("objects") && !path.starts_with("generations"))
         .chain(
             generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
         )
-        .map(|path| match path.strip_prefix("sources") {
-            Ok(inside) => Path::new("sources/*").join(inside.components().skip(1).collect::<PathBuf>()),
-            Err(_) => path,
+        .map(|path| {
+            match ["sources", "runs"].iter().find_map(|folder| Some((folder, path.strip_prefix(folder).ok()?))) {
+                Some((folder, inside)) => {
+                    Path::new(folder).join("*").join(inside.components().skip(1).collect::<PathBuf>())
+                }
+                None => path,
+            }
         })
         .collect();
     files.sort();
