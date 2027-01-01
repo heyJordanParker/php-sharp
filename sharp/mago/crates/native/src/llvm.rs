@@ -4787,6 +4787,54 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
+            Expression::Load(kind, address) => {
+                let address = self.value(address)?;
+                let pointer = self.builder.build_int_to_ptr(
+                    address.into_int_value(),
+                    self.context.ptr_type(AddressSpace::default()),
+                    "",
+                )?;
+                match kind {
+                    CType::Integer { bytes, signed } => {
+                        let number = self.builder.build_load(self.c_integer(*bytes), pointer, "")?.into_int_value();
+                        if *bytes == 8 {
+                            number.into()
+                        } else if *signed {
+                            self.builder.build_int_s_extend(number, self.context.i64_type(), "")?.into()
+                        } else {
+                            self.builder.build_int_z_extend(number, self.context.i64_type(), "")?.into()
+                        }
+                    }
+                    CType::Float { bytes: 4 } => {
+                        let number = self.builder.build_load(self.context.f32_type(), pointer, "")?.into_float_value();
+                        self.builder.build_float_ext(number, self.context.f64_type(), "")?.into()
+                    }
+                    _ => self.builder.build_load(self.context.f64_type(), pointer, "")?,
+                }
+            }
+            Expression::Store(kind, address, value) => {
+                let mark = self.kept.len();
+                let address = self.value(address)?;
+                self.keep(address);
+                let written = self.value(value)?;
+                self.kept.truncate(mark);
+                let pointer = self.builder.build_int_to_ptr(
+                    address.into_int_value(),
+                    self.context.ptr_type(AddressSpace::default()),
+                    "",
+                )?;
+                let narrow: BasicValueEnum<'context> = match kind {
+                    CType::Integer { bytes, .. } if *bytes < 8 => {
+                        self.builder.build_int_truncate(written.into_int_value(), self.c_integer(*bytes), "")?.into()
+                    }
+                    CType::Float { bytes: 4 } => {
+                        self.builder.build_float_trunc(written.into_float_value(), self.context.f32_type(), "")?.into()
+                    }
+                    _ => written,
+                };
+                self.builder.build_store(pointer, narrow)?;
+                written
+            }
             Expression::Foreign(symbol, parameters, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;

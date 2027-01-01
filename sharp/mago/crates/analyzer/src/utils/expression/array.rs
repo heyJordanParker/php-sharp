@@ -51,6 +51,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::context::scope::var_has_root;
 use crate::expression::is_refused_type;
+use crate::invocation::arguments::takes_c_value;
 use crate::utils::names::display_atomic;
 use crate::utils::names::display_bool;
 use crate::utils::names::display_sharp_type;
@@ -1633,7 +1634,8 @@ pub(crate) fn handle_array_access_on_named_object(
             &mut value_comparison_result,
         );
 
-        if !value_type_contained {
+        let takes_c = context.dialect.is_sharp() && takes_c_value(&resulting_value_type, assign_value_type);
+        if !value_type_contained && !takes_c {
             let expected_type_str = display_type(context, &resulting_value_type);
             let assigned_type_str = display_type(context, assign_value_type);
 

@@ -177,6 +177,7 @@ const WEAK_MAP: &[u8] = b"weakmap";
 const SHARP_WEAK_MAP: &[u8] = b"sharp\\weakmap";
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
+const POINTER: &str = "Sharp\\Interop\\Pointer";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
 const DISPOSABLE: &[u8] = b"sharp\\disposable";
 /// The interface the engine declares for a type that states what `==` means.
@@ -5326,6 +5327,9 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let names = self.checked.names();
         let c_type = |hint: &Hint<'_>| -> Option<mir::CType> {
+            if let Hint::Generic(generic) = hint {
+                return (generic.name.value == b"Pointer").then_some(mir::CType::Integer { bytes: 8, signed: false });
+            }
             let Hint::Identifier(name) = hint else { return matches!(hint, Hint::Void(_)).then_some(mir::CType::Void) };
             let name = names.get(name);
             if let Some((bytes, signed)) = c_integer(name) {
@@ -5404,6 +5408,159 @@ impl<'program, 'check> Front<'program, 'check> {
         checks.push(last);
 
         Ok(Some(checks))
+    }
+
+    /// The C type that a value of the checker's type `found` is held as in C memory, when it is a number type of
+    /// `Sharp.Interop` or a `Pointer`.
+    fn c_element(found: &TUnion) -> Option<mir::CType> {
+        let object = found.get_single_named_object()?;
+        let name = object.name.as_bytes();
+        if let Some((bytes, signed)) = c_integer(name) {
+            return Some(mir::CType::Integer { bytes, signed });
+        }
+        if c_backing(name) == Some(CBacking::Float) {
+            return Some(mir::CType::Float { bytes: if name.ends_with(b"32") { 4 } else { 8 } });
+        }
+
+        name.eq_ignore_ascii_case(POINTER.as_bytes()).then_some(mir::CType::Integer { bytes: 8, signed: false })
+    }
+
+    /// The C type of the elements of the `Pointer` that `expression` is, and its size in bytes.
+    fn pointer_element(&self, expression: &Expression<'_>) -> Option<(mir::CType, i64)> {
+        let found = self.checked.types().expression_type(expression);
+        let pointer = found.get_single_named_object()?;
+        if !pointer.name.as_bytes().eq_ignore_ascii_case(POINTER.as_bytes()) {
+            return None;
+        }
+        let element = Self::c_element(pointer.type_parameters.as_deref()?.first()?)?;
+        let size = match element {
+            mir::CType::Integer { bytes, .. } | mir::CType::Float { bytes } => i64::from(bytes),
+            mir::CType::Void => return None,
+        };
+
+        Some((element, size))
+    }
+
+    /// The address of the element `index` of the `Pointer` `array`.
+    fn element_address(
+        &self,
+        body: &mut Body<'_>,
+        array: &Expression<'_>,
+        index: &Expression<'_>,
+        size: i64,
+    ) -> Result<mir::Expression, Unsupported> {
+        let base = self.expression(body, array)?;
+        let index = self.expression_as(body, index, Some(Type::Int))?;
+        let step = mir::Expression::Binary(
+            mir::Binary::Multiply,
+            Type::Int,
+            Box::new(index),
+            Box::new(mir::Expression::Int(size)),
+        );
+
+        Ok(mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(base), Box::new(step)))
+    }
+
+    /// What a read, a write or a call of a `Pointer` is, or none for an expression that is no such use.
+    fn pointer_expression(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let c_call = |symbol: &str, parameters: Vec<mir::CType>, returns, arguments| {
+            mir::Expression::Foreign(symbol.to_owned(), parameters, returns, arguments)
+        };
+        let word = mir::CType::Integer { bytes: 8, signed: false };
+        match expression.unparenthesized() {
+            Expression::ArrayAccess(access) if let Some((element, size)) = self.pointer_element(access.array) => {
+                let address = self.element_address(body, access.array, access.index, size)?;
+
+                Ok(Some(mir::Expression::Load(element, Box::new(address))))
+            }
+            Expression::Assignment(assignment)
+                if matches!(assignment.operator, AssignmentOperator::Assign(_))
+                    && let Expression::ArrayAccess(access) = assignment.lhs.unparenthesized()
+                    && let Some((element, size)) = self.pointer_element(access.array) =>
+            {
+                let address = self.element_address(body, access.array, access.index, size)?;
+                let kind = if matches!(element, mir::CType::Float { .. }) { Type::Float } else { Type::Int };
+                let value = self.expression_as(body, assignment.rhs, Some(kind))?;
+
+                Ok(Some(mir::Expression::Store(element, Box::new(address), Box::new(value))))
+            }
+            Expression::Access(Access::Property(access))
+                if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if name.value == b"address")
+                    && self.pointer_element(access.object).is_some() =>
+            {
+                Ok(Some(self.expression(body, access.object)?))
+            }
+            Expression::Call(Call::Method(call)) if let Some((_, size)) = self.pointer_element(call.object) => {
+                let ClassLikeMemberSelector::Identifier(name) = &call.method else { return Ok(None) };
+                let pointer = self.expression(body, call.object)?;
+                let mut arguments = call.argument_list.arguments.iter();
+                Ok(match (name.value, arguments.next()) {
+                    (b"free", None) => Some(c_call("free", vec![word], mir::CType::Void, vec![pointer])),
+                    (b"offset", Some(Argument::Positional(count))) => {
+                        let count = self.expression_as(body, count.value, Some(Type::Int))?;
+                        let step = mir::Expression::Binary(
+                            mir::Binary::Multiply,
+                            Type::Int,
+                            Box::new(count),
+                            Box::new(mir::Expression::Int(size)),
+                        );
+
+                        Some(mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(pointer), Box::new(step)))
+                    }
+                    (b"cast", None) => Some(pointer),
+                    _ => None,
+                })
+            }
+            Expression::Call(Call::StaticMethod(call))
+                if self.names_class(call.class, POINTER.as_bytes())
+                    && let Some((_, size)) = self.pointer_element(expression) =>
+            {
+                let ClassLikeMemberSelector::Identifier(name) = &call.method else { return Ok(None) };
+                let mut arguments = call.argument_list.arguments.iter();
+                let Some(Argument::Positional(first)) = arguments.next() else { return Ok(None) };
+                let first = self.expression_as(body, first.value, Some(Type::Int))?;
+                let allocated = match name.value {
+                    b"fromAddress" => return Ok(Some(first)),
+                    b"allocate" => {
+                        let bytes = mir::Expression::Binary(
+                            mir::Binary::Multiply,
+                            Type::Int,
+                            Box::new(first),
+                            Box::new(mir::Expression::Int(size)),
+                        );
+                        c_call("malloc", vec![word], word, vec![bytes])
+                    }
+                    b"allocateZeroed" => {
+                        c_call("calloc", vec![word, word], word, vec![first, mir::Expression::Int(size)])
+                    }
+                    _ => return Ok(None),
+                };
+                let held = body.temporary(Type::Int);
+                let local = || Box::new(mir::Expression::Local(held));
+                let missing =
+                    mir::Expression::Binary(mir::Binary::Equal, Type::Int, local(), Box::new(mir::Expression::Int(0)));
+                let message = mir::Expression::Text(b"The memory a `Pointer` asks for is not there.".to_vec());
+                let thrown = mir::Expression::Throw(
+                    Box::new(mir::Expression::Exception(mir::Exception::InvalidOperation, Box::new(message))),
+                    Type::Int,
+                );
+                let checked = mir::Expression::Conditional(
+                    Box::new(missing),
+                    Box::new(thrown),
+                    Box::new(mir::Expression::Local(held)),
+                );
+
+                Ok(Some(mir::Expression::Then(
+                    Box::new(mir::Expression::Assign(held, Box::new(allocated))),
+                    Box::new(checked),
+                )))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The class whose declaration holds the offset.
@@ -6169,6 +6326,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 return Some(Concrete::Value(Type::Text));
             }
             if object.name.as_bytes().eq_ignore_ascii_case(number::MODE) {
+                return Some(Concrete::Value(Type::Int));
+            }
+            if object.name.as_bytes().eq_ignore_ascii_case(POINTER.as_bytes()) {
                 return Some(Concrete::Value(Type::Int));
             }
             match c_backing(object.name.as_bytes()) {
@@ -7961,6 +8121,8 @@ impl<'program, 'check> Front<'program, 'check> {
             },
             // A class value is held as its class's name, whatever class it names.
             Hint::Generic(generic) if generic.name.value == b"Class" => Written::Value(Type::Text),
+            // A `Pointer` is held as its address.
+            Hint::Generic(generic) if generic.name.value == b"Pointer" => Written::Value(Type::Int),
             Hint::Identifier(name) if self.checked.names().get(name).eq_ignore_ascii_case(number::NUMBER) => {
                 Written::Value(Type::Text)
             }
@@ -11677,6 +11839,9 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn unsited(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if let Some(value) = self.pointer_expression(body, expression)? {
+            return Ok(value);
+        }
         Ok(match expression {
             Expression::Parenthesized(parenthesized) => self.expression(body, parenthesized.expression)?,
             Expression::ArrowFunction(_) | Expression::Closure(_) => self.lambda(body, expression, None)?,

@@ -838,6 +838,10 @@ pub enum Expression {
     Runtime(&'static str, Type, Vec<Expression>),
     /// Calls the C function of the name, whose parameters and result are the C types written, with the arguments.
     Foreign(String, Vec<CType>, CType, Vec<Expression>),
+    /// The C value of the type that the address holds.
+    Load(CType, Box<Expression>),
+    /// Writes the value, as the C type, to the address, and gives the value.
+    Store(CType, Box<Expression>, Box<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.
     Mutate(&'static str, Box<Place>, Vec<Expression>, Option<Type>),
     /// Calls the method of the name on the first argument, an object of no known class, which the table of names finds
