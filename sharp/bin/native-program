@@ -9628,13 +9628,111 @@ web_tested() {
 cd "$project"
 "$sharp" new web web-tested-app
 cd web-tested-app
+cat > app/Visits.sharp <<'SHARP'
+namespace App;
+
+internal class Visits : Disposable
+{
+    public Visits(private Bell bell) {}
+
+    internal void see() => this.bell.ring();
+
+    public void dispose() => this.bell.ring();
+}
+SHARP
+cat > app/Bell.sharp <<'SHARP'
+namespace App;
+
+public effect abstract class Bell
+{
+    public abstract void ring();
+}
+SHARP
+cat > app/SilentBell.sharp <<'SHARP'
+namespace App;
+
+internal effect class SilentBell : Bell
+{
+    public override void ring() {}
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    singleton Bell = SilentBell;
+    scoped Visits = Visits;
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import App.Home.HomeRoutes;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Visits visits) {}
+
+    public void main(HttpContext context)
+    {
+        this.visits.see();
+        HomeRoutes.map(context);
+    }
+}
+SHARP
+cat > tests/Home/FakeBell.sharp <<'SHARP'
+namespace Tests.Home;
+
+import App.Bell;
+
+public class FakeBell : Bell
+{
+    internal int rung { get; private set; } = 0;
+
+    public override void ring()
+    {
+        this.rung += 1;
+    }
+}
+SHARP
+cat > tests/Home/VisitsTests.sharp <<'SHARP'
+namespace Tests.Home;
+
+import App.Bell;
+import App.Web;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestServer;
+
+module : App
+{
+    singleton Bell = FakeBell;
+}
+
+public class VisitsTests
+{
+    public VisitsTests(private Bell bell) {}
+
+    [Test]
+    public void theAppTakesTheServiceOfTheTest()
+    {
+        const server = new TestServer<Web>();
+        Expect.that(server.get("/").status == 200);
+        Expect.that(server.get("/").status == 200);
+        Expect.that(this.bell is FakeBell fake && fake.rung == 4);
+    }
+}
+SHARP
 "$sharp" debug native "$project/web-tested" --tests --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\Home\\\\HomeTests::homeAnswers200"]' > list.json
+printf '["Tests\\\\Home\\\\HomeTests::homeAnswers200","Tests\\\\Home\\\\VisitsTests::theAppTakesTheServiceOfTheTest"]' > list.json
 SHARP_TEST_LIST=list.json "$project/web-tested" run 0 1 > web-tested.out
 local separator=$'\x1e'
 diff - web-tested.out <<OUTPUT
-${separator}{"cases":[{"at":0,"label":"homeAnswers200()","test":"Tests\\\\Home\\\\HomeTests::homeAnswers200"}]}
+${separator}{"cases":[{"at":0,"label":"homeAnswers200()","test":"Tests\\\\Home\\\\HomeTests::homeAnswers200"},{"at":1,"label":"theAppTakesTheServiceOfTheTest()","test":"Tests\\\\Home\\\\VisitsTests::theAppTakesTheServiceOfTheTest"}]}
 ${separator}{"at":0,"failure":null}
+${separator}{"at":1,"failure":null}
 OUTPUT
 echo "The web project's native test ran as expected."
 }

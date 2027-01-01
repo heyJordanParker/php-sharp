@@ -4,6 +4,8 @@
 //! It names the tests of its share, then what each one threw, in that order. `sharp test` lists the tests in the file
 //! `SHARP_TEST_LIST` names, and starts the program as `run <share> <of>`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::mem::ManuallyDrop;
@@ -13,6 +15,7 @@ use std::sync::PoisonError;
 use crate::builtin::arguments;
 use crate::process;
 use crate::throw::Exception;
+use crate::value::Reference;
 use crate::value::Text;
 
 struct Case {
@@ -108,10 +111,39 @@ pub extern "C" fn sharp_test_list() -> bool {
     true
 }
 
-/// Whether this process runs the test.
+thread_local! {
+    /// The test that runs now, and each singleton it or the app it sends requests to has built.
+    static RUNNING: RefCell<(i64, HashMap<i64, Reference>)> = RefCell::default();
+}
+
+/// Whether this process runs the test, which then starts with no singleton built.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_test_runs(run: i64) -> bool {
-    place(run).is_some_and(is_mine)
+    let runs = place(run).is_some_and(is_mine);
+    if runs {
+        // What the test before built goes once nothing is borrowed, since its end may run code.
+        drop(RUNNING.replace((run, HashMap::new())));
+    }
+
+    runs
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_test_current() -> i64 {
+    RUNNING.with_borrow(|(run, _)| *run)
+}
+
+/// The singleton of the binding, or null before the running test built it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_test_kept(binding: i64) -> Option<Reference> {
+    RUNNING.with_borrow(|(_, kept)| kept.get(&binding).cloned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_test_keep(binding: i64, built: ManuallyDrop<Reference>) -> bool {
+    RUNNING.with_borrow_mut(|(_, kept)| kept.insert(binding, Reference::clone(&built)));
+
+    true
 }
 
 #[unsafe(no_mangle)]

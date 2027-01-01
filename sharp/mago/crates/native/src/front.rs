@@ -1685,6 +1685,10 @@ impl Container<'_> {
         if self.starting {
             return self.singletons_of(value);
         }
+        // A test and the front controller it sends requests to share each singleton, as the threads of an app do.
+        if self.test.is_some() && binding.lifetime == Lifetime::Singleton && class.is_some() {
+            return self.tested_singleton(index, value, class.filter(|_| disposes));
+        }
         // The class that takes a `transient` service owns it, and disposes it.
         if binding.lifetime == Lifetime::Transient {
             return self.build(value, false);
@@ -1710,6 +1714,32 @@ impl Container<'_> {
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(local)));
 
         Ok(mir::Expression::Conditional(Box::new(missing), Box::new(object), Box::new(mir::Expression::Local(local))))
+    }
+
+    /// A singleton of the binding at `index` in the test that runs now, which the first that takes it builds. The test
+    /// disposes one that it takes itself.
+    fn tested_singleton(
+        &mut self,
+        index: usize,
+        value: &Value,
+        disposed: Option<&Vec<u8>>,
+    ) -> Result<mir::Expression, String> {
+        let at = || mir::Expression::Int(index as i64);
+        let local = self.local();
+        let held = || Box::new(mir::Expression::Local(local));
+        let kept = mir::Expression::Runtime("sharp_test_kept", Type::Object, vec![at()]);
+        let missing = mir::Expression::IsNull(Box::new(mir::Expression::Assign(local, Box::new(kept))));
+        let built = mir::Expression::Assign(local, Box::new(self.build(value, true)?));
+        let keep = mir::Expression::Runtime("sharp_test_keep", Type::Bool, vec![at(), built]);
+        if let Some(class) = disposed.filter(|_| self.request.is_none()) {
+            self.dispose_at_end(local, class)?;
+        }
+
+        Ok(mir::Expression::Conditional(
+            Box::new(missing),
+            Box::new(mir::Expression::Then(Box::new(keep), held())),
+            held(),
+        ))
     }
 
     /// A web app's singleton of the binding at `index`, which the first that takes it builds.
@@ -2552,13 +2582,13 @@ impl Tables {
                     returns = Some(Type::Int);
                 }
                 let mut start = start_of(call, returns);
+                if let (Some((dispatch, gives)), Some(held)) = (dispatched, request) {
+                    dispatching(&mut start, held, dispatch, gives);
+                }
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
                 start.locals = std::mem::take(&mut container.locals);
-                if let (Some((dispatch, gives)), Some(held)) = (dispatched, request) {
-                    dispatching(&mut start, held, dispatch, gives);
-                }
                 if let (Some(held), Some(context)) = (request, context) {
                     start.body.insert(0, mir::Statement::Set(held, context));
                 }
@@ -2580,55 +2610,64 @@ impl Tables {
         };
         let mut front = None;
         if let Some((instance, (main, gives, returns, is_static))) = front_point {
-            let mut container = Container {
-                bindings,
-                templates: &templates,
-                interfaces: &interfaces,
-                signatures: &signatures,
-                classes: &classes,
-                kept: None,
-                starting: false,
-                keeping: None,
-                // The context the call gives is the function's one parameter.
-                locals: vec![Type::Object],
-                built: HashMap::default(),
-                choices: 0,
-                request: Some((mir::Local(0), false)),
-                test: None,
-                disposed: Vec::new(),
-                expressions: &mut expressions,
-                next: &mut next,
-            };
-            let context = mir::Local(0);
-            let mut receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
-            let asks = inheritance::implementation(&templates, &signatures, &instance, PROGRAM_ENTRY.as_bytes())
-                .is_some_and(|main| !main.parameters.is_empty());
-            if asks {
-                receiver.push(mir::Expression::Local(context));
-            }
-            // The route the front controller's `main` matched runs once `main` returns, spec section 29.
-            let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
-            let dispatched = asks
-                .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
-                .flatten()
-                .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
-            let call = mir::Expression::Call(main, receiver);
-            let mut function = match gives {
-                Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
-                None => start_of(call, returns),
-            };
-            let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
-            let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
-            function.body = disposing(std::mem::take(&mut function.body), disposed);
-            function.locals = std::mem::take(&mut container.locals);
-            function.parameters = 1;
-            function.name = b"front".to_vec();
-            if let Some((dispatch, gives)) = dispatched {
-                dispatching(&mut function, context, dispatch, gives);
+            // Each test file whose module binds services has a front controller of its own, which takes them.
+            let mut fronts = Vec::new();
+            let own: BTreeSet<&Vec<u8>> = bindings.iter().filter_map(|bound| bound.test.as_ref()).collect();
+            for file in own.into_iter().map(Some).chain([None]) {
+                let mut container = Container {
+                    bindings,
+                    templates: &templates,
+                    interfaces: &interfaces,
+                    signatures: &signatures,
+                    classes: &classes,
+                    kept: None,
+                    starting: false,
+                    keeping: None,
+                    // The context the call gives is the function's one parameter.
+                    locals: vec![Type::Object],
+                    built: HashMap::default(),
+                    choices: 0,
+                    request: Some((mir::Local(0), false)),
+                    test: Some(file.cloned().unwrap_or_default()),
+                    disposed: Vec::new(),
+                    expressions: &mut expressions,
+                    next: &mut next,
+                };
+                let context = mir::Local(0);
+                let mut receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+                let asks = inheritance::implementation(&templates, &signatures, &instance, PROGRAM_ENTRY.as_bytes())
+                    .is_some_and(|main| !main.parameters.is_empty());
+                if asks {
+                    receiver.push(mir::Expression::Local(context));
+                }
+                // The route the front controller's `main` matched runs once `main` returns, spec section 29.
+                let routes = Instance { class: ROUTES.to_vec(), arguments: Vec::new() };
+                let dispatched = asks
+                    .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
+                    .flatten()
+                    .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
+                let call = mir::Expression::Call(main, receiver);
+                let mut function = match gives {
+                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                    None => start_of(call, returns),
+                };
+                if let Some((dispatch, gives)) = dispatched {
+                    dispatching(&mut function, context, dispatch, gives);
+                }
+                let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+                let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
+                function.body = disposing(std::mem::take(&mut function.body), disposed);
+                function.locals = std::mem::take(&mut container.locals);
+                function.parameters = 1;
+                function.name = b"front".to_vec();
+                let id = mir::FunctionId(next);
+                next += 1;
+                equality_functions.push((id, function));
+                fronts.push((file, id));
             }
             let id = mir::FunctionId(next);
             next += 1;
-            equality_functions.push((id, function));
+            equality_functions.push((id, front_of(&fronts, &tested)));
             front = Some(id);
         }
         let start = if tests {
@@ -4486,6 +4525,40 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     start.body = body;
 
     Ok(start)
+}
+
+/// The front controller `TestServer` runs: that of the file of the test that runs now, or else the one for every file
+/// that binds no service.
+fn front_of(fronts: &[(Option<&Vec<u8>>, mir::FunctionId)], tested: &[TestMethod]) -> mir::Function {
+    let mut body = Vec::new();
+    for (file, front) in fronts {
+        let call = mir::Expression::Call(*front, vec![mir::Expression::Local(mir::Local(0))]);
+        let run = [mir::Statement::Evaluate(call), mir::Statement::Return(None)];
+        let Some(file) = file else {
+            body.extend(run);
+            continue;
+        };
+        let runs = tested.iter().enumerate().filter(|(_, test)| test.file == **file).map(|(run, _)| {
+            let now = mir::Expression::Runtime("sharp_test_current", Type::Int, Vec::new());
+
+            mir::Expression::Binary(
+                mir::Binary::Equal,
+                Type::Int,
+                Box::new(now),
+                Box::new(mir::Expression::Int(run as i64)),
+            )
+        });
+        if let Some(condition) = runs.reduce(|left, right| mir::Expression::Or(Box::new(left), Box::new(right))) {
+            body.push(mir::Statement::If { condition, then: run.into(), otherwise: Vec::new() });
+        }
+    }
+    let mut function = start_of(mir::Expression::Null(Type::Object), None);
+    function.name = b"front".to_vec();
+    function.parameters = 1;
+    function.locals = vec![Type::Object];
+    function.body = body;
+
+    function
 }
 
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {

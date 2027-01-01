@@ -949,7 +949,12 @@ fn compile_library(
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
         .map(|file| (*file).clone());
-    let modules = database.files().filter(|file| is_compiled(file) && file.name.ends_with(b"/Module.sharp"));
+    // A test's file holds its own module.
+    let has_module = |file: &File| {
+        file.name.ends_with(b"/Module.sharp")
+            || file.name.starts_with(b"tests/") && file.contents().windows(6).any(|word| word == b"module")
+    };
+    let modules = database.files().filter(|file| is_compiled(file) && has_module(file));
     let modules: Vec<File> = modules.map(|file| (*file).clone()).collect();
     let mut named = Named::default();
     // A bare name of a class of the app's own namespace names that class, not the standard library's of its name.
