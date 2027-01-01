@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use mago_analyzer::effects::Effects;
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
@@ -110,9 +111,11 @@ use mago_syntax::cst::YieldValue;
 use mago_word::word;
 
 use crate::builtins;
+use crate::fixed::FixedText;
 use crate::front::any::any_shape;
 use crate::mir;
 use crate::mir::Type;
+use crate::order::Owner;
 use crate::php::library::row_number;
 use crate::web;
 
@@ -584,6 +587,7 @@ fn function_of(kind: Type) -> Option<FunctionType> {
 /// The type a declaration writes: a value, a class by its full name in lowercase with its type arguments, or a type
 /// parameter by its name.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Written {
     Value(Type),
     Class(Vec<u8>, Vec<Written>),
@@ -662,6 +666,7 @@ impl Written {
 
 /// A type with no type parameter left in it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Concrete {
     Value(Type),
     Object(Instance),
@@ -853,6 +858,7 @@ fn list_of(element: Concrete) -> Option<Concrete> {
 
 /// A class with a type for each of its type parameters, which compiles to a class of its own.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 struct Instance {
     class: Vec<u8>,
     arguments: Vec<Concrete>,
@@ -860,9 +866,11 @@ struct Instance {
 
 /// A generic class, or a generic method, that the program uses with type arguments, and compiles for those.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct Specialization(Use);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Use {
     /// A type a `typeof` names, which the program may give a generic method as its type argument.
     Named(Concrete),
@@ -884,6 +892,7 @@ pub fn includes_files(used: &BTreeSet<Specialization>) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Kind {
     Class,
     /// A struct's `==` compares its fields.
@@ -929,6 +938,7 @@ const VALUE: &[u8] = b"#value";
 
 /// A class of the program, as one file declares it and every file reaches it.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct Declared {
     file: Vec<u8>,
     key: Vec<u8>,
@@ -1013,6 +1023,7 @@ pub struct Declared {
 /// A field whose type is a union, as `parse` reads it. A field that holds a union inside another type has no members,
 /// since `parse` does not read it yet.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 struct Union {
     field: Vec<u8>,
     members: Vec<Written>,
@@ -1020,6 +1031,7 @@ struct Union {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 struct DeclaredMethod {
     name: Vec<u8>,
     type_parameters: Vec<Vec<u8>>,
@@ -1136,6 +1148,28 @@ impl OfClass {
     }
 }
 
+/// Whether each method of the app that `declared` holds has the effects it holds for it, which the bodies of other files
+/// decide too.
+#[must_use]
+pub fn keeps_effects(declared: &[Declared], codebase: &CodebaseMetadata, effects: &Effects) -> bool {
+    declared.iter().filter(|class| class.file.starts_with(b"app/")).all(|class| {
+        let name: Vec<u8> = class.name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
+        let key = codebase.class_key(word(&name));
+
+        class.reflected_methods.iter().all(|method| {
+            let lowered = word(method.name.to_ascii_lowercase());
+            if codebase.get_method(key, lowered).is_none() {
+                return true;
+            }
+            let solved = effects.function_effects(codebase, &FunctionLikeIdentifier::Method(key, lowered));
+            let solved: Option<Vec<Vec<u8>>> =
+                solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
+
+            solved == method.effects
+        })
+    })
+}
+
 /// A class of plain PHP that a class of the program extends: its name, and the types of the fields its objects start
 /// with, which the fields of each class below it follow.
 #[derive(Debug, Clone)]
@@ -1167,13 +1201,30 @@ pub fn plain_bases(declared: &[Declared]) -> BTreeSet<Vec<u8>> {
 /// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
 /// function for each lambda.
 #[derive(Debug, Default)]
-struct Added {
-    classes: Vec<mir::Class>,
+pub(crate) struct Added {
+    pub(crate) classes: Vec<mir::Class>,
     functions: Vec<Option<mir::Function>>,
     /// The function that is the `==` of each enum with data that a comparison has asked for.
     enum_equalities: HashMap<Instance, mir::FunctionId>,
     /// The function of the program that reads each thing a class value's class says, by what it reads.
     reflections: HashMap<String, mir::FunctionId>,
+}
+
+impl Added {
+    /// Each function. A body refused part way leaves the lambdas it numbered unwritten, which nothing calls.
+    pub(crate) fn written(&self) -> Vec<mir::Function> {
+        let unwritten = || mir::Function {
+            name: b"unwritten".to_vec(),
+            parameters: 0,
+            locals: Vec::new(),
+            returns: None,
+            asynchronous: false,
+            yields: None,
+            body: vec![throw_uncompiled("A lambda", b"a refused method")],
+        };
+
+        self.functions.iter().map(|function| function.clone().unwrap_or_else(unwritten)).collect()
+    }
 }
 
 #[derive(Debug)]
@@ -1359,6 +1410,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
 
 /// A binding of a service that a module of the program writes, spec section 32.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bound {
     /// The type it binds.
     service: Written,
@@ -1369,7 +1421,8 @@ pub struct Bound {
     /// The test file that declares its module, whose tests it serves.
     test: Option<Vec<u8>>,
     /// What it builds the service from, or why the native compiler builds none from it.
-    value: Result<Value, &'static str>,
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::refused"))]
+    value: Result<Value, FixedText>,
     lifetime: Lifetime,
     /// Whether the standard library's module writes it, which an app's binding of the service replaces.
     library: bool,
@@ -1377,6 +1430,7 @@ pub struct Bound {
 
 /// What a binding builds its service from.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Value {
     /// A class, in lowercase.
     Class(Vec<u8>),
@@ -3100,36 +3154,30 @@ impl Tables {
     }
 
     /// The program of the functions [`lower`] wrote for each file, with the numbers of its functions in what plain PHP
-    /// is told of it.
+    /// is told of it, and the file of the app that each function is of.
     #[must_use]
     pub fn program(
         &self,
-        mut functions: Vec<(mir::FunctionId, mir::Function)>,
+        files: Vec<Lowered>,
         told: (&mut [PlainChild], &mut [PlainMade]),
-    ) -> mir::Program {
-        functions.extend(self.equality_functions.iter().cloned());
-        functions.sort_by_key(|(id, _)| id.0);
-        let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
+    ) -> (mir::Program, Vec<Owner>) {
+        let mut functions: Vec<(mir::FunctionId, Owner, mir::Function)> = Vec::new();
+        for file in files {
+            functions.extend(file.functions.into_iter().map(|(id, function)| (id, file.owner, function)));
+        }
+        functions.extend(self.equality_functions.iter().cloned().map(|(id, function)| (id, None, function)));
+        functions.sort_by_key(|(id, ..)| id.0);
+        let mut owners: Vec<Owner> = functions.iter().map(|(_, owner, _)| *owner).collect();
+        let mut functions: Vec<mir::Function> = functions.into_iter().map(|(.., function)| function).collect();
         let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
-        // A body refused part way leaves the lambdas it numbered unwritten, which nothing calls.
-        let lambdas = added.functions.iter().map(|function| {
-            let unwritten = || mir::Function {
-                name: b"unwritten".to_vec(),
-                parameters: 0,
-                locals: Vec::new(),
-                returns: None,
-                asynchronous: false,
-                yields: None,
-                body: vec![throw_uncompiled("A lambda", b"a refused method")],
-            };
-
-            function.clone().unwrap_or_else(unwritten)
-        });
         // Each file is lowered on a thread of its own, so what they add is numbered as it came.
         let mut classes = self.layouts.clone();
         let mut ends = vec![self.start.clone()];
         ends.extend(self.worker.iter().flat_map(|(_, building, ending)| [building.clone(), ending.clone()]));
-        crate::order::add(&mut classes, &mut functions, &mut ends, told, (added.classes.clone(), lambdas.collect()));
+        let first = [classes.len(), functions.len()];
+        let lambdas = added.written();
+        let all_added = (added.classes.as_slice(), lambdas.as_slice());
+        crate::order::add(first, &mut classes, &mut functions, &mut ends, told, all_added, &mut owners);
         let main = mir::FunctionId(functions.len());
         functions.extend(ends);
         let worker = self.worker.as_ref().map(|(kept, ..)| {
@@ -3138,7 +3186,18 @@ impl Tables {
             mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
         });
 
-        mir::Program { classes, functions, main, worker, facts: self.facts.clone() }
+        (mir::Program { classes, functions, main, worker, facts: self.facts.clone() }, owners)
+    }
+
+    /// What lowering added so far, and the number of its first class and of its first function.
+    #[cfg(feature = "llvm")]
+    pub(crate) const fn added(&self) -> &Mutex<Added> {
+        &self.added
+    }
+
+    #[cfg(feature = "llvm")]
+    pub(crate) fn first_added(&self) -> [usize; 2] {
+        [self.layouts.len(), self.first_added_function]
     }
 
     /// Gives the added class a slot for each of `functions`, after the ones it has.
@@ -4640,6 +4699,8 @@ pub struct Lowered {
     pub used: BTreeSet<Specialization>,
     /// Each class of plain PHP the file makes or calls, with each method it calls.
     pub plain: BTreeSet<(Vec<u8>, Vec<u8>)>,
+    /// The file, where it is the project's own and not the standard library's.
+    pub(crate) owner: Owner,
 }
 
 /// The functions of the methods and constructors of the classes `checked` declares.
@@ -4806,7 +4867,10 @@ pub fn lower(
         }
     }
 
-    Ok(Lowered { functions, used: front.used.into_inner(), plain: front.plain.into_inner() })
+    let file = checked.file();
+    let owner = if file.is_standard_library { None } else { crate::order::owner(&file.name) };
+
+    Ok(Lowered { functions, used: front.used.into_inner(), plain: front.plain.into_inner(), owner })
 }
 
 struct Front<'program, 'check> {
@@ -15619,6 +15683,7 @@ fn run_before(
 
 /// A parameter's default value, as the source writes it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Fallback {
     Null,
     Bool(bool),
@@ -15642,6 +15707,7 @@ enum Fallback {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum CallerField {
     File,
     Line,

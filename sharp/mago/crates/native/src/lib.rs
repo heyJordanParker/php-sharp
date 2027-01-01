@@ -13,11 +13,12 @@ pub mod front;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod mir;
-mod order;
+pub mod order;
 pub mod package;
 pub mod php;
 pub mod web;
 
+mod fixed;
 #[cfg(all(feature = "llvm", target_os = "linux", target_arch = "x86_64"))]
 mod image;
 #[cfg(feature = "llvm")]
@@ -25,4 +26,8 @@ pub mod link;
 #[cfg(feature = "llvm")]
 pub mod llvm;
 #[cfg(feature = "llvm")]
-mod parts;
+pub mod parts;
+#[cfg(feature = "llvm")]
+pub mod record;
+#[cfg(all(feature = "llvm", target_os = "linux", target_arch = "x86_64"))]
+mod roots;

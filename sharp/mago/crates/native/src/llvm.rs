@@ -119,7 +119,7 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, effort: Effort<'_>, object: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn write_object(program: &Program, effort: Effort, object: &Path) -> Result<Vec<PathBuf>, String> {
     write(program, None, effort, object)
 }
 
@@ -131,27 +131,49 @@ pub fn write_object(program: &Program, effort: Effort<'_>, object: &Path) -> Res
 pub fn write_web_object(
     program: &Program,
     settings: &[u8],
-    effort: Effort<'_>,
+    effort: Effort,
     object: &Path,
 ) -> Result<Vec<PathBuf>, String> {
     write(program, Some(settings), effort, object)
 }
 
+/// Writes the object of each part of `program` that no earlier build left in `folder`, and gives the objects of the whole
+/// program. `settings` are those of a web program. What the parts share is written only where `is_whole` says that
+/// `program` holds the code of every function.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_parts(
+    program: &Program,
+    settings: Option<&[u8]>,
+    parts: &Parts,
+    is_whole: bool,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    units::write_parts(program, settings, parts, is_whole, folder)
+}
+
+/// Whether `folder` holds the object of each of the `parts` but those at `except`, and of what they share.
+#[must_use]
+pub fn holds_objects(parts: &Parts, except: &[usize], folder: &Path) -> bool {
+    units::holds(parts, except, folder)
+}
+
 /// How much of the compiler's time goes into the speed of the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effort<'build> {
-    /// A program its author is about to run once. LLVM writes the code of a few files at a time, each with its light
-    /// passes, and what an earlier build of the same `compiler` left of them in the folder `objects` stays as it is.
-    Build { objects: &'build Path, compiler: &'build [u8] },
+pub enum Effort {
+    /// A program its author is about to run once, which gets LLVM's light passes.
+    Build,
     /// A program that is published, which LLVM writes in few large units, each with every pass it has.
     Publish,
 }
 
-impl Effort<'_> {
+impl Effort {
     /// LLVM's passes over a unit.
     const fn passes(self) -> &'static str {
         match self {
-            Self::Build { .. } => "default<O1>",
+            Self::Build => "default<O1>",
             Self::Publish => "default<O2>",
         }
     }
@@ -159,7 +181,7 @@ impl Effort<'_> {
     /// How LLVM picks a unit's instructions and registers.
     const fn level(self) -> OptimizationLevel {
         match self {
-            Self::Build { .. } => OptimizationLevel::Less,
+            Self::Build => OptimizationLevel::Less,
             Self::Publish => OptimizationLevel::Default,
         }
     }
@@ -169,7 +191,7 @@ impl Effort<'_> {
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine(effort: Effort<'_>) -> Result<(TargetTriple, TargetMachine), String> {
+fn machine(effort: Effort) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -193,17 +215,7 @@ fn machine(effort: Effort<'_>) -> Result<(TargetTriple, TargetMachine), String> 
     Ok((triple, machine))
 }
 
-fn write(
-    program: &Program,
-    settings: Option<&[u8]>,
-    effort: Effort<'_>,
-    object: &Path,
-) -> Result<Vec<PathBuf>, String> {
-    if let Effort::Build { objects, compiler } = effort
-        && let Some(parts) = Parts::of(program, settings, compiler)
-    {
-        return units::write_parts(program, settings, &parts, effort, objects);
-    }
+fn write(program: &Program, settings: Option<&[u8]>, effort: Effort, object: &Path) -> Result<Vec<PathBuf>, String> {
     let (triple, machine) = machine(effort)?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -472,9 +484,18 @@ fn emit<'context>(
     let wrappers = if shares_program { declared::wrappers(program) } else { Vec::new() };
     let classes_told = if shares_program { program.classes.len() } else { 0 };
     let readers: Vec<_> = (0..classes_told).map(|class| declared::readers(program, class)).collect();
-    let counting = Counting::new(context, module, &runtime, false)?;
+    let counting = if shares_program {
+        let counting = Counting::new(context, module, &runtime, false)?;
+        if symbols.is_some() {
+            counting.share();
+        }
+
+        counting
+    } else {
+        Counting::elsewhere(context, module, &runtime)
+    };
     // The counts of the copy that `parallel()` runs.
-    let atomic = Counting::new(context, module, &runtime, true)?;
+    let atomic = shares_program.then(|| Counting::new(context, module, &runtime, true)).transpose()?;
     let header = |class: &Class| {
         if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) }
     };
@@ -587,8 +608,8 @@ fn emit<'context>(
         }
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
-    let exception = if shares_program {
-        let layout = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
+    let exception = if let Some(atomic) = &atomic {
+        let layout = ExceptionLayout::new(context, module, &counting, atomic, numbered)?;
         share(module, symbols, layout.table, EXCEPTIONS);
 
         layout
@@ -597,7 +618,7 @@ fn emit<'context>(
     };
     // Only a paused body's `finally` and a `__destruct` run as an object is released, so only a program with one looks
     // for what it threw.
-    let closes = closes(program);
+    let closes = symbols.map_or_else(|| closes(program), |parts| parts.closes);
     let copies = Copies::new(context, module, program);
     // Only the copies that a `parallel()` runs ask what a function writes, and a program in parts has none.
     let (constructors, written_fields) = if symbols.is_none() {
@@ -654,11 +675,11 @@ fn emit<'context>(
         writing.located(0);
         writing.write(function)?;
     }
-    if !shares_program {
+    let Some(atomic) = atomic else {
         traces.finish();
 
         return Ok(traces);
-    }
+    };
     // Only a `parallel()` asks for a copy as the program is written, and only then does a run's thread call anything.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
@@ -1239,8 +1260,12 @@ fn calls_by_name(module: &Module<'_>) -> bool {
 /// Whether the program looks for what an object threw as it was released: only a paused body's `finally` and a
 /// `__destruct` run then.
 pub(crate) fn closes(program: &Program) -> bool {
-    program.classes.iter().any(|class| class.destructs)
-        || program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body))
+    program.classes.iter().any(|class| class.destructs) || program.functions.iter().any(closes_as_it_stops)
+}
+
+/// Whether the function's body can stop before its end and runs a `finally` then.
+pub(crate) fn closes_as_it_stops(function: &Function) -> bool {
+    function.yields.is_some() && has_finally(&function.body)
 }
 
 /// Whether a `try` among the statements has a `finally`.
@@ -1830,6 +1855,44 @@ impl<'context, 'module> Counting<'context, 'module> {
         let (take, give) = numbers(context, module, shared)?;
 
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
+    }
+
+    /// What the symbols of the functions are in a program in parts, one of which holds them for all. A call of one is a
+    /// tenth of the code that the count itself is, and takes about as long.
+    const SHARED: [&'static str; 4] = ["retain@", "release@", "number@take", "number@give"];
+
+    /// Gives the functions the symbols the other parts of the program find them by.
+    fn share(&self) {
+        for (function, symbol) in [self.retain, self.release, self.take, self.give].into_iter().zip(Self::SHARED) {
+            share_as(function.as_global_value(), symbol);
+        }
+    }
+
+    /// The functions, which another part of the program holds.
+    fn elsewhere(context: &'context Context, module: &'module Module<'context>, runtime: &Runtime<'context>) -> Self {
+        let (pointer, number, word) =
+            (context.ptr_type(AddressSpace::default()), context.i32_type(), context.i64_type());
+        let nothing = context.void_type();
+        let declare = |symbol: usize, kind| {
+            let function = module.add_function(Self::SHARED[symbol], kind, Some(Linkage::External));
+            function.as_global_value().set_visibility(GlobalVisibility::Hidden);
+            // An exception is a value a function gives, so none of them unwinds.
+            let kept = context.create_enum_attribute(Attribute::get_named_enum_kind_id("nounwind"), 0);
+            function.add_attribute(AttributeLoc::Function, kept);
+
+            function
+        };
+
+        Self {
+            context,
+            module,
+            retain: declare(0, nothing.fn_type(&[pointer.into()], false)),
+            release: declare(1, nothing.fn_type(&[pointer.into()], false)),
+            free: runtime.free,
+            forget: runtime.cycle_forget,
+            take: declare(2, number.fn_type(&[], false)),
+            give: declare(3, nothing.fn_type(&[word.into()], false)),
+        }
     }
 
     /// Writes what gives the number of the object at `held` back, once what it held is released.

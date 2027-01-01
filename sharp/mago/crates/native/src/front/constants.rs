@@ -24,6 +24,7 @@ use super::members::declared_text;
 use super::members::thrown;
 use super::reflect::by_text;
 use super::type_of::type_text;
+use crate::fixed::FixedText;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -33,6 +34,7 @@ const VALUE: &str = "constantValue";
 
 /// A constant a class or an interface declares.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Constant {
     name: Vec<u8>,
     /// The text of the class value of its type, `Any?` for one declared without a type, where the checker keeps it.
@@ -44,6 +46,7 @@ pub(super) struct Constant {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Value {
     Bool(bool),
     Int(i64),
@@ -53,7 +56,7 @@ enum Value {
     Map(Vec<(Value, Value)>),
     /// A private or a protected constant of a file that calls no `value()`, so every caller is refused: the word for
     /// which it is.
-    Hidden(&'static str),
+    Hidden(#[cfg_attr(feature = "llvm", serde(with = "crate::fixed::text"))] FixedText),
 }
 
 impl Constant {

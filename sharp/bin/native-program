@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept edited)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7430,6 +7430,124 @@ if ((code == 0 || code == 124)) || ! grep -q 'the journal cannot open' "$project
   exit 1
 fi
 echo "The native web program failed its start on a singleton that cannot be built."
+}
+
+# A compile after an edit writes the program a compile of the whole project writes: after a change to a body, to what
+# one throws, to a lambda that two files' code runs, and after it is taken back. An edit of bodies compiles the edited
+# files alone, and one that declares something else compiles the program again.
+edited() {
+"$sharp" new console edited-app
+cd edited-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const prices = new Prices([3, 5, 8]);
+        const shown = prices.shown(2);
+        this.console.writeLine(`${prices.total()} ${shown is int ? shown : 0}`);
+        try {
+            prices.refuse();
+        } catch (Late late) {
+            this.console.writeLine(`late ${late.getMessage()}`);
+        } catch (Refused refused) {
+            this.console.writeLine(`refused ${refused.getMessage()}`);
+        }
+    }
+}
+SHARP
+cat > app/Prices.sharp <<'SHARP'
+namespace App;
+
+internal class Prices
+{
+    internal Prices(private List<int> held) {}
+
+    internal int total()
+    {
+        int total = 0;
+        for (const price of this.held.map(price => price + 1)) {
+            total += price;
+        }
+
+        return total;
+    }
+
+    internal Any? shown(int at) => this.held[at];
+
+    internal void refuse()
+    {
+        throw new Refused(`no ${this.held.count()}`);
+    }
+}
+SHARP
+cat > app/Late.sharp <<'SHARP'
+namespace App;
+
+internal class Late : IOException
+{
+    internal Late(string message) : super(message) {}
+}
+SHARP
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+internal class Refused : IOException
+{
+    internal Refused(string message) : super(message) {}
+}
+SHARP
+compiled() {
+  local how
+  for how in kept whole; do
+    if [[ $how == whole ]]; then
+      rm -rf .sharp/edited
+    fi
+    if ! MAGO_LOG=debug "$sharp" debug native "$project/edited" --quick --record .sharp/edited/program.inputs \
+      --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES" 2> "$how.log"; then
+      cat "$how.log" >&2
+      exit 1
+    fi
+    cp "$project/edited" "$how"
+  done
+  if ! cmp kept whole; then
+    echo "The program after $1 is another than a compile of the whole project writes." >&2
+    exit 1
+  fi
+  if [[ $(grep -c 'Phase native lowering' kept.log) != "$2" ]]; then
+    echo "The compile after $1 did not compile what it changed: $(grep 'whole program' kept.log)" >&2
+    exit 1
+  fi
+  diff - <("$project/edited") <<<"$3"
+}
+compiled 'no build' 1 $'19 8\nrefused no 3'
+sed -i.old 's/price + 1/price + 2/' app/Prices.sharp
+compiled 'an edit of a lambda' 0 $'22 8\nrefused no 3'
+sed -i.old 's/no \$/not \$/' app/Prices.sharp
+compiled 'an edit of a text' 0 $'22 8\nrefused not 3'
+sed -i.old 's/shown(2)/shown(1)/' app/Commands.sharp
+compiled 'an edit of another file' 0 $'22 5\nrefused not 3'
+cat > app/Early.sharp <<'SHARP'
+namespace App;
+
+internal class Early : IOException
+{
+    internal Early(string message) : super(message) {}
+}
+SHARP
+sed -i.old 's/        throw new Refused/        if (this.held.isEmpty()) { throw new Early("none"); } throw new Refused/' app/Prices.sharp
+compiled 'a new exception' 1 $'22 5\nrefused not 3'
+sed -i.old 's/price + 2/price + 1/' app/Prices.sharp
+compiled 'an edit taken back' 0 $'19 5\nrefused not 3'
+echo "The native program's edits compiled as a whole compile writes them."
 }
 
 # An `HttpHeaders` reads a header by its name written in any case, loops over each as a pair, and refuses a line break

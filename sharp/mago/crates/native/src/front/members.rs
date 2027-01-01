@@ -39,6 +39,7 @@ use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
+use crate::fixed::FixedBytes;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -53,12 +54,15 @@ const INITIALIZED: &str = "isInitialized";
 
 /// A property or a field a class declares.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Member {
     pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
-    pub(super) visibility: &'static [u8],
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::bytes"))]
+    pub(super) visibility: FixedBytes,
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
-    pub(super) writer: Option<&'static [u8]>,
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::maybe"))]
+    pub(super) writer: Option<FixedBytes>,
     pub(super) is_init: bool,
     pub(super) is_static: bool,
     is_extern: bool,

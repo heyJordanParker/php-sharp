@@ -21,6 +21,7 @@ use super::bound;
 use super::is_static;
 use super::type_of::type_text;
 use super::variable_name;
+use crate::fixed::FixedBytes;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -34,15 +35,18 @@ type Defaults<'tables> = Vec<(&'tables [u8], Vec<(&'tables Vec<u8>, Option<Optio
 
 /// What a `Constructor` says of the constructor a class declares.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Reflected {
     /// The class that declares it.
     declaring: Vec<u8>,
     /// The name of its case of `Visibility`.
-    visibility: &'static [u8],
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::bytes"))]
+    visibility: FixedBytes,
     pub(super) parameters: Vec<Taken>,
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Taken {
     pub(super) name: Vec<u8>,
     /// The type the parameter is written with, which a variadic one gives each of its values.

@@ -2629,6 +2629,7 @@ name = "mago-native"
 version = "0.0.0"
 dependencies = [
  "addr2line",
+ "bincode",
  "cc",
  "inkwell",
  "libc",
@@ -2645,6 +2646,7 @@ dependencies = [
  "mago-word",
  "object 0.37.3",
  "rayon",
+ "serde",
  "sharp-runtime",
  "stacker",
  "tempfile",

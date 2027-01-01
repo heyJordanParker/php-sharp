@@ -52,6 +52,7 @@ pub struct ClassId(pub usize);
 
 /// The value a case of an enum holds in a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum CaseValue {
     Int(i64),
     Text(Vec<u8>),
@@ -59,6 +60,7 @@ pub enum CaseValue {
 
 /// How `Json.encode` gets the value of one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum JsonRead {
     /// From its slot, by the shape `sharp_box` reads it by.
     Slot(usize, Vec<u8>),
@@ -68,6 +70,7 @@ pub enum JsonRead {
 
 /// What `Json.encode` writes for an object of a class, spec section 10, with each field as `F` says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum Json<F> {
     /// The value of one field, as a backed struct and a backed enum write.
     Value(F),
@@ -80,6 +83,7 @@ pub enum Json<F> {
 
 /// A field of a JSON object [`Json`] writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct Member<F> {
     pub key: Vec<u8>,
     pub held: F,
@@ -113,6 +117,7 @@ impl<F> Json<F> {
 /// A field a read may find unset: a `late` one, unset while it is null, or a static whose first value threw or has not
 /// run, unset while its flag is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct Unset {
     pub field: usize,
     /// The `Bool` field that a write of a static sets.
@@ -240,6 +245,7 @@ pub struct ClassCheck {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub struct FunctionId(pub usize);
 
 /// A local's place in [`Function::locals`].
@@ -262,7 +268,8 @@ pub struct Function {
     pub body: Vec<Statement>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum Type {
     Int,
     Float,
@@ -281,9 +288,11 @@ pub enum Type {
     },
     /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
     /// object whose one slot runs it, on the object itself and then the arguments.
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::numbered"))]
     Function(u32),
     /// A counted reference to a tuple, whose elements' types the number names to the front end. It is an object with a
     /// field for each element, which no code changes, so it copies as a value does.
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::numbered"))]
     Tuple(u32),
     /// A counted reference to an `Async`, a call that has not run yet or that ran once.
     Async,
@@ -299,6 +308,7 @@ pub enum Type {
 
 /// How a `List` holds each element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum Element {
     /// An `int`, or the bits of a `float`, in 8 bytes.
     Word,
@@ -308,6 +318,29 @@ pub enum Element {
     Counted,
     /// A value of any type, in its two words.
     Mixed,
+}
+
+/// The number of a function's type or a tuple's is left out, since each run gives its own and no code comes from it.
+impl std::fmt::Debug for Type {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Type::Int => formatter.write_str("Int"),
+            Type::Float => formatter.write_str("Float"),
+            Type::Bool => formatter.write_str("Bool"),
+            Type::Object => formatter.write_str("Object"),
+            Type::Text => formatter.write_str("Text"),
+            Type::List(element) => write!(formatter, "List({element:?})"),
+            Type::Table { text, values } => write!(formatter, "Table {{ text: {text}, values: {values:?} }}"),
+            Type::Function(_) => formatter.write_str("Function"),
+            Type::Tuple(_) => formatter.write_str("Tuple"),
+            Type::Async => formatter.write_str("Async"),
+            Type::Mixed => formatter.write_str("Mixed"),
+            Type::MaybeInt => formatter.write_str("MaybeInt"),
+            Type::MaybeFloat => formatter.write_str("MaybeFloat"),
+            Type::MaybeBool => formatter.write_str("MaybeBool"),
+            Type::Array => formatter.write_str("Array"),
+        }
+    }
 }
 
 impl Type {
@@ -493,6 +526,7 @@ pub struct Catch {
 
 /// An exception type of `Sharp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum Exception {
     Argument,
     ArgumentOutOfRange,
@@ -793,6 +827,7 @@ pub enum Unary {
 /// The `int` forms of `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder` throw on a result no `int` holds, and on
 /// a division by zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub enum Binary {
     Add,
     Subtract,

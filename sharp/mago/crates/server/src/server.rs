@@ -395,6 +395,12 @@ impl Server {
         self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
     }
 
+    /// The hash of what each of `files` declares, as [`IncrementalAnalysisService::declarations_hashes`] gives it.
+    #[must_use]
+    pub fn declarations_hashes(&self, files: &[Arc<File>]) -> Vec<Option<[u8; 16]>> {
+        self.service.declarations_hashes(files)
+    }
+
     /// Checks each PHP# file of `selected` once and hands `drive` a function that asks every one of them something, as
     /// [`IncrementalAnalysisService::with_checked_programs`] says.
     ///

@@ -2122,14 +2122,7 @@ impl IncrementalAnalysisService {
         let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
         // read through its declarations, which its compiled file's header names.
-        let stating_extern: HashSet<FileId> = self
-            .codebase
-            .externs
-            .values()
-            .flatten()
-            .map(|line| line.span.file_id)
-            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
-            .collect();
+        let stating_extern = self.stating_extern();
         // A file the scope leaves unlowered is read through its declarations too unless an error refuses it, as the
         // compile of the whole workspace reads it, so a scoped compile writes the bytes the whole one writes.
         let unlowered: Vec<Arc<File>> = self.lowering_files.as_ref().map_or_else(Vec::new, |scope| {
@@ -3443,6 +3436,30 @@ impl IncrementalAnalysisService {
         files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
         files
+    }
+
+    /// The files that state an `extern` line, which no file's signature holds.
+    fn stating_extern(&self) -> HashSet<FileId> {
+        self.codebase
+            .externs
+            .values()
+            .flatten()
+            .map(|line| line.span.file_id)
+            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
+            .collect()
+    }
+
+    /// The hash of what each of `files` declares, spec section 27, which an edit of a body leaves as it was. None for a
+    /// file whose signature leaves out something it declares, such as a struct or an `extern` line.
+    #[must_use]
+    pub fn declarations_hashes(&self, files: &[Arc<File>]) -> Vec<Option<[u8; 16]>> {
+        let stating_extern = self.stating_extern();
+
+        files
+            .iter()
+            .map(|file| declarations_hash(&self.codebase, file, &stating_extern))
+            .map(|hash| Some(hash).filter(|hash| *hash != [0; 16]))
+            .collect()
     }
 
     /// Checks each file of `selected` once, and hands `drive` a function that asks every one of them something: what

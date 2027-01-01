@@ -85,8 +85,9 @@ pub fn link_onto_image(
 ) -> Result<(), String> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        let image = |asked: &_| image_of(asked, runtime, libraries, system, (images, compiler));
-        match crate::image::link(objects, image, executable) {
+        let linked = image_of(runtime, libraries, system, (images, compiler))
+            .and_then(|image| crate::image::link(objects, &image, executable));
+        match linked {
             Ok(()) => return Ok(()),
             Err(why) => tracing::debug!("Links with lld, since {why}."),
         }
@@ -97,11 +98,10 @@ pub fn link_onto_image(
     link(objects, runtime, libraries, system, executable)
 }
 
-/// The path of the image of the runtime that holds each symbol of `asked`. One that lacks a symbol is linked again with
-/// it and all it held, so the programs of a machine soon share one that holds what they all ask.
+/// The path of the image of the runtime, with all of it that links, which is linked when the folder `images` holds none. It is the same for
+/// every program, so a program is the same whatever this machine linked before it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn image_of(
-    asked: &std::collections::BTreeSet<Vec<u8>>,
     runtime: &Path,
     libraries: &[Library],
     system: &System,
@@ -114,40 +114,44 @@ fn image_of(
     let made_of =
         format!("{compiler:?}{}{}{}{}{libraries:?}", runtime.display(), held.size(), held.mtime(), held.mtime_nsec());
     let name = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(made_of.as_bytes()));
-    // The names an image holds stand in a file beside it, one on each line, and say by their hash which image it is.
-    let names = images.join(&name);
-    let image = |names: &[u8]| images.join(format!("{name}-{:016x}.elf", xxhash_rust::xxh3::xxh3_64(names)));
-    let before = std::fs::read(&names).unwrap_or_default();
-    let mut roots: std::collections::BTreeSet<&[u8]> =
-        before.split(|byte| *byte == b'\n').filter(|name| !name.is_empty()).collect();
-    let path = image(&before);
-    if asked.iter().all(|name| roots.contains(name.as_slice())) && path.is_file() {
+    let path = images.join(format!("{name}.elf"));
+    if path.is_file() {
         return Ok(path);
     }
-    roots.extend(asked.iter().map(Vec::as_slice));
-    let now = roots.iter().copied().collect::<Vec<_>>().join(&b'\n');
-    let path = image(&now);
+    let System::Musl { libraries: musl } = system else {
+        return Err("only a program for Linux links onto an image".to_owned());
+    };
+    let beside = libraries.iter().flat_map(|library| {
+        let (table, called) = library.archives();
+        let folder = library.folder(runtime);
+
+        std::iter::once(table).chain(called.iter().copied()).map(move |name| folder.join(name)).collect::<Vec<_>>()
+    });
+    let archives: Vec<Vec<u8>> = std::iter::once(runtime.to_path_buf())
+        .chain(beside)
+        .chain(["libc.a", "libunwind.a"].map(|name| musl.join(name)))
+        .map(std::fs::read)
+        .collect::<Result<_, _>>()
+        .map_err(told)?;
+    let mut options = vec!["--strip-debug".to_owned()];
+    for name in crate::roots::linkable(&archives, b"sharp_")? {
+        options.push(format!("--undefined={}", String::from_utf8_lossy(&name)));
+    }
+    options.extend(crate::image::CALLED.iter().map(|name| format!("--undefined={name}")));
 
     std::fs::create_dir_all(images).map_err(told)?;
     let process = std::process::id();
-    let (start, partial) = (images.join(format!("{name}.{process}.o")), images.join(format!("{name}.{process}.elf")));
+    let (start, partial) = (images.join(format!("{name}.{process}.o")), images.join(format!("{name}.{process}")));
     std::fs::write(&start, crate::llvm::units::start_object(crate::image::SLOT)?).map_err(told)?;
-    let options = roots
-        .iter()
-        .map(|name| format!("--undefined={}", String::from_utf8_lossy(name)))
-        .chain(["--strip-debug".to_owned()])
-        .collect();
     let linked = run_lld(std::slice::from_ref(&start), runtime, libraries, system, &partial, options);
     let _ = std::fs::remove_file(&start);
     linked?;
     std::fs::rename(&partial, &path).map_err(told)?;
-    let listed = images.join(format!("{name}.{process}.names"));
-    std::fs::write(&listed, &now).and_then(|()| std::fs::rename(&listed, &names)).map_err(told)?;
-    // Each image an earlier one or an install that is gone left is of no use once it is old.
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    // The image of an install that is gone has no other owner.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 60 * 60);
     for entry in std::fs::read_dir(images).map_err(told)?.flatten() {
         let is_old = entry.metadata().and_then(|held| held.modified()).is_ok_and(|made| made < old);
-        if is_old && ![&path, &names].contains(&&entry.path()) {
+        if is_old && entry.path() != path {
             let _ = std::fs::remove_file(entry.path());
         }
     }

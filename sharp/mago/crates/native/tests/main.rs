@@ -6267,3 +6267,32 @@ final class Raises
 
     Ok(())
 }
+
+#[test]
+fn a_type_a_file_keeps_is_read_back_as_itself() -> Result<(), Box<dyn std::error::Error>> {
+    let element = mago_native::mir::Element::Mixed;
+    let kinds = [
+        Type::Int,
+        Type::Float,
+        Type::Bool,
+        Type::Object,
+        Type::Text,
+        Type::List(element),
+        Type::Table { text: true, values: element },
+        Type::Async,
+        Type::Mixed,
+        Type::MaybeInt,
+        Type::MaybeFloat,
+        Type::MaybeBool,
+        Type::Array,
+    ];
+    let bytes = bincode::serde::encode_to_vec(kinds, bincode::config::standard())?;
+    let (read, _): ([Type; 13], usize) = bincode::serde::decode_from_slice(&bytes, bincode::config::standard())?;
+
+    assert_eq!(read, kinds);
+    // The number of a function's type or a tuple's is of one run.
+    assert!(bincode::serde::encode_to_vec(Type::Tuple(1), bincode::config::standard()).is_err());
+    assert!(bincode::serde::encode_to_vec(Type::Function(1), bincode::config::standard()).is_err());
+
+    Ok(())
+}

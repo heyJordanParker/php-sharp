@@ -87,7 +87,7 @@ impl Drop for Units {
 }
 
 /// Optimizes the unit `index`, and writes its object.
-fn compile(units: &Units, index: usize, effort: Effort<'_>) -> Result<Written, String> {
+fn compile(units: &Units, index: usize, effort: Effort) -> Result<Written, String> {
     let (_, machine) = machine(effort)?;
     let context = Context::create();
     // SAFETY: the split outlives every unit's thread, and the module joins the context it was read into.
@@ -105,7 +105,7 @@ fn compile(units: &Units, index: usize, effort: Effort<'_>) -> Result<Written, S
 
 /// Optimizes the module, and writes its object. `shows` says whether each of its functions gets a symbol, as the table
 /// of another object names it by.
-fn finished(module: &Module<'_>, machine: &TargetMachine, effort: Effort<'_>, shows: bool) -> Result<Written, String> {
+fn finished(module: &Module<'_>, machine: &TargetMachine, effort: Effort, shows: bool) -> Result<Written, String> {
     module.run_passes(effort.passes(), machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions().filter(|_| shows) {
@@ -131,7 +131,7 @@ fn finished(module: &Module<'_>, machine: &TargetMachine, effort: Effort<'_>, sh
 pub(super) fn write(
     module: Module<'_>,
     listed: &HashMap<String, trace::Listed>,
-    effort: Effort<'_>,
+    effort: Effort,
     object: &Path,
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
@@ -226,7 +226,7 @@ pub(crate) fn start_object(slot: &str) -> Result<Vec<u8>, String> {
 fn table(
     listed: &HashMap<String, trace::Listed>,
     functions: &[trace::Sampled],
-    effort: Effort<'_>,
+    effort: Effort,
 ) -> Result<MemoryBuffer<'static>, String> {
     let (triple, machine) = machine(effort)?;
     let context = Context::create();
@@ -281,7 +281,7 @@ fn write_part(
     program: &Program,
     settings: Option<&[u8]>,
     holds: &Holds<'_>,
-    effort: Effort<'_>,
+    effort: Effort,
     (folder, key): (&Path, &[u8]),
 ) -> Result<Kept, String> {
     let (triple, machine) = machine(effort)?;
@@ -305,27 +305,39 @@ fn write_part(
     Ok(Kept { object, by_name, functions: written.functions, listed: listed.into_iter().collect() })
 }
 
-/// Writes the object of each part whose key `folder` holds none for, and gives the objects of the whole program.
+/// Whether `folder` holds the object of each of the `parts` but those at `except`, and of what they share.
+pub(super) fn holds(parts: &Parts, except: &[usize], folder: &Path) -> bool {
+    let others = parts.parts.iter().enumerate().filter(|(place, _)| !except.contains(place));
+    let keys = others.map(|(_, part)| part.key.to_vec());
+    // What they share has one of two keys, as any of them calls by a name or none does.
+    let shared = [0, 1].map(|by_name| paths(folder, &[parts.shared.as_slice(), &[by_name]].concat()).0.is_file());
+
+    keys.into_iter().all(|key| paths(folder, &key).0.is_file()) && shared.contains(&true)
+}
+
+/// Writes the object of each part whose key `folder` holds none for, and gives the objects of the whole program. What
+/// the parts share is written only where `is_whole` says the program holds the code of every function.
 pub(super) fn write_parts(
     program: &Program,
     settings: Option<&[u8]>,
     parts: &Parts,
-    effort: Effort<'_>,
+    is_whole: bool,
     folder: &Path,
 ) -> Result<Vec<PathBuf>, String> {
+    let effort = Effort::Build;
     std::fs::create_dir_all(folder).map_err(|error| format!("{} could not be made: {error}.", folder.display()))?;
-    let mut all: Vec<Option<Kept>> = parts.parts.iter().map(|(_, key)| kept(folder, key)).collect();
+    let mut all: Vec<Option<Kept>> = parts.parts.iter().map(|part| kept(folder, &part.key)).collect();
     // The longest first, so no thread starts on one when the others are done.
     let mut missing: Vec<usize> = (0..all.len()).filter(|index| all[*index].is_none()).collect();
-    missing.sort_by_key(|index| std::cmp::Reverse(parts.parts[*index].0.len()));
+    missing.sort_by_key(|index| std::cmp::Reverse(parts.parts[*index].functions.len()));
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
     let work = || -> Result<Vec<(usize, Kept)>, String> {
         let mut written = Vec::new();
         while let Some(&index) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (functions, key) = &parts.parts[index];
-            let holds = Holds::Code { parts, functions };
-            written.push((index, write_part(program, settings, &holds, effort, (folder, key))?));
+            let part = &parts.parts[index];
+            let holds = Holds::Code { parts, functions: &part.functions };
+            written.push((index, write_part(program, settings, &holds, effort, (folder, &part.key))?));
         }
 
         Ok(written)
@@ -352,6 +364,7 @@ pub(super) fn write_parts(
     let key = [parts.shared.as_slice(), &[u8::from(by_name)]].concat();
     all.push(match kept(folder, &key) {
         Some(shared) => shared,
+        None if !is_whole => return Err("What the parts share is not written yet.".to_owned()),
         None => write_part(program, settings, &Holds::Shared { parts, by_name }, effort, (folder, &key))?,
     });
     let mut objects: Vec<PathBuf> = all.iter().map(|part| part.object.clone()).collect();
@@ -362,7 +375,7 @@ pub(super) fn write_parts(
 }
 
 /// Writes the object of the trace table of all the parts.
-fn write_table(all: &mut [Kept], effort: Effort<'_>, folder: &Path) -> Result<PathBuf, String> {
+fn write_table(all: &mut [Kept], effort: Effort, folder: &Path) -> Result<PathBuf, String> {
     let mut said = Vec::new();
     for part in all.iter() {
         said.extend(part.object.as_os_str().as_encoded_bytes());

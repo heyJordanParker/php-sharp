@@ -33,6 +33,7 @@ use super::names_self;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
+use crate::fixed::FixedBytes;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -46,10 +47,12 @@ const FACTS: [&str; 4] = ["methodIsStatic", "methodIsVirtual", "methodIsAbstract
 
 /// A method a class declares.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Method {
     pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
-    pub(super) visibility: &'static [u8],
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::bytes"))]
+    pub(super) visibility: FixedBytes,
     /// Whether it is static, virtual, abstract and an override, in [`FACTS`]' order.
     facts: [bool; 4],
     returns: Typed,
@@ -59,6 +62,7 @@ pub(super) struct Method {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Parameter {
     pub(super) name: Vec<u8>,
     kind: Typed,
@@ -68,6 +72,7 @@ pub(super) struct Parameter {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Typed {
     /// A type named by the text of its class value: one that names no type parameter.
     Named(Vec<u8>),

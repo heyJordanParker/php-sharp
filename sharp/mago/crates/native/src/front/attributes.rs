@@ -31,6 +31,7 @@ use super::members::thrown;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
+use crate::fixed::FixedText;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -41,9 +42,11 @@ const ATTRIBUTE_DATA: &str = "attributeData";
 
 /// The attributes written on one declaration.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct Attributed {
     /// The declaration as the library names it: `class`, `property`, `constant`, `method` or `parameter`.
-    kind: &'static str,
+    #[cfg_attr(feature = "llvm", serde(with = "crate::fixed::text"))]
+    kind: FixedText,
     /// The member's name, or a parameter's method's, and empty for a class.
     name: Vec<u8>,
     /// A parameter's position, and 0 otherwise.
@@ -53,6 +56,7 @@ pub(super) struct Attributed {
 
 /// One attribute, as written.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 struct Written {
     /// The attribute's class, by its whole name as it is written.
     class: Vec<u8>,
@@ -61,6 +65,7 @@ struct Written {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "llvm", derive(serde::Serialize, serde::Deserialize))]
 enum Value {
     Null,
     Bool(bool),

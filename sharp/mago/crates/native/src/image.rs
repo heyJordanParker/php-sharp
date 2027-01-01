@@ -1,5 +1,5 @@
-//! Links a program for Linux onto an image of the runtime. The image is an executable lld links once, which holds what
-//! programs ask of the runtime and calls the program's `main` through a slot. A build copies it and lays the program's objects after
+//! Links a program for Linux onto an image of the runtime. The image is an executable lld links once, which holds all
+//! of the runtime and calls the program's `main` through a slot. A build copies it and lays the program's objects after
 //! it, so its time follows from the program alone and not from the runtime, which is many times its size.
 //!
 //! It knows what the objects of this compiler hold and nothing more. Anything else is an error, and its caller then
@@ -37,6 +37,40 @@ const ADDRESS_SIGNIFICANCE: u32 = 0x6fff_4c03;
 
 /// The slot of the image that holds the address of the program's `main`.
 pub(crate) const SLOT: &str = "sharp_program";
+
+/// The functions of C that LLVM may call for an operation, which the image holds beside the runtime's own.
+pub(crate) const CALLED: &[&str] = &[
+    "calloc",
+    "free",
+    "malloc",
+    "realloc",
+    "memcpy",
+    "memmove",
+    "memset",
+    "memcmp",
+    "bcmp",
+    "strlen",
+    "fmod",
+    "pow",
+    "sqrt",
+    "floor",
+    "ceil",
+    "round",
+    "trunc",
+    "rint",
+    "nearbyint",
+    "exp",
+    "exp2",
+    "log",
+    "log2",
+    "log10",
+    "sin",
+    "cos",
+    "fmin",
+    "fmax",
+    "fabs",
+    "__tls_get_addr",
+];
 
 type Header = elf::FileHeader64<LittleEndian>;
 type Segment = elf::ProgramHeader64<LittleEndian>;
@@ -503,21 +537,17 @@ fn frames(image: &Image, program: &Program<'_>, address: u64) -> Result<Vec<u8>,
     Ok(written)
 }
 
-/// Links `objects` into `executable`, onto the image `image` gives for the symbols they ask of the runtime.
+/// Links `objects` onto the image at `image` into `executable`.
 ///
 /// # Errors
 ///
 /// Returns what the objects or the image hold that this does not know, and the error of reading or writing a file.
-pub(crate) fn link(
-    objects: &[PathBuf],
-    image: impl FnOnce(&BTreeSet<Vec<u8>>) -> Result<PathBuf, String>,
-    executable: &Path,
-) -> Result<(), String> {
+pub(crate) fn link(objects: &[PathBuf], image: &Path, executable: &Path) -> Result<(), String> {
+    let image = Image::read(image)?;
     let objects: Vec<Vec<u8>> =
         objects.iter().map(std::fs::read).collect::<Result<_, _>>().map_err(|error| error.to_string())?;
     let mut program = Program::read(&objects)?;
     let asked = asked(&program);
-    let image = Image::read(&image(&asked)?)?;
     let exported = exported(&image, &asked)?;
 
     // The program starts on a page of its own past what the image holds in the file and in memory, and holds its

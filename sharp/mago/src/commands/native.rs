@@ -17,6 +17,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::Status;
 use mago_database::project::this_platform;
@@ -30,6 +31,10 @@ use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
 use mago_native::llvm::Effort;
+use mago_native::order::Owner;
+use mago_native::parts::Parts;
+use mago_native::record::Compiled;
+use mago_native::record::Declares;
 use mago_orchestrator::OrchestratorError;
 use mago_orchestrator::service::phase::Phase;
 use mago_reporting::IssueCollection;
@@ -54,6 +59,8 @@ use crate::consts::BUILD_ID;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
 use mago_server::Server;
+
+mod again;
 
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
@@ -96,8 +103,9 @@ pub struct NativeCommand {
     #[arg(long)]
     pub quick: bool,
 
-    /// The file that says what the executable was compiled from, so a compile of the same writes nothing.
-    #[arg(skip)]
+    /// The file that says what the executable was compiled from, so a compile of the same writes nothing and one after an
+    /// edit compiles the edited files alone.
+    #[arg(long)]
     pub record: Option<PathBuf>,
 }
 
@@ -123,9 +131,17 @@ impl NativeCommand {
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
         let mut server = match server {
             Some(server) => server,
-            None => restored_server(&configuration, &orchestrator, None)?.0,
+            None => {
+                let mut server = restored_server(&configuration, &orchestrator, None)?.0;
+                if self.record.is_some() {
+                    server.analyze_changed()?;
+                }
+
+                server
+            }
         };
-        let inputs = self.record.is_some().then(|| self.inputs(server.database(), &configuration)).transpose()?;
+        let (others, inputs) =
+            self.record.is_some().then(|| self.inputs(server.database(), &configuration)).transpose()?.unzip();
         if let (Some(record), Some(inputs)) = (&self.record, &inputs)
             && is_current(record, inputs, &self.executable)
         {
@@ -134,91 +150,38 @@ impl NativeCommand {
 
             return Ok(ExitCode::SUCCESS);
         }
-        compile_library(server.database_mut(), self.tests, self.host.is_some());
-        let database = server.database();
-        // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
-        // with each method and property hook the file's statements may run by name.
-        let mut hosted = Vec::new();
-        if let Some(host) = &self.host {
-            let Some(file) = database.files().find(|file| file.name.as_ref() == host.as_bytes()) else {
-                return Ok(refuse(&format!("{host} is no file of the project's `app/`.")));
-            };
-            hosted = hosted_calls(&file);
-            let entry = database.files().find(|file| file.is_standard_library && file.name.ends_with(HOST_PROGRAM));
-            self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
-        }
-        let has_packages = database.files().any(|file| file.file_type == FileType::Vendored);
-        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
-        let libraries: Vec<Library> = Library::ALL
-            .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
-            .collect();
-        // The packages the project installs, which the PHP compiler writes for each class the program names.
-        let packages: Vec<(String, Vec<u8>)> = database
-            .files()
-            .filter(|file| {
-                file.name.ends_with(b".php") && (file.file_type == FileType::Vendored || file.name.starts_with(b"app/"))
-            })
-            .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
-            .collect();
-        server.analyze_changed()?;
-        read.end();
-        let lowering = Phase::start("native lowering");
-        let sources =
-            |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
-        let effects = server.effects();
-        let answer = |question: &Question, checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
-            Ok::<_, front::Unsupported>(match question {
-                Question::Declares => Answer::Declares(
-                    front::declare(checked, codebase, self.tests, effects)?,
-                    front::bindings(checked, codebase, self.tests)?,
-                ),
-                Question::Lowers(tables) => Answer::Lowers(front::lower(checked, codebase, tables)?),
-            })
-        };
-        let lowered = server.with_checked_programs(sources, configuration.stack_size, answer, |ask| {
-            self.lower(ask, &packages, &hosted)
-        })??;
-        let mut program = match lowered {
-            Ok(program) => program,
-            Err(code) => return Ok(code),
-        };
-        // A program of a project with packages starts as PHP's command line where its name is `php`, which its packages
-        // start to run their own code.
-        if self.answers_php
-            && has_packages
-            && let Some(main) = program.functions.get_mut(program.main.0)
-        {
-            let asks = mago_native::mir::Expression::Runtime(
-                "sharp_php_command_line",
-                mago_native::mir::Type::Bool,
-                Vec::new(),
-            );
-            main.body.insert(0, mago_native::mir::Statement::Evaluate(asks));
-        }
-        lowering.end();
-        let object_phase = Phase::start("native object");
+        let images = mago_sharp_lean::cache_root(&configuration.environment).ok().map(|cache| cache.join("native"));
         let system = if cfg!(target_os = "macos") {
-            System::MacOs { sdk: self.system }
+            System::MacOs { sdk: self.system.clone() }
         } else {
-            System::Musl { libraries: self.system }
+            System::Musl { libraries: self.system.clone() }
         };
-        let object = self.executable.with_extension("o");
         // A program nobody keeps a record of is written once, so its objects go once it is linked.
         let kept = self.record.as_ref().map(|record| record.with_file_name("objects"));
         let objects = kept.clone().unwrap_or_else(|| self.executable.with_extension("objects"));
-        let effort =
-            if self.quick { Effort::Build { objects: &objects, compiler: &BUILD_ID } } else { Effort::Publish };
-        let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, effort, &object)
-        } else {
-            mago_native::llvm::write_object(&program, effort, &object)
+        let again = match (&self.record, others) {
+            (Some(record), Some(others)) => {
+                let entry = self.program.as_deref();
+                again::compile(&server, &configuration, (others, entry), record, &objects)
+                    .inspect_err(|why| tracing::debug!("Compiles the whole program, since {why}."))
+                    .ok()
+            }
+            _ => None,
         };
-        object_phase.end();
+        let (written, libraries) = match again {
+            Some((written, libraries)) => {
+                read.end();
+
+                (Ok(written), libraries)
+            }
+            None => match self.compile_whole(&mut server, &configuration, read, others, &objects)? {
+                Ok(written) => written,
+                Err(code) => return Ok(code),
+            },
+        };
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let link = Phase::start("native link");
-        let images = mago_sharp_lean::cache_root(&configuration.environment).ok().map(|cache| cache.join("native"));
         let linked = written.and_then(|objects| {
             let (runtime, executable) = (&self.runtime, &self.executable);
             match images.as_deref().filter(|_| self.quick) {
@@ -249,9 +212,114 @@ impl NativeCommand {
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
 
+    /// Compiles every file of the program, and gives its objects, which a build keeps in the folder `objects`, and the
+    /// libraries it links, or the code of a refusal that was printed.
+    fn compile_whole(
+        &mut self,
+        server: &mut Server,
+        configuration: &Configuration,
+        read: Phase,
+        others: Option<[u8; 16]>,
+        objects: &Path,
+    ) -> Result<Result<Written, ExitCode>, Error> {
+        let mut recorded = None;
+        let named = compile_library(server.database_mut(), self.tests, self.host.is_some());
+        if let Some(others) = others {
+            recorded = again::inputs(server, others, named);
+        }
+        let database = server.database();
+        // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
+        // with each method and property hook the file's statements may run by name.
+        let mut hosted = Vec::new();
+        if let Some(host) = &self.host {
+            let Some(file) = database.files().find(|file| file.name.as_ref() == host.as_bytes()) else {
+                return Ok(Err(refuse(&format!("{host} is no file of the project's `app/`."))));
+            };
+            hosted = hosted_calls(&file);
+            let entry = database.files().find(|file| file.is_standard_library && file.name.ends_with(HOST_PROGRAM));
+            self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
+        }
+        let has_packages = database.files().any(|file| file.file_type == FileType::Vendored);
+        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
+        let libraries: Vec<Library> = Library::ALL
+            .into_iter()
+            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
+            .collect();
+        // The packages the project installs, which the PHP compiler writes for each class the program names.
+        let packages: Vec<(String, Vec<u8>)> = database
+            .files()
+            .filter(|file| {
+                file.name.ends_with(b".php") && (file.file_type == FileType::Vendored || file.name.starts_with(b"app/"))
+            })
+            .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
+            .collect();
+        server.analyze_changed()?;
+        read.end();
+        let lowering = Phase::start("native lowering");
+        let sources =
+            |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
+        let effects = server.effects();
+        let recording = recorded.is_some();
+        let answer = |question: &Question, checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
+            Ok::<_, front::Unsupported>(match question {
+                Question::Declares => {
+                    let declared = front::declare(checked, codebase, self.tests, effects)?;
+                    let bound = front::bindings(checked, codebase, self.tests)?;
+                    let kept = recording.then(|| Declares::of(&declared, &bound)).flatten();
+
+                    Answer::Declares(Declaring { file: checked.file().name.to_vec(), declared, bound, kept })
+                }
+                Question::Lowers(tables) => Answer::Lowers(front::lower(checked, codebase, tables)?),
+            })
+        };
+        let lowered = server.with_checked_programs(sources, configuration.stack_size, answer, |ask| {
+            self.lower(ask, &packages, &hosted)
+        })??;
+        let Whole { mut program, owners, recorded: lowered } = match lowered {
+            Ok(program) => program,
+            Err(code) => return Ok(Err(code)),
+        };
+        // A program of a project with packages starts as PHP's command line where its name is `php`, which its packages
+        // start to run their own code.
+        if self.answers_php
+            && has_packages
+            && let Some(main) = program.functions.get_mut(program.main.0)
+        {
+            let asks = mago_native::mir::Expression::Runtime(
+                "sharp_php_command_line",
+                mago_native::mir::Type::Bool,
+                Vec::new(),
+            );
+            main.body.insert(0, mago_native::mir::Statement::Evaluate(asks));
+        }
+        lowering.end();
+        let object_phase = Phase::start("native object");
+        let effort = if self.quick { Effort::Build } else { Effort::Publish };
+        let object = self.executable.with_extension("o");
+        let serves = mago_native::web::serves(&program);
+        let settings = serves.then(|| serde_json::to_vec(&configuration.server)).transpose()?;
+        let parts = if self.quick { Parts::of(&program, settings.as_deref(), &BUILD_ID, &owners) } else { None };
+        let written = match (&parts, settings.as_deref()) {
+            (Some(parts), settings) => std::thread::scope(|scope| {
+                if let (Some(record), Some(inputs), Some(lowered), None) = (&self.record, recorded, lowered, settings) {
+                    let (program, owners) = (&program, &owners);
+                    scope.spawn(move || again::write(record, inputs, program, lowered, owners, parts));
+                }
+
+                mago_native::llvm::write_parts(&program, settings, parts, true, objects)
+            }),
+            (None, Some(settings)) => mago_native::llvm::write_web_object(&program, settings, effort, &object),
+            (None, None) => mago_native::llvm::write_object(&program, effort, &object),
+        };
+        object_phase.end();
+
+        Ok(Ok((written, libraries)))
+    }
+
     /// The hash of all the executable comes from: this compiler, the libraries it links, the settings, and each file of the
-    /// project and of the standard library with its bytes.
-    fn inputs(&self, database: &Database<'_>, configuration: &Configuration) -> Result<[u8; 16], Error> {
+    /// project and of the standard library with its bytes. Before it, the hash of all of that but the bytes of the app's
+    /// own files.
+    fn inputs(&self, database: &Database<'_>, configuration: &Configuration) -> Result<([u8; 16], [u8; 16]), Error> {
         let mut inputs = BUILD_ID.to_vec();
         inputs.extend(configuration_hash(configuration));
         inputs.extend(serde_json::to_vec(&configuration.server)?);
@@ -263,13 +331,20 @@ impl NativeCommand {
         inputs.extend(format!("{:?}{}{}", self.program, self.quick, self.answers_php).into_bytes());
         let mut files: Vec<Arc<File>> = database.files().filter(|file| file.file_type != FileType::Builtin).collect();
         files.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        let mut others = inputs.clone();
         for file in files {
-            inputs.extend_from_slice(&file.name);
-            inputs.push(0);
-            inputs.extend(file.source_hash());
+            for held in [&mut inputs, &mut others] {
+                held.extend_from_slice(&file.name);
+                held.push(0);
+            }
+            let hash = file.source_hash();
+            inputs.extend(hash);
+            if !again::is_source(&file) {
+                others.extend(hash);
+            }
         }
 
-        Ok(unit::source_hash(&inputs))
+        Ok((unit::source_hash(&others), unit::source_hash(&inputs)))
     }
 
     /// Lowers the files `ask` asks, with the `packages` they name and what a host's file calls, or refuses with what it
@@ -279,14 +354,19 @@ impl NativeCommand {
         ask: &mut Ask<'_>,
         packages: &[(String, Vec<u8>)],
         hosted: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<Result<mago_native::mir::Program, ExitCode>, Error> {
+    ) -> Result<Result<Whole, ExitCode>, Error> {
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
+        let mut recorded = Some(Vec::new());
         for file in ask(Question::Declares)? {
             match file {
-                Ok(Ok(Answer::Declares(classes, bound))) => {
-                    declared.extend(classes);
-                    bindings.extend(bound);
+                Ok(Ok(Answer::Declares(file))) => {
+                    declared.extend(file.declared);
+                    bindings.extend(file.bound);
+                    match (&mut recorded, file.kept) {
+                        (Some(recorded), Some(kept)) => recorded.push((file.file, kept)),
+                        _ => recorded = None,
+                    }
                 }
                 Ok(Ok(Answer::Lowers(_))) => {}
                 Ok(Err(unsupported)) => return Ok(Err(refuse(&unsupported.to_string()))),
@@ -315,8 +395,8 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = 'program: loop {
-            let (program, plain, children, interfaces, made) = loop {
+        let (program, owners, recorded) = 'program: loop {
+            let (program, owners, plain, children, interfaces, made, lowered) = loop {
                 let tables = front::Tables::new(
                     declared.clone(),
                     &used,
@@ -330,16 +410,18 @@ impl NativeCommand {
                     Ok(tables) => Arc::new(tables),
                     Err(message) => return Ok(Err(refuse(&message))),
                 };
-                let mut functions = Vec::new();
+                let mut files = Vec::new();
+                let mut used_by_file = Vec::new();
                 let mut plain = BTreeSet::new();
                 let mut found = used.clone();
                 for file in ask(Question::Lowers(Arc::clone(&tables)))? {
                     match file {
                         Ok(Ok(Answer::Declares(..))) => {}
                         Ok(Ok(Answer::Lowers(lowered))) => {
-                            functions.extend(lowered.functions);
-                            found.extend(lowered.used);
-                            plain.extend(lowered.plain);
+                            used_by_file.push(lowered.used.clone());
+                            found.extend(lowered.used.iter().cloned());
+                            plain.extend(lowered.plain.iter().cloned());
+                            files.push(lowered);
                         }
                         Ok(Err(unsupported)) => return Ok(Err(refuse(&unsupported.to_string()))),
                         Err(issues) => return Ok(Err(refuse_all(&issues))),
@@ -348,8 +430,8 @@ impl NativeCommand {
                 if found == used {
                     let (mut children, interfaces, mut made) =
                         (tables.plain_children(), tables.plain_interfaces(), tables.plain_made());
-                    let program = tables.program(functions, (&mut children, &mut made));
-                    break (program, plain, children, interfaces, made);
+                    let (program, owners) = tables.program(files, (&mut children, &mut made));
+                    break (program, owners, plain, children, interfaces, made, (tables, used_by_file));
                 }
                 if found.len() > SPECIALIZATIONS {
                     return Ok(Err(refuse(
@@ -361,7 +443,16 @@ impl NativeCommand {
 
             let includes = front::includes_files(&used);
             break if plain.is_empty() && !includes {
-                program
+                // A program without the packages' own code is one whose files a later compile can lower alone.
+                let (tables, used_by_file) = lowered;
+                let recorded = recorded.map(|recorded| {
+                    let files = recorded.into_iter().zip(used_by_file);
+                    let files = files.map(|((name, declares), used)| Compiled { name, declares, used }).collect();
+
+                    Lowering { tables, files, used }
+                });
+
+                (program, owners, recorded)
             } else {
                 let stubs: Vec<(String, Vec<u8>)> = children
                     .iter()
@@ -404,7 +495,7 @@ impl NativeCommand {
                             .into_iter()
                             .filter(|held| includes || linked.made_by_name.contains(&held.name))
                             .collect();
-                        mago_native::package::join(
+                        let program = mago_native::package::join(
                             program,
                             linked.classes,
                             linked.functions,
@@ -412,14 +503,16 @@ impl NativeCommand {
                             &children,
                             &interfaces,
                             &made,
-                        )
+                        );
+
+                        (program, owners, None)
                     }
                     Err(unsupported) => return Ok(Err(refuse(&unsupported.to_string()))),
                 }
             };
         };
 
-        Ok(Ok(program))
+        Ok(Ok(Whole { program, owners, recorded }))
     }
 }
 
@@ -445,9 +538,35 @@ enum Question {
     Lowers(Arc<front::Tables>),
 }
 
+/// The objects of a program, or why they could not be written, and the libraries it links.
+type Written = (Result<Vec<PathBuf>, String>, Vec<Library>);
+
+/// A program lowered from all its files, with the file of the app that each function is of, and what a later compile of
+/// one file starts from where it can.
+struct Whole {
+    program: mago_native::mir::Program,
+    owners: Vec<Owner>,
+    recorded: Option<Lowering>,
+}
+
+/// What the files of a program were lowered over, and what each declares and uses.
+struct Lowering {
+    tables: Arc<front::Tables>,
+    files: Vec<Compiled>,
+    used: BTreeSet<front::Specialization>,
+}
+
+/// What a file declares and binds, with the bytes a later compile compares it by.
+struct Declaring {
+    file: Vec<u8>,
+    declared: Vec<front::Declared>,
+    bound: Vec<front::Bound>,
+    kept: Option<Declares>,
+}
+
 /// What a file answers to a [`Question`].
 enum Answer {
-    Declares(Vec<front::Declared>, Vec<front::Bound>),
+    Declares(Declaring),
     Lowers(front::Lowered),
 }
 
@@ -651,18 +770,23 @@ pub(crate) fn compile_into(
 
 /// Whether a file of the project or of its packages names one of `functions`, as code or in a string.
 fn names_one_of(database: &Database<'_>, functions: &str) -> bool {
+    database.files().any(|file| file_names_one_of(&file, functions))
+}
+
+/// Whether the file is one of the project or of its packages and names one of `functions`.
+fn file_names_one_of(file: &File, functions: &str) -> bool {
+    if file.is_standard_library || file.file_type == FileType::Builtin {
+        return false;
+    }
     let names: Vec<&[u8]> = functions.lines().map(str::as_bytes).collect();
+    let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
 
-    database.files().filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin).any(|file| {
-        let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
-
-        words.any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
-    })
+    words.any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
 }
 
 /// The standard library's classes the program names: each one the app calls a static method of or reads a member of,
 /// each one it makes, and each one a class of it names after `:`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Named {
     called: BTreeSet<Vec<u8>>,
     made: BTreeSet<Vec<u8>>,
@@ -676,6 +800,18 @@ struct Named {
 }
 
 impl Named {
+    /// What a file of the app names.
+    fn of(file: &File, app: &NamespaceClasses) -> Self {
+        let mut named = Self::default();
+        named.read(file, true, app);
+
+        named
+    }
+
+    fn hash(&self) -> [u8; 16] {
+        unit::source_hash(format!("{self:?}").as_bytes())
+    }
+
     /// Reads each of `files`, with whether it is read as a file of the app.
     fn read_all<'file>(&mut self, files: impl ParallelIterator<Item = (&'file File, bool)>, app: &NamespaceClasses) {
         let found = files
@@ -1015,7 +1151,7 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
-fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
+fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> NamedByApp {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -1029,8 +1165,20 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         .flat_map_iter(|file| declared_classes(file))
         .map(|name| (name, true))
         .collect();
-    let app = NamespaceClasses::new(declared);
-    named.read_all(sources.par_iter().map(|file| (&**file, true)), &app);
+    let app = NamespaceClasses::new(declared.iter().cloned());
+    let by_file: Vec<([u8; 16], Named)> = sources
+        .par_iter()
+        .map(|file| {
+            let named = Named::of(file, &app);
+
+            (named.hash(), named)
+        })
+        .collect();
+    let mut by_app = NamedByApp { classes: declared.into_iter().map(|(name, _)| name).collect(), files: Vec::new() };
+    for (file, (hash, found)) in sources.iter().zip(by_file) {
+        by_app.files.push((file.id, hash));
+        named.extend(found);
+    }
     if tests {
         // A check of a comparison calls `Expectations`, which no code writes, and it writes each value with `Json`.
         named.called.extend([b"sharp\\internal\\expectations".to_vec(), b"sharp\\encoding\\json".to_vec()]);
@@ -1111,6 +1259,14 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         file.file_type = FileType::Host;
         database.add(file);
     }
+
+    by_app
+}
+
+/// The full name of each class of the app, and the hash of what each file of the app names of the standard library.
+struct NamedByApp {
+    classes: Vec<Vec<u8>>,
+    files: Vec<(FileId, [u8; 16])>,
 }
 
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.

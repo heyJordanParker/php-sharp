@@ -2115,16 +2115,54 @@ impl IncrementalAnalysisService {
         let Ok(tree) = objects.read_tree(root) else {
             return Ok(false);
         };
-        let Some(bytes) = tree.get(STATE).and_then(|(_, id)| objects.read_blob(id).ok()) else {
-            return Ok(false);
+        let named: Vec<(Vec<u8>, ObjectId)> = tree
+            .iter()
+            .filter(|(name, ..)| {
+                ![
+                    STATE,
+                    REST,
+                    REFERENCES,
+                    HOSTED,
+                    HOSTED_STALE,
+                    EFFECT_SUMMARIES,
+                    EFFECTS,
+                    EFFECT_GROUPS,
+                    REACH,
+                    USE_FINDINGS,
+                    REACHED_FILES,
+                    CHECKED_LAWS,
+                ]
+                .contains(name)
+            })
+            .map(|(name, _, id)| (name.to_vec(), id))
+            .collect();
+        // Each of them takes as long as the rest together, and none needs another.
+        let blob = |name: &[u8]| tree.get(name).and_then(|(_, id)| objects.read_blob(id).ok());
+        let read_state = || {
+            let bytes = blob(STATE)?;
+
+            decode_part::<Persisted<'static>>(bytes.strip_prefix(key)?).ok()
         };
-        let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
-            return Ok(false);
+        let read_rest = || decode_part::<CodebaseMetadata>(&blob(REST)?).ok();
+        let read_references = || decode_part::<ReferenceGraphs<'static>>(&blob(REFERENCES)?).ok();
+        let read_prelude = || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok();
+        let read_parts = || {
+            named
+                .into_par_iter()
+                .map(|(name, id)| {
+                    let bytes = objects.read_blob(id).ok()?;
+                    let blob = decode_part::<PartBlob>(&bytes).ok()?;
+
+                    Some((name, id, blob))
+                })
+                .collect::<Option<Vec<_>>>()
         };
-        let Some(Ok(rest)) = tree
-            .get(REST)
-            .and_then(|(_, id)| objects.read_blob(id).ok())
-            .map(|bytes| decode_part::<CodebaseMetadata>(&bytes))
+        let ((state, rest), (references, (prelude, parts))) = rayon::join(
+            || rayon::join(read_state, read_rest),
+            || rayon::join(read_references, || rayon::join(read_prelude, read_parts)),
+        );
+        let (Some(state), Some(rest), Some(references), Some(prelude), Some(parts)) =
+            (state, rest, references, prelude, parts)
         else {
             return Ok(false);
         };
@@ -2132,11 +2170,7 @@ impl IncrementalAnalysisService {
         if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
             return Ok(false);
         }
-        let Some((references_id, Ok(references))) = tree
-            .get(REFERENCES)
-            .and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?)))
-            .map(|(id, bytes)| (id, decode_part::<ReferenceGraphs<'static>>(&bytes)))
-        else {
+        let Some((_, references_id)) = tree.get(REFERENCES) else {
             return Ok(false);
         };
         let project = hosts.and_then(|hosts| {
@@ -2161,39 +2195,6 @@ impl IncrementalAnalysisService {
             .reached_files
             .zip(tree.get(REACHED_FILES))
             .map(|(name, (_, reached))| (ObjectId::from_bytes(name), reached));
-        let named: Vec<(Vec<u8>, ObjectId)> = tree
-            .iter()
-            .filter(|(name, ..)| {
-                ![
-                    STATE,
-                    REST,
-                    REFERENCES,
-                    HOSTED,
-                    HOSTED_STALE,
-                    EFFECT_SUMMARIES,
-                    EFFECTS,
-                    EFFECT_GROUPS,
-                    REACH,
-                    USE_FINDINGS,
-                    REACHED_FILES,
-                    CHECKED_LAWS,
-                ]
-                .contains(name)
-            })
-            .map(|(name, _, id)| (name.to_vec(), id))
-            .collect();
-        let Some(parts) = named
-            .into_par_iter()
-            .map(|(name, id)| {
-                let bytes = objects.read_blob(id).ok()?;
-                let blob = decode_part::<PartBlob>(&bytes).ok()?;
-
-                Some((name, id, blob))
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(false);
-        };
         let mut autoloaded = Vec::with_capacity(state.autoloaded.files.len());
         for served in &state.autoloaded.files {
             let recorded = Some((served.status, served.source_hash, state.autoloaded.marker));
@@ -2264,9 +2265,6 @@ impl IncrementalAnalysisService {
         self.last_change = None;
         self.hosted_alone = hosted_alone;
         self.file_states = file_states;
-        let Ok(prelude) = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES) else {
-            return Ok(false);
-        };
         self.prelude_entries = prelude.shared_entries();
         let mut codebase = rest;
         codebase.join(std::iter::once(prelude).chain(joined));
