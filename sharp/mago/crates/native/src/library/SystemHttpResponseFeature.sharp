@@ -4,6 +4,7 @@ import Sharp.Internal;
 
 extern Internal.requestMethod uses any;
 extern Internal.requestUrl uses any;
+extern Internal.requestHeaders uses any;
 extern Internal.requestBody uses any;
 extern Internal.requestRemoteAddress uses any;
 extern Internal.requestHost uses any;
@@ -70,7 +71,7 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
                 host: Internal.requestHost(),
             );
 
-        request.headers.receive();
+        request.headers.receive(Internal.requestHeaders());
 
         return new HttpContext(request, new HttpResponseWriter(feature));
     }

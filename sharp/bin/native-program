@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web routes statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -14800,6 +14800,203 @@ echo "The native test program's lines ran as expected."
 
 # The tests of a new web project run natively: a test asks the front controller for its page, and the program writes
 # only its test lines.
+# A request takes the first route its path and its method fit, wherever it stands among the others, and each route reads
+# its values. The headers a request came with are read by any spelling of their name.
+routes() {
+cd "$project"
+"$sharp" new web many-routes
+cd many-routes
+rm -r app tests
+mkdir -p app
+cat > app/None.sharp <<'SHARP'
+namespace App;
+
+internal struct None
+{
+    internal None() {}
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal struct Item
+{
+    public int id { get; }
+
+    public string? note { get; }
+
+    public Item(int id, string? note = null)
+    {
+        this.id = id;
+        this.note = note;
+    }
+}
+SHARP
+cat > app/File.sharp <<'SHARP'
+namespace App;
+
+internal struct File
+{
+    public string path { get; }
+
+    public File(string path)
+    {
+        this.path = path;
+    }
+}
+SHARP
+cat > app/Page.sharp <<'SHARP'
+namespace App;
+
+internal struct Page
+{
+    public int? page { get; }
+
+    public Page(int? page)
+    {
+        this.page = page;
+    }
+}
+SHARP
+cat > app/Paths.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.RoutePath;
+
+internal static class Paths
+{
+    internal static RoutePath<None> home { get; } = new RoutePath<None>("/");
+
+    internal static RoutePath<None> plain { get; } = new RoutePath<None>("/plain");
+
+    internal static RoutePath<Item> item { get; } = new RoutePath<Item>("/items/{id}");
+
+    internal static RoutePath<Item> items { get; } = new RoutePath<Item>("/items");
+
+    internal static RoutePath<File> file { get; } = new RoutePath<File>("/files/{**path}");
+
+    internal static RoutePath<Page> pages { get; } = new RoutePath<Page>("/pages/{page?}");
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(Paths.home, this.home)
+            .get(Paths.plain, (HttpContext c, None route) => HttpResponse.text("plain"))
+            .post(Paths.plain, this.added, disableAntiforgery: true)
+            .get(Paths.item, this.item)
+            .delete(Paths.item, (HttpContext c, Item route) => HttpResponse.text(`gone ${route.id}`), [:], true)
+            .post(Paths.items, this.item)
+            .get(Paths.file, (HttpContext c, File route) => HttpResponse.text(`file [${route.path}]`))
+            .get(Paths.pages, (HttpContext c, Page route) => HttpResponse.text(`page ${route.page ?? 0}`))
+            .get(new RoutePath<Item>("/fixed/{id}"), this.item, ["note": "set"])
+            .map([HttpMethod.Put, HttpMethod.Patch], Paths.plain, this.home, [:], true)
+            .group(
+                "/in",
+                (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => next(c),
+                (Routes inner) => {
+                    inner
+                        .get(new RoutePath<None>("/in/one"), (HttpContext c, None route) => HttpResponse.text("one"))
+                        .get(new RoutePath<Item>("/in/{id}"), (HttpContext c, Item route) => HttpResponse.text(
+                            `in ${route.id}`,
+                        ));
+                },
+            )
+            .get(new RoutePath<None>("/plain"), (HttpContext c, None route) => HttpResponse.text("never"))
+            .get(new RoutePath<None>("/last"), this.headers);
+    }
+
+    private HttpResponse home(HttpContext context, None route) => HttpResponse.text("home");
+
+    private HttpResponse added(HttpContext context, None route) => HttpResponse.text("added", 201);
+
+    private HttpResponse item(HttpContext context, Item route) => HttpResponse.text(
+        `item ${route.id} ${route.note ?? "none"}`,
+    );
+
+    private HttpResponse headers(HttpContext context, None route)
+    {
+        const headers = context.request.headers;
+        List<string> names = [];
+        for (const [name, value] of headers) {
+            if (name.startsWith("x-")) {
+                names.add(`${name}=${value}`);
+            }
+        }
+        const cookie = context.request.cookies["b"] ?? "none";
+
+        return HttpResponse.text(`${headers["X-One"] ?? ""} ${headers["x-none"] is null} ${cookie} ${names.join("|")}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/many" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+cd "$project"
+mkfifo many-address
+"$project/many" --listen 127.0.0.1:0 > many-address &
+server=$!
+read -r -t 30 _ _ _ address < many-address
+local asked answers=""
+for asked in "GET /" "GET /plain" "GET /plain?x=1" "GET /plain/" "POST /plain" "PATCH /plain" "DELETE /plain" \
+  "GET /items/7" "GET /items/7?note=hi" "GET /items/x" "DELETE /items/7" "PUT /items/7" "GET /items" "GET /files/a/b" \
+  "GET /files" "GET /files/" "GET /filesystem" "GET /pages" "GET /pages/3" "GET /pages/3/4" "GET /fixed/5" \
+  "GET /in/one" "GET /in/4" "POST /in/4" "GET /in/x" "GET /in" "GET /none" "GET /last"; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --request "${asked% *}" \
+    --write-out ' %{http_code}' --header 'X-ONE: first' --header 'x-two: a' --header 'X-Two: b' \
+    --header 'Cookie: a=1; b=two' "${address%/}${asked#* }")"
+  answers+="$asked:$output"$'\n'
+done
+answers+="JSON:$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' \
+  --header 'Content-Type: application/json' --data '{"id":9,"note":"posted"}' "${address%/}/items")"
+kill "$server"
+wait "$server"
+expected='GET /:home 200
+GET /plain:plain 200
+GET /plain?x=1:plain 200
+GET /plain/: 404
+POST /plain:added 201
+PATCH /plain:home 200
+DELETE /plain: 405
+GET /items/7:item 7 none 200
+GET /items/7?note=hi:item 7 hi 200
+GET /items/x: 404
+DELETE /items/7:gone 7 200
+PUT /items/7: 405
+GET /items: 405
+GET /files/a/b:file [a/b] 200
+GET /files:file [] 200
+GET /files/:file [] 200
+GET /filesystem: 404
+GET /pages:page 0 200
+GET /pages/3:page 3 200
+GET /pages/3/4: 404
+GET /fixed/5:item 5 set 200
+GET /in/one:one 200
+GET /in/4:in 4 200
+POST /in/4: 405
+GET /in/x: 404
+GET /in: 404
+GET /none: 404
+GET /last:first true two x-one=first|x-two=a, b 200
+JSON:item 9 posted 200'
+if [[ $answers != "$expected" ]]; then
+  echo "The native web app with many routes answered otherwise:" >&2
+  diff <(echo "$expected") <(echo "$answers") >&2
+  exit 1
+fi
+echo "The native web app with many routes answered each request with the one it fits."
+}
+
 web_tested() {
 cd "$project"
 "$sharp" new web web-tested-app
