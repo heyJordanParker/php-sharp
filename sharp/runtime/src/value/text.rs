@@ -1836,6 +1836,18 @@ pub(crate) fn push_int(out: &mut Vec<u8>, value: i64) {
     }
 }
 
+/// The most bytes that an `int` takes in decimal.
+pub(crate) const INT_MOST: usize = 20;
+
+/// `value` in decimal, in the room.
+pub(crate) fn digits_in(room: &mut [u8; INT_MOST], value: i64) -> &[u8] {
+    let length = digits_of(value);
+    // SAFETY: the room has as many bytes as the longest number takes.
+    unsafe { write_int(value, length, room.as_mut_ptr()) };
+
+    &room[..length]
+}
+
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {

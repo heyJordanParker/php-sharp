@@ -1,11 +1,13 @@
 //! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
 
-use std::cell::Cell;
 use std::cell::RefCell;
-use std::io::StdoutLock;
 use std::io::Write;
+use std::sync::OnceLock;
 
 use crate::Warn;
+use crate::lines;
+use crate::value::INT_MOST;
+use crate::value::digits_in;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -23,26 +25,54 @@ pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
 /// Writes `value` to standard output in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_write_int(value: i64) {
-    log(|output| write!(output, "{value}"));
+    let mut room = [0; INT_MOST];
+    let digits = digits_in(&mut room, value);
+    log(|output| output.write_all(digits));
 }
 
 thread_local! {
-    /// The hold on standard output while this thread writes a line in parts.
-    static LINE: Cell<Option<StdoutLock<'static>>> = const { Cell::new(None) };
+    /// The line that this thread writes in parts.
+    static LINE: RefCell<Line> = const { RefCell::new(Line { begun: false, bytes: Vec::new() }) };
 }
 
-/// Starts a line, so that no other thread writes into it until `sharp_console_end_line`.
+struct Line {
+    begun: bool,
+    bytes: Vec<u8>,
+}
+
+/// The most room that a line leaves for the next one.
+const LONG: usize = 4096;
+
+/// Starts a line, which goes to standard output as a whole at `sharp_console_end_line`, so no other thread writes into it.
+///
+/// The compiler takes a call of it to change nothing that a program sees, which its code inside of a program is not true
+/// of.
 #[unsafe(no_mangle)]
+#[inline(never)]
 pub extern "C" fn sharp_console_begin_line() {
-    LINE.set(Some(std::io::stdout().lock()));
+    LINE.with_borrow_mut(|line| line.begun = true);
 }
 
-/// Writes a newline where the line `breaks`, and sends it on.
+/// Ends the line, with a newline where it `breaks`, and sends it on.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_end_line(breaks: bool) {
-    let end: &[u8] = if breaks { b"\n" } else { b"" };
-    log(|output| output.write_all(end).and_then(|()| output.flush()));
-    LINE.take();
+    if breaks {
+        log(|output| output.write_all(b"\n"));
+    }
+    let is_taken = LINE.with_borrow_mut(|line| {
+        line.begun = false;
+        // A buffer of the program took all of it where there is one.
+        let is_taken = line.bytes.is_empty() || lines::write(&line.bytes).is_ok();
+        line.bytes.clear();
+        if line.bytes.capacity() > LONG {
+            line.bytes = Vec::new();
+        }
+
+        is_taken
+    });
+    if !is_taken {
+        closed();
+    }
 }
 
 thread_local! {
@@ -85,30 +115,76 @@ pub fn put_output(output: Output) {
 /// Writes what PHP writes: to the innermost output buffer, else to the response of the request this thread answers,
 /// else to standard output.
 pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
-    buffered(true, written);
+    buffered(true, written, |written| {
+        lines::after_echo(|| drop(std::io::stdout().lock().flush()));
+        lines::send_kept().is_ok() && written(&mut std::io::stdout().lock()).is_ok()
+    });
 }
 
 /// Writes what goes past the response, such as a line of `Console` or a warning: to the innermost output buffer, or to
 /// standard output.
 pub fn log(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
-    buffered(false, written);
+    buffered(false, written, |written| {
+        LINE.with_borrow_mut(|line| {
+            if line.begun {
+                return written(&mut line.bytes).is_ok();
+            }
+            let mut bytes = Vec::new();
+
+            written(&mut bytes).is_ok() && lines::write(&bytes).is_ok()
+        })
+    });
 }
 
-fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
-    let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
-        Some(buffer) => written(buffer),
+/// `written` to where it goes before standard output, or what `sends` does with it, which says whether that took it.
+fn buffered<W>(answers: bool, written: W, sends: impl FnOnce(W) -> bool)
+where
+    W: FnOnce(&mut dyn Write) -> std::io::Result<()>,
+{
+    let is_taken = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
+        Some(buffer) => written(buffer).is_ok(),
         None => PAGE.with_borrow_mut(|page| match page {
-            Some(page) if answers => written(page),
-            _ => written(&mut std::io::stdout().lock()),
+            Some(page) if answers => written(page).is_ok(),
+            _ => sends(written),
         }),
     });
-    if written.is_err() {
-        end("error: IOException: Console.writeLine: standard output is closed");
+    if !is_taken {
+        closed();
+    }
+}
+
+/// Sends on the lines that are kept as the program ends, which tells it where standard output took no more.
+pub(crate) fn end_lines() {
+    if lines::send_kept().is_err() {
+        closed();
+    }
+}
+
+/// Ends the process where standard output takes no more.
+pub(crate) fn closed() -> ! {
+    end("error: IOException: Console.writeLine: standard output is closed")
+}
+
+/// Writes what the buffers hold that a program leaves open, once it opened one. A program that never does has no code for
+/// it.
+static LEFT_OPEN: OnceLock<fn()> = OnceLock::new();
+
+/// Writes what the buffers hold that are open as the program ends.
+pub(crate) fn end_buffers() {
+    if let Some(end) = LEFT_OPEN.get() {
+        end();
     }
 }
 
 /// PHP's `ob_start` with no callback: what is written from now on is kept.
 pub fn ob_start() {
+    LEFT_OPEN.get_or_init(|| {
+        || {
+            while let Some(held) = ob_get_clean() {
+                write(|output| output.write_all(&held));
+            }
+        }
+    });
     BUFFERS.with_borrow_mut(|buffers| buffers.push(Vec::new()));
 }
 
@@ -153,7 +229,8 @@ pub fn ob_end_flush(warn: &mut Warn<'_>) -> bool {
 
 /// Ends the process as an exception nothing catches does, with `message` on standard error.
 pub(crate) fn end(message: &str) -> ! {
-    // With standard error closed too, the exit code alone tells.
+    // What the program wrote before comes first. With both closed, the exit code alone tells.
+    drop(lines::send_kept());
     let _ = writeln!(std::io::stderr(), "{message}");
     crate::process::leave(101)
 }
@@ -161,5 +238,5 @@ pub(crate) fn end(message: &str) -> ! {
 /// PHP's `flush`, which sends on what was written and no buffer of the program holds.
 pub fn flush() {
     // A closed output takes nothing, as PHP's does.
-    drop(std::io::stdout().lock().flush());
+    drop(lines::send_all());
 }

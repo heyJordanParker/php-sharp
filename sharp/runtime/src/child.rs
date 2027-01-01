@@ -5,7 +5,6 @@ use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Error;
-use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
@@ -185,7 +184,7 @@ pub fn proc_open(
     // SAFETY: ignoring a signal installs no handler.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     // What the program writes goes after what `echo` wrote.
-    let _ = std::io::stdout().flush();
+    crate::console::flush();
     let (given, pipes) = prepared(descriptors, warn)?;
     let (file, arguments, command) = match program {
         Program::Line(line) => {
@@ -346,7 +345,7 @@ pub struct Ran {
 pub fn shell(function: &str, command: &[u8], warn: &mut Warn<'_>) -> Option<Ran> {
     // What the command writes to standard error goes after what `echo` wrote. With standard output closed, there is
     // nothing to tell it.
-    let _ = std::io::stdout().flush();
+    crate::console::flush();
     let shell = Command::new("/bin/sh")
         .arg("-c")
         .arg(OsStr::from_bytes(command))

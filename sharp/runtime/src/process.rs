@@ -6,7 +6,6 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
@@ -17,7 +16,7 @@ use crate::ValueError;
 /// is part of a program.
 pub(crate) fn leave(status: i32) -> ! {
     // With standard output closed, there is nothing to tell it.
-    drop(std::io::stdout().flush());
+    crate::console::flush();
     // SAFETY: the call ends the process and reads no memory of it.
     unsafe { libc::_exit(status) }
 }

@@ -3,7 +3,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io::Write as _;
 
 use crate::console;
 use crate::ending;
@@ -336,13 +335,11 @@ pub extern "C" fn sharp_shutdown() {
         run();
     }
     crate::destructors::end();
-    while let Some(held) = console::ob_get_clean() {
-        console::write(|output| output.write_all(&held));
-    }
-    // A request's output is its response, so only a console program has some there. With standard output closed, there is
-    // nothing to tell it.
+    console::end_buffers();
+    // A request's output is its response, so only a console program has some there.
     if !crate::ending::serving() {
-        let _ = std::io::stdout().flush();
+        console::end_lines();
+        console::flush();
     }
     SHUTTING.set(false);
 }

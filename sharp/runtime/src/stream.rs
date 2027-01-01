@@ -542,7 +542,7 @@ impl Stream {
     pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
         if self.echoed {
             // With standard output closed, the write below says what failed.
-            let _ = std::io::stdout().flush();
+            crate::console::flush();
         }
         // What was read ahead is not yet read, so the write goes where the program is.
         let ahead = self.buffer.len() - self.at;

@@ -38,8 +38,10 @@ use crate::shared::SHARED;
 
 pub(crate) use fields::FieldList;
 pub use text::Chars;
+pub(crate) use text::INT_MOST;
 pub use text::STRING;
 pub use text::Text;
+pub(crate) use text::digits_in;
 pub(crate) use text::push_int;
 pub use text::sharp_text_append;
 pub use text::sharp_text_compare;
