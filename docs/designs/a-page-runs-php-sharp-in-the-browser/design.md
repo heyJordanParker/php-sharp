@@ -11,14 +11,14 @@ Supporting docs: `shaping.md`, `examples.md`, `docs/designs/compile-php-sharp-to
 ## Related requests
 - Compiler-inferred hydration with explicit SvelteKit route overrides (`ssr`, `csr`, `prerender`).
 - Tailwind v4 Oxide + browser-native HTML + small pure-PHP# `Sharp.UI` + shadcn `sharp ui add` registry.
-- Core formal UI verification (`Sharp.Web.Node` + Lean 4 `law`s), never `page.fits()`.
+- Core formal UI verification (`Sharp.Web.Node` + `law`s proved by the Z3 law checker), never `page.fits()`.
 - SPA & React/Svelte/Vue adapter coverage tracked in its own thread.
 
 ## Problem
-Today, interactive PHP# web apps require a PHP# JSON backend plus a separate React/TS SPA. `.sharphtml` views lower to imperative `new Markup()` mutations (`markup.rs`) for static server HTML only, blocking browser execution and Lean 4 `law` proofs.
+Today, interactive PHP# web apps require a PHP# JSON backend plus a separate React/TS SPA. `.sharphtml` views lower to imperative `new Markup()` mutations (`markup.rs`) for static server HTML only, blocking browser execution and Z3 `law` proofs.
 
 ## Why
-SvelteKit's single component model + compiler-inferred hydration + pure `Sharp.Web.Node` core gives full-stack SSR and SPA in PHP#, 0 B Wasm/JS on static pages/shells with zero island boilerplate, familiar Tailwind v4 + shadcn ergonomics, and compile-time Lean 4 UI proofs.
+SvelteKit's single component model + compiler-inferred hydration + pure `Sharp.Web.Node` core gives full-stack SSR and SPA in PHP#, 0 B Wasm/JS on static pages/shells with zero island boilerplate, familiar Tailwind v4 + shadcn ergonomics, and compile-time `law` proofs over UI state, DOM structure, and layout geometry.
 
 ## Goal
 "PHP# compiles to WebAssembly and supports React packages"
@@ -27,24 +27,24 @@ SvelteKit's single component model + compiler-inferred hydration + pure `Sharp.W
 PHP# runs a JSON backend beside a separate React/TS SPA; `.sharphtml` (`docs/spec.md` §33) lowers to imperative `Markup` (`Sharp.Text.Component`) for static server HTML only.
 
 ## Root cause
-Views lack a Wasm target, compiler-inferred hydration, pure `Node` AST for Lean 4 proofs, Tailwind v4/`Sharp.UI` pipeline, and browser test harness.
+Views lack a Wasm target, compiler-inferred hydration, pure `Node` AST for the law checker, Tailwind v4/`Sharp.UI` pipeline, and browser test harness.
 
 ## Solution
 Adopt **SvelteKit** as the single precedent, compiled to `wasm32-unknown-unknown`:
 
 1. **Compiler-inferred hydration + SvelteKit route flags (zero `@client`/`@rendermode`):** Default is `ssr = true, csr = true`. Whole-program analysis of `State`/`Computed`, `@on*`/`@bind`/`@attach`/`onMount`, and `uses Browser` automatically prunes static pages and static wrapper layouts to **0 B Wasm/JS**. Explicit route flags in `@code { }`: `public const bool ssr = false;` (SPA, allows `uses Browser` in `render()`), `public const bool csr = false;` (compiler-enforced 0 B client), `public const bool prerender = true;` (build-time static).
-2. **Pure functional UI core (`Sharp.Web.Node`) + Lean 4 formal UI verification:** Replace imperative `Markup` lowering (`markup.rs`) with pure (`uses none`) concrete `State` (`struct`/`machine`), `update(State, Action) -> State`, `view(State) -> Sharp.Web.Node` (`sealed interface`: `Element`, `Text`, `Fragment`, `Empty`), and optional integer `layout(Rect, State) -> List<Rect>`. One pure function drives SSR HTML, fine-grained Wasm DOM slot updates (linear-memory store, zero VDOM/Proxy), and `sharp build` Lean 4 `law` proofs (state reachability, DOM invariants for all states, box geometry `inside` + `disjoint` >= 320 px).
+2. **Pure functional UI core (`Sharp.Web.Node`) + formal UI verification:** Replace imperative `Markup` lowering (`markup.rs`) with pure (`uses none`) concrete `State` (`struct`/`machine`), `update(State, Action) -> State`, `view(State) -> Sharp.Web.Node` (`sealed interface`: `Element`, `Text`, `Fragment`, `Empty`), and optional integer `layout(Rect, State) -> List<Rect>`. One pure function drives SSR HTML, fine-grained Wasm DOM slot updates (linear-memory store, zero VDOM/Proxy), and `sharp build` `law` proofs via the Z3 law checker (state reachability, DOM invariants for all states, box geometry `inside` + `disjoint` >= 320 px).
 3. **Frontend scripts & effect safety:** DOM, timers, `localStorage`, `fetch`, WebSockets, and client automation compile from PHP# to Wasm (`uses Browser` in `@on*`, `onMount`, `@attach`, or `ssr = false`). `Database`/`Files`/secrets fail at compile time in client code unless called via mapped server routes. Unread SSR props are pruned. Directives: `@on*`, `@bind`, `@key`, `@attributes`, `@attach` (npm escape hatch), `@await` with `loading`/`catch` and optimistic rollback.
 4. **Tailwind v4 + browser-native HTML + `Sharp.UI` + shadcn registry:** Tailwind v4 Oxide scanner in `sharp build` over `.sharp`/`.sharphtml` (`app/Web.css`, zero Node). Native HTML handles ~12 widgets (`<dialog>`, Popover API, `<details>`, native inputs; add `<svg>`, `closedby`, `command`/`commandfor` to `elements.rs`). Build ~8-10 pure-PHP# headless primitives (`Tabs`, `Select`, `Combobox`, `Command`, `Slider`, `Toast`, `DataTable`, `DatePicker`) + ~35 `.sharphtml` components. `sharp ui add <component>` copies shadcn-matching components into `app/Components/` with pure PHP# state for `law` proofs.
-5. **Testing split:** Pure `State`/`update`/`view` tests and Lean 4 `law` proofs run with zero browser; `TestBrowser` (`Sharp.Browser`) runs empirical Chrome/CSS/pixel E2E tests.
+5. **Testing split:** Pure `State`/`update`/`view` tests and Z3 `law` proofs run with zero browser; `TestBrowser` (`Sharp.Browser`) runs empirical Chrome/CSS/pixel E2E tests.
 
 ## Ways
-| Requirement | CURRENT | Rev 13 | Rev 16 `@client` | Rev 17 SvelteKit + Compiler Hydration + `Node` |
+| Requirement | CURRENT | Rev 13 | Rev 16 `@client` | Rev 18 SvelteKit + Compiler Hydration + `Node` |
 | --- | --- | --- | --- | --- |
 | True SvelteKit precedent (no Astro `@client`) | no | no | no | yes |
 | Compiler 0 B static pruning + `ssr`/`csr`/`prerender` | no | no | no | yes |
 | Proxy-free Wasm reactivity + PHP# browser scripts | no | no | yes | yes |
-| Core Lean 4 UI proofs (`Sharp.Web.Node` + `law`) | no | no | no | yes |
+| Core formal UI proofs (`Sharp.Web.Node` + Z3 `law`s) | no | no | no | yes |
 | Tailwind v4 + shadcn without 59 hand-ported widgets | no | no | no | yes |
 
 ## User's perspective
@@ -55,12 +55,12 @@ See `examples.md` for 5-language comparisons (PHP#, SvelteKit, Blazor 10, Leptos
 
 ## Architecture
 Before: `PHP# JSON Backend` + `Separate React/TS SPA` (plus static `.sharphtml -> Markup`).
-After: `.sharphtml -> sharp (Sharp.Web.Node + compiler hydration + effect checks + Lean 4 laws + Tailwind v4 Oxide)` -> `Server SSR + Routes` AND `app.wasm + <unit>.wasm + page.js (~1.5 KB router/DOM/RPC/@attach) + Web.css`.
+After: `.sharphtml -> sharp (Sharp.Web.Node + compiler hydration + effect checks + Z3 law checker + Tailwind v4 Oxide)` -> `Server SSR + Routes` AND `app.wasm + <unit>.wasm + page.js (~1.5 KB router/DOM/RPC/@attach) + Web.css`.
 
 Five questions:
-1. Precedent: SvelteKit whole (one departure: compiler prunes static pages/shells to 0 B Wasm/JS); Tailwind v4 + shadcn registry; Lean 4 `law`s.
+1. Precedent: SvelteKit whole (one departure: compiler prunes static pages/shells to 0 B Wasm/JS); Tailwind v4 + shadcn registry; Dafny/Z3 `law`s.
 2. Module precedents hold (`sharp/mago`, `sharp/runtime`).
-3. First principles: one pure `view`/`update` for SSR, Wasm, and Lean; compiler infers hydration; explicit route flags override; native HTML handles top-layer widgets.
+3. First principles: one pure `view`/`update` for SSR, Wasm, and the Z3 law checker; compiler infers hydration; explicit route flags override; native HTML handles top-layer widgets.
 4. Builds on `docs/designs/compile-php-sharp-to-webassembly/design.md`, server `Routes`, and `sharp-lean`.
 5. Zero manual island directives; explicit `ssr`/`csr`/`prerender`; one `Sharp.Web.Node` tree; one `sharp ui add` workflow; one `TestBrowser`.
 
@@ -102,16 +102,17 @@ none
 
 ## Verification
 - Static pages/shells emit 0 B Wasm/JS; `csr = false` refuses interactive code; `ssr = false` allows `uses Browser` in `render()`.
-- `sharp build` proves Lean 4 `law`s over `State`, `view(state) -> Sharp.Web.Node`, and integer `layout(viewport, state)`.
+- `sharp build` proves `law`s over `State`, `view(state) -> Sharp.Web.Node`, and integer `layout(viewport, state)` via the Z3 law checker.
 - Tailwind v4 Oxide, `sharp ui add`, `Sharp.UI` primitives, and `TestBrowser` pass; browser benchmark beats Svelte.
 
 ## Done when
-- Order Desk passes `sharp build` (with Lean 4 UI `law` proofs) and `sharp test` (`TestBrowser` + pure `Sharp.Web.Node` tests).
+- Order Desk passes `sharp build` (with Z3 UI `law` proofs) and `sharp test` (`TestBrowser` + pure `Sharp.Web.Node` tests).
 - Static pages ship 0 B JS/Wasm automatically; interactive pages hydrate, update via Wasm, roll back optimistic errors, and navigate without reload.
 - Tailwind v4 Oxide, `Sharp.UI`, `sharp ui add`, and `@attach` pass CI.
 
 ## Revisions
-- rev 17: Approved final design: SvelteKit precedent + compiler-inferred hydration & `ssr`/`csr`/`prerender` flags (dropped `@client`), Tailwind v4 Oxide + browser-native HTML + `Sharp.UI` + shadcn registry, and core formal UI verification (`Sharp.Web.Node` + Lean 4 `law`s).
+- rev 18: Replaced all Lean 4 references with the Z3 law checker (`sharp-lean` asks Z3 and writes no Lean).
+- rev 17: SvelteKit precedent + compiler-inferred hydration & `ssr`/`csr`/`prerender` flags (dropped `@client`), Tailwind v4 Oxide + browser-native HTML + `Sharp.UI` + shadcn registry, and core formal UI verification (`Sharp.Web.Node` + `law`s).
 - rev 16: Drop `page.fits()` and keep SvelteKit + Svelte 5 as single precedent.
 - rev 15: Ground-up `/shift-left` + `/shaping` redesign.
 - rev 14: Split server work out to the approved server design.
