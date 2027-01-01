@@ -267,6 +267,8 @@ struct Checker<'tables> {
     rigid: Vec<TypeId>,
     /// Whether the arguments being checked go to a plain function or method.
     plain_arguments: bool,
+    /// The row of the last pattern that no value it tests matches.
+    never: Option<At>,
     /// The row of the last use of a name nothing declares.
     missed: Option<At>,
     /// Whether the assignment being checked reads what it writes, as `+=` does.
@@ -365,6 +367,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         plain_arguments: false,
         rigid: Vec::new(),
         missed: None,
+        never: None,
         compound: false,
         either: Vec::new(),
         known: Vec::new(),
@@ -2443,10 +2446,7 @@ impl Checker<'_> {
                 if self.always_is(of, wanted) {
                     return Some(true);
                 }
-                // No value is of two of these at once.
-                let plain = |one: TypeId| matches!(one, BOOL | INT | FLOAT | TEXT);
-
-                (plain(of) && plain(wanted)).then_some(false)
+                self.never_both(of, wanted).then_some(false)
             }
             _ => None,
         }
@@ -2682,10 +2682,9 @@ impl Checker<'_> {
             let current = self.now.types[local];
             if atom.test >> 32 == 1 {
                 let wanted = atom.test as u32;
-                // No value is of two of these at once, so a test for the other leaves nothing.
-                let plain = |one: TypeId| matches!(one, BOOL | INT | FLOAT | TEXT);
+                // A test for what the value never is leaves nothing.
                 self.now.types[local] = match atom.holds {
-                    true if plain(current) && plain(wanted) && current != wanted => NEVER,
+                    true if self.never_both(current, wanted) => NEVER,
                     true => wanted,
                     false => self.types.without(current, wanted),
                 };
@@ -2800,6 +2799,9 @@ impl Checker<'_> {
         if !self.fits(value, BOOL) {
             self.found("invalid-operand", at);
         }
+        if self.never == Some(at) {
+            self.found("impossible-condition", at);
+        }
         self.paradox(at);
 
         value
@@ -2814,12 +2816,13 @@ impl Checker<'_> {
             self.found("invalid-operand", at);
         }
         match self.constant(at) {
+            None if self.never == Some(at) => self.found("impossible-condition", at),
             Some(true) if looped => {}
             Some(always) => {
                 match self.kind(at) {
                     NodeKind::Binary => self.found_once("redundant-comparison", at),
                     NodeKind::Is if always => self.found("redundant-type-comparison", at),
-                    NodeKind::Is => self.found("impossible-type-comparison", at),
+                    NodeKind::Is => self.found_once("impossible-type-comparison", at),
                     _ => {}
                 }
                 self.found(if always { "redundant-condition" } else { "impossible-condition" }, at);
@@ -3804,6 +3807,10 @@ impl Checker<'_> {
                     if self.always_is(tested, wanted) {
                         self.found_once("redundant-type-comparison", at);
                     }
+                    if self.never_both(tested, wanted) {
+                        self.found_once("impossible-type-comparison", at);
+                        self.never = Some(at);
+                    }
                 }
 
                 BOOL
@@ -4546,6 +4553,9 @@ impl Checker<'_> {
     /// What `as` at `at` gives of a value of `of`: the value itself when each is a `wanted`, and else null where it is
     /// none.
     fn cast(&mut self, at: At, of: TypeId, wanted: TypeId) -> TypeId {
+        if self.never_both(of, wanted) {
+            self.found("impossible-type-comparison", at);
+        }
         if self.types.holds(of, NULL) || !self.always_is(of, wanted) {
             return self.types.unite(wanted, NULL);
         }
@@ -4645,6 +4655,22 @@ impl Checker<'_> {
     /// parameter or a collection's element type is not one.
     fn always_is(&mut self, of: TypeId, wanted: TypeId) -> bool {
         self.told(wanted) && of != NEVER && !self.types.is_any(of) && self.fits(of, wanted)
+    }
+
+    /// Whether no value of `of` is a `wanted` scalar: each value of `of` is another scalar or a collection.
+    fn never_both(&self, of: TypeId, wanted: TypeId) -> bool {
+        if !matches!(wanted, BOOL | INT | FLOAT | TEXT) {
+            return false;
+        }
+        let never = |one: TypeId| match self.types.shape(one) {
+            Shape::List | Shape::Map | Shape::Set | Shape::Tuple => true,
+            Shape::Literal => wanted != BOOL,
+            _ => matches!(one, BOOL | INT | FLOAT | TEXT) && one != wanted,
+        };
+        match self.types.shape(of) {
+            Shape::Union => self.types.all[of as usize].arguments.iter().all(|&one| never(one)),
+            _ => never(of),
+        }
     }
 
     fn told(&mut self, wanted: TypeId) -> bool {
@@ -5636,6 +5662,12 @@ impl Checker<'_> {
                 let subject = argument(self, 2)?;
 
                 (subject == TEXT).then_some(TEXT)
+            }
+            // Without `as_number`, the time is a pair of numbers.
+            b"hrtime" if first.is_none_or(|first| first == FALSE) => {
+                let pair = self.types.make(Shape::List, 0, &[INT]);
+
+                Some(self.types.unite(FALSE, pair))
             }
             b"array_reverse" | b"array_slice" => listed(self, first),
             b"array_values" => {

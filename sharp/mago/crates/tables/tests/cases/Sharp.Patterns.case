@@ -1,0 +1,17 @@
+namespace Sharp;
+
+extern global.getenv uses none;
+
+extern global.hrtime uses none;
+
+public class Patterns
+{
+    public string words(Map<string, string> all) => all is string value ? value : ""; // expect: impossible-condition, impossible-type-comparison
+
+    public int number(List<int> all) => all as int ?? 0; // expect: impossible-type-comparison
+
+    public string variable() =>
+        global.getenv() is string value ? value : ""; // expect: impossible-condition, impossible-type-comparison
+
+    public int started() => global.hrtime() as int ?? 0; // expect: impossible-type-comparison
+}
