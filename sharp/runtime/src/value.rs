@@ -1604,8 +1604,8 @@ pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyD
 
 /// A run of the values of a `List` of values of any type, in a new `List`. The compiled code checks the range.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_slice_mixed(values: ManuallyDrop<List<Held>>, start: usize, length: usize) -> List<Held> {
-    List::new(values[start..start + length].to_vec())
+pub extern "C" fn sharp_list_slice_mixed(values: List<Held>, start: usize, length: usize) -> List<Held> {
+    values.run(start, length)
 }
 
 /// Takes the value at an index the list the slot holds has out of it.
@@ -3250,9 +3250,12 @@ mod tests {
     use super::END;
     use super::Elements;
     use super::Entries;
+    use super::Held;
     use super::Key;
     use super::Keyed;
     use super::List;
+    use super::Text;
+    use crate::mixed::Mixed;
 
     #[test]
     fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
@@ -3279,6 +3282,19 @@ mod tests {
             .sum();
         assert!(steps <= keys.len() * 4, "{steps} steps to read {} keys", keys.len());
         assert!(table.iter().map(|(key, _)| if let Key::Word(word) = *key { word } else { -1 }).eq(keys));
+    }
+
+    #[test]
+    fn a_run_of_a_list_of_any_values_lets_go_of_the_list() {
+        let (first, last) = (Text::new(vec![b'a'; 20]), Text::new(vec![b'b'; 20]));
+        let held = [&first, &last].map(|text| Held::from(Mixed::String(text.clone())));
+        let list = List::new(held.to_vec());
+        drop(held);
+        let run = super::sharp_list_slice_mixed(list, 1, 1);
+        assert_eq!((first.holders(), last.holders()), (1, 2));
+        drop(run);
+
+        assert_eq!(last.holders(), 1);
     }
 
     #[test]
