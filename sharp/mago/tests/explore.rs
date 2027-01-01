@@ -606,3 +606,27 @@ fn trace_names_a_plain_php_method_as_one_it_does_not_follow() {
     assert!(!shown.contains("The price."), "{shown}");
     assert!(!shown.contains("Complete:"), "{shown}");
 }
+
+#[test]
+fn trace_prints_the_data_the_code_names_and_lists_no_helper_of_a_library() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Places.sharp",
+        "namespace App.Shop;\n\npublic static class Places\n{\n    public static string home { get; } = \"/home\";\n}\n",
+    );
+    for number in 0..14 {
+        write(
+            project.path(),
+            &format!("app/Shop/Stop{number}.sharp"),
+            &format!(
+                "namespace App.Shop;\n\npublic class Stop{number}\n{{\n    public int at() => [Places.home].count();\n}}\n"
+            ),
+        );
+    }
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Stop3.at"]));
+
+    assert!(shown.contains("5\t    public static string home { get; } = \"/home\";\n"), "{shown}");
+    assert!(shown.contains("Complete:"), "{shown}");
+}
