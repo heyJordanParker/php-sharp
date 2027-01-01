@@ -225,7 +225,7 @@ pub fn intval(text: &[u8], base: i64) -> i64 {
 }
 
 /// The whitespace of C's `isspace`, which is also what PHP skips before a number.
-fn skip_whitespace(text: &[u8]) -> &[u8] {
+pub(crate) fn skip_whitespace(text: &[u8]) -> &[u8] {
     let start = text.iter().position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r')).unwrap_or(text.len());
 
     &text[start..]
