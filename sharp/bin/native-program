@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -12061,6 +12061,90 @@ end
 OUTPUT
 diff - console.err <<'OUTPUT'
 an error
+OUTPUT
+}
+
+# SystemRandom's draws from Random\Randomizer, and SystemProcess.exit, which gives the program its code.
+system_random() {
+mkdir -p "$project/random/app"
+cd "$project/random"
+printf '[workspace]\nname = "app/random"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Random;
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+
+public class Commands
+{
+    public Commands(private Console console, private Random random, private Process process) {}
+
+    public void main()
+    {
+        List<int> items = [1, 2, 3, 4, 5];
+        const shuffled = this.random.shuffle(items);
+        this.console.writeLine(`${this.random.nextInt(4, 5)} ${this.random.nextBytes(8).toList().count()}`);
+        this.console.writeLine(`${shuffled.count()} ${this.random.pick([7]) ?? 0} ${this.random.nextFloat() < 1.0}`);
+        this.console.writeLine(`${this.random.newGuid().length()} ${this.random.getString("a", 3)}`);
+        this.process.exit(new ExitCode(3));
+    }
+}
+SHARP
+"$sharp" debug native "$project/system-random" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local status=0
+"$project/system-random" > random.out || status=$?
+[[ $status == 3 ]]
+diff - random.out <<'OUTPUT'
+4 8
+5 7 true
+36 aaa
+OUTPUT
+}
+
+# RedisConnection through sharp/runtime's client, where a server is up: SHARP_TEST_REDIS is its URL.
+redis() {
+if [[ -z ${SHARP_TEST_REDIS:-} ]]; then
+  echo "No Redis server, so the native program's Redis calls did not run."
+  return 0
+fi
+mkdir -p "$project/redis-app/app"
+cd "$project/redis-app"
+printf '[workspace]\nname = "app/redis"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+sed "s|REDIS_URL|$SHARP_TEST_REDIS|" > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.RedisConnection;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const redis = new RedisConnection("REDIS_URL");
+        redis.command(["SET", "native:greeting", "hello"]);
+        this.console.writeLine(Json.encode(redis.command(["GET", "native:greeting"])));
+        const replies = redis.transaction([["DEL", "native:count"], ["INCR", "native:count"]]);
+        this.console.writeLine(Json.encode(replies[1]));
+        this.console.writeLine(Json.encode(redis.command(["GET", "native:missing"])));
+        try {
+            redis.command(["NOPE"]);
+        } catch (IOException failure) {
+            this.console.writeLine(failure.getMessage().substring(0, 26));
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/redis-program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/redis-program" 2>&1) - <<'OUTPUT'
+"hello"
+1
+null
+Redis: ResponseError: unkn
 OUTPUT
 }
 

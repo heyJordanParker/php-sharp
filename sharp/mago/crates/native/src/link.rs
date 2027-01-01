@@ -110,6 +110,9 @@ pub fn link(
                 ])
                 .chain(["-o".to_owned(), text(executable), text(object), text(runtime)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
+                // The system's root certificates, which TLS trusts, are read through these. A program that opens no TLS
+                // loads neither.
+                .chain(["-dead_strip_dylibs", "-framework", "CoreFoundation", "-framework", "Security"].map(str::to_owned))
                 .collect()
         }
         System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr", "-o"]

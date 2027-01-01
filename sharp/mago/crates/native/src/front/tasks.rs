@@ -43,6 +43,16 @@ fn each(index: usize, count: mir::Expression, body: Vec<mir::Statement>) -> [mir
     [set(index, mir::Expression::Int(0)), turns]
 }
 
+/// Whether the request is a string whose first line is `driver`, which names what answers it.
+fn names_driver(request: &Expression<'_>, driver: &[u8]) -> bool {
+    matches!(
+        request.unparenthesized(),
+        Expression::CompositeString(CompositeString::Interpolated(string))
+            if matches!(string.parts.first(), Some(StringPart::Literal(first))
+                if first.value.is_some_and(|first| first.starts_with(driver)))
+    )
+}
+
 impl Front<'_, '_> {
     /// What a call of one of these natives of `Internal` gives, or none for any other native.
     pub(super) fn task_native(
@@ -63,6 +73,11 @@ impl Front<'_, '_> {
 
         Ok(Some(match (name, taken.as_slice()) {
             (b"suspend", [request]) => self.slept(body, expression, request)?,
+            (b"request", [request]) if names_driver(request, b"redis\n") => {
+                let request = self.expression(body, request)?;
+
+                mir::Expression::Runtime("sharp_redis_call", Type::Text, vec![request])
+            }
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
             (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
             (b"parallelFilter", [items, predicate]) => self.on_every_core(body, expression, items, predicate, true)?,

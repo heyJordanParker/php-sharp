@@ -91,6 +91,7 @@ pub(crate) fn is_runtime_class(name: &[u8]) -> bool {
         b"LimitIterator",
         b"Locale",
         b"NoRewindIterator",
+        b"Random\\Randomizer",
         b"RecursiveArrayIterator",
         b"RecursiveCallbackFilterIterator",
         b"RecursiveDirectoryIterator",

@@ -2,6 +2,8 @@
 //! runs them, which sleeps until the soonest of the times once every call is paused.
 
 use std::cell::Cell;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use crate::clock::hrtime;
@@ -27,6 +29,21 @@ pub(crate) fn pause(longest: Duration) {
     match PAUSE.get() {
         Some(pause) => pause(Some(longest)),
         None => std::thread::sleep(longest),
+    }
+}
+
+/// What another thread sends to `received`, or none once it ends with nothing sent. A thread with other work does it
+/// meanwhile.
+pub(crate) fn received<T>(received: &Receiver<T>) -> Option<T> {
+    if PAUSE.get().is_none() {
+        return received.recv().ok();
+    }
+    loop {
+        match received.try_recv() {
+            Ok(sent) => return Some(sent),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => pause(Duration::from_micros(100)),
+        }
     }
 }
 

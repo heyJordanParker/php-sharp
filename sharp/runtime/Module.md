@@ -13,6 +13,7 @@ The library every native PHP# executable links. No released sharp links one yet.
 - What the threads of an app share, in `owners`: one chain of calls runs a class's first values, computes a `lazy` property or holds a `synchronized` object, one thread at a time changes a static, and a wait that would never end is a `DeadlockError`.
 - What compiled code asks while a task waits: `waits` for a time, `signal` for `Process.waitForSignal`, and `runs` for `Process.run`, which runs a program on a thread of its own.
 - The database driver, in `database`, for PostgreSQL: a connection is opened, queried and closed on the thread that asks, so a `DriverConnection` takes one for each thread, and each keeps the 100 statements it used last prepared. A request of a web program waits for its query on its worker's loop, as for a time.
+- The Redis client, in `redis`, which `RedisConnection` calls: one thread drives every connection of the process.
 - What a native test program says to `sharp test`, in `tests`: the tests of its share, then what each one threw.
 - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `first_process` runs every server's first process, which starts each worker and serves nothing, and `run_replaceable` serves an app from such a worker, so the app's file can be replaced, and a full cache moves the app to a new worker, while it serves.
 - A native web program links `web`, which holds the library, the server and the interpreter, and calls `sharp_serve` with the function that answers a request. Its `main` takes an `HttpContext`, which the program builds from the request, and whose response sets the status, the headers and the body. What PHP writes while a request is answered is in its response, and a `Console` line or a warning goes to standard output. The superglobals of package code hold each request's own values there: `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST` and `$_SERVER`. One app per process and compile holds the statics and singletons, which the requests of every thread share. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`.
@@ -23,6 +24,7 @@ The library every native PHP# executable links. No released sharp links one yet.
 - tokio, h2 and rustls, which the server runs on.
 - corosensei, which gives each request that waits its own stack.
 - tokio-postgres, which speaks PostgreSQL's protocol.
+- redis-rs, which speaks Redis's protocol, with the system's root certificates for TLS.
 - bionic's and StringZilla's memory functions on x86-64, and Arm Optimized Routines on arm64, which a program on musl links as `memcpy`, `memmove`, `memset` and `memcmp`.
 - unicode-normalization, the crate that answers `normalizer_normalize`.
 - `sharp-yaml`, PHP#'s YAML 1.2 reader on saphyr-parser, which `sharp.lock` shares.

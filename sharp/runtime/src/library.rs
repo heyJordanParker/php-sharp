@@ -534,10 +534,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("trigger_error(string $message, int $error_level=)", trigger_error),
     ("user_error(string $message, int $error_level=)", trigger_error),
     ("unserialize(string $data, array $options=)", |a| {
-        if a.get(1).is_some_and(Mixed::to_bool) {
-            return Err((b"Error", "unserialize() with options is not answered yet".to_owned()));
+        let text = bytes(at(a, 0));
+        match a.get(1).filter(|options| options.to_bool()) {
+            None => var::unserialize(&text, &mut names::warn),
+            Some(options) if allows_no_class(options) => var::unserialize_without_classes(&text, &mut names::warn),
+            Some(_) => Err((b"Error", "unserialize() with these options is not answered yet".to_owned())),
         }
-        var::unserialize(&bytes(at(a, 0)), &mut names::warn)
     }),
     ("strrev(string $string)", |a| Ok(written(string::strrev(&bytes(at(a, 0)))))),
     ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
@@ -1609,6 +1611,13 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
 
     // SAFETY: the caller's contract.
     unsafe { ran(row, arguments, count, number % 2 == 1) }
+}
+
+/// Whether the options of `unserialize` are `allowed_classes` false and nothing else.
+fn allows_no_class(options: &Mixed) -> bool {
+    let Mixed::Array(options) = options else { return false };
+
+    options.len() == 1 && matches!(options.get(&Key::Text(Text::copied(b"allowed_classes"))), Some(Mixed::Bool(false)))
 }
 
 /// [`sharp_library_row`] for a function that [`reads_caller`], called by code of `class` where `static` means `called`.

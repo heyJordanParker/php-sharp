@@ -45,6 +45,7 @@ use crate::classes::reflection_method;
 use crate::classes::reflection_property;
 use crate::classes::sensitive_parameter_value;
 use crate::classes::std_class;
+use crate::classes::randomizer;
 use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
@@ -603,6 +604,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
+    names.declare_built_in(&randomizer::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
 
     names.declare_built_in_constants();

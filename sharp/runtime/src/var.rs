@@ -837,7 +837,23 @@ enum Refused {
 ///
 /// Returns why for what it holds that is not answered yet: a reference to a property, or an object of some classes.
 pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
+    read(Reader::new(text, false, targets(text)), warn)
+}
+
+/// [`unserialize`] with `allowed_classes` false, for a text that holds no object.
+///
+/// # Errors
+///
+/// As [`unserialize`], and for a text that holds an object, which is not answered yet.
+pub fn unserialize_without_classes(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
     let mut reader = Reader::new(text, false, targets(text));
+    reader.classless = true;
+
+    read(reader, warn)
+}
+
+fn read(mut reader: Reader<'_>, warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
+    let text = reader.text;
     let length = text.len();
     let value = reader.value();
     for _ in 0..reader.overflowed {
@@ -892,6 +908,8 @@ struct Reader<'text> {
     count: usize,
     /// Whether it only looks for the numbers the `R:` entries name, and makes no object.
     dry: bool,
+    /// Whether it makes an object of no class.
+    classless: bool,
     /// The numbers the text's `R:` entries name, whose values are shared from the start.
     targets: HashSet<usize>,
     shared: HashMap<usize, Shared>,
@@ -913,6 +931,7 @@ fn targets(text: &[u8]) -> HashSet<usize> {
 impl<'text> Reader<'text> {
     fn new(text: &'text [u8], dry: bool, targets: HashSet<usize>) -> Self {
         Self {
+            classless: false,
             text,
             at: 0,
             depth: 0,
@@ -951,6 +970,9 @@ impl<'text> Reader<'text> {
         let start = self.at;
         let refused = || Refused::At(start);
         let kind = *self.text.get(start).ok_or_else(refused)?;
+        if self.classless && matches!(kind, b'O' | b'C') && self.text.get(start + 1) == Some(&b':') {
+            return Err(Refused::Unanswered("an object with `allowed_classes` false".to_owned()));
+        }
         if kind == b'O' && self.text.get(start + 1) == Some(&b':') {
             return self.object(start);
         }

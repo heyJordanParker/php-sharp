@@ -1961,6 +1961,7 @@ impl Tables {
                 if let Concrete::Object(held) = field
                     && !templates.contains_key(&held.class)
                     && !interfaces.contains_key(&held.class)
+                    && !crate::php::classes::is_runtime_class(&held.class)
                 {
                     return Err(unknown(&held.class));
                 }
@@ -5455,7 +5456,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .map(|parameter| self.parameter(parameter, &scope))
             .collect::<Result<Vec<_>, _>>()?;
         let returns = match &method.return_type_hint {
-            Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
+            Some(hint) if matches!(hint.hint, Hint::Void(_) | Hint::Never(_)) => None,
             Some(hint) => Some(self.written(&hint.hint, &scope)?),
             None => return self.refuse(method, "A method with no return type"),
         };
@@ -6165,6 +6166,15 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// What a parameter of the type takes when a call leaves out an argument of `fallback`.
     fn filled_default(&self, tables: &Tables, fallback: &Fallback, kind: Type) -> Option<mir::Expression> {
+        if let Fallback::Static(class, method, arguments) = fallback {
+            let instance = Instance { class: class.clone(), arguments: Vec::new() };
+            let called = self.method_of(tables, &instance, method, Vec::new())?;
+            let fits =
+                called.is_static && called.parameters.len() == arguments.len() && called.returns == Some(kind);
+            let arguments = self.filled_arguments(tables, arguments, &called.parameters)?;
+
+            return fits.then(|| mir::Expression::Call(called.id, arguments));
+        }
         let Fallback::Made(class, arguments) = fallback else {
             return fallback.value(kind, &tables.classes);
         };
@@ -6176,13 +6186,23 @@ impl<'program, 'check> Front<'program, 'check> {
         if constructor.parameters.len() != arguments.len() {
             return None;
         }
-        let arguments = arguments
-            .iter()
-            .zip(&constructor.parameters)
-            .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
-            .collect::<Option<_>>()?;
+        let arguments = self.filled_arguments(tables, arguments, &constructor.parameters)?;
 
         Some(mir::Expression::New(self.info(tables, &instance)?.id, constructor.id, arguments))
+    }
+
+    /// The written arguments of a default value, each as its parameter takes it.
+    fn filled_arguments(
+        &self,
+        tables: &Tables,
+        arguments: &[Fallback],
+        parameters: &[Type],
+    ) -> Option<Vec<mir::Expression>> {
+        arguments
+            .iter()
+            .zip(parameters)
+            .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
+            .collect()
     }
 
     /// The case `access` names, when it names one.
@@ -7466,14 +7486,21 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 Fallback::Made(self.checked.names().get(name).to_ascii_lowercase(), arguments)
             }
-            // A static method with nothing to give it runs each time a call leaves the parameter out.
+            // A static method given written arguments runs each time a call leaves the parameter out.
             Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
                 (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
-                    if call.argument_list.arguments.is_empty()
-                        && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                    if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
                 {
                     let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-                    Fallback::Static(class, method.value.to_vec())
+                    let mut arguments = Vec::new();
+                    for argument in &call.argument_list.arguments {
+                        let Argument::Positional(argument) = argument else {
+                            return Err("A named argument");
+                        };
+                        arguments.push(self.written_value(argument.value)?);
+                    }
+
+                    Fallback::Static(class, method.value.to_vec(), arguments)
                 }
                 _ => return Err(OTHER),
             },
@@ -13221,6 +13248,14 @@ impl<'program, 'check> Front<'program, 'check> {
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
+            if names_global(object)
+                && name.value == b"exit"
+                && let [Argument::Positional(status)] = arguments.arguments.as_slice()
+            {
+                let status = self.expression_as(body, status.value, Some(Type::Mixed))?;
+
+                return Ok(mir::Expression::Runtime("sharp_exit", Type::Mixed, vec![status]));
+            }
             // PHP's `get_class` of an object is the name its class value holds.
             if names_global(object)
                 && name.value == b"get_class"
@@ -15363,15 +15398,7 @@ impl<'program, 'check> Front<'program, 'check> {
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
-                let Fallback::Static(class, method) = fallback else {
-                    return self.omitted(tables, expression, fallback, parameters[index]);
-                };
-                let instance = Instance { class: class.clone(), arguments: Vec::new() };
-                let called = self.method_of(tables, &instance, method, Vec::new())?;
-                let fits =
-                    called.is_static && called.parameters.is_empty() && called.returns == Some(parameters[index]);
-
-                fits.then(|| mir::Expression::Call(called.id, Vec::new()))
+                self.omitted(tables, expression, fallback, parameters[index])
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -15575,8 +15602,8 @@ enum Fallback {
     EmptyList,
     /// The case of the enum, a lowercase name.
     Case(Vec<u8>, Vec<u8>),
-    /// What the class's static method of the name, which takes nothing, gives.
-    Static(Vec<u8>, Vec<u8>),
+    /// What the class's static method of the name gives for written arguments.
+    Static(Vec<u8>, Vec<u8>, Vec<Fallback>),
     /// The operator of two written `int`s.
     Arithmetic(mir::Binary, Box<Fallback>, Box<Fallback>),
     /// A `new` of the class, a lowercase name, with written arguments.
