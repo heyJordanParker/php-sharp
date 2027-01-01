@@ -1,0 +1,24 @@
+<!DOCTYPE html><meta charset=utf-8><title>inline</title><script src="page.js"></script>
+<style>
+body { margin: 8px; font: 16px Arial }
+code { padding: 2px 4px; border: 1px solid #ccc; margin: 0 3px; font: 14px "Courier New" }
+.narrow { width: 160px }
+.pill { padding: 1px 6px; border-radius: 6px; background: gold }
+.middle { position: absolute; left: 50%; top: 50%; width: 200px; height: 100px; transform: translate(-50%, -50%) }
+.turned { position: absolute; left: 300px; top: 20px; width: 40px; height: 20px; transform: rotate(90deg); transform-origin: 0 0 }
+.scaled { position: absolute; left: 400px; top: 200px; width: 50px; height: 50px; scale: 2; translate: 10px 0 }
+.hidden { visibility: hidden; position: absolute; left: 500px; top: 300px }
+.hidden button { visibility: visible }
+</style>
+<p id=a>Use <code id=b>map()</code>, then <code id=c>filter</code>. Done</p>
+<p id=d class=narrow>one two (<span id=e class=pill>three four five</span>) six <span class=pill id=f>x</span><span class=pill id=g></span>!</p>
+<p id=h>a <span id=i style="margin-left: 20px"> b</span> <b id=j style="padding: 0 5px"> c </b> d</p>
+<div class=middle id=k><button id=l>In the middle</button><span id=m>text</span></div>
+<div class=turned id=n></div><div class=scaled id=o><i id=p>x</i></div>
+<div class=hidden id=q><button id=r>Seen</button></div>
+<script>
+for (const id of "abcdefghijklmnopqr") { log(id, document.getElementById(id).getClientRects().length); box("#" + id); }
+const at = (x, y) => document.elementFromPoint(x, y)?.id;
+log(at(640, 360), at(305, 15), at(395, 180), at(290, 30), at(505, 305), at(560, 302));
+const size = k.getBoundingClientRect(); log(k.offsetLeft, k.offsetTop, k.offsetWidth, size.width, n.offsetLeft, o.offsetWidth);
+</script>

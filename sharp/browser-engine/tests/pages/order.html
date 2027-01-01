@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>Order</title><script src="page.js"></script><script defer src="late.js"></script><script type="module">log("module", typeof this, import.meta.url.split("/").pop()); import { value } from "./part.js"; log(value); await new Promise((next) => addEventListener("load", () => setTimeout(next, 70))); const other = await import("./part.js"); log(other.value === value);</script>
+<script>window.done = false; </script><body onload="log('onload')"><div id="m"></div>
+<script>
+log("inline", document.readyState); document.addEventListener("readystatechange", () => log("state", document.readyState)); document.addEventListener("DOMContentLoaded", () => log("ready")); window.addEventListener("load", () => { log("load"); setTimeout(() => { log("end"); window.done = true; }, 400); });
+addEventListener("load", () => { setTimeout(() => log("timeout 0"), 0); setTimeout(() => log("timeout 15"), 15); setTimeout(() => log("timeout 30"), 30); }); Promise.resolve().then(() => log("micro 1")).then(() => log("micro 3")); queueMicrotask(() => log("micro 2"));
+new MutationObserver((records) => log("mutations", records.map((r) => [r.type, r.attributeName, r.addedNodes.length, r.oldValue]))).observe(document.getElementById("m"), { childList: true, attributes: true, attributeOldValue: true, subtree: true });
+const m = document.getElementById("m"); m.title = "a"; m.title = "b"; m.append("x", document.createElement("p")); m.firstChild.remove(); m.querySelector("p").className = "k";
+(async () => { log("async a"); await null; log("async b"); })(); log("sync end");
+const s = document.createElement("script"); s.textContent = "log('made')"; document.body.append(s); const t = document.createElement("script"); t.src = "late.js?2"; t.onload = () => log("made loaded"); addEventListener("load", () => setTimeout(() => document.body.append(t), 50));
+addEventListener("load", () => { const channel = new MessageChannel(); channel.port1.onmessage = (event) => log("message", event.data); channel.port2.postMessage({ a: [1, new Date(0)] });
+let count = 0; const id = setInterval(() => { log("interval", count += 1); if (count === 3) clearInterval(id); }, 110); });
+window.addEventListener("error", (event) => { log("error", event.message, event.error?.message); event.preventDefault(); }); window.addEventListener("unhandledrejection", (event) => { log("rejected", event.reason.message); event.preventDefault(); });
+Promise.reject(new Error("lost")); setTimeout(() => { throw new Error("thrown"); }, 200); const img = new Image(); img.onerror = () => log("image error"); setTimeout(() => { img.src = "/missing.png"; }, 260);
+</script><script>log("second")</script>

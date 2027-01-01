@@ -1,0 +1,17 @@
+# Capabilities
+
+A test's page:
+- Runs the app's own HTML, CSS and JavaScript, with modules, custom elements, `fetch`, forms, cookies, storage and history.
+- Runs WebAssembly.
+- Waits for nothing: a timer, a transition or a debounce of the page passes at once, and the test's clock with it.
+- Gives a run the same page each time: its time, its random numbers, its fonts and its zone are the test's.
+- Says what it lacks: a test that needs a feature the browser doesn't have fails with the feature's name.
+
+A test:
+- Clicks, types, drags, scrolls, chooses, checks and uploads as a person does, on what a person could reach.
+- Finds an element by its role, label, text, placeholder, alternative text, title, test id or a CSS selector.
+- Reads a page once it is at rest, so it never reads a page that still loads.
+- Draws the window, the whole page or one element as a PNG.
+- Answers a request to another server in place of it.
+
+Not yet: shadow trees and workers, which a page may make and nobody sees or runs, sockets, drawing on a canvas, scripts in an `iframe`, and a popup as a page of its own.

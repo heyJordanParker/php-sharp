@@ -1,0 +1,150 @@
+outer capture 1
+target 7
+inner inner
+outer capture 1
+inner inner
+false true
+click b 1 false  0 0    
+onclick true true
+click c 1 false  0 0    on
+input c 1 true       on
+change c 1 true       on
+true
+object true custom
+steps
+pointerdown b 1 true  0 0    
+mousedown b 1 true  1 0    
+focus b 1 true  0     
+focusin b 1 true  0     
+pointerup b 1 true  0 0    
+mouseup b 1 true  1 0    
+click b 1 true  1 0    
+onclick true true
+pointerdown i 1 true  0 0    ab
+mousedown i 1 true  1 0    ab
+blur b 1 true  0    i 
+focusout b 1 true  0    i 
+focus i 1 true  0    b ab
+focusin i 1 true  0    b ab
+pointerup i 1 true  0 0    ab
+mouseup i 1 true  1 0    ab
+click i 1 true  1 0    ab
+keydown i 1 true c 0     ab
+keypress i 1 true c 0     ab
+beforeinput i 1 true  0  insertText c  ab
+input i 1 true  0  insertText c  abc
+keyup i 1 true c 0     abc
+keydown i 1 true Backspace 0     abc
+beforeinput i 1 true  0  deleteContentBackward   abc
+input i 1 true  0  deleteContentBackward   ab
+keyup i 1 true Backspace 0     ab
+pointerdown j 1 true  0 0    
+mousedown j 1 true  1 0    
+blur i 1 true  0    j ab
+focusout i 1 true  0    j ab
+focus j 1 true  0    i 
+focusin j 1 true  0    i 
+pointerup j 1 true  0 0    
+mouseup j 1 true  1 0    
+click j 1 true  1 0    
+keydown j 1 true t 0     
+keypress j 1 true t 0     
+beforeinput j 1 true  0  insertText t  
+input j 1 true  0  insertText t  t
+keyup j 1 true t 0     t
+keydown j 1 true e 0     t
+keypress j 1 true e 0     t
+beforeinput j 1 true  0  insertText e  t
+input j 1 true  0  insertText e  te
+keyup j 1 true e 0     te
+keydown j 1 true Tab 0     te
+change j 1 true       te
+blur j 1 true  0    c te
+focusout j 1 true  0    c te
+focus c 1 true  0    j on
+focusin c 1 true  0    j on
+keyup c 1 true Tab 0     on
+keydown c 1 true   0     on
+keypress c 1 true   0     on
+keyup c 1 true   0     on
+click c 1 true  0 0    on
+input c 1 true       on
+change c 1 true       on
+pointerdown l 1 true  0 0    
+mousedown l 1 true  1 0    
+blur c 1 true  0     on
+focusout c 1 true  0     on
+pointerup l 1 true  0 0    
+mouseup l 1 true  1 0    
+click l 1 true  1 0    
+focus c 1 true  0     on
+focusin c 1 true  0     on
+click c 1 true  1 0    on
+input c 1 true       on
+change c 1 true       on
+pointerdown menu 1 true  0 0    
+mousedown menu 1 true  1 0    
+blur c 1 true  0    menu on
+focusout c 1 true  0    menu on
+focus menu 1 true  0    c 
+focusin menu 1 true  0    c 
+pointerup menu 1 true  0 0    
+mouseup menu 1 true  1 0    
+click menu 1 true  1 0    
+pointerdown menu 1 true  0 0    
+mousedown menu 1 true  2 0    
+pointerup menu 1 true  0 0    
+mouseup menu 1 true  2 0    
+click menu 1 true  2 0    
+dblclick menu 1 true  2 0    
+keydown menu 1 true Shift 0     
+keydown menu 1 true A 0     
+keypress menu 1 true A 0     
+keyup menu 1 true A 0     
+keyup menu 1 true Shift 0     
+pointerdown t 1 true  0 0    
+mousedown t 1 true  1 0    
+blur menu 1 true  0    t 
+focusout menu 1 true  0    t 
+focus t 1 true  0    menu 
+focusin t 1 true  0    menu 
+pointerup t 1 true  0 0    
+mouseup t 1 true  1 0    
+click t 1 true  1 0    
+keydown t 1 true a 0     
+keypress t 1 true a 0     
+beforeinput t 1 true  0  insertText a  
+input t 1 true  0  insertText a  a
+keyup t 1 true a 0     a
+keydown t 1 true Enter 0     a
+keypress t 1 true Enter 0     a
+beforeinput t 1 true  0  insertLineBreak   a
+input t 1 true  0  insertLineBreak   a
+
+keyup t 1 true Enter 0     a
+
+keydown t 1 true b 0     a
+
+keypress t 1 true b 0     a
+
+beforeinput t 1 true  0  insertText b  a
+
+input t 1 true  0  insertText b  a
+b
+keyup t 1 true b 0     a
+b
+pointerdown link 1 true  0 0    
+mousedown link 1 true  1 0    
+change t 1 true       a
+b
+blur t 1 true  0    link a
+b
+focusout t 1 true  0    link a
+b
+focus link 1 true  0    t 
+focusin link 1 true  0    t 
+pointerup link 1 true  0 0    
+mouseup link 1 true  1 0    
+click link 1 true  1 0    
+hash before 
+hashchange #there

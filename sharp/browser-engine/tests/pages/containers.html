@@ -1,0 +1,25 @@
+<!DOCTYPE html><meta charset=utf-8><title>containers</title><script src="page.js"></script>
+<style>
+body { margin: 0; font: 16px Arial }
+.main { container: main / inline-size }
+.flex { display: flex } .wide { flex: 1; container-type: inline-size; container-name: side }
+.grid { display: grid; grid-template-columns: 1fr; gap: 10px }
+@container main (min-width: 36rem) { .grid { grid-template-columns: 1fr 1fr } }
+@container main (width >= 64rem) { .grid { padding: 8px } }
+@container side (width < 300px) { .wide p { font-size: 10px } }
+@container (min-width: 50px) { .inner { height: 3cqw } }
+.table { width: 2000px; height: 10px }
+.shell { display: flex } .shell > main { flex: 1; display: flex; flex-direction: column }
+@layer base, utilities;
+@layer utilities { .\@container\/card { container-type: inline-size; container-name: card } .\@md\/card\:big { @container card (width >= 28rem) { font-size: 30px } } }
+</style>
+<div class=main id=a><div class=grid id=b><div id=c>one</div><div id=d>two</div></div></div>
+<div class=flex style="width:500px"><div style="width:250px" id=e>x</div><div class=wide id=f><p id=g>narrow side</p><div class=inner id=h></div></div></div>
+<div class=shell><aside style="width:200px" id=i>s</aside><main id=j><div class=main id=k><div style="overflow:hidden" id=l><div class=table></div></div></div></main></div>
+<div class="@container/card" id=m><span class="@md/card:big" id=n>big</span></div>
+<svg id=o width=24 height=24 viewBox="0 0 24 24" fill=none stroke=currentColor style="width:16px;height:16px"><path d="M3 3h18v18H3z"/></svg>
+<script>
+for (const id of "abcdefghijklmno") box("#" + id);
+log(getComputedStyle(n).fontSize, getComputedStyle(g).fontSize, getComputedStyle(b).gridTemplateColumns);
+a.style.width = "300px"; box("#b", "#c", "#d"); log(getComputedStyle(b).gridTemplateColumns);
+</script>

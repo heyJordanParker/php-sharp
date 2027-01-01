@@ -1,0 +1,20 @@
+<!DOCTYPE html><title>Events</title><script src="page.js"></script>
+<div id="outer"><div id="inner"><button id="b">Press</button><input id="i" value="ab"><input id="j"><label id="l">Agree <input type="checkbox" id="c"></label><a id="link" href="#there">go</a><button id="off" disabled>Off</button><div id="menu" tabindex="0">menu</div><textarea id="t"></textarea></div></div>
+<script>
+const kinds = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "focus", "blur", "focusin", "focusout", "input", "change", "keydown", "keypress", "keyup", "beforeinput", "contextmenu", "select"];
+for (const kind of kinds) document.addEventListener(kind, (event) => {
+  if (event.target === document) return;
+  log(kind, event.target.id, event.eventPhase, event.isTrusted, event.key ?? "", event.detail ?? "", event.button ?? "", event.inputType ?? "", event.data ?? "", event.relatedTarget?.id ?? "", event.target.value ?? "");
+}, true);
+const inner = document.getElementById("inner"), outer = document.getElementById("outer"), b = document.getElementById("b");
+outer.addEventListener("made", (event) => log("outer capture", event.eventPhase), true); outer.addEventListener("made", (event) => log("outer bubble", event.eventPhase, event.detail));
+inner.addEventListener("made", (event) => { log("inner", event.currentTarget.id); event.stopPropagation(); }); b.addEventListener("made", (event) => { log("target", event.composedPath().length); event.preventDefault(); }, { once: true });
+log(b.dispatchEvent(new CustomEvent("made", { bubbles: true, cancelable: true, detail: { x: 1 } })), b.dispatchEvent(new CustomEvent("made", { bubbles: true })));
+b.onclick = function (event) { log("onclick", this === b, event === window.event); return false; };
+document.getElementById("link").addEventListener("click", () => log("hash before", location.hash)); window.addEventListener("hashchange", () => log("hashchange", location.hash));
+b.click(); document.getElementById("c").click(); log(document.getElementById("c").checked);
+const handler = { handleEvent(event) { log("object", this === handler, event.type); } }; b.addEventListener("custom", handler); b.dispatchEvent(new Event("custom")); b.removeEventListener("custom", handler); b.dispatchEvent(new Event("custom"));
+const controller = new AbortController(); b.addEventListener("x", () => log("never"), { signal: controller.signal }); controller.abort(); b.dispatchEvent(new Event("x"));
+log("steps");
+</script>
+<script type="application/steps">[["click","#b"],["click","#i"],["press","c"],["press","Backspace"],["click","#j"],["press","t"],["press","e"],["press","Tab"],["press","Space"],["click","#l"],["dblclick","#menu"],["press","Shift+A"],["click","#t"],["press","a"],["press","Enter"],["press","b"],["click","#link"]]</script>

@@ -1,0 +1,30 @@
+<!DOCTYPE html><title>Tree</title><script src="page.js"></script>
+<div id="a" class="one two" data-user-id="7"><p>First <b>bold</b> text</p><!-- note --><ul><li>1<li>2<li class="last">3</ul></div><template id="t"><section><i>in</i></section></template>
+<script>
+const a = document.getElementById("a"), ul = a.querySelector("ul");
+log(a.outerHTML); log(a.children.length, a.childNodes.length, ul.lastElementChild.textContent, ul.firstChild.nextSibling.textContent);
+log(a.dataset.userId, a.className, [...a.classList], a.classList.toggle("two"), a.classList.toggle("three", true), a.className);
+a.dataset.fooBar = "x"; log(a.getAttributeNames(), a.getAttribute("data-foo-bar"), a.getAttribute("missing"), a.hasAttribute("id"));
+const li = document.createElement("li"); li.append("4", document.createElement("em")); ul.append(li); ul.prepend("zero"); li.before("x"); log(ul.innerHTML);
+ul.insertAdjacentHTML("beforebegin", "<hr><p>&lt;raw&gt; &amp; \"q\"</p>"); log(a.innerHTML);
+ul.children[1].replaceWith("gone", document.createElement("br")); log(ul.innerHTML);
+const fragment = document.createDocumentFragment(); for (const n of [1, 2]) fragment.append(Object.assign(document.createElement("s"), { textContent: n })); ul.replaceChildren(fragment); log(ul.outerHTML, fragment.childNodes.length);
+log(a.compareDocumentPosition(ul), ul.compareDocumentPosition(a), a.contains(ul), ul.contains(a), ul.closest("div").id, ul.matches("div > ul"), ul.parentNode === a);
+const copy = document.getElementById("t").content.cloneNode(true); log(copy.nodeType, copy.firstElementChild.outerHTML, document.getElementById("t").innerHTML);
+const deep = a.cloneNode(true), flat = a.cloneNode(false); log(deep.isEqualNode(a), flat.outerHTML, deep.isConnected);
+try { ul.appendChild(a); } catch (error) { log(error.name, error instanceof DOMException, error.code); }
+try { a.querySelector("p["); } catch (error) { log(error.name); }
+try { a.removeChild(document.body); } catch (error) { log(error.name); }
+const text = document.createTextNode("hello world"); a.append(text); const rest = text.splitText(5); log(text.data, rest.data, text.length); a.normalize(); log(a.lastChild.data);
+const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", "0 0 10 10"); svg.innerHTML = '<circle cx="5" cy="5" r="2"/>'; log(svg.outerHTML, svg.firstChild.tagName, svg.tagName, svg.namespaceURI.slice(-3));
+log(document.title, document.body.tagName, document.documentElement.lang, document.head.children.length, document.scripts.length, document.nodeType, document.nodeName, a.nodeName, text.nodeName);
+log(document.querySelectorAll("#a p").length, document.getElementsByTagName("p").length, document.getElementsByClassName("one three").length, document.querySelectorAll(":scope > *").length);
+const live = document.getElementsByTagName("s"), fixedList = document.querySelectorAll("s"); ul.firstChild.remove(); log(live.length, fixedList.length);
+a.id = "b"; log(document.getElementById("a"), document.getElementById("b") === a); a.hidden = true; a.title = "T"; a.tabIndex = 3; log(a.outerHTML.slice(0, 120));
+const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); const texts = []; while (walker.nextNode()) texts.push(walker.currentNode.data); log(texts);
+const range = document.createRange(); range.selectNodeContents(ul); log(range.toString(), range.collapsed, range.startOffset, range.endOffset);
+const parsed = new DOMParser().parseFromString("<title>P</title><p id=x>y", "text/html"); log(parsed.title, parsed.getElementById("x").textContent, parsed.documentElement.outerHTML);
+log(Object.prototype.toString.call(a), a instanceof HTMLDivElement, a instanceof HTMLElement, a instanceof Node, a.constructor.name, document.createElement("x-y").constructor.name, document.createElement("blink").constructor.name);
+const table = document.createElement("table"); table.insertRow().insertCell().textContent = "c"; log(table.outerHTML, table.rows.length, table.rows[0].cells.length);
+log(document.createElement("a").href, Object.assign(document.createElement("a"), { href: "/x?y#z" }).hash, document.createElement("input").type, document.createElement("button").type);
+</script>

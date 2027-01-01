@@ -1,0 +1,23 @@
+<!DOCTYPE html><title>Forms</title><script src="page.js"></script>
+<form id="f" action="/echo"><input name="name" required minlength="2" value="Al"><input name="mail" type="email" value="nope"><input name="age" type="number" min="1" max="9" step="2" value="4">
+<select name="size"><option value="s">Small</option><option value="m" selected>Medium</option><optgroup label="More"><option>Large</option></optgroup></select><select name="many" multiple><option selected>1<option>2<option selected>3</select>
+<input type="checkbox" name="news" checked><input type="checkbox" name="ads"><input type="radio" name="pay" value="card" checked><input type="radio" name="pay" value="cash"><textarea name="note">
+line</textarea><input type="hidden" name="h" value="1"><input name="off" disabled value="x"><fieldset disabled><legend><input name="inlegend" value="y"></legend><input name="infield" value="z"></fieldset>
+<button name="go" value="now">Go</button><button type="button" name="plain">Plain</button><output name="o">out</output></form><input form="f" name="outside" value="o"><div id="edit" contenteditable>abc</div>
+<script>
+const f = document.getElementById("f"), e = f.elements;
+log([...new FormData(f)]); log([...new FormData(f, f.querySelector("button"))].at(-2)); log(e.length, e.name.value, e.size.value, e.size.selectedIndex, [...e.many.selectedOptions].map((o) => o.value), e.pay.value, f.length, e.note.value, e.o.value);
+for (const name of ["name", "mail", "age"]) { const v = e[name].validity; log(name, v.valid, Object.keys(Object.getPrototypeOf(v)).filter((k) => k !== "valid" && v[k]), e[name].validationMessage, e[name].willValidate); }
+e.name.value = ""; log(e.name.validationMessage, f.checkValidity(), e.name.matches(":invalid"), e.name.matches(":required"), e.news.matches(":checked"), e.infield.matches(":disabled"), e.inlegend.matches(":disabled"), f.matches(":invalid"));
+e.mail.value = "a@b.co"; e.age.value = "3"; e.name.value = "Bo"; log(f.checkValidity(), e.age.valueAsNumber, e.mail.matches(":valid")); e.age.stepUp(); log(e.age.value); e.age.value = "abc"; log(e.age.value === "");
+e.name.setCustomValidity("Taken"); log(e.name.validationMessage, e.name.validity.customError, f.checkValidity()); e.name.setCustomValidity("");
+e.pay.value = "cash"; log(f.querySelector("[value=cash]").checked, f.querySelector("[value=card]").checked); e.size.value = "Large"; log(e.size.selectedIndex, e.size.options[2].selected, e.size.options.length); e.size.value = "zzz"; log(e.size.selectedIndex, e.size.value);
+e.size.add(new Option("Huge", "h", false, true)); log(e.size.value, e.size.options.length); e.name.value = "changed"; log(e.name.defaultValue, e.name.getAttribute("value")); e.name.setAttribute("value", "attr"); log(e.name.value);
+f.addEventListener("reset", () => log("reset")); f.reset(); log(e.name.value, e.size.value, e.news.checked, e.pay.value);
+f.addEventListener("invalid", (event) => log("invalid", event.target.name), true); f.addEventListener("submit", (event) => { event.preventDefault(); log("submit", event.submitter?.name ?? null, new URLSearchParams(new FormData(f, event.submitter)).toString()); });
+f.requestSubmit(); e.mail.value = "a@b.co"; e.age.value = "3"; f.requestSubmit(f.querySelector("button"));
+const range = document.createElement("input"); range.type = "range"; log(range.value); range.value = 200; log(range.value); range.max = 10; log(range.value); const date = document.createElement("input"); date.type = "date"; date.value = "2024-02-30"; log(date.value); date.value = "2024-02-29"; log(date.value, date.valueAsDate.toISOString()); const colour = document.createElement("input"); colour.type = "color"; log(colour.value);
+log(document.querySelector("label")?.control ?? null, e.name.labels.length, e.name.form === f, document.querySelector("[name=outside]").form === f, document.forms.length);
+log("steps"); document.addEventListener("input", (event) => log("input", event.target.name ?? event.target.id, event.target.value ?? event.target.textContent)); document.addEventListener("change", (event) => log("change", event.target.name, event.target.value));
+</script>
+<script type="application/steps">[["click","[name=name]"],["type","[name=name]","Cy"],["press","Enter"],["click","[name=ads]"],["click","[value=cash]"],["press","ArrowUp"],["click","[name=age]"],["press","ArrowUp"],["type","[name=note]","ab"],["click","[name=go]"],["click","#edit"],["press","End"],["press","d"]]</script>

@@ -1,0 +1,44 @@
+/* What Chrome's own sheet says where Blitz's default sheet says something else. */
+noscript { display: none !important; }
+
+input, textarea, select, button {
+    margin: 0; font: 13.3333px Arial; line-height: normal; color: fieldtext; letter-spacing: normal; word-spacing: normal;
+    text-transform: none; text-indent: 0; text-shadow: none; text-align: start; display: inline-block; cursor: text;
+}
+input { padding: 1px 2px; border: 2px inset rgb(118, 118, 118); border-radius: 0; background: field; box-sizing: content-box; }
+textarea { padding: 2px; border: 1px solid rgb(118, 118, 118); font-family: monospace; background: field; white-space: pre-wrap; overflow-wrap: break-word; box-sizing: content-box; }
+select { padding: 0; border: 1px solid rgb(118, 118, 118); border-radius: 0; background: field; box-sizing: border-box; white-space: pre; cursor: default; }
+select:is([multiple], [size]:not([size="1"])) { vertical-align: text-bottom; }
+button, input:is([type="submit" i], [type="reset" i], [type="button" i]) {
+    padding: 1px 6px; border: 2px outset buttonborder; background: buttonface; color: buttontext; text-align: center;
+    cursor: default; box-sizing: border-box;
+}
+input[type="search" i] { box-sizing: content-box; }
+input:is([type="date" i], [type="time" i], [type="month" i], [type="week" i], [type="datetime-local" i]) { padding: 0 0 0 1px; font-family: monospace; }
+input[type="checkbox" i], input[type="radio" i] { width: 13px; height: 13px; box-sizing: border-box; padding: initial; border: initial; background: initial; cursor: default; appearance: auto; }
+input[type="checkbox" i] { margin: 3px 3px 3px 4px; }
+input[type="radio" i] { margin: 3px 3px 0 5px; }
+input[type="range" i] { padding: initial; border: initial; margin: 2px; background: initial; cursor: default; }
+input[type="color" i] { padding: 1px 2px; border: 1px solid rgb(118, 118, 118); width: 50px; height: 27px; box-sizing: border-box; cursor: default; }
+input[type="file" i] { padding: initial; border: initial; background: initial; cursor: default; }
+input[type="image" i] { padding: initial; border: initial; background: initial; cursor: pointer; }
+input[type="hidden" i] { display: none !important; }
+button:disabled, input:disabled, select:disabled, textarea:disabled { color: rgb(84, 84, 84); }
+::placeholder { color: darkgray; }
+progress, meter { display: inline-block; box-sizing: border-box; vertical-align: -0.2em; }
+fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove rgb(192, 192, 192); min-inline-size: min-content; }
+legend { padding: 0 2px; width: fit-content; }
+option, optgroup, datalist { display: none; }
+
+dialog:not([open]) { display: none; }
+dialog {
+    position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em;
+    background: canvas; color: canvastext;
+}
+dialog:modal { position: fixed; overflow: auto; inset-block: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); z-index: 2147483647; }
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+[popover] {
+    position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em;
+    overflow: auto; background: canvas; color: canvastext;
+}
+:popover-open { z-index: 2147483647; }

@@ -1,0 +1,28 @@
+<div id="a" class="one two" data-user-id="7"><p>First <b>bold</b> text</p><!-- note --><ul><li>1</li><li>2</li><li class="last">3</li></ul></div>
+2 3 3 2
+7 one two ["one","two"] false true one three
+["id","class","data-user-id","data-foo-bar"] x null true
+zero<li>1</li><li>2</li><li class="last">3</li>x<li>4<em></em></li>
+<p>First <b>bold</b> text</p><!-- note --><hr><p>&lt;raw&gt; &amp; "q"</p><ul>zero<li>1</li><li>2</li><li class="last">3</li>x<li>4<em></em></li></ul>
+zero<li>1</li>gone<br><li class="last">3</li>x<li>4<em></em></li>
+<ul><s>1</s><s>2</s></ul> 0
+20 10 true false a true true
+11 <section><i>in</i></section> <section><i>in</i></section>
+true <div id="a" class="one three" data-user-id="7" data-foo-bar="x"></div> false
+HierarchyRequestError true 3
+SyntaxError
+NotFoundError
+hello  world 5
+hello world
+<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"></circle></svg> circle svg svg
+Tree BODY  2 2 9 #document DIV #text
+2 2 1 2
+1 2
+null true
+<div id="b" class="one three" data-user-id="7" data-foo-bar="x" hidden="" title="T" tabindex="3"><p>First <b>bold</b> te
+["First ","bold"," text","<raw> & \"q\"","2","hello world"]
+2 false 0 1
+P y <html><head><title>P</title></head><body><p id="x">y</p></body></html>
+[object HTMLDivElement] true true true HTMLDivElement HTMLElement HTMLUnknownElement
+<table><tbody><tr><td>c</td></tr></tbody></table> 1 1
+ #z text submit

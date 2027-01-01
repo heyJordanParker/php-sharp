@@ -1,0 +1,1577 @@
+//! What a page's scripts ask of the browser: the tree, its styles and boxes, and the world around the page. The scripts in
+//! `js/` call these by name, and name a node by its number.
+
+use blitz_dom::CopyStyleGetters;
+use blitz_dom::node::NodeFlags;
+use blitz_dom::{BaseDocument, LocalName, Namespace, Node, NodeData, NodeId, QualName, ScrollBehavior};
+use blitz_traits::events::DomEventData;
+use markup5ever::{local_name, ns};
+use sha1::Digest;
+use style_dom::ElementState;
+use url::{Url, quirks};
+use v8::MapFnTo;
+
+use crate::page::{Page, current};
+use crate::visitor::Entry;
+use crate::{inner_text, parse, scripts};
+
+type Scope<'a, 's, 'i> = &'a mut v8::PinScope<'s, 'i>;
+type Args<'s> = v8::FunctionCallbackArguments<'s>;
+type Give<'s> = v8::ReturnValue<'s>;
+
+macro_rules! natives {
+    ($($name:literal => $function:ident),* $(,)?) => {
+        /// Each function by the name the scripts call it.
+        pub fn all() -> Vec<(&'static str, v8::FunctionCallback)> {
+            vec![$(($name, {
+                fn called(scope: Scope, args: Args, give: Give) {
+                    let isolate = scope.thread_safe_handle();
+                    crate::broken::called(isolate, || $function(scope, args, give));
+                }
+                called.map_fn_to()
+            })),*]
+        }
+    };
+}
+
+natives! {
+    "kind" => kind, "name" => name, "space" => space, "parent" => parent, "first" => first, "last" => last, "next" => next,
+    "previous" => previous, "children" => children, "connected" => connected, "contains" => contains, "position" => position,
+    "text" => text_of, "setText" => set_text, "attribute" => attribute, "attributes" => attributes, "setAttribute" => set_attribute,
+    "removeAttribute" => remove_attribute, "element" => element, "textNode" => text_node, "comment" => comment,
+    "fragment" => fragment, "content" => content, "clone" => clone, "insert" => insert, "remove" => remove, "html" => html,
+    "setHtml" => set_html, "setDocument" => set_document, "query" => query, "matches" => matches, "closest" => closest,
+    "byId" => by_id, "root" => root, "handlers" => handlers, "innerText" => inner, "box" => one_box, "boxes" => boxes,
+    "contentBox" => content_box, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
+    "scrollIntoView" => scroll_into_view, "scrolled" => scrolled, "hit" => hit, "visible" => visible, "shown" => shown,
+    "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
+    "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
+    "loaded" => loaded, "computed" => computed, "styleNames" => style_names, "styleShorthands" => style_shorthands, "styleText" => style_text, "styleList" => style_list, "styleGet" => style_get,
+    "styleSet" => style_set, "styleRemove" => style_remove, "supports" => supports, "media" => media, "sheets" => sheets,
+    "hasSheet" => has_sheet, "sheetOff" => sheet_off, "ruleCount" => rule_count, "rule" => rule, "insertRule" => insert_rule,
+    "deleteRule" => delete_rule, "url" => url, "urlSet" => url_set, "encode" => encode, "decode" => decode, "digest" => digest,
+    "request" => request, "cookies" => cookies, "setCookie" => set_cookie, "storage" => storage, "history" => history,
+    "historyLength" => history_length, "travel" => travel, "leave" => leave, "popup" => popup, "download" => download,
+    "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
+    "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
+    "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving,
+    "now" => now, "touch" => touch,
+}
+
+// ---- Values in and out
+
+fn page<'a>() -> &'a mut Page {
+    current().expect("a script runs only in an open page")
+}
+
+fn number(scope: &v8::PinScope, args: &Args, at: i32) -> f64 {
+    args.get(at).number_value(scope).unwrap_or_default()
+}
+
+fn whole(scope: &v8::PinScope, args: &Args, at: i32) -> i32 {
+    args.get(at).int32_value(scope).unwrap_or(-1)
+}
+
+fn string(scope: &v8::PinScope, args: &Args, at: i32) -> String {
+    args.get(at).to_rust_string_lossy(scope)
+}
+
+fn maybe(scope: &v8::PinScope, args: &Args, at: i32) -> Option<String> {
+    let value = args.get(at);
+    (!value.is_null_or_undefined()).then(|| value.to_rust_string_lossy(scope))
+}
+
+fn flag(scope: &v8::PinScope, args: &Args, at: i32) -> bool {
+    args.get(at).boolean_value(scope)
+}
+
+/// The node a script names, or its document for one that is gone.
+fn node(scope: &v8::PinScope, args: &Args, at: i32) -> NodeId {
+    let page = page();
+    page.node(whole(scope, args, at)).unwrap_or_else(|| page.document.root_node().id)
+}
+
+fn give_text(scope: &v8::PinScope, give: &mut Give, text: &str) {
+    give.set(scripts::text(scope, text).into());
+}
+
+fn give_maybe(scope: &v8::PinScope, give: &mut Give, text: Option<&str>) {
+    match text {
+        Some(text) => give_text(scope, give, text),
+        None => give.set_null(),
+    }
+}
+
+fn give_node(give: &mut Give, id: Option<NodeId>) {
+    give.set_int32(id.map_or(-1, |id| page().number(id)));
+}
+
+fn array<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    values: impl IntoIterator<Item = v8::Local<'s, v8::Value>>,
+) -> v8::Local<'s, v8::Array> {
+    v8::Array::new_with_elements(scope, &values.into_iter().collect::<Vec<_>>())
+}
+
+fn give_nodes(scope: &v8::PinScope, give: &mut Give, ids: impl IntoIterator<Item = NodeId>) {
+    let page = page();
+    let all: Vec<_> = ids.into_iter().map(|id| v8::Integer::new(scope, page.number(id)).into()).collect();
+    give.set(array(scope, all).into());
+}
+
+fn give_numbers(scope: &v8::PinScope, give: &mut Give, numbers: &[f64]) {
+    give.set(array(scope, numbers.iter().map(|one| v8::Number::new(scope, *one).into())).into());
+}
+
+fn give_texts<T: AsRef<str>>(scope: &v8::PinScope, give: &mut Give, texts: impl IntoIterator<Item = T>) {
+    give.set(array(scope, texts.into_iter().map(|one| scripts::text(scope, one.as_ref()).into())).into());
+}
+
+fn bytes(args: &Args, at: i32) -> Option<Vec<u8>> {
+    let buffer = v8::Local::<v8::ArrayBuffer>::try_from(args.get(at)).ok()?;
+    let size = buffer.byte_length();
+    let Some(data) = buffer.data() else { return Some(Vec::new()) };
+    // SAFETY: the buffer is alive, and no script runs while its bytes are copied.
+    Some(unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), size) }.to_vec())
+}
+
+fn buffer<'s>(scope: &v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, v8::ArrayBuffer> {
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    v8::ArrayBuffer::with_backing_store(scope, &store)
+}
+
+/// Throws the error a browser throws, with its name.
+fn wrong(scope: &v8::PinScope, args: &Args, message: &str, name: &str) {
+    let key = scripts::text(scope, "wrong");
+    let (message, name) = (scripts::text(scope, message), scripts::text(scope, name));
+    if let Some(thrower) = args.this().get(scope, key.into()).and_then(|one| v8::Local::<v8::Function>::try_from(one).ok()) {
+        thrower.call(scope, args.this().into(), &[message.into(), name.into()]);
+    }
+}
+
+// ---- The tree
+
+const FRAGMENT: &str = "#document-fragment";
+
+fn document<'a>() -> &'a mut BaseDocument {
+    &mut page().document
+}
+
+fn read<'a>(scope: &v8::PinScope, args: &Args) -> &'a Node {
+    let id = node(scope, args, 0);
+    document().get_node(id).expect("a numbered node is in the tree")
+}
+
+fn kind(scope: Scope, args: Args, mut give: Give) {
+    give.set_int32(match &read(scope, &args).data {
+        NodeData::Document(_) => 9,
+        NodeData::Text(_) => 3,
+        NodeData::Comment { .. } => 8,
+        NodeData::Element(element) if &*element.name.local == FRAGMENT => 11,
+        _ => 1,
+    });
+}
+
+fn name(scope: Scope, args: Args, mut give: Give) {
+    let name = read(scope, &args).element_data().map_or("", |element| &element.name.local);
+    let made = v8::String::new_from_utf8(scope, name.as_bytes(), v8::NewStringType::Internalized);
+    give.set(made.unwrap_or_else(|| v8::String::empty(scope)).into());
+}
+
+fn space(scope: Scope, args: Args, mut give: Give) {
+    give.set_int32(read(scope, &args).element_data().map_or(3, |element| match element.name.ns {
+        ns!(html) => 0,
+        ns!(svg) => 1,
+        ns!(mathml) => 2,
+        _ => 3,
+    }));
+}
+
+fn parent(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).parent);
+}
+
+fn first(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).children.first().copied());
+}
+
+fn last(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, read(scope, &args).children.last().copied());
+}
+
+fn beside(scope: &v8::PinScope, args: &Args, by: isize) -> Option<NodeId> {
+    let node = read(scope, args);
+    let siblings = &document().get_node(node.parent?)?.children;
+    let at = siblings.iter().position(|one| *one == node.id)?;
+    siblings.get(at.checked_add_signed(by)?).copied()
+}
+
+fn next(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, beside(scope, &args, 1));
+}
+
+fn previous(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, beside(scope, &args, -1));
+}
+
+fn children(scope: Scope, args: Args, mut give: Give) {
+    give_nodes(scope, &mut give, read(scope, &args).children.iter().copied());
+}
+
+fn connected(scope: Scope, args: Args, mut give: Give) {
+    let node = read(scope, &args);
+    give.set_bool(node.flags.contains(NodeFlags::IS_IN_DOCUMENT) || matches!(node.data, NodeData::Document(_)));
+}
+
+fn path(id: NodeId) -> Vec<NodeId> {
+    let document = document();
+    let mut path = vec![id];
+    while let Some(up) = path.last().and_then(|last| document.get_node(*last)).and_then(|node| node.parent) {
+        path.push(up);
+    }
+    path.reverse();
+    path
+}
+
+fn contains(scope: Scope, args: Args, mut give: Give) {
+    let (holder, one) = (node(scope, &args, 0), node(scope, &args, 1));
+    let document = document();
+    let mut at = Some(one);
+    while let Some(id) = at {
+        if id == holder {
+            return give.set_bool(true);
+        }
+        at = document.get_node(id).and_then(|node| node.parent);
+    }
+    give.set_bool(false);
+}
+
+fn position(scope: Scope, args: Args, mut give: Give) {
+    let (one, other) = (path(node(scope, &args, 0)), path(node(scope, &args, 1)));
+    if one[0] != other[0] {
+        return give.set_int32(1 | 32 | if one[0] < other[0] { 4 } else { 2 });
+    }
+    let same = one.iter().zip(&other).take_while(|(a, b)| a == b).count();
+    give.set_int32(match (one.get(same), other.get(same)) {
+        (None, None) => 0,
+        (None, Some(_)) => 16 | 4,
+        (Some(_), None) => 8 | 2,
+        (Some(a), Some(b)) => {
+            let siblings = &document().get_node(one[same - 1]).expect("a parent is in the tree").children;
+            let place = |id: &NodeId| siblings.iter().position(|one| one == id);
+            if place(a) < place(b) { 4 } else { 2 }
+        }
+    });
+}
+
+fn text_of(scope: Scope, args: Args, mut give: Give) {
+    let node = read(scope, &args);
+    match &node.data {
+        NodeData::Text(text) => give_text(scope, &mut give, &text.content),
+        NodeData::Comment { contents } => give_text(scope, &mut give, contents),
+        _ => give_text(scope, &mut give, &node.text_content()),
+    }
+}
+
+/// Counts a change of a node that a person could see.
+fn changed(id: NodeId) {
+    let page = page();
+    if page.document.get_node(id).is_some_and(|node| node.flags.contains(NodeFlags::IS_IN_DOCUMENT)) {
+        page.version += 1;
+    }
+}
+
+fn set_text(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let text = string(scope, &args, 1);
+    if let Some(NodeData::Comment { contents }) = document().get_node_mut(id).map(|node| &mut node.data) {
+        *contents = text;
+        return;
+    }
+    document().mutate().set_node_text(id, &text);
+    document().moves_inside(id);
+    changed(id);
+}
+
+fn named(name: &str) -> QualName {
+    match name.split_once(':') {
+        Some(("xlink", local)) => QualName::new(Some("xlink".into()), ns!(xlink), LocalName::from(local)),
+        _ => QualName::new(None, ns!(), LocalName::from(name)),
+    }
+}
+
+/// An element's attribute as scripts name it: small letters in HTML, and with its prefix.
+fn held<'a>(node: &'a Node, name: &str) -> Option<&'a blitz_dom::Attribute> {
+    let element = node.element_data()?;
+    let small = element.name.ns == ns!(html) && name.bytes().any(|letter| letter.is_ascii_uppercase());
+    let lower;
+    let name = if small {
+        lower = name.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        name
+    };
+    element.attrs().iter().find(|one| match &one.name.prefix {
+        Some(prefix) => name.split_once(':').is_some_and(|(before, local)| before == &**prefix && local == &*one.name.local),
+        None => &*one.name.local == name,
+    })
+}
+
+fn attribute(scope: Scope, args: Args, mut give: Give) {
+    let name = string(scope, &args, 1);
+    give_maybe(scope, &mut give, held(read(scope, &args), &name).map(|one| &*one.value));
+}
+
+fn attributes(scope: Scope, args: Args, mut give: Give) {
+    let all = read(scope, &args).element_data().map(|element| element.attrs()).unwrap_or_default();
+    give_texts(scope, &mut give, all.iter().map(|one| match &one.name.prefix {
+        Some(prefix) => format!("{prefix}:{}", one.name.local),
+        None => one.name.local.to_string(),
+    }));
+}
+
+const MARKING: [&str; 7] = ["type", "placeholder", "readonly", "disabled", "contenteditable", "src", "href"];
+
+fn set_attribute(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let name = string(scope, &args, 1);
+    let value = string(scope, &args, 2);
+    let before = document().looked_for(id);
+    document().mutate().set_attribute(id, named(&name), &value);
+    after_attribute(id, &name, &before);
+}
+
+fn remove_attribute(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let name = string(scope, &args, 1);
+    let before = document().looked_for(id);
+    document().mutate().clear_attribute(id, named(&name));
+    after_attribute(id, &name, &before);
+}
+
+fn after_attribute(id: NodeId, name: &str, before: &[String]) {
+    if document().looked_for(id) != before {
+        document().changes_inside(id);
+    }
+    if name == "value" && page().values.contains_key(&id) {
+        // The attribute is the value only until a person or a script gave the field its own.
+        show_value(id);
+    }
+    let is_fieldset = name == "disabled"
+        && document().get_node(id).and_then(Node::element_data).is_some_and(|element| &*element.name.local == "fieldset");
+    if is_fieldset {
+        document().hold_restyle(id);
+    }
+    if MARKING.contains(&name) {
+        mark(page(), id);
+    }
+    changed(id);
+}
+
+/// Sets what a field's own attributes say of it, and waits for what it loads.
+pub fn mark(page: &mut Page, id: NodeId) {
+    let Some(element) = page.document.get_node(id).and_then(Node::element_data) else { return };
+    let has = |name: &str| element.attrs().iter().any(|one| &*one.name.local == name);
+    let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
+    let is_field = match &*element.name.local {
+        "img" | "link" | "style" => {
+            let apart = !page.document.get_node(id).is_some_and(|node| node.flags.contains(NodeFlags::IS_IN_DOCUMENT));
+            if &*element.name.local == "img" && apart && value("src").is_some_and(|src| !src.is_empty()) {
+                page.document.mutate().load_image(id);
+            }
+            page.awaited.push(id);
+            return;
+        }
+        "textarea" => true,
+        "input" => !matches!(
+            value("type"),
+            Some("checkbox" | "radio" | "button" | "submit" | "reset" | "hidden" | "file" | "image" | "range" | "color")
+        ),
+        _ => false,
+    };
+    let writes = is_field && !has("readonly") && !has("disabled") || value("contenteditable").is_some_and(|one| one != "false");
+    let empty = match page.values.get(&id) {
+        Some(text) => text.is_empty(),
+        None => value("value").is_none_or(str::is_empty),
+    };
+    let hints = is_field && has("placeholder") && empty;
+    page.document.hold_state(id, ElementState::READWRITE, writes);
+    page.document.hold_state(id, ElementState::PLACEHOLDER_SHOWN, hints);
+}
+
+fn give_new(give: &mut Give, id: NodeId) {
+    give.set_int32(page().number(id));
+}
+
+fn element(scope: Scope, args: Args, mut give: Give) {
+    let space: Namespace = match whole(scope, &args, 0) {
+        0 => ns!(html),
+        1 => ns!(svg),
+        2 => ns!(mathml),
+        _ => ns!(),
+    };
+    let name = QualName::new(None, space, LocalName::from(string(scope, &args, 1)));
+    give_new(&mut give, document().mutate().create_element(name, Vec::new()));
+}
+
+fn text_node(scope: Scope, args: Args, mut give: Give) {
+    let text = string(scope, &args, 0);
+    give_new(&mut give, document().mutate().create_text_node(&text));
+}
+
+fn comment(scope: Scope, args: Args, mut give: Give) {
+    let text = string(scope, &args, 0);
+    give_new(&mut give, document().mutate().create_comment_node(&text));
+}
+
+fn fragment(_: Scope, _: Args, mut give: Give) {
+    give_new(&mut give, parse::fragment(&mut document().mutate()));
+}
+
+fn content(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    give_new(&mut give, document().mutate().template_contents(id));
+}
+
+/// Copies a node, and the content of each template in it.
+fn copy(document: &mut BaseDocument, id: NodeId, deep: bool) -> NodeId {
+    let node = document.get_node(id).expect("a numbered node is in the tree");
+    let children: Vec<NodeId> = if deep { node.children.iter().copied().collect() } else { Vec::new() };
+    let mut inside = None;
+    let made = match &node.data {
+        NodeData::Text(text) => {
+            let text = text.content.clone();
+            document.mutate().create_text_node(&text)
+        }
+        NodeData::Comment { contents } => {
+            let text = contents.clone();
+            document.mutate().create_comment_node(&text)
+        }
+        NodeData::Element(element) => {
+            let (name, attributes) = (element.name.clone(), element.attrs().to_vec());
+            inside = element.template_contents.filter(|_| deep);
+            document.mutate().create_element(name, attributes)
+        }
+        NodeData::Document(_) | NodeData::AnonymousBlock(_) => parse::fragment(&mut document.mutate()),
+    };
+    let copies: Vec<NodeId> = children.into_iter().map(|child| copy(document, child, true)).collect();
+    document.mutate().append_children(made, &copies);
+    if let Some(inside) = inside {
+        let to = document.mutate().template_contents(made);
+        let children: Vec<NodeId> = document.get_node(inside).map(|node| node.children.to_vec()).unwrap_or_default();
+        let copies: Vec<NodeId> = children.into_iter().map(|child| copy(document, child, true)).collect();
+        document.mutate().append_children(to, &copies);
+    }
+    made
+}
+
+fn clone(scope: Scope, args: Args, mut give: Give) {
+    let (id, deep) = (node(scope, &args, 0), flag(scope, &args, 1));
+    give_new(&mut give, copy(document(), id, deep));
+}
+
+const SCRIPT: i32 = 1;
+const CUSTOM: i32 = 2;
+const LOADS: i32 = 4;
+
+/// What stands in a subtree that the page's scripts have to start.
+fn holds(root: NodeId) -> i32 {
+    let page = page();
+    let mut found = 0;
+    let mut rest = vec![root];
+    while let Some(id) = rest.pop() {
+        let Some(node) = page.document.get_node(id) else { continue };
+        rest.extend(node.children.iter().copied());
+        let Some(element) = node.element_data() else { continue };
+        match element.name.local {
+            local_name!("script") => found |= SCRIPT,
+            local_name!("img") | local_name!("link") | local_name!("style") => {
+                found |= LOADS;
+                mark(page, id);
+            }
+            local_name!("input") | local_name!("textarea") => mark(page, id),
+            _ => {
+                let custom = element.name.local.contains('-') && &*element.name.local != FRAGMENT;
+                if custom || element.attrs().iter().any(|one| &*one.name.local == "is") {
+                    found |= CUSTOM;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn insert(scope: Scope, args: Args, mut give: Give) {
+    let (parent, child) = (node(scope, &args, 0), node(scope, &args, 1));
+    let before = page().node(whole(scope, &args, 2));
+    changed(child);
+    match before {
+        Some(before) => document().mutate().insert_nodes_before(before, &[child]),
+        None => document().mutate().append_children(parent, &[child]),
+    }
+    changed(child);
+    document().moves_inside(child);
+    give.set_int32(holds(child));
+}
+
+fn remove(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    changed(id);
+    document().moves_inside(id);
+    document().mutate().remove_node(id);
+}
+
+const EMPTY: [&str; 14] =
+    ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "param"];
+
+fn escaped(out: &mut String, text: &str, in_attribute: bool) {
+    for letter in text.chars() {
+        match letter {
+            '&' => out.push_str("&amp;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if in_attribute => out.push_str("&quot;"),
+            _ => out.push(letter),
+        }
+    }
+}
+
+/// Writes a node as HTML, or only what it holds.
+pub fn write_html(document: &BaseDocument, id: NodeId, outer: bool, out: &mut String) {
+    let Some(node) = document.get_node(id) else { return };
+    match &node.data {
+        NodeData::Text(text) => {
+            let parent = node.parent.and_then(|parent| document.get_node(parent)).and_then(Node::element_data);
+            let raw = ["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript"];
+            if parent.is_some_and(|parent| raw.contains(&&*parent.name.local)) {
+                out.push_str(&text.content);
+            } else {
+                escaped(out, &text.content, false);
+            }
+        }
+        NodeData::Comment { contents } => {
+            out.push_str("<!--");
+            out.push_str(contents);
+            out.push_str("-->");
+        }
+        NodeData::Element(element) => {
+            let name = &*element.name.local;
+            let tagged = outer && name != FRAGMENT;
+            if tagged {
+                out.push('<');
+                out.push_str(name);
+                for one in element.attrs() {
+                    out.push(' ');
+                    if let Some(prefix) = &one.name.prefix {
+                        out.push_str(prefix);
+                        out.push(':');
+                    }
+                    out.push_str(&one.name.local);
+                    out.push_str("=\"");
+                    escaped(out, &one.value, true);
+                    out.push('"');
+                }
+                out.push('>');
+                if EMPTY.contains(&name) {
+                    return;
+                }
+            }
+            let from = element.template_contents.and_then(|inside| document.get_node(inside)).unwrap_or(node);
+            for child in &from.children {
+                write_html(document, *child, true, out);
+            }
+            if tagged {
+                out.push_str("</");
+                out.push_str(name);
+                out.push('>');
+            }
+        }
+        NodeData::Document(_) | NodeData::AnonymousBlock(_) => {
+            for child in &node.children {
+                write_html(document, *child, true, out);
+            }
+        }
+    }
+}
+
+fn html(scope: Scope, args: Args, mut give: Give) {
+    let mut out = String::new();
+    write_html(document(), node(scope, &args, 0), flag(scope, &args, 1), &mut out);
+    give_text(scope, &mut give, &out);
+}
+
+fn set_html(scope: Scope, args: Args, mut give: Give) {
+    let (target, context) = (node(scope, &args, 0), node(scope, &args, 1));
+    let html = string(scope, &args, 2);
+    let old: Vec<NodeId> = read(scope, &args).children.to_vec();
+    for child in old {
+        // A script may hold the old children, so they only leave the tree.
+        document().moves_inside(child);
+        document().mutate().remove_node(child);
+    }
+    parse::into_fragment(document(), target, Some(context), &html);
+    document().moves_inside(target);
+    changed(target);
+    give.set_int32(holds(target));
+}
+
+fn set_document(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let html = string(scope, &args, 1);
+    parse::into_fragment(document(), id, None, &html);
+}
+
+// ---- Finding
+
+fn bad_selector(scope: &v8::PinScope, args: &Args, selector: &str) {
+    wrong(scope, args, &format!("'{selector}' is not a valid selector."), "SyntaxError");
+}
+
+fn query(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let selector = string(scope, &args, 1);
+    if selector == "*" {
+        return give_nodes(scope, &mut give, elements(id));
+    }
+    match document().query_selector_all_in(id, &selector) {
+        Ok(found) if flag(scope, &args, 2) => give_nodes(scope, &mut give, found),
+        Ok(found) => give_nodes(scope, &mut give, found.into_iter().take(1)),
+        Err(_) => bad_selector(scope, &args, &selector),
+    }
+}
+
+fn elements(root: NodeId) -> Vec<NodeId> {
+    let document = document();
+    let mut found = Vec::new();
+    let mut rest: Vec<NodeId> = document.get_node(root).map(|node| node.children.iter().rev().copied().collect()).unwrap_or_default();
+    while let Some(id) = rest.pop() {
+        let Some(node) = document.get_node(id).filter(|node| node.is_element()) else { continue };
+        found.push(id);
+        rest.extend(node.children.iter().rev().copied());
+    }
+    found
+}
+
+fn matches(scope: Scope, args: Args, mut give: Give) {
+    let selector = string(scope, &args, 1);
+    match document().matches_selector(node(scope, &args, 0), &selector) {
+        Ok(fits) => give.set_bool(fits),
+        Err(_) => bad_selector(scope, &args, &selector),
+    }
+}
+
+fn closest(scope: Scope, args: Args, mut give: Give) {
+    let selector = string(scope, &args, 1);
+    match document().closest(node(scope, &args, 0), &selector) {
+        Ok(found) => give_node(&mut give, found),
+        Err(_) => bad_selector(scope, &args, &selector),
+    }
+}
+
+fn by_id(scope: Scope, args: Args, mut give: Give) {
+    give_node(&mut give, document().get_element_by_id(&string(scope, &args, 0)));
+}
+
+fn root(_: Scope, _: Args, mut give: Give) {
+    give_node(&mut give, document().try_root_element().map(|root| root.id));
+}
+
+fn handlers(scope: Scope, args: Args, mut give: Give) {
+    let name = string(scope, &args, 1);
+    let document = document();
+    let mut found = Vec::new();
+    let mut at = Some(node(scope, &args, 0));
+    while let Some(one) = at.and_then(|id| document.get_node(id)) {
+        if one.element_data().is_some_and(|element| element.attrs().iter().any(|each| *each.name.local == *name)) {
+            found.push(one.id);
+        }
+        at = one.parent;
+    }
+    give_nodes(scope, &mut give, found);
+}
+
+// ---- Boxes
+
+fn inner(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    give_text(scope, &mut give, &inner_text::inner_text(read(scope, &args)));
+}
+
+fn one_box(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let rect = Some(()).filter(|()| has_box(id)).and_then(|()| document().get_client_bounding_rect(id));
+    let numbers = rect.map_or([0.0; 4], |rect| [rect.x, rect.y, rect.width, rect.height]);
+    give_numbers(scope, &mut give, &numbers);
+}
+
+fn has_box(id: NodeId) -> bool {
+    document().get_node(id).is_some_and(|node| node.flags.contains(NodeFlags::IS_IN_DOCUMENT) && node.has_boxes())
+        && path(id).into_iter().all(|one| {
+            document().get_node(one).and_then(Node::primary_styles).is_none_or(|styles| styles.clone_display() != style::values::specified::box_::Display::None)
+        })
+}
+
+fn boxes(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let all = if has_box(id) { document().node_client_rects(id) } else { Vec::new() };
+    let all = all.into_iter().map(|rect| {
+        let numbers = [rect.x, rect.y, rect.width, rect.height];
+        array(scope, numbers.iter().map(|one| v8::Number::new(scope, *one).into())).into()
+    });
+    give.set(array(scope, all).into());
+}
+
+fn content_box(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let document = document();
+    let Some(rect) = document.get_client_bounding_rect(id).filter(|_| has_box(id)) else {
+        return give_numbers(scope, &mut give, &[0.0; 8]);
+    };
+    let layout = document.get_node(id).expect("a numbered node is in the tree").unrounded_layout();
+    let (border, padding) = (layout.border, layout.padding);
+    let sides = |one: f32, other: f32| f64::from(one) + f64::from(other);
+    let width = rect.width - sides(border.left, border.right) - sides(padding.left, padding.right);
+    let height = rect.height - sides(border.top, border.bottom) - sides(padding.top, padding.bottom);
+    let (left, top) = (f64::from(padding.left), f64::from(padding.top));
+    give_numbers(scope, &mut give, &[rect.x, rect.y, rect.width, rect.height, width.max(0.0), height.max(0.0), left, top]);
+}
+
+fn window(document: &BaseDocument) -> (f32, f32) {
+    let (width, height) = document.viewport().window_size;
+    (width as f32, height as f32)
+}
+
+fn size(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let document = document();
+    let Some(node) = document.get_node(id).filter(|_| has_box(id)) else { return give.set_int32(0) };
+    let is_root = document.try_root_element().is_some_and(|root| root.id == id);
+    let (width, height) = window(document);
+    let border = node.final_layout().border;
+    let what = whole(scope, &args, 1);
+    let scroll = if is_root { document.viewport_scroll() } else { *node.scroll_offset() };
+    let value = match what {
+        0 if is_root => f64::from(width),
+        1 if is_root => f64::from(height),
+        0 => f64::from(node.client_width()),
+        1 => f64::from(node.client_height()),
+        2 => f64::from(border.left),
+        3 => f64::from(border.top),
+        4 if is_root => f64::from(node.scroll_width().max(width)),
+        5 if is_root => f64::from(node.scroll_height().max(height)),
+        4 => f64::from(node.scroll_width()),
+        5 => f64::from(node.scroll_height()),
+        6 => return give.set_double(scroll.x),
+        7 => return give.set_double(scroll.y),
+        _ => document.offset_rect(id).map_or(0.0, |rect| match what {
+            8 => rect.x,
+            9 => rect.y,
+            10 => rect.width,
+            _ => rect.height,
+        }),
+    };
+    give.set_double(value.round());
+}
+
+fn offset_parent(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let found = document().get_node(id).filter(|_| has_box(id)).and_then(|node| node.offset_parent()).map(|node| node.id);
+    give_node(&mut give, found);
+}
+
+/// Scrolls with `run`, and keeps what moved for its `scroll` event.
+fn scrolling(id: NodeId, run: impl FnOnce(&mut BaseDocument)) {
+    let page = page();
+    let root = page.document.root_node().id;
+    let of = |document: &BaseDocument| {
+        let node = document.get_node(id).filter(|node| !node.is_root_element() && node.id != root);
+        node.map_or_else(|| document.viewport_scroll(), |node| *node.scroll_offset())
+    };
+    let before = of(&page.document);
+    run(&mut page.document);
+    if of(&page.document) != before {
+        page.version += 1;
+        let is_page = page.document.get_node(id).is_none_or(|node| node.is_root_element() || id == root);
+        page.scrolled.push(if is_page { root } else { id });
+    }
+}
+
+fn scroller(number: i32) -> Option<NodeId> {
+    let page = page();
+    let root = page.document.try_root_element()?.id;
+    Some(page.node(number).filter(|id| *id != page.document.root_node().id).unwrap_or(root))
+}
+
+fn scroll(scope: Scope, args: Args, _: Give) {
+    page().fresh();
+    let Some(id) = scroller(whole(scope, &args, 0)) else { return };
+    let (x, y) = (number(scope, &args, 1), number(scope, &args, 2));
+    scrolling(id, |document| document.scroll_to(id, x, y, ScrollBehavior::Instant));
+}
+
+/// How far each direction of an element still scrolls.
+fn room(node: &Node) -> (f64, f64) {
+    let (x, y) = (node.scroll_width() - node.client_width(), node.scroll_height() - node.client_height());
+    (f64::from(x.max(0.0)), f64::from(y.max(0.0)))
+}
+
+fn scroll_by(scope: Scope, args: Args, _: Give) {
+    page().fresh();
+    let (dx, dy) = (number(scope, &args, 1), number(scope, &args, 2));
+    let mut at = Some(node(scope, &args, 0));
+    while let Some(one) = at.and_then(|id| document().get_node(id)) {
+        let (x, y) = room(one);
+        let now = *one.scroll_offset();
+        let moves = |by: f64, now: f64, room: f64| by > 0.0 && now < room || by < 0.0 && now > 0.0;
+        if one.is_element() && !one.is_root_element() && one.is_scroll_container() && (moves(dx, now.x, x) || moves(dy, now.y, y)) {
+            let id = one.id;
+            return scrolling(id, |document| document.scroll_by(id, dx, dy, ScrollBehavior::Instant));
+        }
+        at = one.parent;
+    }
+    if let Some(root) = scroller(-1) {
+        scrolling(root, |document| document.scroll_by(root, dx, dy, ScrollBehavior::Instant));
+    }
+}
+
+fn aligned(how: &str, from: f64, size: f64, room: f64) -> f64 {
+    let end = from + size - room;
+    match how {
+        "start" => from,
+        "center" => from - (room - size) / 2.0,
+        "end" => end,
+        _ if from >= 0.0 && end <= 0.0 || from <= 0.0 && end >= 0.0 => 0.0,
+        _ if from.abs() < end.abs() => from,
+        _ => end,
+    }
+}
+
+/// Brings an element into view, in each element that scrolls and then in the window.
+pub fn bring_into_view(id: NodeId, block: &str, inline: &str) {
+    page().fresh();
+    let mut at = document().get_node(id).and_then(|node| node.parent);
+    while let Some(one) = at.and_then(|up| document().get_node(up)) {
+        let up = one.id;
+        at = one.parent;
+        if !one.is_element() || one.is_root_element() || !one.is_scroll_container() || room(one) == (0.0, 0.0) {
+            continue;
+        }
+        let document = document();
+        let (Some(rect), Some(frame)) = (document.get_client_bounding_rect(id), document.get_client_bounding_rect(up)) else { continue };
+        let border = one.final_layout().border;
+        let (width, height) = (f64::from(one.client_width()), f64::from(one.client_height()));
+        let x = aligned(inline, rect.x - frame.x - f64::from(border.left), rect.width, width);
+        let y = aligned(block, rect.y - frame.y - f64::from(border.top), rect.height, height);
+        scrolling(up, |document| document.scroll_by(up, x, y, ScrollBehavior::Instant));
+        page().fresh();
+    }
+    let (Some(rect), Some(root)) = (document().get_client_bounding_rect(id), scroller(-1)) else { return };
+    let (width, height) = window(document());
+    let x = aligned(inline, rect.x, rect.width, f64::from(width));
+    let y = aligned(block, rect.y, rect.height, f64::from(height));
+    if x != 0.0 || y != 0.0 {
+        scrolling(root, |document| document.scroll_by(root, x, y, ScrollBehavior::Instant));
+    }
+}
+
+fn scroll_into_view(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    if has_fresh_box(id) {
+        bring_into_view(id, &string(scope, &args, 1), &string(scope, &args, 2));
+    }
+}
+
+fn has_fresh_box(id: NodeId) -> bool {
+    page().fresh();
+    has_box(id)
+}
+
+fn scrolled(scope: Scope, _: Args, mut give: Give) {
+    let mut all = std::mem::take(&mut page().scrolled);
+    all.dedup();
+    give_nodes(scope, &mut give, all);
+}
+
+/// The elements at a point of the window, the one on top first. An open modal dialog takes everything beside it.
+pub fn at_point(x: f64, y: f64) -> Vec<NodeId> {
+    let page = page();
+    page.fresh();
+    let found = page.document.elements_from_point(x as f32, y as f32);
+    let modal = page.tops.iter().rev().copied().find(|id| {
+        page.document.get_node(*id).is_some_and(|node| node.element_state().contains(ElementState::MODAL))
+    });
+    match modal {
+        Some(modal) if !found.contains(&modal) => vec![modal],
+        _ => found,
+    }
+}
+
+fn hit(scope: Scope, args: Args, mut give: Give) {
+    give_nodes(scope, &mut give, at_point(number(scope, &args, 0), number(scope, &args, 1)));
+}
+
+fn visible(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let (by_visibility, by_opacity) = (flag(scope, &args, 1), flag(scope, &args, 2));
+    if !has_fresh_box(id) {
+        return give.set_bool(false);
+    }
+    let document = document();
+    let clear = || {
+        path(id).iter().all(|one| document.resolved_style_value(*one, "opacity") != "0")
+    };
+    let seen = || document.resolved_style_value(id, "visibility") == "visible";
+    give.set_bool((!by_visibility || seen()) && (!by_opacity || clear()));
+}
+
+fn shown(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(has_fresh_box(node(scope, &args, 0)));
+}
+
+fn focusable(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    give.set_bool(may_focus(id, flag(scope, &args, 1)));
+}
+
+fn may_focus(id: NodeId, seen: bool) -> bool {
+    let Some(node) = document().get_node(id) else { return false };
+    let Some(element) = node.element_data() else { return false };
+    let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
+    let name = &*element.name.local;
+    let is_control = matches!(name, "button" | "input" | "select" | "textarea" | "fieldset");
+    if is_control && (value("disabled").is_some() || blitz_dom::is_in_disabled_fieldset(node)) {
+        return false;
+    }
+    let by_nature = match name {
+        "a" | "area" => value("href").is_some(),
+        "input" => value("type") != Some("hidden"),
+        "button" | "select" | "textarea" | "iframe" | "summary" => true,
+        "audio" | "video" => value("controls").is_some(),
+        _ => value("contenteditable").is_some_and(|one| one != "false"),
+    };
+    if !by_nature && value("tabindex").and_then(|one| one.trim().parse::<i32>().ok()).is_none() {
+        return false;
+    }
+    let up = path(id);
+    let inert = up.iter().filter_map(|one| document().get_node(*one)?.element_data()).any(|one| {
+        one.attrs().iter().any(|each| &*each.name.local == "inert")
+    });
+    !inert && (!seen || has_fresh_box(id) && document().resolved_style_value(id, "visibility") == "visible")
+}
+
+// ---- States
+
+fn styled(is: bool) {
+    page().version += u64::from(is);
+}
+
+fn focus(scope: Scope, args: Args, _: Give) {
+    let id = page().node(whole(scope, &args, 0));
+    styled(document().hold_focus(id, flag(scope, &args, 1)));
+}
+
+fn hover(scope: Scope, args: Args, _: Give) {
+    page().fresh();
+    let (x, y) = (number(scope, &args, 0) as f32, number(scope, &args, 1) as f32);
+    styled(document().set_hover_to(x, y) && document().style_depends_on_state(ElementState::HOVER));
+}
+
+fn active(scope: Scope, args: Args, _: Give) {
+    let id = page().node(whole(scope, &args, 0));
+    styled(document().hold_active(id));
+}
+
+fn target(scope: Scope, args: Args, _: Give) {
+    let id = page().node(whole(scope, &args, 0));
+    let old = page().target.take();
+    if let Some(old) = old {
+        styled(document().hold_state(old, ElementState::URLTARGET, false));
+    }
+    page().target = id;
+    if let Some(id) = id {
+        styled(document().hold_state(id, ElementState::URLTARGET, true));
+    }
+}
+
+fn top(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let page = page();
+    page.tops.retain(|one| *one != id);
+    if flag(scope, &args, 1) {
+        page.tops.push(id);
+    }
+}
+
+fn state(scope: Scope, args: Args, _: Give) {
+    let state = match string(scope, &args, 1).as_str() {
+        "indeterminate" => ElementState::INDETERMINATE,
+        "valid" => ElementState::VALID,
+        "invalid" => ElementState::INVALID,
+        "user-valid" => ElementState::USER_VALID,
+        "user-invalid" => ElementState::USER_INVALID,
+        "modal" => ElementState::MODAL,
+        "popover-open" => ElementState::POPOVER_OPEN,
+        _ => return,
+    };
+    styled(document().hold_state(node(scope, &args, 0), state, flag(scope, &args, 2)));
+}
+
+/// Shows the value a field holds.
+fn show_value(id: NodeId) {
+    let text = page().values.get(&id).cloned().unwrap_or_default();
+    document().hold_text(id, &text);
+}
+
+fn set_value(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let text = string(scope, &args, 1);
+    if page().values.get(&id) == Some(&text) {
+        return;
+    }
+    page().values.insert(id, text);
+    show_value(id);
+    mark(page(), id);
+    changed(id);
+}
+
+fn set_checked(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let on = flag(scope, &args, 1);
+    let document = document();
+    let held = document.get_node(id).and_then(Node::element_data).and_then(|element| element.checkbox_input_checked());
+    if held == Some(on) {
+        return;
+    }
+    document.changes_inside(id);
+    document.snapshot_node_and(id, ElementState::CHECKED, |node| {
+        if let Some(element) = node.element_data_mut() {
+            element.set_checkbox_input_checked(on);
+        }
+        node.mark_ancestors_dirty();
+    });
+    changed(id);
+}
+
+// ---- What loads
+
+fn image(scope: Scope, args: Args, mut give: Give) {
+    document().handle_messages();
+    match document().picture_size(node(scope, &args, 0)) {
+        Some((width, height)) => give_numbers(scope, &mut give, &[width.into(), height.into()]),
+        None => give.set_null(),
+    }
+}
+
+fn loading(_: Scope, _: Args, mut give: Give) {
+    give.set_bool(!page().awaited.is_empty());
+}
+
+fn event<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    id: NodeId,
+    kind: &str,
+    name: &str,
+    init: &[(&str, v8::Local<'s, v8::Value>)],
+) -> v8::Local<'s, v8::Value> {
+    let members = v8::Object::new(scope);
+    for (key, value) in init {
+        members.set(scope, scripts::text(scope, key).into(), *value);
+    }
+    let id = v8::Integer::new(scope, page().number(id));
+    let (kind, name) = (scripts::text(scope, kind), scripts::text(scope, name));
+    array(scope, [id.into(), kind.into(), name.into(), members.into()]).into()
+}
+
+fn loaded(scope: Scope, _: Args, mut give: Give) {
+    let page = page();
+    page.document.handle_messages();
+    let mut told = Vec::new();
+    let mut awaited = std::mem::take(&mut page.awaited);
+    awaited.dedup();
+    for id in awaited {
+        let Some(node) = page.document.get_node(id) else { continue };
+        let Some(element) = node.element_data() else { continue };
+        // A picture loads wherever it stands, and a sheet only in the page.
+        if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) && &*element.name.local != "img" {
+            continue;
+        }
+        let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
+        let came = match &*element.name.local {
+            "img" if value("src").is_none_or(str::is_empty) => continue,
+            "img" => page.document.picture_size(id).is_some(),
+            "style" => true,
+            _ if value("href").is_none_or(str::is_empty) => continue,
+            _ => match value("rel").unwrap_or_default().to_ascii_lowercase().as_str() {
+                "stylesheet" => page.document.node_has_stylesheet(id),
+                "preload" | "modulepreload" | "prefetch" => true,
+                _ => continue,
+            },
+        };
+        told.push(event(scope, id, "Event", if came { "load" } else { "error" }, &[]));
+    }
+    page.version += 1;
+    give.set(array(scope, told).into());
+}
+
+// ---- Styles
+
+fn computed(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let name = string(scope, &args, 1);
+    let of = match maybe(scope, &args, 2).as_deref().map(|pseudo| pseudo.trim_start_matches(':')) {
+        Some("before") => document().get_node(id).and_then(Node::before),
+        Some("after") => document().get_node(id).and_then(Node::after),
+        _ => Some(id),
+    };
+    let value = of.map(|of| document().resolved_style_value(of, &name)).unwrap_or_default();
+    give_text(scope, &mut give, &value);
+}
+
+fn style_names(scope: Scope, _: Args, mut give: Give) {
+    give_texts(scope, &mut give, blitz_dom::resolved_style_property_names());
+}
+
+fn style_shorthands(scope: Scope, _: Args, mut give: Give) {
+    give_texts(scope, &mut give, blitz_dom::style_shorthand_names());
+}
+
+fn style_text(scope: Scope, args: Args, mut give: Give) {
+    give_text(scope, &mut give, &document().style_attr_serialize(&string(scope, &args, 0)));
+}
+
+fn style_list(scope: Scope, args: Args, mut give: Give) {
+    give_texts(scope, &mut give, document().style_attr_names(&string(scope, &args, 0)));
+}
+
+fn style_get(scope: Scope, args: Args, mut give: Give) {
+    let value = document().style_attr_get_property(&string(scope, &args, 0), &string(scope, &args, 1));
+    give_text(scope, &mut give, &value);
+}
+
+fn style_set(scope: Scope, args: Args, mut give: Give) {
+    let old = string(scope, &args, 0);
+    let (name, value) = (string(scope, &args, 1), string(scope, &args, 2));
+    let new = document().style_attr_set_property(&old, &name, &value, flag(scope, &args, 3));
+    give_text(scope, &mut give, &new.unwrap_or(old));
+}
+
+fn style_remove(scope: Scope, args: Args, mut give: Give) {
+    let old = string(scope, &args, 0);
+    let new = document().style_attr_remove_property(&old, &string(scope, &args, 1)).map(|(new, _)| new);
+    give_text(scope, &mut give, &new.unwrap_or(old));
+}
+
+fn supports(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(document().css_supports_condition(&string(scope, &args, 0)));
+}
+
+fn media(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(document().matches_media(&string(scope, &args, 0)));
+}
+
+fn sheets(scope: Scope, _: Args, mut give: Give) {
+    let mut all: Vec<NodeId> = document().stylesheet_owner_nodes().collect();
+    all.sort_by_cached_key(|id| document().tree_place(*id));
+    give_nodes(scope, &mut give, all);
+}
+
+fn has_sheet(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(document().node_has_stylesheet(node(scope, &args, 0)));
+}
+
+fn sheet_off(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    document().set_stylesheet_disabled(id, flag(scope, &args, 1));
+    changed(id);
+}
+
+fn rule_count(scope: Scope, args: Args, mut give: Give) {
+    let count = document().stylesheet_rule_count(node(scope, &args, 0), &[]).unwrap_or_default();
+    give.set_int32(i32::try_from(count).unwrap_or(i32::MAX));
+}
+
+fn rule(scope: Scope, args: Args, mut give: Give) {
+    let at = usize::try_from(whole(scope, &args, 1)).unwrap_or_default();
+    let Some(rule) = document().stylesheet_rule_info(node(scope, &args, 0), &[at]) else { return give.set_null() };
+    let selector = rule.attributes.iter().find(|(name, _)| *name == "selectorText");
+    let kind = v8::Integer::new(scope, rule.rule_type.into());
+    let text = scripts::text(scope, &rule.css_text);
+    let selector = selector.map_or_else(|| v8::null(scope).into(), |(_, text)| scripts::text(scope, text).into());
+    give.set(array(scope, [kind.into(), text.into(), selector]).into());
+}
+
+fn give_rule_error(scope: &v8::PinScope, give: &mut Give, id: NodeId, error: Option<blitz_dom::CssomError>) {
+    changed(id);
+    let name = error.map(blitz_dom::CssomError::dom_exception_name);
+    give_maybe(scope, give, name);
+}
+
+fn insert_rule(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let at = usize::try_from(whole(scope, &args, 2)).unwrap_or_default();
+    let error = document().stylesheet_insert_rule(id, &[], &string(scope, &args, 1), at).err();
+    give_rule_error(scope, &mut give, id, error);
+}
+
+fn delete_rule(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let at = usize::try_from(whole(scope, &args, 1)).unwrap_or_default();
+    let error = document().stylesheet_delete_rule(id, &[], at).err();
+    give_rule_error(scope, &mut give, id, error);
+}
+
+// ---- Addresses and bytes
+
+fn give_url(scope: &v8::PinScope, give: &mut Give, url: &Url) {
+    let origin = quirks::origin(url);
+    give_texts(scope, give, [
+        quirks::href(url), &origin, quirks::protocol(url), quirks::username(url), quirks::password(url), quirks::host(url),
+        quirks::hostname(url), quirks::port(url), quirks::pathname(url), quirks::search(url), quirks::hash(url),
+    ]);
+}
+
+fn url(scope: Scope, args: Args, mut give: Give) {
+    let (text, base) = (string(scope, &args, 0), string(scope, &args, 1));
+    let found = if base.is_empty() { Url::parse(&text) } else { Url::parse(&base).and_then(|base| base.join(&text)) };
+    match found {
+        Ok(url) => give_url(scope, &mut give, &url),
+        Err(_) => give.set_null(),
+    }
+}
+
+fn url_set(scope: Scope, args: Args, mut give: Give) {
+    let Ok(mut url) = Url::parse(&string(scope, &args, 0)) else { return give.set_null() };
+    let value = string(scope, &args, 2);
+    let fine = match string(scope, &args, 1).as_str() {
+        "href" => quirks::set_href(&mut url, &value).is_ok(),
+        "protocol" => quirks::set_protocol(&mut url, &value).is_ok(),
+        "username" => quirks::set_username(&mut url, &value).is_ok(),
+        "password" => quirks::set_password(&mut url, &value).is_ok(),
+        "host" => quirks::set_host(&mut url, &value).is_ok(),
+        "hostname" => quirks::set_hostname(&mut url, &value).is_ok(),
+        "port" => quirks::set_port(&mut url, &value).is_ok(),
+        "pathname" => {
+            quirks::set_pathname(&mut url, &value);
+            true
+        }
+        "search" => {
+            quirks::set_search(&mut url, &value);
+            true
+        }
+        "hash" => {
+            quirks::set_hash(&mut url, &value);
+            true
+        }
+        _ => false,
+    };
+    if fine { give_url(scope, &mut give, &url) } else { give.set_null() }
+}
+
+fn encode(scope: Scope, args: Args, mut give: Give) {
+    give.set(buffer(scope, string(scope, &args, 0).into_bytes()).into());
+}
+
+fn decode(scope: Scope, args: Args, mut give: Give) {
+    let all = bytes(&args, 0).unwrap_or_default();
+    let from = usize::try_from(whole(scope, &args, 1)).unwrap_or_default().min(all.len());
+    let to = (from + usize::try_from(whole(scope, &args, 2)).unwrap_or_default()).min(all.len());
+    let part = &all[from..to];
+    if flag(scope, &args, 3) && std::str::from_utf8(part).is_err() {
+        return give.set_null();
+    }
+    give_text(scope, &mut give, &String::from_utf8_lossy(part));
+}
+
+fn digest(scope: Scope, args: Args, mut give: Give) {
+    let bytes = bytes(&args, 1).unwrap_or_default();
+    let made = match string(scope, &args, 0).to_ascii_uppercase().as_str() {
+        "SHA-1" => sha1::Sha1::digest(&bytes).to_vec(),
+        "SHA-256" => sha2::Sha256::digest(&bytes).to_vec(),
+        "SHA-384" => sha2::Sha384::digest(&bytes).to_vec(),
+        "SHA-512" => sha2::Sha512::digest(&bytes).to_vec(),
+        _ => return give.set_null(),
+    };
+    give.set(buffer(scope, made).into());
+}
+
+fn request(scope: Scope, args: Args, mut give: Give) {
+    let (method, url) = (string(scope, &args, 0), string(scope, &args, 1));
+    let flat: Vec<String> = v8::Local::<v8::Array>::try_from(args.get(2))
+        .map(|all| (0..all.length()).filter_map(|at| all.get_index(scope, at)).map(|one| one.to_rust_string_lossy(scope)).collect())
+        .unwrap_or_default();
+    let headers: Vec<(String, String)> = flat.chunks_exact(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect();
+    let body = bytes(&args, 3).unwrap_or_default();
+    let kind = string(scope, &args, 4);
+    let page = page();
+    let from = page.url.to_string();
+    let Some(answer) = page.app().request(&method, &url, &headers, &body, &kind, &from) else { return give.set_null() };
+    let now = page.now();
+    let headers = array(scope, answer.headers.iter().filter(|(name, _)| !name.eq_ignore_ascii_case("set-cookie")).flat_map(
+        |(name, value)| [scripts::text(scope, name).into(), scripts::text(scope, value).into()],
+    ));
+    let status = v8::Integer::new(scope, answer.status.into());
+    let told = scripts::text(scope, reason(answer.status));
+    let body = buffer(scope, answer.bytes.to_vec());
+    let (url, now) = (scripts::text(scope, &answer.url), v8::Number::new(scope, now));
+    give.set(array(scope, [status.into(), told.into(), headers.into(), body.into(), url.into(), now.into()]).into());
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        410 => "Gone",
+        419 => "Page Expired",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    }
+}
+
+// ---- The visitor
+
+fn cookies(scope: Scope, _: Args, mut give: Give) {
+    let page = page();
+    let (url, now) = (page.url.clone(), page.now());
+    give_text(scope, &mut give, &page.app().visitor.cookies(&url, now, true));
+}
+
+fn set_cookie(scope: Scope, args: Args, _: Give) {
+    let page = page();
+    let (url, now) = (page.url.clone(), page.now());
+    page.app().visitor.take_cookie(&string(scope, &args, 0), &url, now, true);
+}
+
+fn storage(scope: Scope, args: Args, mut give: Give) {
+    let page = page();
+    let origin = page.url.origin().ascii_serialization();
+    let visitor = &mut page.app().visitor;
+    let all = if string(scope, &args, 0) == "local" { &mut visitor.local } else { &mut visitor.session };
+    let stored = all.entry(origin).or_default();
+    let key = || string(scope, &args, 2);
+    match string(scope, &args, 1).as_str() {
+        "keys" => give_texts(scope, &mut give, stored.keys()),
+        "get" => give_maybe(scope, &mut give, stored.get(&key())),
+        "set" => stored.set(&key(), &string(scope, &args, 3)),
+        "remove" => stored.remove(&key()),
+        _ => stored.clear(),
+    }
+}
+
+fn history(scope: Scope, args: Args, _: Give) {
+    let page = page();
+    let url = string(scope, &args, 1);
+    if let Ok(url) = Url::parse(&url) {
+        page.url = url;
+    }
+    let entry = Entry { url, state: maybe(scope, &args, 2), document: page.document_number };
+    page.app().visitor.push(entry, string(scope, &args, 0) == "replace");
+}
+
+fn history_length(_: Scope, _: Args, mut give: Give) {
+    give.set_int32(i32::try_from(page().app().visitor.entries.len()).unwrap_or(i32::MAX));
+}
+
+fn travel(scope: Scope, args: Args, mut give: Give) {
+    let page = page();
+    let number = page.document_number;
+    let visitor = &mut page.app().visitor;
+    let Some(to) = visitor.step(whole(scope, &args, 0)) else { return give.set_null() };
+    let entry = visitor.entries[to].clone();
+    let same = entry.document == number;
+    if same {
+        visitor.at = to;
+        if let Ok(url) = Url::parse(&entry.url) {
+            page.url = url;
+        }
+    }
+    let url = scripts::text(scope, &entry.url);
+    let state = entry.state.map_or_else(|| v8::null(scope).into(), |state| scripts::text(scope, &state).into());
+    give.set(array(scope, [url.into(), state, v8::Boolean::new(scope, same).into()]).into());
+}
+
+fn leave(scope: Scope, args: Args, _: Give) {
+    page().leave = serde_json::from_str(&string(scope, &args, 0)).ok();
+}
+
+fn popup(scope: Scope, args: Args, _: Give) {
+    page().popups.push(string(scope, &args, 0));
+}
+
+fn download(scope: Scope, args: Args, _: Give) {
+    page().downloads.push(string(scope, &args, 0));
+}
+
+fn referrer(scope: Scope, _: Args, mut give: Give) {
+    give_text(scope, &mut give, &page().referrer);
+}
+
+fn clipboard(scope: Scope, args: Args, mut give: Give) {
+    let visitor = &mut page().app().visitor;
+    match maybe(scope, &args, 0) {
+        Some(text) => visitor.clipboard = text,
+        None => give_text(scope, &mut give, &visitor.clipboard),
+    }
+}
+
+fn dialog(scope: Scope, args: Args, mut give: Give) {
+    let (kind, text) = (string(scope, &args, 0), string(scope, &args, 1));
+    let page = page();
+    page.notes.push(format!("the page's {kind} said {text:?}"));
+    page.dialogs.push(text);
+    if !page.app().accepts_dialogs {
+        return give.set_null();
+    }
+    let answer = page.app().dialog_text.clone().or_else(|| maybe(scope, &args, 2)).unwrap_or_default();
+    give_text(scope, &mut give, &answer);
+}
+
+fn view(scope: Scope, args: Args, mut give: Give) {
+    let document = document();
+    let (width, height) = window(document);
+    let scroll = document.viewport_scroll();
+    give.set_double(match whole(scope, &args, 0) {
+        0 => width.into(),
+        1 => height.into(),
+        2 => scroll.x,
+        _ => scroll.y,
+    });
+}
+
+fn quirky(_: Scope, _: Args, mut give: Give) {
+    give.set_bool(page().quirky);
+}
+
+// ---- Scripts
+
+fn line(_: Scope, _: Args, mut give: Give) {
+    give.set_int32(page().parser.as_ref().map_or(1, parse::Parser::script_line));
+}
+
+fn write(scope: Scope, args: Args, mut give: Give) {
+    let parser = page().parser.as_ref();
+    give.set_bool(parser.is_some());
+    if let Some(parser) = parser {
+        parser.write(&string(scope, &args, 0));
+    }
+}
+
+fn run(scope: Scope, args: Args, mut give: Give) {
+    let (code, url, line) = (string(scope, &args, 0), string(scope, &args, 1), whole(scope, &args, 2));
+    if let Some(value) = scripts::run(scope, &code, &url, line) {
+        give.set(value);
+    }
+}
+
+fn module(scope: Scope, args: Args, mut give: Give) {
+    let (url, source) = (string(scope, &args, 0), maybe(scope, &args, 1));
+    let promise = scripts::promised(scope, |scope| Some(scripts::run_module(scope, &url, source.as_deref())?.1));
+    if let Some(promise) = promise {
+        give.set(promise.into());
+    }
+}
+
+fn import_map(scope: Scope, args: Args, _: Give) {
+    if let Err(why) = scripts::read_import_map(&string(scope, &args, 0), &string(scope, &args, 1)) {
+        wrong(scope, &args, &why, "SyntaxError");
+    }
+}
+
+fn log(scope: Scope, args: Args, _: Give) {
+    page().printed.push((string(scope, &args, 0), string(scope, &args, 1)));
+}
+
+fn report(scope: Scope, args: Args, _: Give) {
+    page().errors.push(string(scope, &args, 0));
+}
+
+fn note(scope: Scope, args: Args, _: Give) {
+    page().notes.push(string(scope, &args, 0));
+}
+
+fn lack(scope: Scope, args: Args, _: Give) {
+    page().lacks.push(string(scope, &args, 0));
+}
+
+fn gap(scope: Scope, args: Args, _: Give) {
+    let gap = string(scope, &args, 0);
+    let gaps = &mut page().gaps;
+    if !gaps.contains(&gap) {
+        gaps.push(gap);
+    }
+}
+
+fn microtasks(scope: Scope, args: Args, _: Give) {
+    scripts::microtasks(scope, args.this());
+}
+
+// ---- Time
+
+fn version(_: Scope, _: Args, mut give: Give) {
+    give.set_double(page().version as f64);
+}
+
+fn draw(scope: Scope, _: Args, mut give: Give) {
+    let page = page();
+    page.fresh();
+    let mut told = Vec::new();
+    while let Some(one) = page.document.pop_pending_event() {
+        let (kind, label, value, elapsed, pseudo) = match &one.data {
+            DomEventData::TransitionRun(event)
+            | DomEventData::TransitionStart(event)
+            | DomEventData::TransitionEnd(event)
+            | DomEventData::TransitionCancel(event) => {
+                ("TransitionEvent", "propertyName", &event.property_name, event.elapsed_time, &event.pseudo_element)
+            }
+            DomEventData::AnimationStart(event)
+            | DomEventData::AnimationEnd(event)
+            | DomEventData::AnimationIteration(event)
+            | DomEventData::AnimationCancel(event) => {
+                ("AnimationEvent", "animationName", &event.animation_name, event.elapsed_time, &event.pseudo_element)
+            }
+            _ => continue,
+        };
+        let name = one.data.name();
+        let members = [
+            (label, scripts::text(scope, value).into()),
+            ("elapsedTime", v8::Number::new(scope, elapsed.into()).into()),
+            ("pseudoElement", scripts::text(scope, pseudo).into()),
+            ("bubbles", v8::Boolean::new(scope, true).into()),
+        ];
+        told.push(event(scope, one.target, kind, name, &members));
+    }
+    give.set(array(scope, told).into());
+}
+
+fn moving(_: Scope, _: Args, mut give: Give) {
+    give.set_bool(document().is_moving_to_an_end());
+}
+
+fn now(scope: Scope, args: Args, _: Give) {
+    let now = number(scope, &args, 0);
+    let app = page().app();
+    app.now = app.now.max(now);
+}
+
+fn touch(_: Scope, _: Args, _: Give) {
+    page().version += 1;
+}

@@ -1,0 +1,30 @@
+https://ex.com:8080/p/x/y?a=1&b=2#h ex.com:8080 /p/x/y ?a=1&b=2 #h https://ex.com:8080 [["a","1"],["b","2"]]
+https://ex.com/p/x/y?a=1&b=2&c=%C3%B6+%26
+q=a+b&z=1%2B1 ["1","2"]
+TypeError Failed to construct 'URL': Invalid URL
+true 200 application/json {"method":"POST","url":"/echo?x=1","type":"text/plain;charset=UTF-8","test":"yes","body":"{\"a\":1}"}
+multipart/form-data true true
+404
+true /echo
+AbortError
+[1,2,3,4] 200 /echo?xhr application/json
+hé € [195,169]
+3 abc abc
+2 1 bar null ["foo","k"] 21
+1 0
+b=2
+5 true 3
+DataCloneError
+/two {"p":1}
+pop {"p":1} /two
+{"p":1}
+/web.html {"r":2}
+true false true true \31 a\ b
+1, 2 [["a","1, 2"]]
+string 4 true en-US true
+{"done":false,"value":"a"} {"done":false,"value":"b"} {"done":true}
+[202,151,129,18]
+color: red; margin: 1px 2px; 2px 5 color: red; margin: 1px 2px;
+10px b <div style="width: 10px; --a: b;"></div>
+<div style="--a: b; transform: translate(1px, 2px);"></div>
+$1,234.50 1970-01-01T00:00:00.000Z [1,3] {"odd":[1,3],"even":[2]}

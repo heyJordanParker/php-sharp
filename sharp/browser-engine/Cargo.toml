@@ -1,0 +1,115 @@
+# PHP#'s browser engine, a workspace of its own, so V8 and Stylo are in no build of the compiler.
+[workspace]
+members = ["blitz/blitz-dom", "blitz/blitz-html", "blitz/blitz-paint", "blitz/blitz-traits", "blitz/debug_timer", "blitz/parley_web", "blitz/stylo_taffy"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0-beta.8"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dioxuslabs/blitz"
+categories = ["gui"]
+edition = "2024"
+rust-version = "1.96.0"
+
+[workspace.dependencies]
+blitz-dom = { version = "=0.3.0-beta.8", path = "./blitz/blitz-dom", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.8", path = "./blitz/blitz-traits", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.8", path = "./blitz/blitz-paint", default-features = false }
+stylo_taffy = { version = "=0.3.0-beta.8", path = "./blitz/stylo_taffy", default-features = false }
+parley_web = { version = "0.2.0", path = "./blitz/parley_web", default-features = false }
+debug_timer = { version = "0.1.2", path = "./blitz/debug_timer" }
+style = { version = "0.26.0", package = "stylo" }
+style_traits = { version = "0.26.0", package = "stylo_traits" }
+style_atoms = { version = "0.26.0", package = "stylo_atoms" }
+style_config = { version = "0.26.0", package = "stylo_static_prefs" }
+style_dom = { version = "0.26.0", package = "stylo_dom" }
+selectors = { version = "0.44.0", package = "selectors" }
+cssparser = { version = "0.38.0" }
+markup5ever = "0.40.0"
+html5ever = "0.40.1"
+xml5ever = "0.40.0"
+euclid = "0.22"
+atomic_refcell = "0.1.13"
+app_units = "0.7.5"
+smallvec = "1"
+thin-vec = "0.2"
+taffy = { version = "0.17", default-features = false, features = ["std", "flexbox", "flexbox_balance", "grid", "grid_lanes", "block_layout", "content_size", "calc", "detailed_layout_info",] }
+parlance = { version = "0.1.2", default-features = false, features = ["std"] }
+parley = { version = "0.14", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std",] }
+anyrender = "0.16.0"
+anyrender_svg = { version = "0.17.0", default-features = false }
+color = "0.3"
+linebender_resource_handle = "0.1"
+peniko = "0.6.0"
+kurbo = "0.13.1"
+usvg = { version = "0.51.0", default-features = false, features = ["text", "svgz"] }
+svgtypes = "0.16.2"
+accesskit = "0.25"
+keyboard-types = "0.8"
+cursor-icon = "1"
+url = "2.5.0"
+http = "1.1.0"
+data-url = "0.3.1"
+image = { version = "0.25.6", default-features = false }
+wuff = "0.2"
+html-escape = "0.2.13"
+percent-encoding = "2.3.1"
+png = "0.18"
+serde = "1"
+bytes = "1.7.1"
+slotmap = "1.0.7"
+tracing = "0.1.40"
+smol_str = "0.3"
+bitflags = "2.8.0"
+bytemuck = "1"
+rayon = "1"
+thread_local = "1"
+icu_casemap = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.3", default-features = false }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+writeable = { version = "0.6", default-features = false }
+
+[package]
+name = "browser-engine"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The browser that PHP#'s tests open an app's pages in: Blitz's layout and V8, in one program."
+
+[dependencies]
+anyrender = { workspace = true }
+anyrender_vello_cpu = "0.20.0"
+blitz-dom = { workspace = true, features = ["svg", "woff", "floats", "text-transform-icu", "complex-scripts"] }
+blitz-html = { path = "blitz/blitz-html" }
+blitz-paint = { workspace = true, features = ["svg"] }
+blitz-traits = { workspace = true }
+html5ever = "0.40.1"
+libc = "0.2"
+markup5ever = { workspace = true }
+kurbo = { workspace = true }
+mimalloc = { version = "0.1", default-features = false }
+parley = { workspace = true }
+peniko = { workspace = true }
+percent-encoding = { workspace = true }
+png = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+style = { workspace = true }
+style_dom = { workspace = true }
+style_traits = { workspace = true }
+url = { workspace = true }
+v8 = "=158.1.0"
+
+[patch.crates-io]
+# The style engine as released, with container queries on.
+stylo = { path = "blitz/stylo" }
+
+[profile.release]
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"

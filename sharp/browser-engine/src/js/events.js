@@ -1,0 +1,462 @@
+// Events, and the one queue every task of a page runs in. `native` holds the functions src/natives.rs gives.
+
+// Promises go on as soon as no script runs any more, as after each listener of a click.
+let busy = 0;
+const checkpoint = () => { if (!busy) native.microtasks(); };
+function calling(run) { busy += 1; try { return run(); } finally { busy -= 1; checkpoint(); } }
+
+const LISTENERS = Symbol("listeners");
+const HANDLERS = Symbol("handlers");
+
+class DOMException extends Error {
+  #name;
+  constructor(message = "", name = "Error") {
+    super(message);
+    this.#name = typeof name === "string" ? name : name?.name ?? "Error";
+  }
+  get name() { return this.#name; }
+  get code() { return DOMException.codes[this.#name] ?? 0; }
+  get [Symbol.toStringTag]() { return "DOMException"; }
+  static codes = {
+    IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9,
+    InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
+    SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, DataCloneError: 25,
+  };
+}
+
+// What a page asks for that the engine doesn't have. It ends the call that ran into it, with the name.
+function lack(name) {
+  native.lack(name);
+  throw new DOMException(`PHP#'s browser doesn't have ${name}.`, "NotSupportedError");
+}
+
+const flag = (options, name) => typeof options === "boolean" ? name === "capture" && options : !!options?.[name];
+
+class EventTarget {
+  addEventListener(type, listener, options) {
+    if (listener == null) return;
+    // A script calls the window's own without naming it.
+    const self = this ?? window;
+    const signal = typeof options === "object" ? options?.signal : undefined;
+    if (signal?.aborted) return;
+    const capture = flag(options, "capture");
+    const all = self[LISTENERS] ??= new Map();
+    type = String(type);
+    let list = all.get(type);
+    if (!list) all.set(type, list = []);
+    if (list.some((one) => one.listener === listener && one.capture === capture)) return;
+    list.push({ listener, capture, once: flag(options, "once"), passive: flag(options, "passive"), removed: false });
+    signal?.addEventListener("abort", () => self.removeEventListener(type, listener, options), { once: true });
+  }
+  removeEventListener(type, listener, options) {
+    const list = (this ?? window)[LISTENERS]?.get(String(type));
+    if (!list) return;
+    const capture = flag(options, "capture");
+    const at = list.findIndex((one) => one.listener === listener && one.capture === capture);
+    if (at < 0) return;
+    list[at].removed = true;
+    list.splice(at, 1);
+  }
+  dispatchEvent(event) {
+    if (!(event instanceof Event)) throw new TypeError("dispatchEvent takes an Event");
+    if (event._on) throw new DOMException("The event is already being dispatched.", "InvalidStateError");
+    event._trusted = false;
+    return dispatch(this ?? window, event);
+  }
+}
+
+class Event {
+  _target = null;
+  _current = null;
+  _phase = 0;
+  _path = null;
+  _stop = false;
+  _stopNow = false;
+  _canceled = false;
+  _trusted = false;
+  _passive = false;
+  _on = false;
+  constructor(type, init) {
+    if (arguments.length === 0) throw new TypeError("Event takes a type");
+    this._type = String(type);
+    this._bubbles = !!init?.bubbles;
+    this._cancelable = !!init?.cancelable;
+    this._composed = !!init?.composed;
+    this._time = clock.now - clock.origin;
+  }
+  get type() { return this._type; }
+  get target() { return this._target; }
+  get srcElement() { return this._target; }
+  get currentTarget() { return this._current; }
+  get eventPhase() { return this._phase; }
+  get bubbles() { return this._bubbles; }
+  get cancelable() { return this._cancelable; }
+  get composed() { return this._composed; }
+  get defaultPrevented() { return this._canceled; }
+  get isTrusted() { return this._trusted; }
+  get timeStamp() { return this._time; }
+  get returnValue() { return !this._canceled; }
+  set returnValue(value) { if (!value) this.preventDefault(); }
+  get cancelBubble() { return this._stop; }
+  set cancelBubble(value) { if (value) this._stop = true; }
+  composedPath() { return this._path && this._on ? [...this._path] : []; }
+  stopPropagation() { this._stop = true; }
+  stopImmediatePropagation() { this._stop = this._stopNow = true; }
+  preventDefault() { if (this._cancelable && !this._passive) this._canceled = true; }
+  initEvent(type, bubbles = false, cancelable = false) {
+    if (this._on) return;
+    this._type = String(type);
+    this._bubbles = !!bubbles;
+    this._cancelable = !!cancelable;
+    this._canceled = this._stop = this._stopNow = false;
+  }
+  get [Symbol.toStringTag]() { return this.constructor.name; }
+}
+for (const [name, value] of Object.entries({ NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 })) {
+  Object.defineProperty(Event, name, { value, enumerable: true });
+  Object.defineProperty(Event.prototype, name, { value, enumerable: true });
+}
+
+// Each other event is its parent's with these members, and their values when the page names none.
+const events = { Event };
+function eventClass(name, parent, members, more) {
+  const keys = Object.keys(members);
+  const type = { [name]: class extends events[parent] {
+    constructor(kind, init) {
+      super(kind, init);
+      for (const key of keys) this["_" + key] = init?.[key] === undefined ? members[key] : init[key];
+    }
+  } }[name];
+  for (const key of keys) Object.defineProperty(type.prototype, key, { get() { return this["_" + key]; }, enumerable: true, configurable: true });
+  if (more) Object.defineProperties(type.prototype, Object.getOwnPropertyDescriptors(more));
+  return events[name] = type;
+}
+const held = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+const modifier = { getModifierState(key) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[key]; } };
+eventClass("CustomEvent", "Event", { detail: null }, {
+  initCustomEvent(type, bubbles, cancelable, detail = null) { this.initEvent(type, bubbles, cancelable); this._detail = detail; },
+});
+eventClass("UIEvent", "Event", { view: null, detail: 0 }, { get which() { return this._which ?? 0; } });
+eventClass("FocusEvent", "UIEvent", { relatedTarget: null });
+eventClass("MouseEvent", "UIEvent", { screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0, ...held }, {
+  ...modifier,
+  get x() { return this.clientX; },
+  get y() { return this.clientY; },
+  get pageX() { return this.clientX + window.scrollX; },
+  get pageY() { return this.clientY + window.scrollY; },
+  get offsetX() { return this._target?.getBoundingClientRect ? this.clientX - this._target.getBoundingClientRect().left : this.clientX; },
+  get offsetY() { return this._target?.getBoundingClientRect ? this.clientY - this._target.getBoundingClientRect().top : this.clientY; },
+  get layerX() { return this.offsetX; },
+  get layerY() { return this.offsetY; },
+  get which() { return this.button + 1; },
+});
+eventClass("PointerEvent", "MouseEvent", {
+  pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false,
+}, { getCoalescedEvents() { return []; }, getPredictedEvents() { return []; } });
+eventClass("WheelEvent", "MouseEvent", { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+eventClass("DragEvent", "MouseEvent", { dataTransfer: null });
+eventClass("KeyboardEvent", "UIEvent", { key: "", code: "", location: 0, repeat: false, isComposing: false, charCode: 0, keyCode: 0, ...held }, {
+  ...modifier,
+  get which() { return this.keyCode || this.charCode; },
+});
+eventClass("InputEvent", "UIEvent", { data: null, isComposing: false, inputType: "", dataTransfer: null }, { getTargetRanges() { return []; } });
+eventClass("CompositionEvent", "UIEvent", { data: "" });
+eventClass("TouchEvent", "UIEvent", { touches: [], targetTouches: [], changedTouches: [], ...held });
+eventClass("SubmitEvent", "Event", { submitter: null });
+eventClass("FormDataEvent", "Event", { formData: null });
+eventClass("ErrorEvent", "Event", { message: "", filename: "", lineno: 0, colno: 0, error: undefined });
+eventClass("PromiseRejectionEvent", "Event", { promise: null, reason: undefined });
+eventClass("MessageEvent", "Event", { data: null, origin: "", lastEventId: "", source: null, ports: [] });
+eventClass("CloseEvent", "Event", { wasClean: false, code: 0, reason: "" });
+eventClass("ProgressEvent", "Event", { lengthComputable: false, loaded: 0, total: 0 });
+eventClass("PopStateEvent", "Event", { state: null, hasUAVisualTransition: false });
+eventClass("HashChangeEvent", "Event", { oldURL: "", newURL: "" });
+eventClass("PageTransitionEvent", "Event", { persisted: false });
+eventClass("BeforeUnloadEvent", "Event", {});
+eventClass("StorageEvent", "Event", { key: null, oldValue: null, newValue: null, url: "", storageArea: null });
+eventClass("TransitionEvent", "Event", { propertyName: "", elapsedTime: 0, pseudoElement: "" });
+eventClass("AnimationEvent", "Event", { animationName: "", elapsedTime: 0, pseudoElement: "" });
+eventClass("AnimationPlaybackEvent", "Event", { currentTime: null, timelineTime: null });
+eventClass("ToggleEvent", "Event", { oldState: "", newState: "", source: null });
+eventClass("CommandEvent", "Event", { command: "", source: null });
+eventClass("ClipboardEvent", "Event", { clipboardData: null });
+eventClass("MediaQueryListEvent", "Event", { media: "", matches: false });
+
+/// An event of the browser's own, not of the page.
+function trusted(name, type, init) {
+  const event = new events[name](type, init);
+  event._trusted = true;
+  return event;
+}
+
+// Runs the listeners of one place on an event's way.
+function call(target, event, capturing) {
+  const list = target[LISTENERS]?.get(event._type);
+  event._current = target;
+  if (list) {
+    for (const one of [...list]) {
+      if (one.removed || one.capture !== capturing) continue;
+      if (one.once) target.removeEventListener(event._type, one.listener, one.capture);
+      event._passive = one.passive;
+      try {
+        calling(() => { if (typeof one.listener === "function") one.listener.call(target, event); else one.listener.handleEvent(event); });
+      } catch (error) {
+        report(error);
+      }
+      event._passive = false;
+      if (event._stopNow) return;
+    }
+  }
+}
+
+// An `onclick` of an element, its property or its attribute, which takes a listener's place.
+function handler(target, event) {
+  const value = target[HANDLERS]?.get(event._type);
+  if (typeof value !== "function") return;
+  event._current = target;
+  try {
+    const isError = event._type === "error" && event instanceof events.ErrorEvent && target === window;
+    const answer = calling(() => isError ? value.call(target, event.message, event.filename, event.lineno, event.colno, event.error) : value.call(target, event));
+    if (event._type === "beforeunload" ? answer != null : isError ? answer === true : answer === false) event._canceled = event._cancelable;
+  } catch (error) {
+    report(error);
+  }
+}
+
+function dispatch(target, event) {
+  event._target = target;
+  event._on = true;
+  const path = [target];
+  if (target === window && document._i !== undefined && document.body) readHandlers(document.body, event._type);
+  if (target._i !== undefined) {
+    readHandlers(target, event._type);
+    let node = target;
+    while ((node = node.parentNode ?? node._host)) path.push(node);
+    if (path.at(-1) === document && event._type !== "load") path.push(window);
+  }
+  event._path = path;
+  const activation = event._type === "click" && event instanceof events.MouseEvent ? activate(path) : null;
+  const before = window.event;
+  window.event = event;
+  for (let at = path.length - 1; at > 0 && !event._stop; at -= 1) {
+    event._phase = 1;
+    call(path[at], event, true);
+  }
+  if (!event._stop) {
+    event._phase = 2;
+    call(target, event, true);
+    if (!event._stopNow) handler(target, event);
+    if (!event._stopNow) call(target, event, false);
+  }
+  if (event._bubbles) {
+    for (let at = 1; at < path.length && !event._stop; at += 1) {
+      event._phase = 3;
+      handler(path[at], event);
+      if (!event._stopNow) call(path[at], event, false);
+    }
+  }
+  window.event = before;
+  event._phase = 0;
+  event._current = null;
+  event._on = false;
+  activation?.(event);
+  return !event._canceled;
+}
+
+// Gives a class the `on<event>` properties of these events.
+function handlers(type, names) {
+  for (const name of names) {
+    Object.defineProperty(type.prototype ?? type, "on" + name, {
+      get() { if (this._i !== undefined) readHandlers(this, name); return this[HANDLERS]?.get(name) ?? null; },
+      set(value) { (this[HANDLERS] ??= new Map()).set(name, typeof value === "function" || typeof value === "object" ? value : null); },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+}
+
+// Compiles the `on<event>` attributes on an event's way, once for each text.
+const ATTRIBUTE = Symbol("attribute");
+function readHandlers(target, type) {
+  for (const id of native.handlers(target._i, "on" + type)) {
+    const element = at(id);
+    const text = native.attribute(id, "on" + type);
+    const read = element[ATTRIBUTE] ??= new Map();
+    if (read.get(type) === text) continue;
+    read.set(type, text);
+    let compiled = null;
+    try {
+      const inner = new Function("document", "form", "element", "event", `with (document) with (form ?? {}) with (element) { return function on${type}(event) {${text}\n} }`);
+      compiled = inner(document, element.form, element);
+    } catch (error) {
+      report(error);
+    }
+    // Errors and load events of the body belong to the window.
+    const owner = element.localName === "body" && ["load", "error", "resize", "hashchange", "popstate", "beforeunload", "message", "storage"].includes(type) ? window : element;
+    (owner[HANDLERS] ??= new Map()).set(type, compiled);
+  }
+}
+
+// ---- Time and tasks
+
+const clock = { now: 0, origin: 0 };
+const tasks = [];
+const timers = new Map();
+let timerIds = 0, timerOrder = 0, running = null;
+let frames = [], frameIds = 0;
+let leaving = false;
+
+function report(error) {
+  const text = error instanceof Error || error?.stack ? String(error.stack ?? error) : `Uncaught ${describe(error)}`;
+  const event = trusted("ErrorEvent", "error", { message: `Uncaught ${describe(error)}`, filename: location.href, error, cancelable: true });
+  if (dispatch(window, event)) native.report(text);
+}
+function describe(value) {
+  if (value instanceof Error) return String(value);
+  if (typeof value === "string") return value;
+  try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+}
+
+const queueMicrotask = (run) => { Promise.resolve().then(() => { try { run(); } catch (error) { report(error); } }); };
+const task = (run) => { run.order = timerOrder += 1; tasks.push(run); };
+
+function attempt(run) {
+  try { run(); } catch (error) { report(error); }
+  checkpoint();
+}
+
+// Runs each task and each timer that is due now.
+function drain() {
+  checkpoint();
+  let ran = 0;
+  for (;;) {
+    if (leaving) return ran;
+    // A timer that is due and a task run in the order they were started.
+    const due = timers.size ? nextTimer(clock.now, true) : null;
+    if (!due && !tasks.length) return ran;
+    attempt(due && !(tasks.length && tasks[0].order < due.order) ? () => fire(due) : tasks.shift());
+    if ((ran += 1) > 100_000) throw new DOMException("The page never stops starting new tasks.", "TimeoutError");
+  }
+}
+
+function fire(timer) {
+  if (timer.every === null) timers.delete(timer.id);
+  else { timer.at = clock.now + Math.max(timer.every, 1); timer.order = timerOrder += 1; }
+  const before = running;
+  running = timer;
+  try { calling(timer.run); } finally { running = before; }
+}
+
+// The timer that is next, no later than `until`. Without `all`, one that only comes back is left out.
+function nextTimer(until, all) {
+  let next = null;
+  for (const timer of timers.values()) {
+    if (timer.at > until || (!all && (timer.every !== null || timer.returns > 2))) continue;
+    if (!next || timer.at < next.at || (timer.at === next.at && timer.order < next.order)) next = timer;
+  }
+  return next;
+}
+
+function setTimer(run, wait, every, given) {
+  if (typeof run !== "function") { const text = String(run); run = () => (0, eval)(text); }
+  wait = Math.max(0, Number(wait) || 0);
+  const id = timerIds += 1;
+  // A callback that starts the same one again with the same wait comes back, as a countdown does.
+  const source = run;
+  const same = running && running.wait === wait && wait > 0 && (running.source === source || String(running.source) === String(source));
+  timers.set(id, {
+    id, at: clock.now + wait, order: timerOrder += 1, wait, every: every ? wait : null, source,
+    returns: same ? running.returns + 1 : 0, run: () => run.apply(window, given),
+  });
+  return id;
+}
+const clearTimer = (id) => { timers.delete(Number(id)); };
+
+function requestFrame(run) {
+  const id = frameIds += 1;
+  frames.push({ id, run });
+  return id;
+}
+const cancelFrame = (id) => { frames = frames.filter((frame) => frame.id !== id); };
+
+// What the page looked like when it was last drawn, and how long a drawing loop may change nothing before it is left alone.
+let drew = -1, patience = 60;
+
+function setNow(now) {
+  clock.now = Math.max(clock.now, now);
+  native.now(clock.now);
+}
+
+// Draws one frame as a browser does: styles and boxes, the events these cause, then what observes them.
+function draw() {
+  for (let round = 0; round < 16; round += 1) {
+    drew = native.version();
+    const found = native.draw();
+    for (const [target, kind, type, init] of found) {
+      const node = at(target);
+      if (node) attempt(() => dispatch(node, trusted(kind, type, init)));
+    }
+    if (!observeSizes() && !found.length) break;
+  }
+  observeSight();
+  watchMedia();
+}
+
+function callFrames() {
+  const ready = frames;
+  frames = [];
+  for (const one of ready) attempt(() => calling(() => one.run(clock.now - clock.origin)));
+}
+
+// Moves the page's time only as far as it still has something to do: a task, a timer that runs once within a second,
+// a drawing loop that changes something, or a transition on its way to its end.
+function settle(limit) {
+  const start = clock.now;
+  let changed = start, drawn = 0, still = 0;
+  for (;;) {
+    drain();
+    if (leaving) return;
+    if (native.version() !== drew && drawn < 32) {
+      drawn += 1;
+      changed = clock.now;
+      draw();
+      continue;
+    }
+    if (clock.now - changed >= 1000 || clock.now - start >= limit) return;
+    const timer = nextTimer(clock.now + 999, false);
+    const drawing = frames.length > 0 && still < patience;
+    const moving = native.moving();
+    if (!timer && !drawing && !moving) return;
+    drawn = 0;
+    const next = drawing || moving ? clock.now + (clock.now - start > 1000 ? 100 : 16) : Infinity;
+    if (timer && timer.at <= next) {
+      // What only comes back still has its turns on the way.
+      setNow(Math.min(timer.at, nextTimer(timer.at, true).at));
+      continue;
+    }
+    setNow(next);
+    callFrames();
+    if (moving) {
+      changed = clock.now;
+      draw();
+    }
+    if (native.version() !== drew || moving) still = 0;
+    else if ((still += 1) === 60) patience = 4;
+  }
+}
+
+// Moves the page's time to `until`, with every timer and frame on the way.
+function advance(until) {
+  for (;;) {
+    drain();
+    if (leaving) return;
+    const timer = nextTimer(until, true);
+    const next = Math.min(timer?.at ?? Infinity, frames.length || native.moving() ? clock.now + 16 : Infinity);
+    if (next > until) break;
+    setNow(next);
+    if (next !== timer?.at) { callFrames(); draw(); }
+  }
+  setNow(until);
+  draw();
+  drain();
+}

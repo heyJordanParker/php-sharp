@@ -1,0 +1,47 @@
+[["name","Al"],["mail","nope"],["age","4"],["size","m"],["many","1"],["many","3"],["news","on"],["pay","card"],["note","line"],["h","1"],["inlegend","y"],["outside","o"]]
+["go","now"]
+19 Al m 1 ["1","3"] card 19 line out
+name true []  true
+mail false ["typeMismatch"] Please include an '@' in the email address. 'nope' is missing an '@'. true
+age false ["stepMismatch"] Please enter a valid value. The two nearest valid values are 3 and 5. true
+Please fill out this field. false true true true true false true
+true 3 true
+5
+true
+Taken true false
+true false
+2 true 3
+-1 
+h 4
+Al Al
+changed
+reset
+attr m true card
+invalid mail
+invalid age
+submit go name=attr&mail=a%40b.co&age=3&size=m&many=1&many=3&news=on&pay=card&note=line&h=1&inlegend=y&go=now&outside=o
+50
+100
+10
+
+2024-02-29 2024-02-29T00:00:00.000Z
+#000000
+null 0 true true 1
+steps
+input name attrC
+input name attrCy
+change name attrCy
+submit go name=attrCy&mail=a%40b.co&age=3&size=m&many=1&many=3&news=on&pay=card&note=line&h=1&inlegend=y&go=now&outside=o
+input ads on
+change ads on
+input pay cash
+change pay cash
+input pay card
+change pay card
+input age 5
+change age 5
+input note aline
+input note abline
+change note abline
+submit go name=attrCy&mail=a%40b.co&age=5&size=m&many=1&many=3&news=on&ads=on&pay=card&note=abline&h=1&inlegend=y&go=now&outside=o
+input edit abcd

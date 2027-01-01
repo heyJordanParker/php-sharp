@@ -1,0 +1,35 @@
+false undefined
+constructor true
+attribute name null one
+connected light one
+true tag <my-tag name="one"><i>made</i></my-tag>
+attribute name one two
+disconnected
+constructor false
+attribute name null three
+connected  three
+constructor false
+my-tag <my-tag></my-tag>
+constructor true
+attribute name null four
+connected x four
+true
+#has 0 [8,42,50,18]
+li 0 [48,76,1224,18]
+li 1 [48,94,1224,7]
+li 2 [48,101,1224,9]
+#i 0 [8,126,99,21]
+a.y 0 [8,147,13,3]
+#i 0 [8,126,100,37]
+#i 0 [8,126,185,21]
+0
+[["transitionrun","opacity"],["transitionstart","opacity"],["transitionend","opacity"],["animationstart","spin"],["animationiteration","spin"]]
+[100,50]
+[true]
+44px
+55px 2 #box
+33px
+rgb(255, 0, 0)
+rgb(0, 0, 255)
+i
+BODY

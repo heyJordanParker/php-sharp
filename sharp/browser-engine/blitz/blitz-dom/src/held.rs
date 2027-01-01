@@ -1,0 +1,521 @@
+//! What PHP#'s browser engine holds of a document beside Blitz: states that its own scripts and input set, with no event
+//! of Blitz's.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
+
+use blitz_traits::node_id::NodeId;
+use markup5ever::local_name;
+use style::invalidation::element::restyle_hints::RestyleHint;
+use style::stylist::Stylist;
+use style::values::specified::ContainerType;
+use style::animation::{AnimationState, KeyframesIterationState};
+use selectors::matching::ElementSelectorFlags;
+use style_dom::ElementState;
+
+use crate::BaseDocument;
+use crate::layout::{LayoutPassState, controls, resolve_calc_value};
+use crate::node::{Node, NodeFlags, TextBrush};
+
+/// Widths of texts by the text, the font's families, its size and its weight.
+type Widths = HashMap<(String, String, u32, u32), f32>;
+
+#[derive(Default)]
+pub struct Held {
+    /// What selects show.
+    pub(crate) texts: HashMap<NodeId, String>,
+    pub(crate) widths: Widths,
+    /// What selects and buttons show, shaped for a picture.
+    labels: HashMap<NodeId, parley::Layout<TextBrush>>,
+    /// The size each query container had when its content was styled.
+    containers: HashMap<NodeId, (f32, f32)>,
+    looked_for: Option<LookedFor>,
+    /// Whether something changed since the last style that a `:has()` looks for.
+    is_changed_inside: bool,
+}
+
+/// What the `:has()` of the sheets of one generation look for.
+struct LookedFor {
+    generation: u64,
+    is_used: bool,
+    classes: HashSet<String>,
+    ids: HashSet<String>,
+    attributes: HashSet<String>,
+    types: HashSet<String>,
+    /// Whether one looks for an element of any kind, or for its place.
+    looks_for_any: bool,
+    looks_for_state: bool,
+}
+
+impl LookedFor {
+    fn of(stylist: &Stylist, generation: u64) -> Self {
+        let mut found = Self {
+            generation,
+            is_used: false,
+            classes: HashSet::new(),
+            ids: HashSet::new(),
+            attributes: HashSet::new(),
+            types: HashSet::new(),
+            looks_for_any: false,
+            looks_for_state: false,
+        };
+        for (data, _) in stylist.iter_origins() {
+            let (map, more) = (data.relative_selector_invalidation_map(), data.relative_invalidation_map_attributes());
+            found.is_used |= more.used;
+            found.classes.extend(map.class_to_selector.iter().map(|(name, _)| name.to_string()));
+            found.ids.extend(map.id_to_selector.iter().map(|(name, _)| name.to_string()));
+            found.attributes.extend(map.other_attribute_affecting_selectors.iter().map(|(name, _)| name.to_string()));
+            found.types.extend(more.type_to_selector.iter().map(|(name, _)| name.to_string()));
+            found.looks_for_any |= !more.any_to_selector.is_empty() || more.ts_state_to_selector.len() > 0;
+            found.looks_for_state |= map.state_affecting_selectors.len() > 0;
+        }
+        found
+    }
+}
+
+impl BaseDocument {
+    /// Gives every element a new look when something changed that a `:has()` looks for.
+    pub fn hold_look_inside(&mut self) {
+        let is_known = self.held.looked_for.as_ref().is_some_and(|looked| looked.generation == self.stylesheet_generation);
+        if !is_known {
+            self.held.looked_for = Some(LookedFor::of(&self.stylist, self.stylesheet_generation));
+            self.held.is_changed_inside = true;
+        }
+        let looks = self.held.looked_for.as_ref().is_some_and(|looked| looked.is_used);
+        if std::mem::take(&mut self.held.is_changed_inside)
+            && looks
+            && let Some(root) = self.try_root_element().map(|root| root.id)
+        {
+            self.nodes[root].set_restyle_hint(RestyleHint::restyle_subtree());
+        }
+    }
+
+    /// What of an element a `:has()` looks for, which differs once a change of the element matters to one.
+    pub fn looked_for(&self, node_id: NodeId) -> Vec<String> {
+        let (Some(looked), Some(node)) = (&self.held.looked_for, self.get_node(node_id)) else { return Vec::new() };
+        let Some(element) = node.element_data().filter(|_| looked.is_used) else { return Vec::new() };
+        let mut found = Vec::new();
+        for attribute in element.attrs().iter() {
+            let (name, value) = (&*attribute.name.local, &*attribute.value);
+            match name {
+                "class" => found.extend(value.split_ascii_whitespace().filter(|one| looked.classes.contains(*one)).map(str::to_owned)),
+                "id" if looked.ids.contains(value) => found.push(value.to_owned()),
+                _ => {}
+            }
+            if looked.attributes.contains(name) {
+                found.push(format!("{name}={value}"));
+            }
+        }
+        found
+    }
+
+    /// Takes note that anything may have changed that a `:has()` looks for.
+    pub fn is_changed_inside(&mut self) {
+        self.held.is_changed_inside = true;
+    }
+
+    /// Styles anew what a `:has()` decides the look of, once something of `node_id` changed that one may look for. While
+    /// it matched, the style engine marked each element whose content or later siblings it looked through.
+    pub fn changes_inside(&mut self, node_id: NodeId) {
+        if self.held.is_changed_inside {
+            return;
+        }
+        let of = |id: NodeId| {
+            let node = &self.nodes[id];
+            if node.is_element() { node.selector_flags().get() } else { ElementSelectorFlags::empty() }
+        };
+        let (mut alone, mut with_rest) = (Vec::new(), Vec::new());
+        let mut check = |id: NodeId| {
+            if of(id).contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
+                with_rest.push(id);
+            } else if of(id).contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR) {
+                alone.push(id);
+            }
+        };
+        let mut up = Some(node_id);
+        while let Some(id) = up {
+            check(id);
+            let parent = self.nodes[id].parent;
+            let siblings = parent.map(|parent| self.nodes[parent].children.as_slice()).unwrap_or_default();
+            let place = siblings.iter().position(|one| *one == id).unwrap_or(0);
+            let searched = siblings[..place].iter().rev().filter(|one| self.nodes[**one].is_element());
+            for sibling in searched {
+                if !of(*sibling).contains(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING) {
+                    break;
+                }
+                check(*sibling);
+            }
+            up = parent;
+        }
+        for id in alone {
+            self.nodes[id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+            self.nodes[id].mark_ancestors_dirty();
+        }
+        for id in with_rest {
+            let siblings = self.nodes[id].parent.map(|parent| self.nodes[parent].children.to_vec()).unwrap_or_default();
+            let place = siblings.iter().position(|one| *one == id).unwrap_or(siblings.len());
+            for one in std::iter::once(id).chain(siblings.into_iter().skip(place + 1)) {
+                if self.nodes[one].is_element() {
+                    self.hold_restyle(one);
+                }
+            }
+        }
+    }
+
+    /// Takes note of a part of the tree that comes or goes.
+    pub fn moves_inside(&mut self, node_id: NodeId) {
+        let Some(looked) = self.held.looked_for.as_ref().filter(|looked| looked.is_used) else { return };
+        let (mut left, mut matters) = (vec![node_id], looked.looks_for_any);
+        while let Some(id) = left.pop().filter(|_| !matters) {
+            let Some(node) = self.get_node(id) else { continue };
+            let name = node.element_data().map(|element| &*element.name.local);
+            matters = name.is_some_and(|name| looked.types.contains(name)) || !self.looked_for(id).is_empty();
+            left.extend(node.children.iter().copied());
+        }
+        if matters {
+            self.changes_inside(node_id);
+        }
+    }
+
+    /// Styles the content of each query container anew whose size changed, and says whether there was one.
+    pub fn hold_containers(&mut self) -> bool {
+        let mut changed = Vec::new();
+        for (id, node) in self.nodes.iter() {
+            let is_container = node.flags.is_in_document()
+                && node.is_element()
+                && node.primary_styles().is_some_and(|styles| *styles.get_box().get_container_type() != ContainerType::NORMAL);
+            if !is_container {
+                continue;
+            }
+            let size = content_size(node);
+            if self.held.containers.get(&id) != Some(&size) {
+                changed.push((id, size));
+            }
+        }
+        for (id, size) in &changed {
+            self.held.containers.insert(*id, *size);
+            self.nodes[*id].set_restyle_hint(RestyleHint::restyle_subtree());
+            self.nodes[*id].mark_ancestors_dirty();
+        }
+        !changed.is_empty()
+    }
+
+    /// Shapes what each select and button shows, before a picture is made.
+    pub fn hold_labels(&mut self) {
+        let controls: Vec<NodeId> = self.nodes.iter().filter(|(_, node)| node.flags.is_in_document()).map(|(id, _)| id).collect();
+        self.held.labels.clear();
+        for id in controls {
+            if let Some(text) = controls::label(self, id).filter(|text| !text.is_empty()) {
+                let layout = controls::shaped(self, id, &text);
+                self.held.labels.insert(id, layout);
+            }
+        }
+    }
+
+    pub fn held_label(&self, node_id: NodeId) -> Option<&parley::Layout<TextBrush>> {
+        self.held.labels.get(&node_id)
+    }
+
+    /// Turns a state of an element on or off, and says whether a style depends on it.
+    pub fn hold_state(&mut self, node_id: NodeId, state: ElementState, on: bool) -> bool {
+        let Some(node) = self.nodes.get(node_id) else { return false };
+        if node.element_data().is_none() || node.element_state().contains(state) == on {
+            return false;
+        }
+        let in_document = node.flags.contains(NodeFlags::IS_IN_DOCUMENT);
+        if self.held.looked_for.as_ref().is_some_and(|looked| looked.looks_for_state) {
+            self.changes_inside(node_id);
+        }
+        let styled = in_document && self.style_depends_on_state(state);
+        if styled {
+            self.snapshot_node_state_only(node_id);
+            self.nodes[node_id].mark_ancestors_dirty();
+        }
+        self.nodes[node_id].element_state_mut().set(state, on);
+
+        styled
+    }
+
+    /// Styles everything in an element anew, as after a change that its content's own state doesn't show.
+    pub fn hold_restyle(&mut self, node_id: NodeId) {
+        self.nodes[node_id].set_restyle_hint(RestyleHint::restyle_subtree());
+        self.nodes[node_id].mark_ancestors_dirty();
+    }
+
+    /// Moves the focus, with a ring when the keyboard moved it, and says whether a style depends on it.
+    pub fn hold_focus(&mut self, node_id: Option<NodeId>, ring: bool) -> bool {
+        let mut styled = false;
+        for id in self.maybe_node_element_ancestors(self.focus_node_id) {
+            styled |= self.hold_state(id, ElementState::FOCUS, false);
+            styled |= self.hold_state(id, ElementState::FOCUSRING, false);
+            styled |= self.hold_state(id, ElementState::FOCUS_WITHIN, false);
+        }
+        self.focus_node_id = node_id;
+        if let Some(id) = node_id {
+            styled |= self.hold_state(id, ElementState::FOCUS, true);
+            styled |= ring && self.hold_state(id, ElementState::FOCUSRING, true);
+            for up in self.node_element_ancestors(id) {
+                styled |= self.hold_state(up, ElementState::FOCUS_WITHIN, true);
+            }
+        }
+
+        styled
+    }
+
+    /// The element with the focus, when one has it.
+    pub fn held_focus(&self) -> Option<NodeId> {
+        self.focus_node_id
+    }
+
+    /// Marks the element a button is held on, with each one that holds it.
+    pub fn hold_active(&mut self, node_id: Option<NodeId>) -> bool {
+        let mut styled = false;
+        for id in self.maybe_node_element_ancestors(self.active_node_id) {
+            styled |= self.hold_state(id, ElementState::ACTIVE, false);
+        }
+        self.active_node_id = node_id;
+        for id in self.maybe_node_element_ancestors(node_id) {
+            styled |= self.hold_state(id, ElementState::ACTIVE, true);
+        }
+
+        styled
+    }
+
+    /// Whether a transition, or an animation that has an end, is still on its way there.
+    pub fn is_moving_to_an_end(&self) -> bool {
+        let under_way = |state: &AnimationState| matches!(state, AnimationState::Pending | AnimationState::Running);
+        self.animations.sets.read().values().any(|set| {
+            set.transitions.iter().any(|transition| under_way(&transition.state))
+                || set.animations.iter().any(|animation| {
+                    under_way(&animation.state)
+                        && !matches!(animation.iteration_state, KeyframesIterationState::Infinite(_))
+                })
+        })
+    }
+
+    /// Shows a text in a field, in place of what its attribute says.
+    pub fn hold_text(&mut self, node_id: NodeId, text: &str) {
+        let Some(element) = self.nodes.get_mut(node_id).and_then(|node| node.element_data_mut()) else { return };
+        if &*element.name.local == "select" {
+            self.held.texts.insert(node_id, text.to_owned());
+            return;
+        }
+        if let Some(input) = element.text_input_data_mut()
+            && input.editor.raw_text() != text
+        {
+            let mut fonts = self.font_ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            input.set_text(&mut fonts, &mut self.layout_ctx, text);
+        }
+    }
+
+    /// The width and height of the picture an `<img>` holds, once it came.
+    pub fn picture_size(&self, node_id: NodeId) -> Option<(f32, f32)> {
+        let element = self.nodes.get(node_id)?.element_data()?;
+        if let Some(raster) = element.raster_image_data() {
+            return Some((raster.width as f32, raster.height as f32));
+        }
+        element.svg_data().map(|tree| (tree.size().width(), tree.size().height()))
+    }
+
+    /// Where a node stands in the tree, which orders nodes as the page does.
+    pub fn tree_place(&self, node_id: NodeId) -> Vec<usize> {
+        let mut place = Vec::new();
+        let mut at = node_id;
+        while let Some(parent) = self.nodes.get(at).and_then(|node| node.parent) {
+            let siblings = &self.nodes[parent].children;
+            place.push(siblings.iter().position(|one| *one == at).unwrap_or(usize::MAX));
+            at = parent;
+        }
+        place.reverse();
+        place
+    }
+
+    /// Whether the media query matches the page as it is now.
+    pub fn matches_media(&mut self, query: &str) -> bool {
+        self.media_matches(query)
+    }
+}
+
+/// The size of an element's content, which container queries ask for.
+pub(crate) fn content_size(node: &Node) -> (f32, f32) {
+    let layout = node.unrounded_layout();
+    let (border, padding) = (layout.border, layout.padding);
+    let width = layout.size.width - border.left - border.right - padding.left - padding.right;
+    let height = layout.size.height - border.top - border.bottom - padding.top - padding.bottom;
+    (width.max(0.0), height.max(0.0))
+}
+
+/// Whether a control is off because a fieldset around it is. What stands in the fieldset's first legend stays on.
+pub fn is_in_disabled_fieldset(node: &Node) -> bool {
+    let is_control = node.element_data().is_some_and(|element| {
+        matches!(&*element.name.local, "button" | "input" | "select" | "textarea" | "fieldset")
+    });
+    let (mut child, mut up) = (node.id, node.parent.filter(|_| is_control));
+    while let Some(holder) = up.map(|id| node.with(id)) {
+        let is_named = |id: NodeId, name: &str| node.with(id).element_data().is_some_and(|element| &*element.name.local == name);
+        if is_named(holder.id, "fieldset") && holder.attr(local_name!("disabled")).is_some() {
+            let legend = holder.children.iter().copied().find(|one| is_named(*one, "legend"));
+            if legend != Some(child) {
+                return true;
+            }
+        }
+        (child, up) = (holder.id, holder.parent);
+    }
+    false
+}
+
+thread_local! {
+    /// The parts of a family that each have only some characters, by the family's name. A page's fonts belong to the one
+    /// page its thread has.
+    static SUBSETS: RefCell<HashMap<String, Vec<Vec<RangeInclusive<u32>>>>> = RefCell::default();
+}
+
+pub(crate) fn forget_subsets() {
+    SUBSETS.take();
+    FONTS.take();
+}
+
+thread_local! {
+    static FONTS: RefCell<Fonts> = RefCell::default();
+}
+
+/// The fonts a page names and doesn't have yet, and what its text asks for. A font loads once text needs it.
+#[derive(Default)]
+struct Fonts {
+    waiting: Vec<WaitingFont>,
+    families: HashSet<String>,
+    letters: HashSet<u32>,
+    /// The letters below 128, one bit each.
+    plain: u128,
+}
+
+struct WaitingFont {
+    family: String,
+    ranges: Option<Vec<RangeInclusive<u32>>>,
+    load: Box<dyn FnOnce()>,
+}
+
+impl Fonts {
+    fn has_any_of(&self, ranges: &[RangeInclusive<u32>]) -> bool {
+        let plain = |range: &RangeInclusive<u32>| (*range.start()..=(*range.end()).min(127)).any(|one| self.plain >> one & 1 == 1);
+        ranges.iter().any(|range| plain(range) || self.letters.iter().any(|one| range.contains(one)))
+    }
+}
+
+pub(crate) fn wait_for_font(family: &str, ranges: Option<Vec<RangeInclusive<u32>>>, load: impl FnOnce() + 'static) {
+    let font = WaitingFont { family: family.to_lowercase(), ranges, load: Box::new(load) };
+    FONTS.with_borrow_mut(|fonts| fonts.waiting.push(font));
+}
+
+/// Takes note of text that is laid out.
+pub(crate) fn lays_out(text: &str) {
+    FONTS.with_borrow_mut(|fonts| {
+        for letter in text.chars().map(u32::from) {
+            if letter < 128 {
+                fonts.plain |= 1 << letter;
+            } else {
+                fonts.letters.insert(letter);
+            }
+        }
+    });
+}
+
+/// Loads each font that laid out text asks for, and says whether there was one.
+pub fn load_fonts() -> bool {
+    let wanted = FONTS.with_borrow_mut(|fonts| {
+        let all = std::mem::take(&mut fonts.waiting);
+        let (wanted, waiting): (Vec<_>, Vec<_>) = all.into_iter().partition(|font| {
+            fonts.families.contains(&font.family) && font.ranges.as_ref().is_none_or(|ranges| fonts.has_any_of(ranges))
+        });
+        fonts.waiting = waiting;
+        wanted
+    });
+    let any = !wanted.is_empty();
+    for font in wanted {
+        (font.load)();
+    }
+    any
+}
+
+fn subset(family: &str, place: usize) -> String {
+    format!("{family}\u{1}{place}")
+}
+
+/// The name the font's file is known by, when it has only the characters of `ranges`: a family is looked up by name, and
+/// then only its one best face is asked for a character.
+pub(crate) fn subset_name(family: &str, ranges: &[RangeInclusive<u32>]) -> String {
+    SUBSETS.with_borrow_mut(|all| {
+        let of = all.entry(family.to_lowercase()).or_default();
+        let place = of.iter().position(|one| one == ranges).unwrap_or_else(|| {
+            of.push(ranges.to_vec());
+            of.len() - 1
+        });
+        subset(family, place)
+    })
+}
+
+/// The names to look a family up by.
+pub(crate) fn names_of(family: &str) -> Vec<String> {
+    let small = family.to_lowercase();
+    let parts = SUBSETS.with_borrow(|all| all.get(&small).map_or(0, Vec::len));
+    FONTS.with_borrow_mut(|fonts| fonts.families.insert(small));
+    (0..parts).map(|place| subset(family, place)).chain([family.to_owned()]).collect()
+}
+
+/// Marks the box that stands for the start of an inline element, and the one for its end.
+pub(crate) const START: u64 = 1 << 62;
+pub(crate) const END: u64 = 1 << 63;
+
+/// The element whose edge an inline box is, and whether it is its end.
+pub fn edge_of(id: u64) -> Option<(NodeId, bool)> {
+    (id & (START | END) != 0).then(|| (NodeId::from_u64(id & !(START | END)), id & END != 0))
+}
+
+/// The margins of an inline element at its start and end.
+pub(crate) fn margins(node: &Node) -> (f32, f32) {
+    let length = |margin: &style::values::computed::Margin| match margin {
+        style::values::generics::length::GenericMargin::LengthPercentage(length) => length.to_length().map_or(0.0, |length| length.px()),
+        _ => 0.0,
+    };
+    node.primary_styles().map_or((0.0, 0.0), |styles| {
+        let margin = styles.get_margin();
+        (length(&margin.margin_left), length(&margin.margin_right))
+    })
+}
+
+/// What margin, border and padding of an inline element take at its start and end.
+pub(crate) fn edges(node: &Node) -> (f32, f32) {
+    let Some(styles) = node.primary_styles() else { return (0.0, 0.0) };
+    let (border, padding, margins) = (styles.get_border(), styles.get_padding(), margins(node));
+    let padded = |padding: &style::values::computed::NonNegativeLengthPercentage| padding.0.to_length().map_or(0.0, |length| length.px());
+    let side = |style: style::values::specified::BorderStyle, width: &style::values::computed::BorderSideWidth| {
+        if style.none_or_hidden() { 0.0 } else { width.0.to_f32_px() }
+    };
+    (
+        margins.0 + side(border.border_left_style, &border.border_left_width) + padded(&padding.padding_left),
+        margins.1 + side(border.border_right_style, &border.border_right_width) + padded(&padding.padding_right),
+    )
+}
+
+impl LayoutPassState<'_> {
+    /// The width a query container takes when its parent asks how wide its content is, which is none of its content's.
+    pub(crate) fn contained_width(&self, node_id: NodeId, inputs: &taffy::LayoutInput) -> Option<f32> {
+        use taffy::{CoreStyle, MaybeResolve, ResolveOrZero};
+        let node = &self.nodes[node_id];
+        let is_container = node.primary_styles().is_some_and(|styles| {
+            styles.get_box().get_container_type().intersects(ContainerType::INLINE_SIZE | ContainerType::SIZE)
+        });
+        let is_asked = inputs.known_dimensions.width.is_none() && !inputs.available_space.width.is_definite();
+        if !is_container || !is_asked {
+            return None;
+        }
+        let style = node.layout_style();
+        if style.size().width.maybe_resolve(inputs.parent_size.width, resolve_calc_value).is_some() {
+            return None;
+        }
+        let around = style.padding().resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+            + style.border().resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        Some(around.horizontal_components().sum())
+    }
+}
