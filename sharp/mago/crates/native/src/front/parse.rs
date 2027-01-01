@@ -694,9 +694,19 @@ impl Front<'_, '_> {
                 let problem = vec![text_of_key(), text("int")];
                 let problem = mir::Expression::Runtime("sharp_parse_problem", Type::Text, problem);
                 let problem = mir::Expression::Join(vec![text("key "), problem]);
+                // The path writes an `int` key bare. A class's own fields stay under the key's text, as in PHP's
+                // engine.
+                let place = vec![local(PATH), text("["), local(each), text("]")];
+                let mut bare = mir::Statement::Set(path, mir::Expression::Join(place));
+                if matches!(element, Concrete::Object(_)) {
+                    let given = vec![local(INPUT), local(each)];
+                    let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, given);
+                    let shape = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![value]);
+                    bare = when(equal(Type::Int, shape, number(0)), vec![bare]);
+                }
                 let checked = mir::Statement::If {
                     condition: mir::Expression::And(Box::new(is), Box::new(same)),
-                    then: vec![mir::Statement::Set(found, unboxed())],
+                    then: vec![mir::Statement::Set(found, unboxed()), bare],
                     otherwise: vec![errors.note(WALK, local(path), problem)],
                 };
 
