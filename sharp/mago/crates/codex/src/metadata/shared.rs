@@ -8,7 +8,11 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 #[cfg(feature = "serde")]
+use bytes::Bytes;
+#[cfg(feature = "serde")]
 use mago_word::Word;
+
+use mago_database::file::FileId;
 
 use crate::metadata::flags::MetadataFlags;
 
@@ -23,20 +27,33 @@ use crate::metadata::flags::MetadataFlags;
 /// for a value until then.
 pub struct Shared<T>(Arc<Entry<T>>);
 
-/// A value whose flags can be read of an entry that holds only its stored bytes.
-pub trait Flagged {
-    /// The value's flags, or none for a value that has none.
-    fn flags(&self) -> MetadataFlags {
-        MetadataFlags::empty()
+/// What a walk over every entry asks of each, which an entry that holds only its stored bytes answers too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Head {
+    pub flags: MetadataFlags,
+    /// The file that declares it.
+    pub file_id: Option<FileId>,
+}
+
+impl Head {
+    /// The head of a value no walk asks anything.
+    pub const NONE: Self = Self { flags: MetadataFlags::empty(), file_id: None };
+}
+
+/// A value with a [`Head`].
+pub trait Headed {
+    fn head(&self) -> Head {
+        Head::NONE
     }
 }
 
 struct Entry<T> {
     /// The value, apart from the entry, which would hold room for a whole value beside the bytes of one nothing read.
     value: OnceLock<Box<T>>,
-    /// The flags of the value the stored bytes encode, until it is decoded, which has its own.
+    /// The head of the value the stored bytes encode, until it is decoded, which has its own.
     #[cfg(feature = "serde")]
-    flags: MetadataFlags,
+    head: Head,
     /// What a deserialized entry decodes its value from, until it is read.
     #[cfg(feature = "serde")]
     stored: Mutex<Option<Box<Stored<T>>>>,
@@ -48,7 +65,7 @@ type Decode<T> = fn(&[u8], Option<Arc<[Word]>>) -> T;
 
 #[cfg(feature = "serde")]
 struct Stored<T> {
-    bytes: Box<[u8]>,
+    bytes: Bytes,
     table: Option<Arc<[Word]>>,
     decode: Decode<T>,
 }
@@ -58,7 +75,7 @@ impl<T> Entry<T> {
         Self {
             value: OnceLock::from(Box::new(value)),
             #[cfg(feature = "serde")]
-            flags: MetadataFlags::empty(),
+            head: Head::NONE,
             #[cfg(feature = "serde")]
             stored: Mutex::new(None),
         }
@@ -117,18 +134,18 @@ impl<T> Shared<T> {
     }
 }
 
-impl<T: Flagged> Shared<T> {
-    /// The value's flags, which decode nothing.
+impl<T: Headed> Shared<T> {
+    /// The value's head, which decodes nothing.
     #[inline]
     #[must_use]
-    pub fn flags(entry: &Self) -> MetadataFlags {
+    pub fn head(entry: &Self) -> Head {
         #[cfg(feature = "serde")]
         {
-            entry.0.value.get().map_or(entry.0.flags, |value| value.flags())
+            entry.0.value.get().map_or(entry.0.head, |value| value.head())
         }
         #[cfg(not(feature = "serde"))]
         {
-            entry.0.value().flags()
+            entry.0.value().head()
         }
     }
 }
@@ -202,19 +219,19 @@ impl<T: Clone> DerefMut for Shared<T> {
     }
 }
 
-/// An entry as it is stored: the value's flags, then the value, encoded.
+/// An entry as it is stored: the value's head, then the value, encoded.
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Encoded {
-    flags: MetadataFlags,
+    head: Head,
     #[serde(with = "encoded_bytes")]
-    bytes: Vec<u8>,
+    bytes: Bytes,
 }
 
 /// Encodes the entry's value, decoded first when it was never read, into bytes under the thread's installed word
 /// table, and writes them as one byte string, so a decode of the part skips an entry it doesn't read.
 #[cfg(feature = "serde")]
-impl<T: serde::Serialize + Flagged> serde::Serialize for Shared<T> {
+impl<T: serde::Serialize + Headed> serde::Serialize for Shared<T> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -222,7 +239,7 @@ impl<T: serde::Serialize + Flagged> serde::Serialize for Shared<T> {
         let bytes = bincode::serde::encode_to_vec(&**self, bincode::config::standard())
             .map_err(<S::Error as serde::ser::Error>::custom)?;
 
-        Encoded { flags: Self::flags(self), bytes }.serialize(serializer)
+        Encoded { head: Self::head(self), bytes: bytes.into() }.serialize(serializer)
     }
 }
 
@@ -233,36 +250,37 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
     where
         D: serde::Deserializer<'de>,
     {
-        let Encoded { flags, bytes } = Encoded::deserialize(deserializer)?;
-        let stored =
-            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
+        let Encoded { head, bytes } = Encoded::deserialize(deserializer)?;
+        let stored = Stored { bytes, table: Word::current_table(), decode: decode_stored::<T> };
 
-        Ok(Self(Arc::new(Entry { value: OnceLock::new(), flags, stored: Mutex::new(Some(Box::new(stored))) })))
+        Ok(Self(Arc::new(Entry { value: OnceLock::new(), head, stored: Mutex::new(Some(Box::new(stored))) })))
     }
 }
 
 /// The bytes of an entry as one byte string.
 #[cfg(feature = "serde")]
 mod encoded_bytes {
+    use bytes::Bytes;
     use serde::Deserializer;
     use serde::Serializer;
 
-    #[allow(clippy::ptr_arg, reason = "serde hands the field as it is")]
-    pub(super) fn serialize<S>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
+    use super::SHARED;
+
+    pub(super) fn serialize<S>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         serializer.serialize_bytes(bytes)
     }
 
-    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Bytes, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct Bytes;
+        struct Visitor;
 
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Bytes;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("the bytes of an entry")
@@ -272,19 +290,49 @@ mod encoded_bytes {
             where
                 E: serde::de::Error,
             {
-                Ok(bytes.to_vec())
-            }
+                let shared = SHARED.with_borrow(|shared| {
+                    shared
+                        .as_ref()
+                        .filter(|shared| {
+                            let (all, held) = (shared.as_ptr_range(), bytes.as_ptr_range());
 
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes)
+                            all.start <= held.start && held.end <= all.end
+                        })
+                        .map(|shared| shared.slice_ref(bytes))
+                });
+
+                Ok(shared.unwrap_or_else(|| Bytes::copy_from_slice(bytes)))
             }
         }
 
-        deserializer.deserialize_byte_buf(Bytes)
+        deserializer.deserialize_bytes(Visitor)
     }
+}
+
+#[cfg(feature = "serde")]
+std::thread_local! {
+    /// The bytes an entry that is decoded on this thread keeps a part of, where it lies in them, in place of a copy.
+    static SHARED: std::cell::RefCell<Option<Bytes>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `decode`, in which each [`Shared`] read from a part of `bytes` holds that part with no copy, such as one of a
+/// mapped file, so a large part whose entries nothing reads takes no memory for them.
+#[cfg(feature = "serde")]
+pub fn sharing<T>(bytes: &Bytes, decode: impl FnOnce() -> T) -> T {
+    /// Puts back what the thread shared before, also when the decode unwinds.
+    struct Installed(Option<Bytes>);
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            SHARED.with_borrow_mut(|shared| std::mem::swap(shared, &mut self.0));
+        }
+    }
+
+    let installed = Installed(SHARED.replace(Some(bytes.clone())));
+    let value = decode();
+    drop(installed);
+
+    value
 }
 
 /// The value `bytes` encode, read with the word table they were stored under, or with none.

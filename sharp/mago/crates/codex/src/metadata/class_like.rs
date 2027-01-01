@@ -22,7 +22,8 @@ use crate::metadata::flags::MetadataFlags;
 use crate::metadata::function_like::FunctionLikeMetadata;
 use crate::metadata::machine::MachineMetadata;
 use crate::metadata::property::PropertyMetadata;
-use crate::metadata::shared::Flagged;
+use crate::metadata::shared::Head;
+use crate::metadata::shared::Headed;
 use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::metadata::version_constraint::VersionConstraint;
@@ -200,9 +201,9 @@ pub fn class_like_key(name: &[u8], sharp: bool) -> Word {
     if sharp { mago_word::word(name) } else { mago_word::ascii_lowercase_word(name) }
 }
 
-impl Flagged for ClassLikeMetadata {
-    fn flags(&self) -> MetadataFlags {
-        self.flags
+impl Headed for ClassLikeMetadata {
+    fn head(&self) -> Head {
+        Head { flags: self.flags, file_id: Some(self.span.file_id) }
     }
 }
 

@@ -194,10 +194,11 @@ impl<'config> DatabaseLoader<'config> {
         db.reserve(read.len() + self.memory_sources.len());
 
         let mut manifests = Manifests::default();
+        let mut last_mark = None;
         let mut names: HashMap<FileId, Cow<'static, [u8]>> = HashMap::default();
         for (mut file, (host_spec, vendored_spec, patch_spec)) in read {
             file.file_type = resolve_file_type(host_spec, vendored_spec, patch_spec);
-            mark_package(&mut file, &self.configuration.workspace, &mut manifests);
+            mark_package(&mut file, &self.configuration.workspace, &mut manifests, &mut last_mark);
             if let Some(other) = names.insert(file.id, file.name.clone())
                 && other != file.name
             {
@@ -277,6 +278,8 @@ impl<'config> DatabaseLoader<'config> {
         // The bool flags a path that was named exactly (a literal file on disk) rather than
         // discovered by walking a configured directory. Such paths bypass the extension filter.
         let mut paths_to_process: Vec<(PathBuf, PathBuf, TierSpecs, bool)> = Vec::new();
+        // What it reads is no folder of the sources, so the listing doesn't name it.
+        let mut pattern_reader = FolderReader::new(last);
         // Each root that names a folder, canonical, with its tier and specificity.
         let mut folder_roots: Vec<(PathBuf, FileType, usize)> = Vec::new();
 
@@ -305,6 +308,15 @@ impl<'config> DatabaseLoader<'config> {
                         // Make relative patterns absolute by prepending workspace
                         self.configuration.workspace.join(root_path.as_ref()).to_string_lossy().to_string()
                     };
+
+                    if let Some((folder, name)) = at_every_depth(&pattern) {
+                        let mut found = |path: PathBuf| paths_to_process.push((path.clone(), path, specs, false));
+                        if let Ok(folder) = folder.canonicalize() {
+                            let mut above = vec![folder.clone()];
+                            pattern_reader.find(&folder, &name, excluded_folders, &mut above, &mut found);
+                        }
+                        continue;
+                    }
 
                     match glob::glob(&pattern) {
                         Ok(entries) => {
@@ -444,6 +456,7 @@ impl<'config> DatabaseLoader<'config> {
                     .into_par_iter()
                     .filter(|(path, real, _, exact)| is_listed(path, real, *exact))
                     .filter_map(|path| list_path(path, None))
+                    .filter(|listed| listed.exact || listed.metadata.is_file())
                     .collect::<Vec<Listed>>()
             },
             || {
@@ -483,6 +496,15 @@ impl<'config> DatabaseLoader<'config> {
 
         Ok((listed, folders))
     }
+}
+
+/// The folder the glob `pattern` searches and the pattern of the file names it takes there, when it is
+/// `<folder>/**/<name>`, which takes them at every depth. None for a pattern of any other form.
+fn at_every_depth(pattern: &str) -> Option<(&Path, glob::Pattern)> {
+    let (folder, name) = pattern.split_once("/**/")?;
+    let is_plain = !folder.is_empty() && !folder.contains(['*', '?', '[', ']']) && !name.contains('/') && name != "**";
+
+    is_plain.then(|| Some((Path::new(folder), glob::Pattern::new(name).ok()?))).flatten()
 }
 
 /// The specificities of a root of `file_type` at `specificity`, alone in its tier's slot.
@@ -633,6 +655,50 @@ impl<'last> FolderReader<'last> {
         }
 
         Ok(entries)
+    }
+
+    /// Calls `found` with the real path of each file below `folder`, a real path, whose name `name` matches, links
+    /// followed. It reads each folder but Git's own, those `excluded_folders` holds, whose files no listing takes, and one
+    /// a link reaches that is one of the folders `above` it, whose files it finds there.
+    fn find(
+        &mut self,
+        folder: &Path,
+        name: &glob::Pattern,
+        excluded_folders: &ExcludedFolders,
+        above: &mut Vec<PathBuf>,
+        found: &mut impl FnMut(PathBuf),
+    ) {
+        let entries = match self.entries(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn_walk_error(folder, &error);
+                return;
+            }
+        };
+        for (path, kind) in entries {
+            let is_folder = match kind {
+                EntryKind::Folder => true,
+                EntryKind::File => false,
+                EntryKind::Link => path.is_dir(),
+            };
+            let entry = path.file_name().unwrap_or_default();
+            let is_taken = if is_folder {
+                entry != ".git" && !excluded_folders.contains(&path)
+            } else {
+                entry.to_str().is_some_and(|entry| name.matches(entry))
+            };
+            if !is_taken {
+                continue;
+            }
+            let real = real_path(&path, kind == EntryKind::Link, &[]);
+            if !is_folder {
+                found(real);
+            } else if !above.contains(&real) {
+                above.push(real.clone());
+                self.find(&real, name, excluded_folders, above, found);
+                above.pop();
+            }
+        }
     }
 
     /// Walks the folder `root`, whose real path is `real_root`, and each folder below it but those `excluded_folders`
@@ -1170,23 +1236,65 @@ struct Psr4Folder {
 /// Marks a `.sharp` file a caller makes itself, as the loader marks each one it reads, so a file converted into PHP#
 /// in memory is checked as the same file on disk would be.
 pub fn mark_sharp_file(file: &mut File, workspace: &Path) {
-    mark_package(file, workspace, &mut Manifests::default());
+    mark_package(file, workspace, &mut Manifests::default(), &mut None);
+}
+
+/// What the nearest `composer.json` of a folder says of each file in it.
+pub(crate) struct FolderMark {
+    folder: PathBuf,
+    manifest: Option<Arc<Manifest>>,
+    /// What the manifest's PSR-4 folders say about the namespace of the folder's files, from the one that holds it most
+    /// closely.
+    namespace: Option<FolderNamespace>,
+}
+
+impl FolderMark {
+    fn of(folder: &Path, manifests: &mut Manifests) -> Self {
+        let manifest = nearest_manifest(folder, manifests);
+        let namespace = manifest.as_ref().and_then(|manifest| {
+            let (mapped, relative) = manifest
+                .folders
+                .iter()
+                .filter_map(|mapped| Some((mapped, folder.strip_prefix(&mapped.directory).ok()?)))
+                .min_by_key(|(_, relative)| relative.components().count())?;
+            if mapped.is_test {
+                return Some(FolderNamespace::Test);
+            }
+            let parts = std::iter::once(mapped.namespace.clone())
+                .filter(|namespace| !namespace.is_empty())
+                .chain(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()));
+
+            Some(FolderNamespace::Namespace(parts.collect::<Vec<_>>().join(".").into_boxed_str()))
+        });
+
+        Self { folder: folder.to_path_buf(), manifest, namespace }
+    }
 }
 
 /// Marks a `.sharp` file from its nearest `composer.json`: whether it is a PHP# source of the standard library, which
 /// names the standard library's package, vendored or in the package's own repository, whether it is a project's, and
 /// what its PSR-4 folders say about its namespace, from the folder that holds it most closely. A file with no
 /// `composer.json` above it is a project's, and one installed in `vendor/` never is, since its project is the one that
-/// installs it.
-pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Manifests) {
+/// installs it. `last` is the mark of the folder of the file marked before this one, which a file beside that one takes.
+pub(crate) fn mark_package(
+    file: &mut File,
+    workspace: &Path,
+    manifests: &mut Manifests,
+    last: &mut Option<FolderMark>,
+) {
     if !is_sharp_name(&file.name) {
         return;
     }
 
     let path = file.path.clone().unwrap_or_else(|| workspace.join(bytes_to_path(&file.name)));
-    let manifest = path.parent().and_then(|directory| nearest_manifest(directory, manifests));
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let mark = match last.take_if(|last| last.folder.as_os_str() == folder.as_os_str()) {
+        Some(mark) => last.insert(mark),
+        None => last.insert(FolderMark::of(folder, manifests)),
+    };
+    let manifest = mark.manifest.as_ref();
     file.is_application =
-        file.file_type != FileType::Vendored && manifest.as_ref().is_none_or(|manifest| manifest.is_application);
+        file.file_type != FileType::Vendored && manifest.is_none_or(|manifest| manifest.is_application);
     let Some(manifest) = manifest else {
         return;
     };
@@ -1195,22 +1303,7 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
     if file.is_standard_library {
         file.id = FileId::new(&File::logical_name(&manifest.directory, &path));
     }
-    file.folder_namespace = manifest
-        .folders
-        .iter()
-        .filter_map(|folder| Some((folder, path.parent()?.strip_prefix(&folder.directory).ok()?)))
-        .min_by_key(|(_, relative)| relative.components().count())
-        .map(|(folder, relative)| {
-            if folder.is_test {
-                return FolderNamespace::Test;
-            }
-
-            let parts = std::iter::once(folder.namespace.clone())
-                .filter(|namespace| !namespace.is_empty())
-                .chain(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()));
-
-            FolderNamespace::Namespace(parts.collect::<Vec<_>>().join(".").into_boxed_str())
-        });
+    file.folder_namespace.clone_from(&mark.namespace);
     if file.file_type == FileType::Vendored || file.folder_namespace == Some(FolderNamespace::Test) {
         return;
     }
@@ -1696,6 +1789,37 @@ mod tests {
 
         let file = db.files().find(|f| name_str(&f.name).contains("b.php")).unwrap();
         assert_eq!(file.file_type, FileType::Host, "Exact file should beat glob pattern");
+    }
+
+    /// A pattern over the whole workspace finds each file its name takes, at every depth, hidden folders and linked ones
+    /// included, each under its real path, and none of Git's own folder or of an excluded one. A folder linked into
+    /// itself ends there.
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_over_every_folder_finds_each_file_once() {
+        let temp_dir = TempDir::new().unwrap();
+        for name in
+            ["a.php", "b.PHP", "c.sharp", "deep/er/d.php", ".hidden/e.php", ".git/f.php", "node_modules/x/g.php"]
+        {
+            create_test_file(&temp_dir, name, "<?php");
+        }
+        std::fs::create_dir_all(temp_dir.path().join("folder.php")).unwrap();
+        std::os::unix::fs::symlink(temp_dir.path(), temp_dir.path().join("deep/loop")).unwrap();
+        std::os::unix::fs::symlink("gone", temp_dir.path().join("broken.php")).unwrap();
+        std::os::unix::fs::symlink("deep/er", temp_dir.path().join("linked")).unwrap();
+
+        let mut config = create_test_config(&temp_dir, vec!["a.php"], vec!["**/*.php"]);
+        config.excludes = vec![Exclusion::Pattern(Cow::Borrowed("**/node_modules/**"))];
+        let listing = DatabaseLoader::new(config).list(&ListedFolders::new()).unwrap();
+        let workspace = temp_dir.path().canonicalize().unwrap();
+        let mut found: Vec<String> = listing
+            .files()
+            .iter()
+            .map(|listed| listed.path.strip_prefix(&workspace).unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+
+        assert_eq!(found, [".hidden/e.php", "a.php", "deep/er/d.php"]);
     }
 
     #[test]

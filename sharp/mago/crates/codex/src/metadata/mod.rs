@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
+#[cfg(feature = "serde")]
+use bytes::Bytes;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
@@ -409,19 +411,21 @@ pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::err
     Ok(bytes)
 }
 
-/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
+/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`, whose entries share them until each is
+/// first read.
 ///
 /// # Errors
 ///
 /// Returns bincode's error when the table or the value does not decode.
 #[cfg(feature = "serde")]
-pub fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+pub fn decode_part<T>(bytes: &Bytes) -> Result<T, bincode::error::DecodeError>
 where
     T: serde::de::DeserializeOwned,
 {
     let config = bincode::config::standard();
     let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
-    let (value, _) = Word::with_table(words, || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config))?;
+    let decode = || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config);
+    let (value, _) = Word::with_table(words, || shared::sharing(bytes, decode))?;
 
     Ok(value)
 }
@@ -790,6 +794,14 @@ impl CodebaseMetadata {
         names
     }
 
+    /// The kind of the class-like `name`, from its row, which decodes none, unless a write left the row stale.
+    fn class_like_kind(&self, name: Word) -> Option<SymbolKind> {
+        match self.class_like_rows.get(&name) {
+            Some(row) if !self.written_class_likes.contains(&name) => Some(row.kind),
+            _ => self.class_likes.get(&name).map(|metadata| metadata.kind),
+        }
+    }
+
     pub(crate) fn populate_class_like_aliases(&mut self) -> bool {
         if !self.class_like_aliases_dirty {
             return false;
@@ -797,8 +809,8 @@ impl CodebaseMetadata {
 
         let previous_aliases = std::mem::take(&mut self.class_like_aliases);
         for alias in previous_aliases.keys().copied() {
-            if let Some(metadata) = self.class_likes.get(&alias) {
-                self.symbols.add_symbol_name(alias, metadata.kind);
+            if let Some(kind) = self.class_like_kind(alias) {
+                self.symbols.add_symbol_name(alias, kind);
             } else {
                 self.symbols.remove(alias);
             }
@@ -819,18 +831,22 @@ impl CodebaseMetadata {
         self.class_like_aliases = aliases;
         let mut aliases_of: WordMap<Vec<Word>> = WordMap::default();
         for (alias, actual) in &self.class_like_aliases {
-            let Some(metadata) = self.class_likes.get(actual) else {
+            let Some(kind) = self.class_like_kind(*actual) else {
                 continue;
             };
 
             aliases_of.entry(*actual).or_default().push(*alias);
-            self.symbols.add_symbol_name(*alias, metadata.kind);
+            self.symbols.add_symbol_name(*alias, kind);
         }
 
         // Only a class-like an alias names, before or now, holds aliases. Each takes its aliases only when they changed,
         // so a codebase that shares it copies it only then.
         let named: WordSet = previous_aliases.values().chain(self.class_like_aliases.values()).copied().collect();
         for name in named {
+            // One that was not written holds the aliases it was given before, so none is decoded to compare the same.
+            if !aliases_changed && !self.written_class_likes.contains(&name) {
+                continue;
+            }
             let Some(metadata) = self.class_likes.get_mut(&name) else {
                 continue;
             };
@@ -1252,6 +1268,10 @@ impl CodebaseMetadata {
 
     #[inline]
     pub(crate) fn get_class_like_by_word(&self, name: Word) -> Option<&ClassLikeMetadata> {
+        self.class_like_entry(name).map(|metadata| &**metadata)
+    }
+
+    fn class_like_entry(&self, name: Word) -> Option<&Shared<ClassLikeMetadata>> {
         if let Some(metadata) = self.class_likes.get(&name) {
             return Some(metadata);
         }
@@ -1260,11 +1280,15 @@ impl CodebaseMetadata {
             return None;
         }
 
-        self.class_like_aliases.get(&name).and_then(|actual| self.class_likes.get(actual)).map(|metadata| &**metadata)
+        self.class_like_aliases.get(&name).and_then(|actual| self.class_likes.get(actual))
     }
 
     #[inline]
     fn get_method_by_words(&self, class: Word, method: Word) -> Option<&FunctionLikeMetadata> {
+        self.method_entry(class, method).map(|metadata| &**metadata)
+    }
+
+    fn method_entry(&self, class: Word, method: Word) -> Option<&Shared<FunctionLikeMetadata>> {
         if let Some(metadata) = self.function_likes.get(&(class, method)) {
             return Some(metadata);
         }
@@ -1274,7 +1298,49 @@ impl CodebaseMetadata {
         }
 
         let actual = self.class_like_aliases.get(&class)?;
-        self.function_likes.get(&(*actual, method)).map(|metadata| &**metadata)
+        self.function_likes.get(&(*actual, method))
+    }
+
+    /// The file that declares the method [`Self::get_method`] finds, which decodes none.
+    #[must_use]
+    pub fn method_file(&self, class: Word, method: Word) -> Option<FileId> {
+        let class = self.class_key(class);
+
+        Shared::head(self.method_entry(class, self.method_key(class, method))?).file_id
+    }
+
+    /// The flags of the method [`Self::get_method`] finds, which decodes none.
+    #[must_use]
+    pub fn method_flags(&self, class: Word, method: Word) -> Option<MetadataFlags> {
+        let class = self.class_key(class);
+
+        Some(Shared::head(self.method_entry(class, self.method_key(class, method))?).flags)
+    }
+
+    /// The file that declares the class-like [`Self::get_class_like`] finds, which decodes none.
+    #[must_use]
+    pub fn class_like_file(&self, name: Word) -> Option<FileId> {
+        Shared::head(self.class_like_entry(self.class_key(name))?).file_id
+    }
+
+    /// The flags of the class-like [`Self::get_class_like`] finds, which decodes none.
+    #[must_use]
+    pub fn class_like_flags(&self, name: Word) -> Option<MetadataFlags> {
+        Some(Shared::head(self.class_like_entry(self.class_key(name))?).flags)
+    }
+
+    /// The key of each class, interface and trait above the class-like `name`, as its population left it, which decodes
+    /// none. None for a class-like that was written since, or whose file gives its uses alone.
+    #[must_use]
+    pub fn above(&self, name: Word) -> Option<&[Word]> {
+        let key = self.class_key(name);
+        if self.written_class_likes.contains(&key)
+            || self.uses_only_files.contains(&self.class_like_rows.get(&key)?.file_id)
+        {
+            return None;
+        }
+
+        Some(self.class_like_parents.get(&key).map_or(&[], |parents| &parents.all))
     }
 
     /// The key of the class-like `name` names in `class_likes` and every map of class-likes, as [`Symbols::class_key`]

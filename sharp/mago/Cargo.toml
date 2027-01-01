@@ -256,6 +256,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tempfile = "3.15.0"
 colored = "3.0.0"
 blake3 = "1.8.1"
+bytes = "1.12"
 sha2 = "0.11"
 memchr = "2.7.4"
 stacker = "0.1.25"
@@ -296,6 +297,8 @@ cbindgen = { version = "0.29.4", default-features = false }
 cc = "1.2"
 
 [dependencies]
+bytes = { workspace = true }
+memmap2 = "0.9"
 mago-allocator = { workspace = true }
 mago-word = { workspace = true }
 mago-hash = { workspace = true }

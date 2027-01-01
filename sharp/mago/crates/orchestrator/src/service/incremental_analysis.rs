@@ -15,6 +15,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
+use bytes::Bytes;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
@@ -67,7 +68,7 @@ use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::metadata::module::BindingMetadata;
-use mago_codex::metadata::shared::Flagged;
+use mago_codex::metadata::shared::Headed;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
@@ -284,7 +285,7 @@ fn store_summaries(
     unique.into_par_iter().filter(|(id, _)| !stored.is_some_and(|(_, stored)| stored.contains(id))).try_for_each(
         |(id, file_summaries)| {
             let bytes = match (file_summaries.held.get(), source) {
-                (Some(summaries), _) => summaries_blob(summaries),
+                (Some(summaries), _) => summaries_blob(summaries).into(),
                 (None, Some(source)) => source.read_blob(id).map_err(not_stored)?,
                 (None, None) => {
                     return Err(OrchestratorError::General(format!(
@@ -315,9 +316,9 @@ pub(crate) fn summaries_blob(summaries: &[EffectSummary]) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("The effect summaries don't encode: {error}."))
 }
 
-impl Flagged for FileState {}
+impl Headed for FileState {}
 
-impl Flagged for HostedFile {}
+impl Headed for HostedFile {}
 
 impl FileState {
     /// Drops the file's lowering input, keeping the call targets it held as the state's compact copy.
@@ -416,14 +417,21 @@ fn asked_methods(
         return None;
     };
     // A class another file declares too is checked against that file's declaration, and runs whole.
-    let metadata = codebase.get_class_like(class.name).filter(|metadata| metadata.span.file_id == file_id)?;
+    codebase.class_like_file(class.name).filter(|declarer| *declarer == file_id)?;
     let own = codebase.class_key(class.name);
+    let above = match codebase.above(class.name) {
+        Some(above) => above.iter().copied().collect::<HashSet<Word>>(),
+        None => {
+            let metadata = codebase.get_class_like(class.name)?;
+            let above = [&metadata.all_parent_classes, &metadata.all_parent_interfaces, &metadata.used_traits];
+
+            above.into_iter().flatten().copied().collect()
+        }
+    };
     let inherited = |symbol: Word| {
         let key = codebase.class_key(symbol);
-        key == own
-            || metadata.all_parent_classes.contains(&key)
-            || metadata.all_parent_interfaces.contains(&key)
-            || metadata.used_traits.contains(&key)
+
+        key == own || above.contains(&key)
     };
     if readers.contains(&ReferenceOrigin::File(name)) || changed.iter().any(|(symbol, _)| inherited(*symbol)) {
         return None;
@@ -433,7 +441,7 @@ fn asked_methods(
     let mut methods = AskedMethods { asked: Vec::new(), passed_over: Vec::new() };
     for child in &class.children {
         let key = member_key(codebase, class.name, child);
-        if codebase.get_method_by_id(&MethodIdentifier::new(class.name, key)).is_none() {
+        if codebase.method_file(class.name, key).is_none() {
             continue;
         }
         let constructed = key == constructor
@@ -787,10 +795,29 @@ struct StoredQueries {
     reached_files: Option<(ObjectId, ObjectId)>,
     /// The [`EFFECT_SUMMARIES`] tree, and the blob of each file's effect summaries it names.
     summaries: (ObjectId, HashSet<ObjectId>),
+    ahead: Answers,
 }
+
+/// The answers of a store that a run read with the analysis, ahead of the query that asks for each, by its object.
+#[derive(Debug, Default)]
+struct Answers {
+    effects: Ahead<Effects>,
+    #[cfg(not(target_arch = "wasm32"))]
+    reach: Ahead<Reach>,
+    #[cfg(not(target_arch = "wasm32"))]
+    reached_files: Ahead<compile::ReachedFiles>,
+}
+
+/// One answer read ahead, until its query takes it.
+type Ahead<T> = Mutex<Option<(ObjectId, T)>>;
 
 /// The answer of a project-wide query as a store keeps it: one object of an analysis's tree.
 trait StoredAnswer: Sized {
+    /// Where `answers` holds this one, when a run reads it ahead.
+    fn ahead(_answers: &Answers) -> Option<&Ahead<Self>> {
+        None
+    }
+
     /// The answer the object `id` of `objects` holds, when it reads.
     fn read(objects: &Objects, id: ObjectId) -> Option<Self>;
 
@@ -805,7 +832,9 @@ trait StoredAnswer: Sized {
 impl StoredQueries {
     /// The same answers, over the store opened again.
     fn again(&self) -> Self {
-        Self { objects: Objects::at(self.objects.folder()), summaries: self.summaries.clone(), ..*self }
+        let (objects, summaries) = (Objects::at(self.objects.folder()), self.summaries.clone());
+
+        Self { objects, summaries, ahead: Answers::default(), ..*self }
     }
 
     /// The answer `stored`, one of the store's answers by the name of its analysis and its object, when it answers the
@@ -815,9 +844,18 @@ impl StoredQueries {
         T: StoredAnswer,
     {
         let (_, id) = stored.filter(|(stored, _)| *stored == name)?;
+        let ahead = T::ahead(&self.ahead).and_then(|ahead| locked(ahead).take()).filter(|(held, _)| *held == id);
 
-        T::read(&self.objects, id)
+        ahead.map(|(_, answer)| answer).or_else(|| T::read(&self.objects, id))
     }
+}
+
+/// The answer the object `name` of an analysis's tree holds, for its query to take.
+fn read_ahead<T>(objects: &Objects, tree: &Tree, name: &[u8]) -> Ahead<T>
+where
+    T: StoredAnswer,
+{
+    Mutex::new(tree.get(name).and_then(|(_, id)| Some((id, T::read(objects, id)?))))
 }
 
 /// The answer the blob `id` of `objects` holds, encoded as [`encode`] encodes it, when it reads.
@@ -834,6 +872,10 @@ where
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StoredAnswer for Reach {
+    fn ahead(answers: &Answers) -> Option<&Ahead<Self>> {
+        Some(&answers.reach)
+    }
+
     fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
         decoded(objects, id)
     }
@@ -844,6 +886,10 @@ impl StoredAnswer for Reach {
 }
 
 impl StoredAnswer for Effects {
+    fn ahead(answers: &Answers) -> Option<&Ahead<Self>> {
+        Some(&answers.effects)
+    }
+
     fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
         decoded(objects, id)
     }
@@ -933,7 +979,14 @@ impl StoredReferences {
 /// `references`, a pass's graph, as the copy `previous` when it equals that, so a store that holds the copy still holds
 /// the graph.
 fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferences) -> Shared<SymbolReferences> {
-    if *previous == references { previous } else { Shared::new(references) }
+    if previous.holds_the_same(&references) {
+        // To free a graph takes about as long as to compare one, and nobody waits for it.
+        rayon::spawn(move || drop(references));
+
+        previous
+    } else {
+        Shared::new(references)
+    }
 }
 
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
@@ -1290,6 +1343,8 @@ pub struct IncrementalAnalysisService {
     native_symbol_references: Shared<SymbolReferences>,
     external_symbol_references: Shared<SymbolReferences>,
     late_symbol_references: Shared<SymbolReferences>,
+    /// Another copy of the native graph it came with, [`StoredAnalysis::spare_graph`], until a recheck takes it.
+    spare_graph: Option<(Shared<SymbolReferences>, SymbolReferences)>,
     prelude: fn() -> (CodebaseMetadata, SymbolReferences),
     settings: Settings,
     parser_settings: ParserSettings,
@@ -1440,6 +1495,9 @@ pub struct StoredAnalysis {
     hosted_parts: HashMap<FileId, CodebaseMetadata>,
     prelude_entries: CodebaseEntries,
     codebase: CodebaseMetadata,
+    /// Another copy of the native graph, which the recheck of an edit changes in place of one it has to make.
+    spare_graph: SymbolReferences,
+    answers: Answers,
 }
 
 impl std::fmt::Debug for StoredAnalysis {
@@ -1481,11 +1539,11 @@ impl StoredAnalysis {
         let read_state = || {
             let bytes = blob(STATE)?;
 
-            decode_part::<Persisted<'static>>(bytes.strip_prefix(key)?).ok()
+            decode_part::<Persisted<'static>>(&bytes.slice_ref(bytes.strip_prefix(key)?)).ok()
         };
         let read_rest = || decode_part::<CodebaseMetadata>(&blob(REST)?).ok();
         let read_references = || decode_part::<ReferenceGraphs<'static>>(&blob(REFERENCES)?).ok();
-        let read_prelude = || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok();
+        let read_prelude = || decode_part::<CodebaseMetadata>(&Bytes::from_static(mago_prelude::ENCODED_ENTRIES)).ok();
         let read_parts = || {
             named
                 .into_par_iter()
@@ -1498,9 +1556,23 @@ impl StoredAnalysis {
                 })
                 .collect::<Option<Vec<_>>>()
         };
-        let ((state, rest), (references, (prelude, parts))) = rayon::join(
+        // The edit of a body leaves each of these as it is, so most runs ask for them.
+        let read_answers = || {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let (effects, (reach, reached_files)) = rayon::join(
+                    || read_ahead(objects, &tree, EFFECTS),
+                    || rayon::join(|| read_ahead(objects, &tree, REACH), || read_ahead(objects, &tree, REACHED_FILES)),
+                );
+
+                Answers { effects, reach, reached_files }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Answers { effects: read_ahead(objects, &tree, EFFECTS) }
+        };
+        let ((state, rest), ((references, answers), (prelude, parts))) = rayon::join(
             || rayon::join(read_state, read_rest),
-            || rayon::join(read_references, || rayon::join(read_prelude, read_parts)),
+            || rayon::join(|| rayon::join(read_references, read_answers), || rayon::join(read_prelude, read_parts)),
         );
         let (Some(mut state), Some(rest), Some(references), Some(prelude), Some(parts)) =
             (state, rest, references, prelude, parts)
@@ -1516,7 +1588,7 @@ impl StoredAnalysis {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
 
-            decode_part::<HostedProject<'static>>(encoded).ok()
+            decode_part::<HostedProject<'static>>(&bytes.slice_ref(encoded)).ok()
         });
         let summaries = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;
@@ -1567,6 +1639,7 @@ impl StoredAnalysis {
         let mut codebase = rest;
         codebase.join(std::iter::once(prelude).chain(joined));
 
+        let spare_graph = references.native.clone().into_owned();
         Some(Self {
             objects: Objects::at(objects.folder()),
             tree,
@@ -1584,6 +1657,8 @@ impl StoredAnalysis {
             hosted_parts,
             prelude_entries,
             codebase,
+            spare_graph,
+            answers,
         })
     }
 }
@@ -1599,6 +1674,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("native_symbol_references", &"<SymbolReferences>")
             .field("external_symbol_references", &"<SymbolReferences>")
             .field("late_symbol_references", &"<SymbolReferences>")
+            .field("spare_graph", &self.spare_graph.is_some())
             .field("prelude", &"<fn() -> (CodebaseMetadata, SymbolReferences)>")
             .field("settings", &self.settings)
             .field("parser_settings", &self.parser_settings)
@@ -1752,6 +1828,7 @@ impl IncrementalAnalysisService {
             native_symbol_references: Shared::default(),
             external_symbol_references: Shared::default(),
             late_symbol_references: Shared::default(),
+            spare_graph: None,
             prelude,
             settings,
             parser_settings,
@@ -2389,6 +2466,7 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries: (summaries_tree, summaries_held),
+            ahead: queries.take().map(|held| held.ahead).unwrap_or_default(),
         });
 
         Ok(root)
@@ -2487,6 +2565,8 @@ impl IncrementalAnalysisService {
             hosted_parts,
             prelude_entries,
             codebase,
+            spare_graph,
+            answers,
         } = stored;
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let effect_groups = tree.get(EFFECT_GROUPS).map(|(_, blob)| blob);
@@ -2538,6 +2618,7 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries,
+            ahead: answers,
         });
         self.use_findings = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -2551,6 +2632,7 @@ impl IncrementalAnalysisService {
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
+        self.spare_graph = Some((Shared::clone(&self.native_symbol_references), spare_graph));
         self.external_symbol_references = Shared::new(references.external.into_owned());
         self.late_symbol_references = Shared::new(references.late.into_owned());
         *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
@@ -3885,6 +3967,15 @@ impl IncrementalAnalysisService {
         Ok(self.checked(pass))
     }
 
+    /// A copy of `graph`, the native graph, for a recheck to change: the one the run made while it read the analysis, or
+    /// else a new one.
+    fn copy_of(&mut self, graph: &Shared<SymbolReferences>) -> SymbolReferences {
+        match self.spare_graph.take() {
+            Some((of, spare)) if Shared::ptr_eq(&of, graph) => spare,
+            _ => SymbolReferences::clone(graph),
+        }
+    }
+
     /// [`Self::analyze_incremental`] but the project-wide passes, which [`Self::check_project`] runs, and the issues it
     /// collects, which also checks again each file of `again`, whose content may be unchanged, and takes the
     /// declarations and modules `carried` changed as changed since the last analysis too. Each vendor file it loads is
@@ -4541,7 +4632,7 @@ impl IncrementalAnalysisService {
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
+            let mut symbol_references = self.copy_of(&previous_native_symbol_references);
             symbol_references.retain_references_from_files(&current_file_names);
             self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
 
@@ -4770,7 +4861,7 @@ impl IncrementalAnalysisService {
         dirty_symbols.extend(declared);
 
         let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-        let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
+        let mut symbol_references = self.copy_of(&previous_native_symbol_references);
         symbol_references.retain_references_from_files(&current_file_names);
         self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
@@ -6457,7 +6548,7 @@ pub(crate) fn receiver_changing_members(metadata: &CodebaseMetadata) -> impl Ite
         .function_likes
         .values()
         .filter(|member| {
-            Shared::flags(member).is_extension_method()
+            Shared::head(member).flags.is_extension_method()
                 && member.parameters.first().is_some_and(|receiver| receiver.flags.is_by_reference())
         })
         .map(|member| member.original_name)
@@ -6560,7 +6651,7 @@ fn is_kept_built_in(codebase: &CodebaseMetadata, node: &DefSignatureNode) -> boo
     if node.is_function {
         codebase.get_function(name).is_some_and(|function| function.flags.is_built_in())
     } else {
-        codebase.get_class_like(name).is_some_and(|class_like| class_like.flags.is_built_in())
+        codebase.class_like_flags(name).is_some_and(|flags| flags.is_built_in())
             || codebase.get_constant(name).is_some_and(|constant| constant.flags.is_built_in())
     }
 }

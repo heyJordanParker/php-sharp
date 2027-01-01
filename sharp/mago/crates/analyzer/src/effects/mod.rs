@@ -282,7 +282,7 @@ pub(crate) enum TypeArgument {
 /// whose constructor, each one's own or inherited, PHP# declares, so it has no effect. An attribute read,
 /// `new (type)(…)` and `createInstance` build such a value.
 pub(crate) fn built_by_sharp(codebase: &CodebaseMetadata, class: Word) -> bool {
-    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+    let is_sharp = |class: Word| codebase.class_like_flags(class).is_some_and(|flags| flags.is_sharp());
     let written_in_sharp = |class: Word| {
         is_sharp(class)
             && codebase
@@ -303,7 +303,7 @@ pub(crate) fn construction_effect(codebase: &CodebaseMetadata, class: Word) -> O
     }
     let constructor = word("__construct");
     let declaring = codebase.get_declaring_method_class(class, constructor)?;
-    if codebase.get_class_like(declaring).is_some_and(|declaring| declaring.flags.is_sharp()) {
+    if codebase.class_like_flags(declaring).is_some_and(|flags| flags.is_sharp()) {
         return None;
     }
     let Some(line) = codebase.extern_of_method(declaring, constructor) else {
@@ -388,18 +388,22 @@ fn class_parse_builds(
 /// constructor, a declared `parse`, a default of one of them, or an initial value, spec section 29.
 fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
     let generated_parse = |class: Word, method: Word| {
-        codebase.get_class_like(class).is_some_and(|metadata| method == metadata.method_key(word("parse")))
+        codebase.class_like_flags(class).is_some() && method == codebase.method_key(class, word("parse"))
     };
     let class = match (check::building(codebase, body), body) {
         (Some((class, _)), _) => class,
         (None, Body::Method(class, method)) if generated_parse(class, method) => class,
         _ => return false,
     };
-    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+    let is_sharp = |class: Word| codebase.class_like_flags(class).is_some_and(|flags| flags.is_sharp());
+    if !is_sharp(class) {
+        return false;
+    }
 
-    codebase.get_class_like(class).is_some_and(|metadata| {
-        is_sharp(class) && metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
-    })
+    codebase.above(class).is_some_and(<[Word]>::is_empty)
+        || codebase.get_class_like(class).is_some_and(|metadata| {
+            metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+        })
 }
 
 /// The calls of a method that maps routes which run after its first `Routes` call.
@@ -877,7 +881,7 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
     let (Body::Method(class, method) | Body::Default(class, method, _)) = body else {
         return Vec::new();
     };
-    if method.as_bytes() == b"__construct" {
+    if method.as_bytes() == b"__construct" || codebase.above(class).is_some_and(<[Word]>::is_empty) {
         return Vec::new();
     }
     let place = |parameter: Word| {
@@ -1220,8 +1224,8 @@ impl Effects {
                     | Body::InitialValue(class, _)
                     | Body::Default(class, _, _)
                     | Body::Constant(class, _) => codebase
-                        .get_class_like(class)
-                        .is_some_and(|metadata| codebase.is_standard_library_file(metadata.span.file_id)),
+                        .class_like_file(class)
+                        .is_some_and(|file_id| codebase.is_standard_library_file(file_id)),
                     Body::Lambda(_) | Body::Binding(_) => false,
                 })
                 .collect(),
@@ -1277,11 +1281,9 @@ impl Effects {
     pub fn callee_files(&self, codebase: &CodebaseMetadata) -> HashMap<FileId, HashSet<FileId>> {
         let file_of = |body: Body| match body {
             Body::Method(class, method) | Body::Condition(class, method) | Body::Default(class, method, _) => {
-                codebase.get_method(class, method).map(|method| method.span.file_id)
+                codebase.method_file(class, method)
             }
-            Body::Accessor(class, _, _) | Body::InitialValue(class, _) => {
-                codebase.get_class_like(class).map(|class| class.span.file_id)
-            }
+            Body::Accessor(class, _, _) | Body::InitialValue(class, _) => codebase.class_like_file(class),
             Body::Lambda(_) | Body::Binding(_) | Body::Constant(..) => {
                 unreachable!("a call reaches a method, an accessor, an initial value or a default")
             }
@@ -1336,19 +1338,22 @@ impl Effects {
         codebase: &CodebaseMetadata,
         function: &FunctionLikeIdentifier,
     ) -> Option<Vec<Word>> {
-        let body = match function {
+        let (body, declared) = match function {
             FunctionLikeIdentifier::Method(class, method) => {
-                if let Some(declaration) = holding_declaration(codebase, *class, *method) {
-                    return Some(declaration.uses.clone());
-                }
-                let class = codebase.class_key(*class);
-                Body::Method(class, codebase.method_key(class, *method))
+                let key = codebase.class_key(*class);
+                (Body::Method(key, codebase.method_key(key, *method)), Some((*class, *method)))
             }
-            FunctionLikeIdentifier::Closure(name) => Body::Lambda(*name),
+            FunctionLikeIdentifier::Closure(name) => (Body::Lambda(*name), None),
             FunctionLikeIdentifier::Function(_) => unreachable!("PHP# declares no function outside a class"),
         };
+        // A method with a summary has a body, so only one without reads its declaration.
+        let Some(index) = self.index.get(&body) else {
+            let (class, method) = declared?;
 
-        self.effects_of(&[*self.index.get(&body)?])
+            return holding_declaration(codebase, class, method).map(|declaration| declaration.uses.clone());
+        };
+
+        self.effects_of(&[*index])
     }
 
     /// The effects of the accessor `accessor`, `get` or `set`, of the property `property` of the PHP# class `class`, as
@@ -1664,6 +1669,9 @@ impl Effects {
                 let (Body::Method(class, method) | Body::Default(class, method, _)) = *body else {
                     return None;
                 };
+                if codebase.above(class).is_some_and(<[Word]>::is_empty) {
+                    return None;
+                }
                 let metadata = codebase.get_class_like(class)?;
 
                 metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces).find_map(|ancestor| {
@@ -1783,7 +1791,7 @@ pub(crate) fn holding_declaration(
 /// standard library's among them, or `Events`.
 fn is_effect(codebase: &CodebaseMetadata, name: Word) -> bool {
     codebase.class_key(name) == codebase.class_key(events())
-        || codebase.get_class_like(name).is_some_and(|class| class.flags.is_abstract_effect())
+        || codebase.class_like_flags(name).is_some_and(|flags| flags.is_abstract_effect())
 }
 
 /// Each use of plain PHP no `extern` line declares, spec section 29, once, with the line it needs and the position of

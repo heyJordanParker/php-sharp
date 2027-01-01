@@ -1950,11 +1950,16 @@ impl IncrementalAnalysisService {
     ) -> Result<(), OrchestratorError> {
         let now = KeyInputs { shared: reads.shared() };
         let last = target.folder.last.key_inputs;
-        let changed = |file: &File, record: &CompiledFile| {
+        // Most files read the same few function types, each of which takes the effects of its class's methods.
+        let mut function_types: HashMap<Word, Read> = HashMap::default();
+        let mut function_type_changed = |read: &Read| {
+            *function_types.entry(read.name).or_insert_with(|| self.function_type_read(effects, read.name)) != *read
+        };
+        let mut changed = |file: &File, record: &CompiledFile| {
             self.analyzed_files.contains(&file.id)
                 || now.shared != last.shared
                 || record.inlined.iter().any(|read| form_read(forms, read.name) != *read)
-                || record.function_types.iter().any(|read| self.function_type_read(effects, read.name) != *read)
+                || record.function_types.iter().any(&mut function_type_changed)
         };
         let recorded = |file: &File| match target.folder.last.refused.get(file.name.as_ref()) {
             Some(RefusedFile::Laws(record, _)) => Some(record.as_ref()),
@@ -3132,7 +3137,7 @@ impl IncrementalAnalysisService {
                 let stored = held.take().or_else(|| {
                     let store = store.as_ref()?;
 
-                    store.objects.read_blob(store.effect_groups?).ok().map(Arc::from)
+                    store.objects.read_blob(store.effect_groups?).ok().map(|bytes| Arc::from(&*bytes))
                 });
                 // An answer that doesn't read is solved again.
                 let previous: SolvedGroups = stored
@@ -4193,6 +4198,7 @@ impl<'service> CascadeWalk<'service> {
 /// The store keeps each set as one blob, in a tree that names each file's set by the file's name, and the plugins' set
 /// by [`Self::PLUGINS`], a name no file has, as the analysis's effect summaries tree names each file's summaries. Files
 /// with one set share its blob, and a compile reads the blobs of the files it asks for alone.
+#[derive(Debug)]
 pub(super) struct ReachedFiles {
     /// The files the walk reaches from each declaration a plugin that registers a provider read, in any callback, as
     /// `code_reads` gives them. A read of a plugin with no provider decides only which issues are reported, never the
@@ -4202,6 +4208,7 @@ pub(super) struct ReachedFiles {
 }
 
 /// Where [`ReachedFiles`] holds each file's set.
+#[derive(Debug)]
 enum ReachedSets {
     /// Each file's set as the walk worked it out, by the file's name, each set held once.
     Walked(HashMap<Word, Arc<[FileId]>>),
@@ -4273,6 +4280,10 @@ fn reached_set(objects: &Objects, id: ObjectId) -> Option<Arc<[FileId]>> {
 }
 
 impl super::StoredAnswer for ReachedFiles {
+    fn ahead(answers: &super::Answers) -> Option<&super::Ahead<Self>> {
+        Some(&answers.reached_files)
+    }
+
     fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
         let entries = objects.read_tree(id).ok()?;
         let (_, plugins) = entries.get(Self::PLUGINS)?;

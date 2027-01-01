@@ -27,6 +27,7 @@ default = []
 serde = [
     "dep:serde",
     "dep:bincode",
+    "dep:bytes",
     "mago-reporting/serde",
     "mago-phpdoc-syntax/serde",
     "mago-word/serde",
@@ -49,6 +50,7 @@ foldhash = { workspace = true }
 mago-hash = { workspace = true }
 serde = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 tracing = { workspace = true }
 strum = { workspace = true }
 indexmap = { workspace = true }
@@ -61,6 +63,7 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 bincode = { workspace = true }
+bytes = { workspace = true }
 criterion = { workspace = true }
 proptest = { workspace = true }
 

@@ -36,8 +36,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use clap::ColorChoice;
 use clap::Parser;
+use memmap2::Mmap;
 use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
@@ -1036,7 +1038,7 @@ fn write_hosts(
 
 /// The bytes of the [`COMPILED_FILES`] of the newest generation of the hosts' `folder`, or none when it holds none,
 /// read from the generation's root tree alone, so the run keeps no map of the generation's files.
-fn held_compiled_files(folder: &Path) -> Option<Vec<u8>> {
+fn held_compiled_files(folder: &Path) -> Option<Bytes> {
     let objects = Objects::at(folder.join(sharp::OBJECTS));
     let root = read_ref(&unit::newest_generation(folder))?;
     let (_, compiled_files) = objects.read_tree(root).ok()?.get(COMPILED_FILES.as_bytes())?;
@@ -1814,7 +1816,7 @@ impl<'objects> Generation<'objects> {
     fn compiled(&self, path: &Path) -> Result<Option<Vec<u8>>, DatabaseError> {
         let newest = read_in_generation(&self.current, path)?;
 
-        Ok(newest.or_else(|| self.objects.read_blob(*self.own.get(self.relative(path))?).ok()))
+        Ok(newest.or_else(|| self.objects.read_blob(*self.own.get(self.relative(path))?).ok().map(Vec::from)))
     }
 
     /// The bytes of the path under the newest generation of `path`, a file readers will find there.
@@ -2781,6 +2783,11 @@ impl<T> Alongside<T> {
 
         Some(ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     }
+
+    /// Lets it run to its end with nobody waiting for it.
+    fn leave(mut self) {
+        drop(self.0.take());
+    }
 }
 
 impl<T> Drop for Alongside<T> {
@@ -2958,6 +2965,19 @@ fn compiled_unless_overtaken(
     let load = Phase::start("load");
     // The last compile's record, read once, and again under the write lock only when another run's compile changed it.
     let mut file = RecordFile::read(record_path.clone());
+    // Most runs follow an edit, and then the compile needs both, whatever changed.
+    let hosts_key = match keeping {
+        Keeping::Hosts(hosts) => Some(hosts),
+        _ => None,
+    };
+    let codex = CodexAhead::start(configuration);
+    let stored = file
+        .record
+        .as_ref()
+        .filter(|record| record.is_of(configuration))
+        .and_then(|record| Some((stored_analysis(&kept_folder)?, analysis_key(configuration, record.marker))))
+        .and_then(|(tree, key)| StoredAhead::start(configuration, &compiled_folder, (tree, key), hosts_key));
+    let last_compile = LastCompile::start(configuration, kept_folder.join(COMPILED_FILES));
     // The one walk of the project: the record's source files come from it, and the load reads the files it lists. It
     // keeps the entries the last compile's walk read of each folder whose status holds.
     let mut listing = orchestrator.list_database(workspace, &file.listed_folders())?;
@@ -3011,6 +3031,16 @@ fn compiled_unless_overtaken(
         && the_sources_are_current(record, &root, &sources, &verdicts, &stamps)
         && let Some(database) = record.outcome.report_database(&root)?
     {
+        // The project is as the last compile left it, so nobody waits for what reads for a compile.
+        if let Some(codex) = codex {
+            codex.reading.leave();
+        }
+        if let Some(stored) = stored {
+            stored.reading.leave();
+        }
+        if let Some(last) = last_compile {
+            last.reading.leave();
+        }
         if writing.is_some() {
             if !publish_server_settings(&compiled_folder, configuration, listing.folders(), from)? {
                 return Ok(None);
@@ -3069,7 +3099,6 @@ fn compiled_unless_overtaken(
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
     }
-    let codex = CodexAhead::start(configuration);
     let engine = Alongside::start("code-engine", configuration, start_code_engine);
     if let Some(beside) = beside {
         beside.read();
@@ -3082,22 +3111,19 @@ fn compiled_unless_overtaken(
         .and_then(|record| Some((stored_analysis(&kept_folder)?, analysis_key(configuration, record.marker))));
     // The tree the `.sharp` folder's ref names, as the run read it, which the store of this compile's analysis compares.
     let stored_tree = analysis.as_ref().map(|(tree, _)| *tree);
-    let hosts_key = match keeping {
-        Keeping::Hosts(hosts) => Some(hosts),
-        _ => None,
-    };
-    // Read while the run reads the project, as nothing in it follows from the project's files.
-    let analysis = analysis
-        .map(|(tree, key)| {
-            let store = objects(&compiled_folder);
+    // Another run may have stored another analysis before this one took the lock.
+    let stored = stored.and_then(|stored| {
+        let holds = analysis.as_ref().is_some_and(|of| *of == stored.of);
+        if holds {
+            Some(stored)
+        } else {
+            stored.reading.leave();
 
-            std::thread::Builder::new()
-                .name("stored-analysis".to_owned())
-                .stack_size(configuration.stack_size)
-                .spawn(move || StoredAnalysis::read(&store, tree, &key, hosts_key.as_ref().map(<[u8; 16]>::as_slice)))
-        })
-        .transpose()
-        .map_err(Error::BuildingRuntime)?;
+            None
+        }
+    });
+    let analysis =
+        analysis.and_then(|of| stored.or_else(|| StoredAhead::start(configuration, &compiled_folder, of, hosts_key)));
     let (hosts, held) = match hosts {
         Some((hosts, Locked { lock, held, exclusive, stale, record, recorded })) => {
             (stale.then_some((hosts, record)), Some((hosts, lock, held, exclusive, recorded)))
@@ -3202,7 +3228,7 @@ fn compiled_unless_overtaken(
     // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
     // server to analyze the whole workspace.
     if let Some(analysis) = analysis
-        && let Some(stored) = analysis.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        && let Some(stored) = analysis.reading.end().flatten()
     {
         server.take_stored(stored, folders)?;
     }
@@ -3235,10 +3261,9 @@ fn compiled_unless_overtaken(
         started = start();
     }
 
-    let loading_database = server.database().read_only();
+    let loading_database = started.as_ref().map(|_| server.database().read_only());
     let (loaded_hosts, hosts_loaded) = mpsc::sync_channel::<bool>(1);
     let reach_of_the_hosts = reach.as_ref();
-    let read_database = server.database().read_only();
     let tail = move || -> Result<WrittenProject, Error> {
         let hosts_failed = OnceCell::new();
         let hosts_failed = || *hosts_failed.get_or_init(|| hosts_loaded.recv().unwrap_or(false));
@@ -3249,14 +3274,10 @@ fn compiled_unless_overtaken(
         let mut outcomes_kept = true;
         let stamped = Mutex::new(Vec::new());
         let compiled_files_path = kept_folder.join(COMPILED_FILES);
-        let last_bytes = std::fs::read(&compiled_files_path).ok();
-        let last = CompiledFiles::decode(
-            last_bytes.as_deref().unwrap_or_default(),
-            BUILD_ID,
-            configuration_hash(configuration),
-        );
-        let compiled_files_hash = last_bytes.as_deref().map(unit::source_hash);
-        drop(last_bytes);
+        let (last, compiled_files_hash) = last_compile
+            .filter(|last| last.status == RecordFile::status(&compiled_files_path))
+            .and_then(|last| last.reading.end())
+            .unwrap_or_else(|| read_compiled_files(&compiled_files_path, configuration_hash(configuration)));
         let current = stamps.generation();
         // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
         let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
@@ -3307,6 +3328,12 @@ fn compiled_unless_overtaken(
 
             Alongside::start("analysis-split", configuration, move || server.split())
         });
+        let declares_plain_classes = configuration.is_sharp_toml_project;
+        let registry = generation.is_some().then(|| {
+            let server = Arc::clone(&server);
+
+            Alongside::start("registry", configuration, move || Registry::of(&server, declares_plain_classes))
+        });
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
@@ -3331,9 +3358,8 @@ fn compiled_unless_overtaken(
         };
         let write_phase = Phase::start("write");
         let database = server.database();
-        // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
-        let plain_classes =
-            if configuration.is_sharp_toml_project { plain_classes(database, server.codebase()) } else { Vec::new() };
+        let registry = registry.flatten().and_then(Alongside::end);
+        let registry = registry.unwrap_or_else(|| Registry::of(&server, declares_plain_classes));
         let mut stamped = in_path_order(stamped);
         stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
@@ -3390,32 +3416,27 @@ fn compiled_unless_overtaken(
             }
         }
 
-        let listeners = server.listeners();
         let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
         if !inputs.is_empty() {
-            let externs = server.extern_attributes();
             let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
-            let externs: Vec<&ExternAttributes> = externs.iter().filter(|line| tabled(&line.file_id)).collect();
-            let families = server.families();
-            let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
-            let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
-            let servers = server.mcp_servers();
-            let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
-            let effects = server.extern_effects();
+            let externs: Vec<&ExternAttributes> =
+                registry.externs.iter().filter(|line| tabled(&line.file_id)).collect();
+            let families: Vec<&Family> = registry.families.iter().filter(|family| tabled(&family.file_id)).collect();
+            let accepted: Vec<&Listener> =
+                registry.listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+            let servers: Vec<&McpServer> = registry.servers.iter().filter(|served| tabled(&served.file_id)).collect();
             let table = current.join(LISTENERS);
-            let dispatcher = server.dispatcher_namespace();
-            let modules = server.modules();
             let packages = package_folders(&root);
             let bytes = listener_table(
                 &inputs,
                 &accepted,
-                dispatcher,
+                registry.dispatcher,
                 &packages,
                 &externs,
-                &effects,
+                &registry.effects,
                 &families,
                 &servers,
-                &modules,
+                &registry.modules,
                 &compiled_files,
             );
             if let Some(generation) = &generation {
@@ -3441,7 +3462,7 @@ fn compiled_unless_overtaken(
             }
             if !refused.is_empty() {
                 let report = current.join(REPORT);
-                let bytes = refusal_report(read_database, refused.clone())?;
+                let bytes = refusal_report(database.read_only(), refused.clone())?;
                 generation.write(&report, &bytes)?;
                 published.push((report, unit::source_hash(&bytes)));
             }
@@ -3498,7 +3519,7 @@ fn compiled_unless_overtaken(
             // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
             for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
                 (AUTOLOAD, autoload_script(&root)?),
-                (CLASSES, class_map(&compiled_files, &library_classes, &plain_classes)),
+                (CLASSES, class_map(&compiled_files, &library_classes, &registry.plain_classes)),
                 (EXPORTS, exports_script(&compiled_files)),
             ]) {
                 let path = compiled_folder.join(name);
@@ -3623,9 +3644,9 @@ fn compiled_unless_overtaken(
     // starts from them.
     let load = |started: &Arc<ExternalAnalyzerHandle>| {
         let error = started.prepare().map_err(PluginError::from).err()?;
-        let error = match reach_of_the_hosts {
-            Some(reach) => reach.refusing(&loading_database, error),
-            None => error,
+        let error = match (reach_of_the_hosts, &loading_database) {
+            (Some(reach), Some(database)) => reach.refusing(database, error),
+            _ => error,
         };
 
         Some(AnalysisError::from(error))
@@ -4172,6 +4193,11 @@ impl Record {
 }
 
 impl Record {
+    /// Whether this checker build wrote it for `configuration`.
+    fn is_of(&self, configuration: &Configuration) -> bool {
+        self.build == BUILD_ID && self.configuration == configuration_hash(configuration)
+    }
+
     /// The record with `marker` as its marker, the start of an earlier compile whose analysis this one restored, so a
     /// later compile restores that analysis under the same key. A marker older than the compile only makes the next
     /// walk read again the folders that changed since it.
@@ -4444,8 +4470,7 @@ fn every_input_but_the_sources_is_current(
 /// sources from that analysis. The outputs don't count, since a compile of another [`sources_folder`] writes its own
 /// over them, and no analysis reads one.
 fn the_analysis_is_current(record: &Record, configuration: &Configuration, root: &Path, stamps: &unit::Stamps) -> bool {
-    record.build == BUILD_ID
-        && record.configuration == configuration_hash(configuration)
+    record.is_of(configuration)
         && record
             .inputs
             .par_iter()
@@ -4813,11 +4838,60 @@ impl CodexAhead {
     }
 }
 
+/// The analysis the last compile stored, read while this one finds what changed since, as nothing in it follows from the
+/// project's files.
+struct StoredAhead {
+    /// The tree of the analysis, and the key it was stored under.
+    of: (ObjectId, Vec<u8>),
+    reading: Alongside<Option<StoredAnalysis>>,
+}
+
+impl StoredAhead {
+    fn start(
+        configuration: &Configuration,
+        compiled_folder: &Path,
+        of: (ObjectId, Vec<u8>),
+        hosts: Option<[u8; 16]>,
+    ) -> Option<Self> {
+        let (store, (tree, key)) = (objects(compiled_folder), of.clone());
+        let read = move || StoredAnalysis::read(&store, tree, &key, hosts.as_ref().map(<[u8; 16]>::as_slice));
+
+        Some(Self { of, reading: Alongside::start("stored-analysis", configuration, read)? })
+    }
+}
+
+/// The [`COMPILED_FILES`] of the last compile and the hash of its bytes, read while this one finds what changed since.
+struct LastCompile {
+    /// The file's status before it was read, by which the compile knows that no other run wrote it since.
+    status: Option<Status>,
+    reading: Alongside<(CompiledFiles, Option<[u8; 16]>)>,
+}
+
+impl LastCompile {
+    fn start(configuration: &Configuration, path: PathBuf) -> Option<Self> {
+        let (status, configuration_hash) = (RecordFile::status(&path), configuration_hash(configuration));
+        let read = move || read_compiled_files(&path, configuration_hash);
+
+        Some(Self { status, reading: Alongside::start("last-compile", configuration, read)? })
+    }
+}
+
+/// What the file at `path` says of the files a compile with a configuration of the hash `configuration` wrote, and the
+/// hash of its bytes, when it is there.
+fn read_compiled_files(path: &Path, configuration: [u8; 16]) -> (CompiledFiles, Option<[u8; 16]>) {
+    let bytes = std::fs::read(path).ok();
+    let hash = bytes.as_deref().map(unit::source_hash);
+
+    (CompiledFiles::decode(bytes.as_deref().unwrap_or_default(), BUILD_ID, configuration), hash)
+}
+
 /// The codex in the `.sharp` folder of the library's package `package`, and the hash of the sources it was compiled from.
 fn read_codex(package: &Path) -> Result<(LibraryCodex, [u8; 16]), String> {
     let reinstall = "Reinstall PHP#.";
     let path = package.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
-    let Ok(bytes) = std::fs::read(&path) else {
+    // SAFETY: nothing writes into the file. A compile of the library and an install each put a new one in its place.
+    let mapped = std::fs::File::open(&path).and_then(|file| unsafe { Mmap::map(&file) });
+    let Ok(bytes) = mapped.map(Bytes::from_owner) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
     };
 
@@ -4960,6 +5034,39 @@ fn listener_inputs(
     let stamped: Vec<Option<unit::Input>> = stamped.into_iter().collect::<Result<_, _>>()?;
 
     Ok(stamped.into_iter().flatten().collect())
+}
+
+/// What the listener table and the class map take of an analysis. The compile changes none of it, so it is gathered
+/// beside that.
+struct Registry {
+    listeners: Vec<Listener>,
+    externs: Vec<ExternAttributes>,
+    effects: Vec<ExternEffects>,
+    families: Vec<Family>,
+    servers: Vec<McpServer>,
+    dispatcher: Option<Word>,
+    modules: Vec<RecordedModule>,
+    /// [`plain_classes`], for a project that lists no autoload folders, so its class map holds them too.
+    plain_classes: Vec<(Word, Vec<u8>)>,
+}
+
+impl Registry {
+    fn of(server: &Server, declares_plain_classes: bool) -> Self {
+        Self {
+            listeners: server.listeners(),
+            externs: server.extern_attributes(),
+            effects: server.extern_effects(),
+            families: server.families(),
+            servers: server.mcp_servers(),
+            dispatcher: server.dispatcher_namespace(),
+            modules: server.modules(),
+            plain_classes: if declares_plain_classes {
+                plain_classes(server.database(), server.codebase())
+            } else {
+                Vec::new()
+            },
+        }
+    }
 }
 
 /// Whether the listener table names the lines, families and listeners of `file_id`, a file of `database`: one the compile
@@ -5607,7 +5714,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             .unwrap()
             .into_iter()
             .map(|(path, (id, _))| {
-                let bytes = objects.read_blob(id).unwrap();
+                let bytes = objects.read_blob(id).unwrap().to_vec();
 
                 (PathBuf::from(String::from_utf8(path).unwrap()), unit::with_code_zeroed(&bytes).unwrap_or(bytes))
             })

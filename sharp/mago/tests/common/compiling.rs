@@ -272,7 +272,7 @@ pub fn generation_files(generation: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         for (name, kind, id) in objects.read_tree(tree).unwrap().iter() {
             let path = folder.join(String::from_utf8_lossy(name).as_ref());
             match kind {
-                Kind::Blob => files.push((path, without_code(objects.read_blob(id).unwrap()))),
+                Kind::Blob => files.push((path, without_code(objects.read_blob(id).unwrap().into()))),
                 Kind::Tree => trees.push((path, id)),
             }
         }

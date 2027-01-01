@@ -30,9 +30,11 @@ mod stored_entries {
     #[derive(Debug, PartialEq, serde::Serialize)]
     struct Counted(u32);
 
-    impl Flagged for Counted {
-        fn flags(&self) -> MetadataFlags {
-            if self.0 == 1 { MetadataFlags::POPULATED } else { MetadataFlags::empty() }
+    impl Headed for Counted {
+        fn head(&self) -> Head {
+            let flags = if self.0 == 1 { MetadataFlags::POPULATED } else { MetadataFlags::empty() };
+
+            Head { flags, file_id: None }
         }
     }
 
@@ -50,7 +52,7 @@ mod stored_entries {
     #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     struct Named(Word);
 
-    impl Flagged for Named {}
+    impl Headed for Named {}
 
     fn encode(value: &impl serde::Serialize) -> Vec<u8> {
         bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
@@ -70,9 +72,9 @@ mod stored_entries {
 
         let entries: Vec<Shared<Counted>> = decode(&bytes);
 
-        assert!(Shared::flags(&entries[0]).is_populated());
-        assert!(!Shared::flags(&entries[1]).is_populated());
-        assert_eq!(DECODES.load(Ordering::SeqCst) - before, 0, "a decode of the part, or of a flag, decoded an entry");
+        assert!(Shared::head(&entries[0]).flags.is_populated());
+        assert!(!Shared::head(&entries[1]).flags.is_populated());
+        assert_eq!(DECODES.load(Ordering::SeqCst) - before, 0, "a decode of the part, or of a head, decoded an entry");
         assert_eq!(*entries[0], Counted(1));
         assert_eq!(DECODES.load(Ordering::SeqCst) - before, 1, "the first read didn't decode its entry once");
         assert_eq!(*entries[0], Counted(1));

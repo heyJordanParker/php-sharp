@@ -4,11 +4,13 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use bytes::Bytes;
 use mago_analyzer::effects::Body;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::LibrarySummaries;
 use mago_analyzer::effects::overridden_bodies;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::shared::sharing;
 use mago_codex::signature::FileSignature;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
@@ -59,7 +61,7 @@ pub struct LibraryCodex {
     /// starts from, so no edit hashes a library file's declarations again.
     pub(crate) declarations: ObjectId,
     /// The encoded effect summaries and inline forms, each at the offset its table names.
-    entries: Vec<u8>,
+    entries: Bytes,
     summary_table: Vec<(Body, u32)>,
     summary_index: HashMap<Body, usize>,
     summary_cells: Vec<OnceLock<EffectSummary>>,
@@ -70,7 +72,7 @@ pub struct LibraryCodex {
     overriders: Vec<(Body, Vec<Body>)>,
     overrider_index: HashMap<Body, usize>,
     /// The translations' section as the release wrote it, until [`Self::translations`] decodes it.
-    stored: Vec<u8>,
+    stored: Bytes,
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
     /// decodes them.
     moved: HashMap<FileId, (FileId, Vec<u8>)>,
@@ -128,9 +130,9 @@ impl LibraryCodex {
             metadata,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             declarations,
-            entries,
+            entries.into(),
             (summary_table, form_table, overriders),
-            Vec::new(),
+            Bytes::new(),
             OnceLock::from(translations),
         )
     }
@@ -140,9 +142,9 @@ impl LibraryCodex {
         metadata: CodebaseMetadata,
         summaries: ObjectId,
         declarations: ObjectId,
-        entries: Vec<u8>,
+        entries: Bytes,
         (summary_table, form_table, overriders): Tables,
-        stored: Vec<u8>,
+        stored: Bytes,
         translations: OnceLock<Vec<Arc<Translation>>>,
     ) -> Self {
         Self {
@@ -273,13 +275,13 @@ impl LibraryCodex {
         Ok(bytes)
     }
 
-    /// The codex `bytes` hold, when `release` wrote them, and the hash of the library sources it was compiled from.
+    /// The codex `bytes` hold, which shares them, when `release` wrote them, and the hash of the library sources it was compiled from.
     ///
     /// # Errors
     ///
     /// Returns [`CodexError::OtherRelease`] when another release wrote them, and [`CodexError::Unreadable`] when they
     /// hold no codex.
-    pub fn decode(bytes: &[u8], release: &str) -> Result<(Self, [u8; 16]), CodexError> {
+    pub fn decode(bytes: &Bytes, release: &str) -> Result<(Self, [u8; 16]), CodexError> {
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or(CodexError::Unreadable)?;
         let end = rest.iter().position(|byte| *byte == b'\n').ok_or(CodexError::Unreadable)?;
         let (written, rest) = rest.split_at(end);
@@ -292,7 +294,7 @@ impl LibraryCodex {
         let (declarations, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
         let ((metadata, summary_table, form_table, overriders, entries_size), read) =
-            bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard())
+            sharing(bytes, || bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard()))
                 .map_err(|_| CodexError::Unreadable)?;
         let after = rest.get(read..).ok_or(CodexError::Unreadable)?;
         let entries_size = usize::try_from(entries_size).map_err(|_| CodexError::Unreadable)?;
@@ -307,9 +309,9 @@ impl LibraryCodex {
                 metadata,
                 ObjectId::from_bytes(*summaries),
                 ObjectId::from_bytes(*declarations),
-                entries.to_vec(),
+                bytes.slice_ref(entries),
                 (summary_table, form_table, overriders),
-                stored.to_vec(),
+                bytes.slice_ref(stored),
                 OnceLock::new(),
             ),
             *sources,

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::little_endian_bytes)]
 
+use bytes::Bytes;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -1766,8 +1767,7 @@ const RATIO: (&str, &str) = (
 
 /// Spec section 9: a compile's law walk, which a class a later run adds makes walk again, starts from the class-likes
 /// with laws and keys each reference it follows, so it decodes no stored class-like of another package that has no
-/// law, as the standard library's `Slug` and the prelude's classes, while it still reaches what the library's law
-/// reaches.
+/// law, as each of the prelude's, while it still reaches what the library's law reaches.
 #[test]
 fn a_compile_s_law_walk_decodes_no_class_like_of_another_package_without_a_law() {
     let base = wide_project_of(&[SLUG, RATIO, ("app/Shop/Cart.sharp", CART)]);
@@ -1778,6 +1778,10 @@ fn a_compile_s_law_walk_decodes_no_class_like_of_another_package_without_a_law()
     let objects = mago_objects::Objects::at(store.path());
     let mut later = restored(&first, &objects, &edited);
     later.analyze_incremental(None).expect("the added class's recheck runs");
+    // The compile lowers the library's two files again, which reads the classes they declare whatever the walk reads.
+    for class in ["Sharp\\Text\\Slug", "Sharp\\Math\\Ratio"] {
+        assert!(later.codebase().get_class_like(word(class)).is_some());
+    }
     let stored = stored_of_other_packages(later.codebase());
     let mut reached = Vec::new();
 
@@ -2562,7 +2566,9 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");
-    let codex = |bytes: &[u8]| Arc::new(LibraryCodex::decode(bytes, "1.2.3").expect("the codex decodes").0);
+    let codex = |bytes: &[u8]| {
+        Arc::new(LibraryCodex::decode(&Bytes::copy_from_slice(bytes), "1.2.3").expect("the codex decodes").0)
+    };
     let mut service = IncrementalAnalysisService::new(
         files("\"one\"", "extra + 1").read_only(),
         prelude,
@@ -4732,7 +4738,7 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");
-    let codex = Arc::new(LibraryCodex::decode(&bytes, "1.2.3").expect("the codex decodes").0);
+    let codex = Arc::new(LibraryCodex::decode(&Bytes::from(bytes), "1.2.3").expect("the codex decodes").0);
 
     let mut service = IncrementalAnalysisService::new(
         project(&[app]).read_only(),

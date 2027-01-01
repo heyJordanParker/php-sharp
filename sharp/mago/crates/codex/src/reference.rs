@@ -19,7 +19,7 @@ use crate::diff::CodebaseDiff;
 use crate::identifier::function_like::FunctionLikeIdentifier;
 use crate::identifier::method::MethodIdentifier;
 use crate::metadata::CodebaseMetadata;
-use crate::metadata::shared::Flagged;
+use crate::metadata::shared::Headed;
 use crate::symbol::SymbolIdentifier;
 
 /// Represents the source of a reference, distinguishing between top-level symbols
@@ -698,7 +698,54 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 }
 
-impl Flagged for SymbolReferences {}
+impl Headed for SymbolReferences {}
+
+impl SymbolReferences {
+    /// Whether both hold the same references, as `==` answers, with the kinds that hold the most compared at once.
+    #[must_use]
+    pub fn holds_the_same(&self, other: &Self) -> bool {
+        let Self {
+            symbol_references_to_symbols: in_bodies,
+            symbol_references_to_symbols_in_signature: in_signatures,
+            attribute_references,
+            attribute_references_in_signature,
+            symbol_references_to_overridden_members: overridden,
+            member_reads,
+            functionlike_references_to_functionlike_returns: returns,
+            file_references_to_symbols: in_files,
+            file_references_to_symbols_in_signature: in_file_signatures,
+            property_write_references: writes,
+            property_read_references: reads,
+            file_property_write_references: file_writes,
+            file_property_read_references: file_reads,
+            class_like_parents: parents,
+        } = self;
+        let rest = || {
+            *attribute_references == other.attribute_references
+                && *attribute_references_in_signature == other.attribute_references_in_signature
+                && *overridden == other.symbol_references_to_overridden_members
+                && *returns == other.functionlike_references_to_functionlike_returns
+                && *in_files == other.file_references_to_symbols
+                && *in_file_signatures == other.file_references_to_symbols_in_signature
+                && *writes == other.property_write_references
+                && *reads == other.property_read_references
+                && *file_writes == other.file_property_write_references
+                && *file_reads == other.file_property_read_references
+                && *parents == other.class_like_parents
+        };
+        let ((bodies, signatures), (members, rest)) = rayon::join(
+            || {
+                rayon::join(
+                    || *in_bodies == other.symbol_references_to_symbols,
+                    || *in_signatures == other.symbol_references_to_symbols_in_signature,
+                )
+            },
+            || rayon::join(|| *member_reads == other.member_reads, rest),
+        );
+
+        bodies && signatures && members && rest
+    }
+}
 
 impl SymbolReferences {
     /// Creates a new, empty `SymbolReferences` collection.

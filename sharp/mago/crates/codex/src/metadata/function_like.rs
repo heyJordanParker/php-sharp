@@ -18,7 +18,8 @@ use crate::metadata::attribute::AttributeMetadata;
 use crate::metadata::class_like::TemplateTypes;
 use crate::metadata::flags::MetadataFlags;
 use crate::metadata::parameter::FunctionLikeParameterMetadata;
-use crate::metadata::shared::Flagged;
+use crate::metadata::shared::Head;
+use crate::metadata::shared::Headed;
 use crate::metadata::ttype::TypeMetadata;
 use crate::metadata::version_constraint::VersionConstraint;
 use crate::ttype::resolution::TypeResolutionContext;
@@ -267,9 +268,9 @@ impl FunctionLikeKind {
 }
 
 /// Contains comprehensive metadata for any function-like structure in PHP.
-impl Flagged for FunctionLikeMetadata {
-    fn flags(&self) -> MetadataFlags {
-        self.flags
+impl Headed for FunctionLikeMetadata {
+    fn head(&self) -> Head {
+        Head { flags: self.flags, file_id: Some(self.span.file_id) }
     }
 }
 

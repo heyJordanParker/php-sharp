@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use bytes::Bytes;
 use mago_analyzer::effects::Body;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_database::file::FileId;
@@ -14,9 +15,12 @@ use std::sync::Arc;
 fn a_codex_decodes_for_the_release_that_wrote_it_and_names_that_release_to_any_other() {
     let bytes = LibraryCodex::default().encode("1.2.3", [7; 16]).unwrap();
 
-    assert_eq!(LibraryCodex::decode(&bytes, "1.2.3").unwrap().1, [7; 16]);
-    assert_eq!(LibraryCodex::decode(&bytes, "1.2.4").unwrap_err(), CodexError::OtherRelease("1.2.3".to_owned()));
-    assert_eq!(LibraryCodex::decode(b"not a codex", "1.2.3").unwrap_err(), CodexError::Unreadable);
+    assert_eq!(LibraryCodex::decode(&Bytes::from(bytes.clone()), "1.2.3").unwrap().1, [7; 16]);
+    assert_eq!(
+        LibraryCodex::decode(&Bytes::from(bytes.clone()), "1.2.4").unwrap_err(),
+        CodexError::OtherRelease("1.2.3".to_owned())
+    );
+    assert_eq!(LibraryCodex::decode(&Bytes::from_static(b"not a codex"), "1.2.3").unwrap_err(), CodexError::Unreadable);
 }
 
 /// A translation of the file `file` named `name`, with no declaration, as its bytes give it.
@@ -40,7 +44,7 @@ fn a_codex_relocates_its_translations_when_first_asked_for_them() {
         vec![Arc::new(translation(a, b"a.sharp"))],
     );
     let bytes = codex.encode("1.2.3", [7; 16]).unwrap();
-    let (mut decoded, _) = LibraryCodex::decode(&bytes, "1.2.3").unwrap();
+    let (mut decoded, _) = LibraryCodex::decode(&Bytes::from(bytes.clone()), "1.2.3").unwrap();
     decoded.relocate(HashMap::from_iter([(a, (b, b"b.sharp".to_vec()))]));
 
     let first = decoded.translations().unwrap();
@@ -63,7 +67,7 @@ fn a_codex_whose_translations_are_damaged_loads_and_refuses_them_when_asked() {
     );
     let bytes = codex.encode("1.2.3", [7; 16]).unwrap();
 
-    let (damaged, sources) = LibraryCodex::decode(&bytes[..bytes.len() - 3], "1.2.3").unwrap();
+    let (damaged, sources) = LibraryCodex::decode(&Bytes::copy_from_slice(&bytes[..bytes.len() - 3]), "1.2.3").unwrap();
 
     assert_eq!(sources, [7; 16]);
     assert_eq!(damaged.translations().unwrap_err(), CodexError::Unreadable);
@@ -102,7 +106,7 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     .unwrap();
     let bytes = [prefix, &head, &[0xff, 0xff], &whole[whole.len() - translations..]].concat();
 
-    let (codex, sources) = LibraryCodex::decode(&bytes, "1.2.3").unwrap();
+    let (codex, sources) = LibraryCodex::decode(&Bytes::from(bytes.clone()), "1.2.3").unwrap();
 
     assert_eq!(sources, [7; 16]);
     assert!(codex.summary(&Body::Method(word("sharp\\part1"), word("value"))).is_none());

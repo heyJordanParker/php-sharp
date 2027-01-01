@@ -22,7 +22,7 @@ use crate::metadata::module::BindingValueMetadata;
 use crate::metadata::module::Lifetime;
 use crate::metadata::module::ModuleKind;
 use crate::metadata::module::populate_service_ids;
-use crate::metadata::shared::Flagged;
+use crate::metadata::shared::Headed;
 use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
@@ -92,13 +92,13 @@ fn unpopulated_symbols(
 ) -> HashSet<SymbolIdentifier> {
     let mut unpopulated: HashSet<SymbolIdentifier> = HashSet::default();
     for (name, class_like) in &codebase.class_likes {
-        let flags = Shared::flags(class_like);
+        let flags = Shared::head(class_like).flags;
         if !flags.is_populated() || (flags.is_user_defined() && !safe_symbols.contains(name)) {
             unpopulated.insert((*name, empty_word()));
         }
     }
     for (name, function_like) in &codebase.function_likes {
-        let flags = Shared::flags(function_like);
+        let flags = Shared::head(function_like).flags;
         let is_safe = || is_safe_function_like(name, function_like, safe_symbols, safe_symbol_members);
         if !flags.is_populated() || (flags.is_user_defined() && !is_safe()) {
             unpopulated.insert(if name.0.is_empty() { (name.1, empty_word()) } else { *name });
@@ -156,34 +156,43 @@ fn populate_keeping_unchanged(
     safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
-    let class_likes = copies(&codebase.class_likes);
-    let scanned_class_likes = copies(&codebase.scanned_class_likes);
-    let function_likes = copies(&codebase.function_likes);
+    // A population fills only the dirty symbols and the members of the dirty class-likes.
+    let names: WordSet = dirty_symbols.iter().map(|(name, _)| *name).collect();
+    let members = names.iter().filter_map(|name| Some((*name, codebase.class_likes.get(name)?))).flat_map(
+        |(name, class_like)| {
+            class_like.methods.iter().chain(&class_like.pseudo_methods).map(move |method| (name, *method))
+        },
+    );
+    let functions: HashSet<(Word, Word)> =
+        members.chain(dirty_symbols.iter().copied()).chain(names.iter().map(|name| (empty_word(), *name))).collect();
+    let class_likes = copies(&codebase.class_likes, &names);
+    let scanned_class_likes = copies(&codebase.scanned_class_likes, &names);
+    let function_likes = copies(&codebase.function_likes, &functions);
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
     keep_unchanged(&mut codebase.class_likes, class_likes);
     keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
     keep_unchanged(&mut codebase.function_likes, function_likes);
 }
 
-/// The copy of each of `entries`, by its key.
-fn copies<K, T>(entries: &HashMap<K, Shared<T>>) -> Vec<(K, Shared<T>)>
+/// The copy of each of `entries` that `keys` name, by its key.
+fn copies<'keys, K, T>(entries: &HashMap<K, Shared<T>>, keys: impl IntoIterator<Item = &'keys K>) -> Vec<(K, Shared<T>)>
 where
-    K: Copy,
+    K: Copy + Eq + std::hash::Hash + 'keys,
 {
-    entries.iter().map(|(key, entry)| (*key, Shared::clone(entry))).collect()
+    keys.into_iter().filter_map(|key| Some((*key, Shared::clone(entries.get(key)?)))).collect()
 }
 
 /// Gives each of `entries` back the copy `before` holds for its key when it is another copy now with an equal value.
 fn keep_unchanged<K, T>(entries: &mut HashMap<K, Shared<T>>, before: Vec<(K, Shared<T>)>)
 where
     K: Eq + std::hash::Hash,
-    T: PartialEq + Flagged,
+    T: PartialEq + Headed,
 {
     for (key, copy) in before {
         // An entry population filled for the first time has the flag that says so, which tells the two apart at once.
         if let Some(entry) = entries.get_mut(&key)
             && !Shared::ptr_eq(entry, &copy)
-            && Shared::flags(entry) == Shared::flags(&copy)
+            && Shared::head(entry) == Shared::head(&copy)
             && **entry == *copy
         {
             *entry = copy;

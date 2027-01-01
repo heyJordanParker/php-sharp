@@ -27,6 +27,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use bytes::Bytes;
 use memmap2::Mmap;
 
 mod error;
@@ -239,11 +240,11 @@ const PACK_VERSION: u32 = 2;
 ///
 /// It is Git's format without its compression and its deltas, with 32-byte BLAKE3 IDs, 64-bit offsets, and its numbers
 /// little-endian, as the compiled files' headers keep theirs. The pack's file is mapped once it opens, as Git maps its
-/// packs, so a read copies an object's content from the mapping with no call to the system.
+/// packs, so a read of an object shares the mapping with no call to the system and no copy.
 #[derive(Debug)]
 struct Pack {
     /// The pack's file, mapped.
-    map: Mmap,
+    map: Bytes,
     /// The ID of each object the pack holds, in ID order, with the offset of its entry in the pack.
     entries: Vec<(ObjectId, u64)>,
     /// The pack's file and its index's file.
@@ -275,17 +276,17 @@ impl Pack {
         let file = fs::File::open(&pack).map_err(at(Operation::ReadFile, &pack))?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
-        let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
+        let map = Bytes::from_owner(unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? });
 
         Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
-    fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+    fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Bytes)>> {
         self.read_entry(id).map_err(at(Operation::ReadFile, &self.paths[0]))
     }
 
-    fn read_entry(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+    fn read_entry(&self, id: ObjectId) -> io::Result<Option<(Kind, Bytes)>> {
         let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
             return Ok(None);
         };
@@ -296,7 +297,7 @@ impl Pack {
         let size = usize::try_from(size).map_err(|_| invalid())?;
         let content = entry.get(header_length..header_length + size).ok_or_else(invalid)?;
 
-        Ok(Some((kind, content.to_vec())))
+        Ok(Some((kind, self.map.slice_ref(content))))
     }
 }
 
@@ -400,7 +401,7 @@ impl Objects {
     /// # Errors
     ///
     /// Returns the error of reading the object, and [`io::ErrorKind::InvalidData`] when it is no blob.
-    pub fn read_blob(&self, id: ObjectId) -> io::Result<Vec<u8>> {
+    pub fn read_blob(&self, id: ObjectId) -> io::Result<Bytes> {
         self.read(Kind::Blob, id)
     }
 
@@ -473,7 +474,7 @@ impl Objects {
 
     /// The content of the object `id`, of `kind`, from a pack that holds it, as Git looks in its packs first, or else
     /// from its loose file.
-    fn read(&self, kind: Kind, id: ObjectId) -> io::Result<Vec<u8>> {
+    fn read(&self, kind: Kind, id: ObjectId) -> io::Result<Bytes> {
         let no_kind = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is no {kind:?}"));
         for pack in self.packs()?.iter() {
             if let Some((found, content)) = pack.read(id)? {
@@ -481,20 +482,16 @@ impl Objects {
             }
         }
         let path = self.path(id);
-        let mut bytes = fs::read(&path).map_err(at(Operation::ReadFile, &path))?;
+        let bytes = Bytes::from(fs::read(&path).map_err(at(Operation::ReadFile, &path))?);
         let end = bytes.iter().position(|byte| *byte == 0);
         match end {
-            Some(end) if bytes[..end] == header(kind, bytes.len() - end - 1)[..end] => {
-                bytes.drain(..=end);
-
-                Ok(bytes)
-            }
+            Some(end) if bytes[..end] == header(kind, bytes.len() - end - 1)[..end] => Ok(bytes.slice(end + 1..)),
             _ => Err(no_kind()),
         }
     }
 
     /// The kind and content of the object `id`, a blob or a tree.
-    fn read_any(&self, id: ObjectId) -> io::Result<(Kind, Vec<u8>)> {
+    fn read_any(&self, id: ObjectId) -> io::Result<(Kind, Bytes)> {
         match self.read(Kind::Blob, id) {
             Ok(content) => Ok((Kind::Blob, content)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok((Kind::Tree, self.read(Kind::Tree, id)?)),
@@ -646,7 +643,7 @@ impl Objects {
     fn write_pack(
         &self,
         ids: &[ObjectId],
-        mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
+        mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Bytes)>,
     ) -> io::Result<(PathBuf, PathBuf)> {
         let (file, written) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
         let mut pack = PackWriter::new(file);
@@ -977,7 +974,7 @@ mod tests {
 
         assert_eq!(first, second);
         assert_ne!(first, objects.write_blob(b"other bytes").unwrap());
-        assert_eq!(objects.read_blob(first).unwrap(), b"bytes");
+        assert_eq!(objects.read_blob(first).unwrap(), b"bytes".as_slice());
         objects.read_tree(first).unwrap_err();
     }
 
@@ -1149,8 +1146,8 @@ mod tests {
         let packed: Vec<Vec<ObjectId>> =
             packs.iter().map(|pack| pack.entries.iter().map(|(id, _)| *id).collect()).collect();
         assert_eq!(packed, [vec![new]]);
-        assert_eq!(objects.read_blob(held).unwrap(), b"held");
-        assert_eq!(objects.read_blob(new).unwrap(), b"new");
+        assert_eq!(objects.read_blob(held).unwrap(), b"held".as_slice());
+        assert_eq!(objects.read_blob(new).unwrap(), b"new".as_slice());
     }
 
     #[test]
