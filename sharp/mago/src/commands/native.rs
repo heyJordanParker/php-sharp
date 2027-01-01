@@ -77,6 +77,11 @@ pub struct NativeCommand {
     /// Writes the program of the extension host whose file this is, which takes the host's name and file.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
     pub host: Option<String>,
+
+    /// Makes the program answer to the name `php` as PHP's command line does, which needs the interpreter's library as
+    /// `--runtime`.
+    #[arg(long)]
+    pub answers_php: bool,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -133,6 +138,7 @@ impl NativeCommand {
             let entry = database.files().find(|file| file.is_standard_library && file.name.ends_with(HOST_PROGRAM));
             self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
         }
+        let has_packages = database.files().any(|file| file.file_type == FileType::Vendored);
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
@@ -189,7 +195,7 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = 'program: loop {
+        let mut program = 'program: loop {
             let (program, plain, children, interfaces, made) = loop {
                 let tables = match front::Tables::new(
                     declared.clone(),
@@ -291,6 +297,19 @@ impl NativeCommand {
             };
         };
 
+        // A program of a project with packages starts as PHP's command line where its name is `php`, which its packages
+        // start to run their own code.
+        if self.answers_php
+            && has_packages
+            && let Some(main) = program.functions.get_mut(program.main.0)
+        {
+            let asks = mago_native::mir::Expression::Runtime(
+                "sharp_php_command_line",
+                mago_native::mir::Type::Bool,
+                Vec::new(),
+            );
+            main.body.insert(0, mago_native::mir::Statement::Evaluate(asks));
+        }
         let system = if cfg!(target_os = "macos") {
             System::MacOs { sdk: self.system }
         } else {
@@ -352,12 +371,19 @@ pub(crate) fn write_project_executable(
 ) -> Result<ExitCode, Error> {
     let executable = project_executable(root);
     let publishing = configuration.publishing;
+    let with_packages = configuration.source.includes.first().is_some_and(|vendor| root.join(vendor).is_dir());
     let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
     // The object the linker read is no part of what the project ships.
     std::fs::remove_file(executable.with_extension("o")).ok();
+    // A project with packages has the file answer to `php` too, where a package starts PHP's command line.
+    if with_packages && let Err(message) = link_php(&executable) {
+        eprintln!("error: {message}");
+
+        return Ok(ExitCode::FAILURE);
+    }
     let bytes = std::fs::metadata(&executable).map_or(0, |written| written.len());
     let megabytes = bytes as f64 / 1_000_000.0;
     if !publishing {
@@ -366,7 +392,7 @@ pub(crate) fn write_project_executable(
 
         return Ok(ExitCode::SUCCESS);
     }
-    match link_published(root, &executable) {
+    match link_published(root, &executable, with_packages) {
         Ok(link) => {
             let shown = link.strip_prefix(root).unwrap_or(&link);
             tracing::info!("Published {}, {megabytes:.1} MB.", shown.display());
@@ -381,29 +407,57 @@ pub(crate) fn write_project_executable(
     }
 }
 
-/// Links the published app by its own name, `bin/<name>`, to the executable of this machine's platform, and gives the
-/// link. A file of the project's own at that name stays, and refuses the publish.
-fn link_published(root: &Path, executable: &Path) -> Result<PathBuf, String> {
-    let name = executable.file_name().unwrap_or_default();
-    let link = root.join("bin").join(name);
+/// Links `php` beside the executable to it, which replaces the link of an earlier build.
+fn link_php(executable: &Path) -> Result<(), String> {
+    let link = executable.with_file_name("php");
     match std::fs::symlink_metadata(&link) {
-        Ok(found) if found.file_type().is_symlink() => {
-            std::fs::remove_file(&link)
-                .map_err(|error| format!("{} could not be replaced: {error}.", link.display()))?;
-        }
+        Ok(found) if found.file_type().is_symlink() => std::fs::remove_file(&link)
+            .map_err(|error| format!("{} could not be replaced: {error}.", link.display()))?,
         Ok(_) => {
-            return Err(format!(
-                "{} is the project's own file, so sharp publish can't link the app there. Move it away.",
-                link.display()
-            ));
+            return Err(format!("{} is the project's own file, so sharp can't link the app there.", link.display()));
         }
         Err(_) => {}
     }
-    let target = Path::new(bin_platform()).join(name);
-    std::os::unix::fs::symlink(&target, &link)
-        .map_err(|error| format!("{} could not be linked to {}: {error}.", link.display(), target.display()))?;
+    let target = Path::new(executable.file_name().unwrap_or_default());
 
-    Ok(link)
+    std::os::unix::fs::symlink(target, &link)
+        .map_err(|error| format!("{} could not be linked to {}: {error}.", link.display(), target.display()))
+}
+
+/// Links the published app by its own name, `bin/<name>`, to the executable of this machine's platform, and by the name
+/// `php` where the project has packages, and gives the link by its own name. A file of the project's own at either name
+/// stays, and refuses the publish.
+fn link_published(root: &Path, executable: &Path, with_packages: bool) -> Result<PathBuf, String> {
+    let name = executable.file_name().unwrap_or_default();
+    let mut names = vec![name];
+    if with_packages {
+        names.push(std::ffi::OsStr::new("php"));
+    }
+    let mut own = root.join("bin").join(name);
+    for held in names {
+        let link = root.join("bin").join(held);
+        match std::fs::symlink_metadata(&link) {
+            Ok(found) if found.file_type().is_symlink() => {
+                std::fs::remove_file(&link)
+                    .map_err(|error| format!("{} could not be replaced: {error}.", link.display()))?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{} is the project's own file, so sharp publish can't link the app there. Move it away.",
+                    link.display()
+                ));
+            }
+            Err(_) => {}
+        }
+        let target = Path::new(bin_platform()).join(held);
+        std::os::unix::fs::symlink(&target, &link)
+            .map_err(|error| format!("{} could not be linked to {}: {error}.", link.display(), target.display()))?;
+        if held == name {
+            own = link;
+        }
+    }
+
+    Ok(own)
 }
 
 /// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime.
@@ -440,6 +494,7 @@ pub(crate) fn compile_into(
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
+        answers_php: true,
     };
 
     compile.execute_from(server, configuration, color_choice)
