@@ -23,7 +23,7 @@ fn declared() -> u32 {
     static DECLARE: Once = Once::new();
     static DECLARED: AtomicU32 = AtomicU32::new(0);
     DECLARE.call_once(|| {
-        let name = b"Closure@callable";
+        let name = names::FIRST_CLASS;
         let declared = names::declare_interpreted(name, b"", &[b"Closure".to_vec()]);
         DECLARED.store(declared, Ordering::Release);
         names::declare_method(name, b"__invoke", run, std::ptr::null(), Visibility::Public, name, true);

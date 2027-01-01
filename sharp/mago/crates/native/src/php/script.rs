@@ -1344,7 +1344,7 @@ impl<'program> Front<'program> {
             (self.runs_text, self.raises, self.reflects) = (true, true, true);
             self.made_by_name.push(class.strip_prefix(b"\\").unwrap_or(class).to_ascii_lowercase());
         }
-        if self.ordered_by_name(call.argument_list.arguments.as_slice()) {
+        if super::parameters::ordered_by_name(call.argument_list.arguments.as_slice()) {
             let name = [class, b"::", method.value].concat();
             let callee = super::boxed(mir::Type::Text, mir::Expression::Text(name));
             let ordered = self.spread_call(body, callee, call.argument_list.arguments.as_slice())?;

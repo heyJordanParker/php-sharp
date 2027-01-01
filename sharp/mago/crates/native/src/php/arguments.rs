@@ -87,6 +87,8 @@ fn takes_variadic(node: Node<'_, '_>) -> bool {
     let parameters = match node {
         Node::Method(method) => &method.parameter_list.parameters,
         Node::Function(function) => &function.parameter_list.parameters,
+        Node::Expression(Expression::Closure(closure)) => &closure.parameter_list.parameters,
+        Node::Expression(Expression::ArrowFunction(arrow)) => &arrow.parameter_list.parameters,
         _ => return false,
     };
 
@@ -176,7 +178,15 @@ impl Front<'_> {
             Node::Function(function) => has_default(function.parameter_list.parameters.iter()),
             _ => false,
         };
-        if asks(node) || self.traced && defaults(node) {
+        // A closure asks for its own arguments, which a call of it says as a call by name does.
+        let asks = match node {
+            Node::Expression(Expression::Closure(closure)) => {
+                closure.body.statements.iter().any(|statement| asks(Node::Statement(statement)))
+            }
+            Node::Expression(Expression::ArrowFunction(arrow)) => asks(Node::Expression(arrow.expression)),
+            node => asks(node),
+        };
+        if asks || self.traced && defaults(node) {
             let told = body.temporary((Type::Array, None));
             let variadic = takes_variadic(node);
             let count = match parameters.split_last() {

@@ -1450,6 +1450,11 @@ impl<'program> Front<'program> {
                         };
                         if bound != class {
                             function.name = self.bound_name(class, &name, bound);
+                            // Its code is still that of the class that declares it, which decides what it may call.
+                            if let Some(method) = self.find_method(class, &name) {
+                                let shown = [self.classes[class].full, b"::", method.name.value].concat();
+                                function.body.insert(0, mir::Statement::Shown(shown));
+                            }
                         }
 
                         function
@@ -4284,7 +4289,7 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        if self.ordered_by_name(list.arguments.as_slice()) {
+        if parameters::ordered_by_name(list.arguments.as_slice()) {
             let name = match selector {
                 ClassLikeMemberSelector::Identifier(name) => {
                     self.named.insert(name.value.to_ascii_lowercase());
@@ -6029,21 +6034,25 @@ impl<'program> Front<'program> {
         // A function that reads its arguments is told what a spread gives past its parameters too.
         if let Some((class, method)) = method
             && parameters::spreads(
-                &arguments[..arguments.len().min(if counts && last.is_none_or(|last| last.ellipsis.is_none()) {
-                    arguments.len()
-                } else {
-                    method.parameter_list.parameters.len()
-                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some()))
-                })],
+                &arguments[..match last {
+                    Some(last) if last.ellipsis.is_some() => arguments.len().min(parameters.len() - 1),
+                    _ => arguments.len(),
+                }],
             )
         {
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let taken = &method.parameter_list;
 
-            let passed = self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments, counts)?;
+            return self.spread_passed(body, taken, parameters, &of, (class, text), arguments, counts);
+        }
+        if method.is_none() && parameters::spreads(arguments) {
+            // A class with no constructor takes none of them.
+            let given = self.spread_arguments(body, arguments)?;
+            let before = vec![mir::Statement::Evaluate(given)];
+            let before = mir::Expression::Around(before, Box::new(mir::Expression::Bool(true)), Vec::new());
 
-            return Ok((passed, None));
+            return Ok((Vec::new(), Some(before)));
         }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
@@ -6251,10 +6260,11 @@ impl<'program> Front<'program> {
         let written = call.argument_list.arguments.as_slice();
         // A text's own function, or one a value names, takes named arguments by name. PHP's own take them by their row.
         let declared = |name: &[u8]| self.functions.iter().any(|one| one.name.value.eq_ignore_ascii_case(name));
-        let named = self.script
-            && parameters::names_one(written)
+        let named = parameters::names_one(written)
             && match call.function {
-                Expression::Identifier(name) => declared(name.value().strip_prefix(b"\\").unwrap_or(name.value())),
+                Expression::Identifier(name) => {
+                    self.script && declared(name.value().strip_prefix(b"\\").unwrap_or(name.value()))
+                }
                 _ => true,
             };
         if parameters::spreads(written) || named {
@@ -6606,7 +6616,7 @@ impl<'program> Front<'program> {
                         mir::Item::At(key, self.value_of(body, element.value, Type::Mixed)?)
                     }
                     ArrayElement::Variadic(element) => {
-                        mir::Item::Spread(self.value_of(body, element.value, Type::Mixed)?)
+                        mir::Item::Spread(self.spread_entries(body, element.value, false)?)
                     }
                     ArrayElement::Missing(_) => return self.refuse(node, "An array with a place left empty"),
                 })

@@ -4900,6 +4900,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_callable"
                         | "sharp_callable_value"
                         | "sharp_closure_of"
+                        | "sharp_spread_entries"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
@@ -5439,7 +5440,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         // The class whose method this code is, which decides what it may call.
-        let written = self.function.get_name().to_bytes();
+        let written = self.name;
         let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
         let from = self.literal(from);
         let count = integer.const_int(count, false);
@@ -5838,7 +5839,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let file = self.literal(file);
             let line = integer.const_int(u64::from(*line), false);
             // The class whose method this code is, which decides which properties the loop reads.
-            let written = self.function.get_name().to_bytes();
+            let written = self.name;
             let scope = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
             let scope = self.literal(scope);
             let held = self.locals[array.0].into();

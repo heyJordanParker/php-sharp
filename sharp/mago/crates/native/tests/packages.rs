@@ -790,3 +790,95 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_call_spreads_names_and_computes_what_it_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+function counted(): int
+{
+    return func_num_args();
+}
+class Model
+{
+    public static function make(mixed ...$given): static
+    {
+        return new static(...$given);
+    }
+
+    public function told(string $name, string $mark = '.', string ...$more): string
+    {
+        return static::class . ' ' . $name . $mark . implode('', $more);
+    }
+
+    public function reset(): string
+    {
+        return 'reset';
+    }
+
+    private static function scaled(int $value, int $by = 2): int
+    {
+        return $value * $by;
+    }
+
+    public function computed(string $name): string
+    {
+        return $this->told('a') . static::{'sca' . $name}(3) . static::{'scaled'}(by: 5, value: 3)
+            . static::$name(...['name' => 'led']);
+    }
+
+    public static function led(string $name): string
+    {
+        return $name;
+    }
+}
+final class Post extends Model
+{
+    public function reset(): string
+    {
+        return parent::reset(...func_get_args()) . func_num_args();
+    }
+}
+final class Main
+{
+    private static function numbers(): Generator
+    {
+        yield 1;
+        yield 'mark' => '!';
+        yield 2;
+    }
+
+    public static function run(): int
+    {
+        echo Post::make(1, 2)->reset(1, 2, 3), ' ', counted(...[1, 2], ...[3]), "\n";
+        echo json_encode([0, ...self::numbers(), ...new ArrayObject(['k' => 'v', 5 => 'w'])]), "\n";
+        $told = (new Model())->told(...);
+        echo $told(mark: '?', name: 'b'), ' ', $told('c', ...['!', 'd', 'e']), "\n";
+        $string = fn (?string $format = null, ?string $pattern = null): string => ($format ?? 'none') . ($pattern ?? '-');
+        echo $string(pattern: 'x'), ' ', $string(pattern: 'y', format: 'z'), "\n";
+        $arguments = fn () => func_get_args();
+        $count = function (int $first = 1) {
+            return func_num_args();
+        };
+        echo json_encode($arguments(1, 'b')), $count(), $count(1, 2), json_encode(array_map(fn () => func_get_args(), [1], [2])), "\n";
+        echo (new Post())->computed('led'), "\n";
+        foreach ([fn ($one) => [...$one], fn ($one) => counted(...$one)] as $wrong) {
+            try {
+                $wrong(5);
+            } catch (Error $error) {
+                echo get_class($error), ' ', $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "reset3 3\n{\"0\":0,\"1\":1,\"mark\":\"!\",\"2\":2,\"k\":\"v\",\"3\":\"w\"}\nModel b? Model c!de\n\
+                    nonex zy\n[1,\"b\"]02[[1,2]]\nPost a.615led\n\
+                    Error Only arrays and Traversables can be unpacked, int given\n\
+                    TypeError Only arrays and Traversables can be unpacked, int given\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

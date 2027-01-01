@@ -1599,6 +1599,21 @@ pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
     Some((row.name.as_bytes().to_vec(), Parameters { count, required: row.required, variadic }))
 }
 
+/// What the function of the name takes of a call by name, as the signature of a compiled function writes it.
+pub(crate) fn signature(name: &[u8]) -> Option<Vec<u8>> {
+    let row = rows().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
+    let mut signature = row.name.as_bytes().to_vec();
+    let last = row.parameters.len().wrapping_sub(1);
+    for (at, parameter) in row.parameters.iter().enumerate() {
+        let gathers = if at == last && row.most == usize::MAX { "..." } else { "" };
+        let name = parameter.name.trim_start_matches(['.', '&', '$']);
+        let optional = u8::from(at >= row.required);
+        signature.extend_from_slice(format!("\n{gathers}${name}\t{optional}").as_bytes());
+    }
+
+    Some(signature)
+}
+
 /// What a text's call names a function by that writes its arguments, to be given what it wrote.
 const WRITING: &str = "&";
 

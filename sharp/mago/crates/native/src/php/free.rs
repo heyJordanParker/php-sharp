@@ -138,12 +138,12 @@ impl<'program> Front<'program> {
         let past = if counted { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
         let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
-        if super::parameters::spreads(if counts && variadic.is_none() { written } else { first }) {
+        if super::parameters::spreads(first) {
             let list = &function.parameter_list;
-            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written, counts)?;
+            let (passed, before) = self.spread_passed(body, list, &kinds, full, (class, class), written, counts)?;
             let call = mir::Expression::Call(self.function_of(class, full), passed);
 
-            return Ok(Some((call, returns)));
+            return Ok(Some((after(before, call), returns)));
         }
         let (arguments, hoisted) = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);

@@ -3964,12 +3964,35 @@ fn signature_reached(mut class: Vec<u8>, method: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// The class of the closure `f(...)` makes, whose first kept value is what it calls.
+pub const FIRST_CLASS: &[u8] = b"Closure@callable";
+
+/// What the closure of a name calls.
+fn what_it_calls(object: &Reference) -> Option<Mixed> {
+    let kept = object.kept()?;
+    let mut named = kept.take()?;
+    let mut called = None;
+    named.values(&mut |value| {
+        called.get_or_insert_with(|| value.clone());
+    });
+    kept.set(Some(named));
+
+    called
+}
+
 /// The class and the method a value calls, with no class for a function.
 fn named_by(callee: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
     let text = |value: &Mixed| text_of(value, &mut |_| {}).to_vec();
 
     Some(match callee {
-        Mixed::Object(_) => (class_of(callee, b""), b"__invoke".to_vec()),
+        Mixed::Object(object) => {
+            let class = class_of(callee, b"");
+            if class == FIRST_CLASS {
+                return named_by(&what_it_calls(object)?);
+            }
+
+            (class, b"__invoke".to_vec())
+        }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
             Some(at) => (name[..at].to_vec(), name[at + 2..].to_vec()),
             None => (Vec::new(), name.to_vec()),
@@ -3990,7 +4013,19 @@ fn named_by(callee: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
 /// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
 fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
     let (class, method) = named_by(callee)?;
-    let signature = signature_reached(class, &method).unwrap_or_else(|| method.clone());
+    let library = || {
+        let signature = crate::library::signature(&method)?;
+
+        class.is_empty().then_some(signature)
+    };
+    let Some(signature) = signature_reached(class.clone(), &method).or_else(library) else {
+        let separator: &[u8] = if class.is_empty() { b"" } else { b"::" };
+        let asked = [class, separator.to_vec(), method].concat();
+        let why = format!("A call of {}() that names an argument is not answered yet", String::from_utf8_lossy(&asked));
+        assert!(raise(b"error", &why), "{why}");
+
+        return None;
+    };
     let ordered = crate::spread::ordered(&signature, arguments)?;
     let lines = || signature.split(|&byte| byte == b'\n');
     let gathers = lines().next_back().is_some_and(|line| line.starts_with(b"..."));

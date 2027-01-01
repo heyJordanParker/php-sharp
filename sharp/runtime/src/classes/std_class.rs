@@ -431,10 +431,19 @@ pub unsafe extern "C" fn sharp_iteration_next(
 ///
 /// Panics for such a value in a program that has no compiled `Error`.
 pub fn unpack(value: &Mixed) {
+    unpack_or(value, b"typeerror");
+}
+
+/// As `unpack`, which throws an error of the class.
+///
+/// # Panics
+///
+/// As `unpack`.
+pub(crate) fn unpack_or(value: &Mixed, thrown: &[u8]) {
     if !matches!(value, Mixed::Array(_)) && !names::is_a(value, b"Traversable") {
         let given = names::type_name(value);
         let message = format!("Only arrays and Traversables can be unpacked, {given} given");
-        assert!(names::raise(b"error", &message), "{message}");
+        assert!(names::raise(thrown, &message), "{message}");
     }
 }
 

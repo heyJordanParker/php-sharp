@@ -1,10 +1,15 @@
 //! The arguments of a call that spreads an array, in the order of the parameters, as PHP unpacks them.
 
+use crate::classes::std_class::unpack_or;
+use crate::classes::std_class::walk;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::borrowed;
 use crate::names::Words;
 use crate::names::raise;
+use crate::throw::throwing;
 use crate::value::Key;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// One line of a signature: a parameter's name, and whether the call may give it nothing.
@@ -143,4 +148,48 @@ pub unsafe extern "C" fn sharp_spread_has(arguments: *const Words, at: i64) -> b
         Mixed::Array(arguments) => arguments.get(&Key::Word(at)).is_some(),
         _ => false,
     }
+}
+
+/// What `...$value` adds to an array literal or to the arguments of a call.
+///
+/// An array is added as it is, and an object as the entries a `foreach` over it gives, each under its key where that is a
+/// `string`. It throws PHP's `TypeError` for any other value where it is `called`, and PHP's `Error` where it is not, or
+/// for a key no array has.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+///
+/// # Panics
+///
+/// Panics where it throws in a program that has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_spread_entries(value: *const Slot, called: bool) -> Words {
+    // SAFETY: the caller's contract above.
+    let value = borrowed(unsafe { &*value });
+    if matches!(*value, Mixed::Array(_)) {
+        return Words::new((*value).clone());
+    }
+    unpack_or(&value, if called { b"typeerror" } else { b"error" });
+    if throwing() {
+        return Words::default();
+    }
+    let mut entries = Array::new();
+    let mut position = 0;
+    while let Some((next, key, entry)) = walk(&value, position, true, b"", (b"", 0)) {
+        position = next;
+        match key {
+            Some(Mixed::String(name)) => entries.insert(Key::Text(name), entry),
+            None | Some(Mixed::Int(_)) => entries.push(entry),
+            Some(_) => {
+                let into = if called { "argument" } else { "array" };
+                let message = format!("Keys must be of type int|string during {into} unpacking");
+                assert!(raise(b"error", &message), "{message}");
+
+                return Words::default();
+            }
+        }
+    }
+
+    Words::new(Mixed::Array(entries))
 }

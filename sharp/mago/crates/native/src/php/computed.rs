@@ -1,6 +1,7 @@
 //! A class a text names by an expression, which the program finds while it runs.
 
 use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
@@ -11,6 +12,7 @@ use mago_syntax::cst::StaticMethodCall;
 use super::Body;
 use super::Front;
 use super::Value;
+use super::parameters::ordered_by_name;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -46,7 +48,7 @@ impl Front<'_> {
             }
             _ => return self.refuse(expression, "A call of a computed method"),
         };
-        if self.ordered_by_name(call.argument_list.arguments.as_slice()) {
+        if ordered_by_name(call.argument_list.arguments.as_slice()) {
             let pair = [class, method].map(mir::Item::Next);
             let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
             return self.spread_call(body, pair, call.argument_list.arguments.as_slice());
@@ -92,14 +94,26 @@ impl Front<'_> {
             _ => return self.refuse(expression, "A call of a computed method"),
         };
         let arguments = list.arguments.as_slice();
-        if self.script || body.names.contains_key(b"$this".as_slice()) || super::parameters::spreads(arguments) {
+        // A method of the class the code is in, or of one above it, runs on the object the code has. The runtime finds the
+        // one of the object's own class, which is another where a class below declares it again.
+        let on_this = body.names.contains_key(b"$this".as_slice()) && self.closure(self.class).contains(&class);
+        let by_static = matches!(expression, Expression::Call(Call::StaticMethod(call)) if matches!(call.class, Expression::Static(_)));
+        if self.script || on_this && !by_static && self.extended(class) {
             return self.refuse(expression, "A call of a computed method");
         }
+        let holder = if on_this {
+            super::boxed(mir::Type::Object, mir::Expression::Local(body.this()))
+        } else {
+            super::boxed(mir::Type::Text, mir::Expression::Text(self.classes[class].full.to_vec()))
+        };
         let method = self.value_of(body, named, mir::Type::Mixed)?;
-        let class = self.classes[class].full.to_vec();
-        let class = super::boxed(mir::Type::Text, mir::Expression::Text(class));
-        let pair = [class, method].map(mir::Item::Next);
+        let pair = [holder, method].map(mir::Item::Next);
         let callee = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+        if ordered_by_name(arguments) {
+            (self.reflects, self.computed) = (true, true);
+
+            return self.spread_call(body, callee, arguments);
+        }
         let mut passed = vec![callee];
         for argument in self.arguments(arguments)? {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
