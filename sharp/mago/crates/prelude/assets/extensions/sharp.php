@@ -361,6 +361,18 @@ function tomlEncode(mixed $value): string {}
 function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
 
 /**
+ * The SVG `$input` holds with only the elements, attributes and values the allowlist names, less the ones `$elements`
+ * and `$attributes` name, and without a reference to another address unless `$remote`, as `["sanitized", $svg]`. Input
+ * it refuses gives `["xml", $problem]`, `["dtd", ""]` or `["root", $name]`. The standard library's `Svg.sanitize` runs it.
+ *
+ * @param list<string> $elements
+ * @param list<string> $attributes
+ *
+ * @return array{string, string}
+ */
+function svgSanitize(string $input, array $elements, array $attributes, bool $remote): array {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name

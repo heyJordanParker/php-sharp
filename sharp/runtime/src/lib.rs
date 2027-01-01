@@ -90,6 +90,7 @@ pub mod spread;
 pub mod statics;
 pub mod stream;
 pub mod string;
+pub mod svg;
 pub mod syslog;
 pub mod tests;
 pub mod throw;

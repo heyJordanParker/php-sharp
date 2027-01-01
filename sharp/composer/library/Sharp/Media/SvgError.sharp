@@ -1,0 +1,14 @@
+namespace Sharp.Media;
+
+public enum SvgError : Error
+{
+    case InvalidXml(string problem);
+    case DisallowedDtd;
+    case NotSvgRoot(string root);
+
+    public string message => match (this) {
+        SvgError.InvalidXml(string problem) => `the XML can't be read: ${problem}`,
+        SvgError.DisallowedDtd => "the XML declares a DTD, and an SVG with one is refused",
+        SvgError.NotSvgRoot(string root) => `the root element is <${root}>, not <svg>`,
+    };
+}

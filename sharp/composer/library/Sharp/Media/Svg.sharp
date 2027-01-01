@@ -1,0 +1,23 @@
+namespace Sharp.Media;
+
+import Sharp.Internal;
+
+extern Internal.svgSanitize uses none;
+
+public static class Svg
+{
+    public static Result<string, SvgError> sanitize(string input, SvgSanitizeOptions? options = null)
+    {
+        const set = options ?? new SvgSanitizeOptions();
+        const answer =
+            Internal.svgSanitize(input, set.forbiddenElements, set.forbiddenAttributes, set.allowRemoteReferences);
+        const text = answer[1];
+
+        return match (answer[0]) {
+            "sanitized" => Result.Ok(text),
+            "dtd" => Result.Err(SvgError.DisallowedDtd),
+            "root" => Result.Err(SvgError.NotSvgRoot(text)),
+            default => Result.Err(SvgError.InvalidXml(text)),
+        };
+    }
+}

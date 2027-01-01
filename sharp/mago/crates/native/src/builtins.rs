@@ -325,6 +325,12 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: PROBLEMS,
             missing: false,
         }),
+        b"svgSanitize" => Some(Builtin {
+            symbol: "sharp_svg_sanitize",
+            parameters: &[Type::Text, Type::List(Element::Counted), Type::List(Element::Counted), Type::Bool],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
         b"compare" => Some(Builtin {
             symbol: "sharp_compare",
             parameters: &[Type::Mixed, Type::Mixed],

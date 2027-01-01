@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents svg collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4841,6 +4841,150 @@ card 4242
 card 4242
 OUTPUT
 echo "The native program's YAML and TOML ran as expected."
+}
+
+svg() {
+# `Svg.sanitize` in a test program, as `sharp test` runs one: what an upload could run is gone, an icon stays as drawn,
+# and each text that is no SVG gives its own error.
+cd "$project"
+"$sharp" new console svg-app
+cd svg-app
+cat > tests/SvgTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Media.Svg;
+import Sharp.Media.SvgError;
+import Sharp.Media.SvgSanitizeOptions;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class SvgTests
+{
+    private static string document(string body) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${body}</svg>`;
+
+    private static string inside(string body, SvgSanitizeOptions? options = null)
+    {
+        const svg = Svg.sanitize(SvgTests.document(`<g>${body}</g>`), options).unwrap();
+
+        return svg
+            .substring(svg.indexOf("<g") ?? 0)
+            .removePrefix("<g>")
+            .removeSuffix("</g></svg>");
+    }
+
+    [Test(arguments: [
+        "<script>alert(1)</script>",
+        "<script href=\"https://evil.example/x.js\"/>",
+        "<foreignObject><p xmlns=\"http://www.w3.org/1999/xhtml\" onclick=\"alert(1)\">x</p></foreignObject>",
+        "<iframe src=\"javascript:alert(1)\"/>",
+        "<object data=\"javascript:alert(1)\"/>",
+        "<embed src=\"javascript:alert(1)\"/>",
+        "<animate attributeName=\"href\" values=\"javascript:alert(1)\"/>",
+        "<set attributeName=\"xlink:href\" to=\"javascript:alert(1)\"/>",
+        "<script><script>alert(1)</script></script>",
+    ])]
+    public void anElementThatRunsCodeIsGone(string body)
+    {
+        Expect.that(SvgTests.inside(body) == "<g/></svg>");
+    }
+
+    [Test(arguments: [
+        "onload=\"alert(1)\"",
+        "onerror=\"alert(1)\"",
+        "href=\"javascript:alert(1)\"",
+        "xlink:href=\" jAvA&#9;script:alert(1)\"",
+        "href=\"vbscript:msgbox(1)\"",
+        "href=\"data:text/html;base64,PHNjcmlwdD4=\"",
+        "style=\"background:url(https://evil.example)\"",
+        "style=\"width:expression(alert(1))\"",
+        "fill=\"url(https://evil.example/x.svg#a)\"",
+    ])]
+    public void anAttributeThatRunsOrLoadsCodeIsGone(string attribute)
+    {
+        Expect.that(SvgTests.inside(`<a ${attribute} id="x"/>`) == "<a id=\"x\"/>");
+    }
+
+    [Test]
+    public void aUseNamesItsOwnDocumentAlone()
+    {
+        Expect.that(SvgTests.inside("<use href=\"https://evil.example/x.svg#a\"/>") == "<use/>");
+        Expect.that(SvgTests.inside("<use xlink:href=\"#a\"/>") == "<use xlink:href=\"#a\"/>");
+    }
+
+    [Test]
+    public void anIconStaysAsDrawn()
+    {
+        const icon =
+            SvgTests.document(
+                "<title>Été</title><defs><linearGradient id=\"sky\"><stop offset=\"0\" stop-color=\"#8cf\"/></linearGradient>"
+                + "<clipPath id=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></clipPath><path id=\"ray\" d=\"M1 0v2\"/></defs>"
+                + "<style>.a{fill:url(#sky);}</style><g class=\"a\" clip-path=\"url(#round)\"><path d=\"M0 0h24v24H0z\" fill=\"url(#sky)\" style=\"opacity:.5\"/>"
+                + "<use href=\"#ray\"/><use xlink:href=\"#ray\" transform=\"rotate(45 12 12)\"/></g>",
+            );
+
+        Expect.that(Svg.sanitize(icon).unwrap() == icon);
+        Expect.that(Svg.sanitize(Svg.sanitize(icon).unwrap()).unwrap() == icon);
+    }
+
+    [Test(arguments: [
+        "<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg>&x;</svg>",
+        "<!DOCTYPE svg [<!ENTITY a \"aa\"><!ENTITY b \"&a;&a;\">]><svg>&b;</svg>",
+        "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg/>",
+    ])]
+    public void aDtdIsRefused(string input)
+    {
+        Expect.that(SvgTests.refused(input) == "dtd: the XML declares a DTD, and an SVG with one is refused");
+    }
+
+    [Test]
+    public void textThatIsNoSvgIsRefused()
+    {
+        Expect.that(
+            SvgTests.refused("<svg></g></svg>") == "xml: the XML can't be read: expected 'svg' tag, not 'g' at 1:6",
+        );
+        Expect.that(SvgTests.refused("").startsWith("xml: "));
+        Expect.that(SvgTests.refused("<html/>") == "root html: the root element is <html>, not <svg>");
+    }
+
+    [Test]
+    public void aCallerTakesOutMore()
+    {
+        const body = "<image href=\"https://a.example/x.png\"/><path style=\"fill:red\" d=\"M0 0\"/>";
+
+        Expect.that(SvgTests.inside(body) == body);
+        Expect.that(
+            SvgTests.inside(body, new SvgSanitizeOptions(forbiddenElements: ["image"], forbiddenAttributes: ["style"]))
+            == "<path d=\"M0 0\"/>",
+        );
+        Expect.that(
+            SvgTests.inside(body, new SvgSanitizeOptions(allowRemoteReferences: false))
+            == "<image/><path style=\"fill:red\" d=\"M0 0\"/>",
+        );
+    }
+
+    private static string refused(string input) => match (Svg.sanitize(input)) {
+            Result.Ok(string svg) => svg,
+            Result.Err(SvgError error) => match (error) {
+                SvgError.InvalidXml(string problem) => `xml: ${error.message}`,
+                SvgError.DisallowedDtd => `dtd: ${error.message}`,
+                SvgError.NotSvgRoot(string root) => `root ${root}: ${error.message}`,
+            },
+        };
+}
+SHARP
+"$sharp" debug native "$project/svg" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local test
+for test in anElementThatRunsCodeIsGone anAttributeThatRunsOrLoadsCodeIsGone aUseNamesItsOwnDocumentAlone \
+  anIconStaysAsDrawn aDtdIsRefused textThatIsNoSvgIsRefused aCallerTakesOutMore; do
+  printf '"Tests\\\\SvgTests::%s"\n' "$test"
+done | paste -sd, - | sed 's/.*/[&]/' > list.json
+SHARP_TEST_LIST=list.json "$project/svg" run 0 1 > svg.out
+if grep '"failure":"' svg.out || [[ $(grep -c '"failure":null' svg.out) != 25 ]]; then
+  cat svg.out >&2
+  exit 1
+fi
+echo "The native program's SVG sanitizer ran as expected."
 }
 
 # A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.

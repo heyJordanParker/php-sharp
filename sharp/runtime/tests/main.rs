@@ -51,6 +51,7 @@ mod socket;
 mod stream;
 mod string;
 mod string_members;
+mod svg;
 mod system;
 mod url;
 mod value;
