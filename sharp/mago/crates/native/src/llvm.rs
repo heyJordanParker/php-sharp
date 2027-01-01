@@ -697,8 +697,12 @@ fn emit<'context>(
         body: None,
         closing: false,
     };
+    let last = ends::last(program);
     for (id, ((function, value), lender)) in program.functions.iter().zip(&functions).zip(lenders).enumerate() {
-        let ends = ends::ends(id, function, &lender, &matters);
+        let mut ends = ends::ends(id, function, &lender, &matters);
+        if last == Some(FunctionId(id)) {
+            ends.end_the_program(program, function);
+        }
         let alone = lists.locals(function);
         let written = Writer { id, lender: Some(lender), ends, alone, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
@@ -2075,8 +2079,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let nothing = value_type(self.context, *kind).const_zero();
                     self.builder.build_store(local, nothing)?;
                 }
-                // A local that only holds what another holder keeps is never released.
-                if !self.lender.as_ref().is_some_and(|lender| lender.local(Local(index))) {
+                // A local that only holds what another holder keeps is never released, nor is one the program ends with.
+                let is_lent = self.lender.as_ref().is_some_and(|lender| lender.local(Local(index)));
+                if !is_lent && !self.ends.last.contains(&Local(index)) {
                     self.objects.push((local, *kind));
                 }
             }

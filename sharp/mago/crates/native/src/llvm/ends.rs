@@ -19,6 +19,7 @@ use super::matters::leads;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Statement;
@@ -34,6 +35,79 @@ pub(super) struct Ends {
     pub(super) after: HashMap<*const Statement, Vec<Local>>,
     /// The reads of a local that take its holder.
     pub(super) moves: HashSet<*const Expression>,
+    /// The locals the function lets go of itself.
+    owned: Vec<bool>,
+    /// The locals that hold what they hold until the process ends, which frees all of it at once.
+    pub(super) last: HashSet<Local>,
+}
+
+impl Ends {
+    /// Has the function let go of nothing once all that is left of the program is a few more statements. What a local
+    /// holds before that still ends after its last read, so what comes next can have its memory.
+    pub(super) fn end_the_program(&mut self, program: &Program, function: &Function) {
+        let owned = self.owned.iter().enumerate().filter(|(_, owned)| **owned);
+        self.last = owned.map(|(local, _)| Local(local)).collect();
+        let works = |statement: &&Statement| !is_brief(program, std::slice::from_ref(*statement), BRIEF);
+        let brief = function.body.iter().rev().take_while(|statement| !works(statement)).count();
+        for statement in &function.body[function.body.len().saturating_sub(brief + 1)..] {
+            self.after.remove(&std::ptr::from_ref(statement));
+        }
+    }
+}
+
+/// How deep the calls of a function are followed to see that it does little.
+const BRIEF: usize = 4;
+
+/// Whether the statements run no loop, themselves or in what they call.
+fn is_brief(program: &Program, statements: &[Statement], depth: usize) -> bool {
+    let mut brief = true;
+    each_in(statements, &mut |node| {
+        brief &= match node {
+            Node::Statement(Statement::Loop { .. } | Statement::ForEach { .. } | Statement::Goto(_)) => false,
+            Node::Expression(
+                Expression::Call(function, _) | Expression::New(_, function, _) | Expression::Value(_, function, _),
+            ) => {
+                let called = &program.functions[function.0];
+
+                depth > 0 && !called.asynchronous && is_brief(program, &called.body, depth - 1)
+            }
+            Node::Expression(
+                Expression::Invoke(..)
+                | Expression::Sorted(..)
+                | Expression::Ranked(..)
+                | Expression::Parallel(..)
+                | Expression::Await(..),
+            ) => false,
+            _ => true,
+        };
+    });
+
+    brief
+}
+
+/// The function that the program ends after, where its start calls one alone and nothing else calls that.
+pub(super) fn last(program: &Program) -> Option<FunctionId> {
+    let start = &program.functions[program.main.0];
+    if program.worker.is_some() || start.asynchronous {
+        return None;
+    }
+    let calls = |body: &[Statement], called: &mut Vec<FunctionId>| {
+        each_in(body, &mut |node| {
+            if let Node::Expression(Expression::Call(function, _)) = node {
+                called.push(*function);
+            }
+        });
+    };
+    let (mut first, mut all) = (Vec::new(), Vec::new());
+    calls(&start.body, &mut first);
+    program.functions.iter().for_each(|function| calls(&function.body, &mut all));
+    let [function] = first[..] else {
+        return None;
+    };
+    let called = &program.functions[function.0];
+
+    (all.iter().filter(|called| **called == function).count() == 1 && !called.asynchronous && called.yields.is_none())
+        .then_some(function)
 }
 
 /// Which arguments each function takes the holder of, by its parameters.
@@ -169,7 +243,7 @@ pub(super) fn ends(id: usize, function: &Function, lender: &Lender<'_>, matters:
     let mut lives = Lives { owned, from, loops: Vec::new(), held: Set::default(), found: Ends::default(), later: None };
     lives.block(&function.body, Set::default());
 
-    lives.found
+    Ends { owned: lives.owned, ..lives.found }
 }
 
 /// The locals that are read after each statement of the function.
