@@ -1,0 +1,29 @@
+namespace Sharp;
+
+public class Unknowns
+{
+    public int chain() {
+        const suit = this.gone; // expect: non-existent-property
+
+        return suit == Suit.Hearts ? 1
+            : suit == Suit.Spades ? 2 : 3; // expect: impossible-condition, redundant-comparison
+    }
+
+    public int branches() {
+        const suit = this.gone; // expect: non-existent-property
+        if (suit == Suit.Hearts) {
+            return 1;
+        }
+        if (suit == Suit.Spades) { // expect: impossible-condition, redundant-comparison
+            return 2;
+        }
+
+        return 3;
+    }
+
+    public int arms() => match (this.gone) { // expect: match-not-exhaustive, non-existent-property
+        Suit.Hearts => 1,
+        Suit.Spades => 2, // expect: unreachable-match-arm
+        Suit.Clubs => 3, // expect: unreachable-match-arm
+    };
+}

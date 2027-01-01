@@ -28,6 +28,43 @@ enum Set {
 }
 
 impl Checker<'_> {
+    /// Refuses each arm after the first that takes a case of a value nothing declares, which today's check takes to
+    /// be no value once one case has not matched. No case closes such a value, so the `match` needs a `default`.
+    pub(super) fn after_one_case(&mut self, at: At, arms: &[At]) {
+        let mut taken = false;
+        let mut fallback = false;
+        for &arm in arms {
+            for inner in self.parts(arm) {
+                fallback |= self.kind(inner) == NodeKind::PatternMatchDefaultArm;
+                let Some(pattern) = self.child(inner, NodeKind::Pattern).and_then(|one| self.cased(one)) else {
+                    continue;
+                };
+                if taken {
+                    self.found("unreachable-match-arm", pattern);
+                }
+                taken = true;
+            }
+        }
+        if taken && !fallback {
+            self.found_once("match-not-exhaustive", at);
+        }
+    }
+
+    /// The case the pattern at `pattern` takes, where it takes one.
+    fn cased(&mut self, pattern: At) -> Option<At> {
+        let mut at = pattern;
+        loop {
+            let cased = match self.kind(at) {
+                NodeKind::Hint => self.case(at).is_some(),
+                _ => self.case_named(at).is_some(),
+            };
+            if cased {
+                return Some(at);
+            }
+            at = *self.parts(at).first()?;
+        }
+    }
+
     /// Refuses the arms of the `match` at `at` over `matched`, a value of `of`, that miss a value or handle it twice.
     pub(super) fn exhaustive(&mut self, at: At, matched: At, of: TypeId, arms: &[At]) {
         let held = self.types.without(of, NULL);

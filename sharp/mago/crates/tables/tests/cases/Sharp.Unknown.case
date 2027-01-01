@@ -1,0 +1,8 @@
+namespace Sharp;
+
+public enum Suit
+{
+    case Hearts;
+    case Spades;
+    case Clubs;
+}

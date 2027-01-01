@@ -187,6 +187,8 @@ struct Local {
     unrun: Option<At>,
     /// The value the pattern that bound it tested.
     tested: Option<At>,
+    /// Whether its value is one a name nothing declares gives.
+    unknown: bool,
 }
 
 /// The namespace of the engine's own functions.
@@ -2206,6 +2208,7 @@ impl Checker<'_> {
             fixed: None,
             unrun: None,
             tested: None,
+            unknown: false,
         });
         self.now.types.push(now);
         self.now.ran.push(false);
@@ -2713,7 +2716,10 @@ impl Checker<'_> {
         for atom in &atoms {
             let local = atom.local as usize;
             let current = self.now.types[local];
-            if atom.test >> 32 == 1 {
+            // Today's check takes a value nothing declares to be no value at all once it is no one case.
+            if atom.test >> 32 == 2 && !atom.holds && self.locals.get(local).is_some_and(|local| local.unknown) {
+                self.now.types[local] = NEVER;
+            } else if atom.test >> 32 == 1 {
                 let wanted = atom.test as u32;
                 // A test for what the value never is leaves nothing.
                 self.now.types[local] = match atom.holds {
@@ -3161,6 +3167,7 @@ impl Checker<'_> {
             if let Some(local) = self.locals.last_mut() {
                 local.origin = origin;
                 local.from = from;
+                local.unknown = from.is_some() && self.missed == from;
             }
             if let Some(last) = self.now.fixed.last_mut() {
                 *last = held;
@@ -3899,6 +3906,9 @@ impl Checker<'_> {
                     self.selected_by_text(arm, matched, of);
                 }
                 self.exhaustive(at, matched, of, arms);
+                if self.missed == Some(matched) || self.read(matched).is_some_and(|local| self.locals[local].unknown) {
+                    self.after_one_case(at, arms);
+                }
                 let lone = arms.iter().all(|&arm| {
                     self.parts(arm).iter().all(|&inner| self.kind(inner) == NodeKind::PatternMatchDefaultArm)
                 });
@@ -4139,6 +4149,12 @@ impl Checker<'_> {
                 let right = self.value(second, ANY);
                 let right = self.needed(right, second);
                 self.compared(at, left, b"==");
+                if self.read(first).is_some_and(|local| self.locals[local].unknown && self.now.types[local] == NEVER)
+                    && self.case_named(second).is_some()
+                {
+                    self.found_once("redundant-comparison", at);
+                    self.never = Some(at);
+                }
                 // An object is compared by its class's operator alone, and `null` by every object.
                 if left != NULL && right != NULL && (self.lacks(left, b"==") || self.lacks(right, b"==")) {
                     self.found("invalid-operand", at);
