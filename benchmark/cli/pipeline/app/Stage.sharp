@@ -1,6 +1,0 @@
-namespace App;
-
-internal interface Stage
-{
-    List<Reading> run(List<Reading> readings);
-}
