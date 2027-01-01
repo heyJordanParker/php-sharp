@@ -33,10 +33,11 @@ export async function start(source, root = document, more = {}) {
   // A text the page's code holds from the start is read once.
   const text = (at, length) => {
     if (at >= fixed) return decode(at, length)
-    const key = at + length * 2 ** 32
-    let found = known.get(key)
-    if (found === undefined) known.set(key, found = decode(at, length))
-    return found
+    const found = known.get(at)
+    if (found !== undefined && found.length === length) return found
+    const made = decode(at, length)
+    known.set(at, made)
+    return made
   }
 
   // How a block is made of its HTML: the nodes to copy, and the steps from the first one to each node the page changes.
@@ -344,7 +345,7 @@ export async function start(source, root = document, more = {}) {
       Object.assign(shared, new WebAssembly.Instance(module, { sharp, m: shared }).exports)
     }
   }
-  const first = root === document && document.getElementById('sharp-page')
+  const first = root === document ? document.getElementById('sharp-page') : null
   if (first) prepare(first)
 
   const made = await (source instanceof WebAssembly.Module

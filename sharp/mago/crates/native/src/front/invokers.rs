@@ -151,9 +151,7 @@ impl<'program> Front<'program, '_> {
         };
         // As in [`Self::static_reference`].
         let returns = match returns {
-            Some(returns) if awaited && returns.kind() != Type::Async => {
-                Some(Box::new(Concrete::Async(Some(returns))))
-            }
+            Some(returns) if awaited && returns.kind() != Type::Async => Some(Box::new(Concrete::Async(Some(returns)))),
             returns => returns,
         };
         let kind = Concrete::Function(returns.clone(), parameters.clone(), effects.clone()).kind();

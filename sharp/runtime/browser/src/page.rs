@@ -285,8 +285,12 @@ pub extern "C" fn sharp_page_attribute(
     {
         return;
     }
-    // SAFETY: the browser reads both texts before the call returns.
-    unsafe { attribute(node, name.as_ptr(), name.len(), value.as_ptr(), value.len()) };
+    // An element starts with no class, which is what an empty one says.
+    let stands = matches!(held, Cell::Empty) && value.is_empty() && **name == *b"class";
+    if !stands {
+        // SAFETY: the browser reads both texts before the call returns.
+        unsafe { attribute(node, name.as_ptr(), name.len(), value.as_ptr(), value.len()) };
+    }
     *held = Cell::Text(Text::clone(&value));
 }
 
@@ -313,10 +317,37 @@ pub extern "C" fn sharp_page_listen(
     run: ManuallyDrop<Reference>,
     waits: bool,
 ) {
+    sharp_page_hear(at, cell, node, event, Reference::clone(&run), waits);
+}
+
+/// The function the cell holds, or null before the first drawing of its block gave it one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_heard(at: i64, cell: i64) -> *const Header {
+    // SAFETY: compiled code names only blocks it draws.
+    let Cell::Handler(number) = unsafe { block(at) }.cells[cell as usize] else {
+        return std::ptr::null();
+    };
+
+    HANDLERS.with_borrow(|handlers| match &handlers.held[number as usize] {
+        Some(handler) => handler.run.object_pointer().as_ptr(),
+        None => std::ptr::null(),
+    })
+}
+
+/// As [`sharp_page_listen`], with a function no one else holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_hear(
+    at: i64,
+    cell: i64,
+    node: i64,
+    event: ManuallyDrop<Text>,
+    run: Reference,
+    waits: bool,
+) {
     // SAFETY: compiled code names only blocks it draws.
     let block = unsafe { block(at) };
     let node = block.node(node);
-    if let Some(number) = kept(&mut block.cells[cell as usize], Handler { run: Reference::clone(&run), waits }) {
+    if let Some(number) = kept(&mut block.cells[cell as usize], Handler { run, waits }) {
         // SAFETY: the browser reads the name before the call returns.
         unsafe { listen(node, event.as_ptr(), event.len(), number) };
     }

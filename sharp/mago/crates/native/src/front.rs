@@ -153,6 +153,7 @@ mod number;
 mod page;
 mod parse;
 mod plain;
+pub use page::LISTEN;
 pub use plain::plain_outside;
 pub use plain::plain_raw;
 pub use plain::stub_name;
@@ -13036,6 +13037,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.refuse(expression, "A call on a `Number` after `?.`");
             }
             return self.number_member(body, expression, object, name.value, Some(arguments));
+        }
+        if name.value == b"listen"
+            && let Some(object) = object
+            && self.names_class(object, page::DRAWING)
+            && let Some(listened) = self.listened(body, expression, arguments)?
+        {
+            return Ok(listened);
         }
         if let Some(object) = object
             && self.is_weak_map(object)

@@ -1,6 +1,8 @@
 //! The natives of `Sharp.Web.Drawing`, which a view that runs in the browser calls to draw itself: each is a function
 //! of sharp/runtime/browser, picked by the type of the value it shows.
 
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Expression;
 
 use super::Body;
@@ -12,6 +14,12 @@ use crate::mir::Type;
 
 const INT: Type = Type::Int;
 const TEXT: Type = Type::Text;
+
+/// What keeps the function an event of a page runs.
+pub const LISTEN: &str = "sharp_page_listen";
+
+/// The class whose methods draw a view.
+pub(super) const DRAWING: &[u8] = b"Sharp\\Web\\Drawing";
 
 impl Front<'_, '_> {
     /// What a call of one of a page's natives gives, or none for any other native.
@@ -115,7 +123,7 @@ impl Front<'_, '_> {
                 values.push(self.expression_as(body, run, Some(kind))?);
                 values.push(mir::Expression::Bool(waits));
 
-                let symbol = if name == b"jsHear" { "sharp_js_hear" } else { "sharp_page_listen" };
+                let symbol = if name == b"jsHear" { "sharp_js_hear" } else { LISTEN };
 
                 mir::Expression::Runtime(symbol, Type::Bool, values)
             }
@@ -138,6 +146,33 @@ impl Front<'_, '_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// What `Drawing.listen` does with a lambda written at the call, or none for a function that is held already. The
+    /// lambda is made only where the page holds none with the same values, which each drawing after the first finds.
+    pub(super) fn listened(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let taken: Vec<&Expression<'_>> = arguments.arguments.iter().map(Argument::value).collect();
+        let [block, cell, node, event, run] = taken[..] else {
+            return Ok(None);
+        };
+        if !matches!(run, Expression::ArrowFunction(_) | Expression::Closure(_)) {
+            return Ok(None);
+        }
+        let (kind, waits) = self.handler(body, expression, run)?;
+        let mut values = [block, cell, node]
+            .into_iter()
+            .map(|value| self.expression_as(body, value, Some(INT)))
+            .collect::<Result<Vec<_>, _>>()?;
+        values.push(self.expression_as(body, event, Some(TEXT))?);
+        values.push(self.expression_as(body, run, Some(kind))?);
+        values.push(mir::Expression::Bool(waits));
+
+        Ok(Some(mir::Expression::Runtime(LISTEN, Type::Bool, values)))
     }
 
     /// The type of the function `run` that an event runs, and whether it waits.

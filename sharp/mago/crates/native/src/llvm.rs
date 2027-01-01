@@ -46,6 +46,7 @@ use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
+use crate::front::LISTEN;
 use crate::link::MACOS;
 use crate::mir;
 use crate::mir::Binary;
@@ -4038,6 +4039,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
+            Expression::Runtime(LISTEN, _, arguments)
+                if layouts::is_browser() && matches!(arguments[4], Expression::Initialize(..)) =>
+            {
+                self.listened(arguments)?
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -4989,6 +4995,104 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// A new object of the class, with one holder and every field zero.
+    /// Keeps the lambda an event of a page runs, which is made only where the page holds another one or one that holds
+    /// other values.
+    fn listened(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let [block, cell, node, event, run @ Expression::Initialize(_, class, values), waits] = arguments else {
+            return Err(Failure::new("a page listens with other arguments"));
+        };
+        let yes = self.context.bool_type().const_int(1, false);
+        let over = self.block("heard");
+        let place = [self.value(block)?, self.value(cell)?];
+        if values.iter().all(|(_, value)| matches!(value, Expression::Local(_))) {
+            let (held, same) = (self.block("held"), self.block("listen"));
+            let function = self.runtime_function(
+                "sharp_page_heard",
+                self.context.ptr_type(AddressSpace::default()).into(),
+                &place,
+            );
+            let before = self.builder.build_call(function, &place.map(Into::into), "")?;
+            let before = before.try_as_basic_value().unwrap_basic().into_pointer_value();
+            self.builder.build_conditional_branch(self.builder.build_is_null(before, "")?, same, held)?;
+            self.builder.position_at_end(held);
+            let layout = &self.classes[class.0];
+            let (object, table) = (layout.object, layout.table);
+            let slot = self.builder.build_struct_gep(object, before, 1, "")?;
+            let found = self.builder.build_load(table.get_type(), slot, "")?.into_pointer_value();
+            let found = self.builder.build_int_compare(IntPredicate::EQ, found, table, "")?;
+            let fields = self.block("fields");
+            self.builder.build_conditional_branch(found, fields, same)?;
+            self.builder.position_at_end(fields);
+            let mut equal = yes;
+            for (index, value) in values {
+                let Expression::Local(local) = value else { continue };
+                let given = self.load(local.0)?;
+                let slot = self.slot(before, *class, *index)?;
+                let kept = self.builder.build_load(given.get_type(), slot, "")?;
+                let one = self.identical(kept, given)?;
+                equal = self.builder.build_and(equal, one, "")?;
+            }
+            self.builder.build_conditional_branch(equal, over, same)?;
+            self.builder.position_at_end(same);
+        }
+        let (node, event) = (self.value(node)?, self.value(event)?);
+        let (run, waits) = (self.value(run)?, self.value(waits)?);
+        let given = [place[0], place[1], node, event, run, waits];
+        let function = self.runtime_function("sharp_page_hear", yes.get_type().into(), &given);
+        self.builder.build_call(function, &given.map(Into::into), "")?;
+        self.release(event)?;
+        self.builder.build_unconditional_branch(over)?;
+        self.builder.position_at_end(over);
+
+        Ok(yes.into())
+    }
+
+    /// The runtime's function of the name, which takes what is given.
+    fn runtime_function(
+        &self,
+        symbol: &str,
+        gives: BasicTypeEnum<'context>,
+        given: &[BasicValueEnum<'context>],
+    ) -> FunctionValue<'context> {
+        self.module.get_function(symbol).unwrap_or_else(|| {
+            let taken: Vec<BasicMetadataTypeEnum<'context>> = given.iter().map(|one| one.get_type().into()).collect();
+            self.module.add_function(symbol, gives.fn_type(&taken, false), None)
+        })
+    }
+
+    /// Whether the two are one value: the same number, or the same object.
+    fn identical(
+        &self,
+        left: BasicValueEnum<'context>,
+        right: BasicValueEnum<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+
+        Ok(match (left, right) {
+            (BasicValueEnum::PointerValue(left), BasicValueEnum::PointerValue(right)) => {
+                self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?
+            }
+            (BasicValueEnum::IntValue(left), BasicValueEnum::IntValue(right)) => {
+                self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?
+            }
+            (BasicValueEnum::FloatValue(left), BasicValueEnum::FloatValue(right)) => {
+                let left = self.builder.build_bit_cast(left, integer, "")?.into_int_value();
+                let right = self.builder.build_bit_cast(right, integer, "")?.into_int_value();
+                self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?
+            }
+            (BasicValueEnum::StructValue(left), BasicValueEnum::StructValue(right)) => {
+                let mut equal = self.context.bool_type().const_int(1, false);
+                for index in 0..left.get_type().count_fields() {
+                    let one = self.builder.build_extract_value(left, index, "")?;
+                    let other = self.builder.build_extract_value(right, index, "")?;
+                    equal = self.builder.build_and(equal, self.identical(one, other)?, "")?;
+                }
+                equal
+            }
+            _ => self.context.bool_type().const_zero(),
+        })
+    }
+
     fn allocate(&self, class: ClassId) -> Result<PointerValue<'context>, Failure> {
         let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
