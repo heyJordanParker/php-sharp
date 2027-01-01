@@ -1,9 +1,0 @@
-namespace App;
-
-internal enum Suit
-{
-    case Clubs;
-    case Diamonds;
-    case Hearts;
-    case Spades;
-}
