@@ -26,6 +26,7 @@ use mago_objects::Objects;
 use mago_objects::read_ref;
 use mago_sharp_bridge::unit;
 
+#[cfg(feature = "native")]
 use crate::commands::build::BuildCommand;
 use crate::commands::compile::AUTOLOAD;
 use crate::commands::compile::CLASSES;
