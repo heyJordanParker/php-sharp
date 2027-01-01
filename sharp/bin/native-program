@@ -5,9 +5,9 @@ set -euo pipefail
 # console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it, and sharp/bin/native-programs the programs of Zend/tests/sharp/Tests. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 #
-# --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
+# --library runtime|interpreter|web|browser builds that one library a native program links, or the program of a web app's pages, into sharp/build/<os>-<arch>/native-libraries,
 # and nothing else, as each of CI's Linux library jobs does. SHARP_NATIVE_LIBRARIES names a folder that already holds the
-# three, which the script then links and builds none of.
+# four, which the script then links and builds none of.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 build="$root/sharp/build/$platform"
@@ -27,6 +27,21 @@ if [[ "$(uname -s)" == Linux ]]; then
 fi
 
 cd "$root/sharp/mago"
+
+# Builds the runtime of the pages that run in the browser, as the bitcode each app's pages are optimized with, and the
+# compiler's own functions for WebAssembly beside it.
+build_browser() {
+  local target=$1 wasm=wasm32-unknown-unknown library
+  "$root/sharp/bin/network" rustup target add "$wasm"
+  "$root/sharp/bin/record" "cargo build of the browser library" -- env CARGO_PROFILE_RELEASE_PANIC=abort cargo rustc \
+    --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-browser --lib --release --target "$wasm" \
+    --target-dir "$target/browser" -- -C lto=fat -C codegen-units=1 -C embed-bitcode=yes -C opt-level=s \
+    --emit="llvm-bc=$target/sharp_browser.bc,link"
+  library="$(rustc --print sysroot)/lib/rustlib/$wasm/lib"
+  mkdir -p "$build/native-libraries/browser"
+  cp "$target/sharp_browser.bc" "$build/native-libraries/browser/"
+  cp "$library"/libcompiler_builtins-*.rlib "$build/native-libraries/browser/libcompiler_builtins.rlib"
+}
 
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
@@ -48,6 +63,10 @@ build_library() {
         -p sharp-web)
       archive=libsharp_web.a
       ;;
+    browser)
+      build_browser "$target"
+      return
+      ;;
     *)
       echo "sharp/bin/native-program builds no library named $1." >&2
       exit 1
@@ -61,7 +80,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web pages statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -93,6 +112,7 @@ libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
 export SHARP_RUNTIME_ARCHIVE="$libraries/libsharp_runtime.a"
 export SHARP_EVAL_ARCHIVE="$libraries/libmago_native.a"
 export SHARP_WEB_ARCHIVE="$libraries/libsharp_web.a"
+browser_runtime="$libraries/browser"
 web_runtime=$SHARP_WEB_ARCHIVE
 if [[ "$(uname -s)" == Darwin ]]; then
   SHARP_SYSTEM_LIBRARIES="$(xcrun --show-sdk-path)"
@@ -135,7 +155,7 @@ if [[ $mode != section ]]; then
   if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
     # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
     sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
-    for library in runtime interpreter web; do
+    for library in runtime interpreter web browser; do
       (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
         SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
     done
@@ -2703,6 +2723,62 @@ main
 true
 OUTPUT
 echo "The native program's own attributes read as expected."
+}
+
+# A page that runs in the browser: its program is WebAssembly, and the server sends the page's HTML and that program,
+# compressed.
+pages() {
+mkdir -p "$project/pages/app/Shop" "$project/pages/public/_app"
+cd "$project/pages"
+printf '[workspace]\nname = "app/pages"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Shop/CountPage.sharphtml <<'SHARP'
+@rendermode InteractiveWebAssembly
+<!doctype html>
+<html><head><title>Count</title></head><body><button @onclick=@this.more>@this.count</button></body></html>
+
+@code {
+    [Parameter] public int count { get; init; }
+
+    private void more()
+    {
+        this.count += 1;
+    }
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import App.Shop.CountPage;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.write(new CountPage(count: 7));
+    }
+}
+SHARP
+"$sharp" debug native "$PWD/pages.wasm" --pages --runtime "$browser_runtime/sharp_browser.bc" \
+  --system "$browser_runtime/libcompiler_builtins.rlib"
+"$sharp" debug native "$PWD/server" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo listening
+./server --listen 127.0.0.1:0 > listening 2> server.log &
+server=$!
+read -r -t 30 _ _ _ address < listening
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+program="$(sed -n 's/.*data-program="\([^" ]*\)".*/\1/p' <<< "$output" | head -1)"
+headers="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --head \
+  --header 'Accept-Encoding: br' "$address$program")"
+kill "$server"
+wait "$server" || true
+if [[ $output != *'>7<'* || -z $program || $headers != *'content-encoding: br'* ]]; then
+  echo "The server of a page that runs in the browser answered: $output" >&2
+  echo "$headers" >&2
+  cat server.log >&2
+  exit 1
+fi
+echo "The page that runs in the browser holds its HTML and $(stat -c %s "public$program.br" 2> /dev/null || stat -f %z "public$program.br") bytes of program."
 }
 
 web() {

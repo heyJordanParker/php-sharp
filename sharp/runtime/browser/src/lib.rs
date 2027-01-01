@@ -1,6 +1,7 @@
 //! The library a PHP# page links in the browser. Its values are sharp/runtime's own files, so a `string`, a `List` and
 //! a `Map` behave there as they do on the server, and [`page`] draws the page. Each module beside them stands where
 //! sharp/runtime has one that needs an operating system, or the table of every name of PHP.
+#![allow(dead_code, reason = "The files it shares with sharp/runtime hold functions only the server calls.")]
 
 #[path = "../../src/any.rs"]
 pub mod any;

@@ -1441,7 +1441,7 @@ jobs:
           end: true
 
   # Each library a native program links, on each Linux platform, built beside the others and handed to NATIVE, which
-  # links all three, so none of them waits for sharp to compile.
+  # links all four, so none of them waits for sharp to compile.
   NATIVE_LIBRARY:
     name: NATIVE_LIBRARY (${{ matrix.library }}, ${{ matrix.architecture }})
     needs: CHANGES
@@ -1449,7 +1449,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        library: [runtime, interpreter, web]
+        library: [runtime, interpreter, web, browser]
         architecture: [x86_64, aarch64]
         include:
           - { architecture: x86_64, runner: ubuntu-24.04 }
@@ -1535,7 +1535,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for library in runtime interpreter web; do
+          for library in runtime interpreter web browser; do
             sharp/bin/download-artifact "native-library-$library-linux-${{ matrix.architecture }}" "$RUNNER_TEMP/$library"
             tar --zstd -xf "$RUNNER_TEMP/$library/native-library.tar.zst"
           done
