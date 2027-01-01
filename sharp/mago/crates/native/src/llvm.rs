@@ -113,6 +113,7 @@ mod measured;
 mod moves;
 mod moving;
 mod numbers;
+mod opened;
 mod parse;
 mod parted;
 mod parts;
@@ -566,6 +567,7 @@ fn emit<'context>(
         flows::with_stored,
         lengths::with_lengths,
         letters::with_letters,
+        opened::with_opened,
         |program| ready::with_ready(&program),
         |program| known::with_copies(&program),
         gotten::with_gotten,

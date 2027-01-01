@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,121 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The numbers and the texts that a program takes from the parts of a text.
+parsed_parts() {
+cd "$project"
+"$sharp" new console parsedparts-app
+cd parsedparts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.InvalidOperationException;
+import Sharp.IO.Console;
+import Sharp.ParseError;
+import Sharp.Result;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<int> numbers(string version) =>
+        version.split(".").map((part) => Int.parse(part).unwrap());
+
+    private static int sum(string text) =>
+        text.lines().filter((line) => line.isNotEmpty()).sumOf((line) => Int.parse(line.trim()).ok() ?? 1000);
+
+    private static List<string> kept(string text)
+    {
+        List<string> found = [];
+        Map<string, int> counts = [:];
+        for (const part of text.split(", ")) {
+            if (part.length() > 3) {
+                found.add(part);
+            }
+            counts[part] = (counts[part] ?? 0) + 1;
+        }
+        for (const [part, count] of counts) {
+            found.add(`${part}${count}`);
+        }
+
+        return found;
+    }
+
+    private static Result<int, ParseError> halved(string text)
+    {
+        if (text.length() == 4) {
+            return Result.Ok(0);
+        }
+        const number = Int.parse(text).ok();
+        if (number == null) {
+            return Result.Err(new ParseError(["": `no ${text}`]));
+        }
+
+        return number % 2 == 0 ? Result.Ok(number / 2) : Result.Err(new ParseError(["": `odd ${text}`]));
+    }
+
+    private static string told(string text)
+    {
+        const halved = Commands.halved(text);
+
+        return match (halved) {
+            Result.Ok(int half) => `half ${half}`,
+            Result.Err(ParseError error) => error.message,
+        };
+    }
+
+    public ExitCode main()
+    {
+        for (const version of ["1.20.3", "7", "0.0.0.0.0.0.0", "12345678901.2", "1..2", "", "1.x", "9.99999999999999999999"]) {
+            try {
+                this.console.writeLine(Commands.numbers(version).map((number) => `${number + 1}`).join("|"));
+            } catch (InvalidOperationException error) {
+                this.console.writeLine(error.getMessage());
+            }
+        }
+        this.console.writeLine(`${Commands.sum("12\n 30\r\nx\r\r-2")} ${Commands.sum("")}`);
+        this.console.writeLine(Commands.kept("ab, a much longer part than that, é, ab, , four, a much longer part than that").join("/"));
+        for (const text of ["8", "none", "7", "x"]) {
+            this.console.writeLine(Commands.told(text));
+            try {
+                this.console.writeLine(`${Commands.halved(text).unwrap() + 1} ${Commands.halved(text).ok() ?? -1}`);
+            } catch (InvalidOperationException error) {
+                this.console.writeLine(error.getMessage());
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/parsedparts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/parsedparts" > parsedparts.out
+diff - parsedparts.out <<'OUTPUT'
+2|21|4
+8
+1|1|1|1|1|1|1
+12345678902|3
+Int.parse: "" is not an int
+Int.parse: "" is not an int
+Int.parse: "x" is not an int
+Int.parse: "99999999999999999999" is out of range for an int
+1040 0
+a much longer part than that/four/a much longer part than that/ab2/a much longer part than that2/é1/1/four1
+half 4
+5 4
+half 0
+1 0
+odd 7
+odd 7
+no x
+no x
+OUTPUT
+echo "The native program's parts of texts ran as expected."
 }
 
 # What a `match` over the cases of an enum or over a few numbers gives, where the source writes each value.
