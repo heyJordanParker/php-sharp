@@ -2148,13 +2148,15 @@ where
 /// The numbers of a `List` in their order.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_sorted_ints(values: ManuallyDrop<List<i64>>, descending: bool) -> List<i64> {
-    let mut sorted = values.to_vec();
-    sorted.sort_unstable();
-    if descending {
-        sorted.reverse();
-    }
+    List::written(values.len(), |room| {
+        let sorted = room.write_copy_of_slice(&values);
+        sorted.sort_unstable();
+        if descending {
+            sorted.reverse();
+        }
 
-    List::new(sorted)
+        sorted.len()
+    })
 }
 
 /// The texts of a `List` in their order.
