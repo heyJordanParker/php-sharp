@@ -254,6 +254,11 @@ function libraryFolder(): string {}
 
 function testModule(string $class, array $bindings): void {}
 
+/**
+ * Reads what every test of the project that holds the .sharp file $file needs, before `sharp test` copies the process.
+ */
+function prepareTests(string $file): void {}
+
 function startTest(string $class): void {}
 
 function fillTest(object $test): void {}

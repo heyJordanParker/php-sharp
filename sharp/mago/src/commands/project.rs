@@ -20,6 +20,7 @@ use crate::commands::build;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
+use crate::commands::test_processes::FirstProcess;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
@@ -441,6 +442,10 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // A run that runs tests whatever the build finds starts its engine beside it.
+        let detailed = self.output == TestOutput::Detailed;
+        let starts = (self.all || self.filter.is_some()) && root.join(".sharp/generations").is_dir();
+        let first = starts.then(|| FirstProcess::start(&install, &root, detailed).ok()).flatten();
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
         let build = BuildCommand::default();
@@ -458,10 +463,10 @@ impl TestCommand {
             threads,
             limit: Duration::from_secs(self.test_timeout),
             maximum_failed: self.maximum_failed_tests,
-            detailed: self.output == TestOutput::Detailed,
+            detailed,
         };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
+        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, first, &SystemClock);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }

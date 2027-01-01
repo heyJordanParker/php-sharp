@@ -16977,6 +16977,28 @@ static void sharp_statics_restart(void)
 	}
 }
 
+/* Spec section 35: reads what every test of the project that holds the .sharp file `file` needs, before `sharp test`
+ * copies the process for each that runs tests: the library's module, the project's listener table, and whether the
+ * build is current. Each is read again where it is used when this could not read it, and throws there. */
+ZEND_FUNCTION(Sharp_Internal_prepareTests)
+{
+	zend_string *file;
+	sharp_compiled compiled;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(file)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_container_read_library();
+	zend_clear_exception();
+	sharp_locate(&compiled, ZSTR_VAL(file));
+	if (compiled.rooted) {
+		sharp_listener_table(ZSTR_VAL(compiled.source), compiled.root_length);
+		zend_clear_exception();
+	}
+	sharp_release(&compiled);
+}
+
 /* Spec section 32: a test of class starts, so the container uses the module of class's test file before every
  * other module, and builds every service again. The method the compiler gives each class of a test file, which
  * `sharp test` runs before each of its tests, calls this. */

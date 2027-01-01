@@ -244,6 +244,67 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// A process group that a process Mago started makes for it, as the first process of `sharp test` makes one for each copy
+/// of itself. That process waits for the group's leader, and Mago only signals the group.
+///
+/// Dropping it ends the group.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct CopiedGroup {
+    /// The leader's id, from when it started until the process that waits for it did.
+    leader: Option<libc::pid_t>,
+    /// The slot that holds the group's id for `forward`.
+    slot: &'static Slot,
+}
+
+#[cfg(unix)]
+impl CopiedGroup {
+    /// Holds the place of a group Mago is about to ask for, so a signal that ends Mago waits for its id and ends it too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a signal is ending Mago.
+    pub fn expected() -> io::Result<Self> {
+        Ok(Self { leader: None, slot: take_slot()? })
+    }
+
+    /// Takes the id of the group's leader.
+    pub fn started(&mut self, leader: i32) {
+        self.leader = Some(leader);
+        fill_slot(self.slot, -leader);
+    }
+
+    /// Forgets the group once its leader ended and was waited for, since the id can then name another.
+    pub fn ended(&mut self) {
+        self.leader = None;
+        fill_slot(self.slot, 0);
+    }
+
+    /// As [`ProcessGroup::ask`].
+    pub fn ask(&self) {
+        if let Some(leader) = self.leader {
+            // SAFETY: `kill` only sends a signal, to the leader, which no one waited for yet.
+            unsafe { libc::kill(leader, libc::SIGUSR2) };
+        }
+    }
+
+    /// Ends every process of the group with `SIGKILL`.
+    pub fn end(&self) {
+        if let Some(leader) = self.leader {
+            // SAFETY: `killpg` only sends a signal, to the group whose leader no one waited for yet.
+            unsafe { libc::killpg(leader, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CopiedGroup {
+    fn drop(&mut self) {
+        self.end();
+        self.ended();
+    }
+}
+
 /// A child process in Mago's own process group, which on a terminal's foreground group can read what the user types.
 ///
 /// Dropping it kills and reaps the process, unless Mago already waited for it.
@@ -320,6 +381,20 @@ fn spawn_into_slot(
     command: &mut Command,
     target: impl Fn(libc::pid_t) -> libc::pid_t,
 ) -> io::Result<(Child, &'static Slot)> {
+    let slot = take_slot()?;
+    let spawned = process::spawn(command);
+    fill_slot(slot, spawned.as_ref().ok().and_then(|child| libc::pid_t::try_from(child.id()).ok()).map_or(0, target));
+
+    Ok((spawned?, slot))
+}
+
+/// A slot for a process that is about to start, for which a signal that ends Mago then waits.
+///
+/// # Errors
+///
+/// Returns an error if a signal is ending Mago.
+#[cfg(unix)]
+fn take_slot() -> io::Result<&'static Slot> {
     forward_signals();
     let slot = Slot::take();
     // A signal that arrived before the slot held `STARTING` waited for no process, so it is ending Mago. Starting one
@@ -330,17 +405,20 @@ fn spawn_into_slot(
         forward(signal);
         return Err(io::Error::other("a signal is ending Mago"));
     }
-    let spawned = process::spawn(command);
+
+    Ok(slot)
+}
+
+/// Gives `slot` what `forward` is to signal, or 0 for nothing.
+#[cfg(unix)]
+fn fill_slot(slot: &Slot, target: libc::pid_t) {
     // `forward` writes `PENDING` before it reads the slots, and this thread writes its slot before it reads `PENDING`,
-    // so at least one of them signals the process for a signal that arrived during the spawn.
-    let started = spawned.as_ref().ok().and_then(|child| libc::pid_t::try_from(child.id()).ok()).map_or(0, target);
-    slot.target.store(started, Ordering::SeqCst);
+    // so at least one of them signals the process for a signal that arrived while it started.
+    slot.target.store(target, Ordering::SeqCst);
     let signal = PENDING.load(Ordering::SeqCst);
     if signal != 0 {
         forward(signal);
     }
-
-    Ok((spawned?, slot))
 }
 
 /// Sends `SIGKILL` to the group `group`, and whether a process of it still ran: `killpg` succeeds while one does, and

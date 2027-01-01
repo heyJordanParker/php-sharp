@@ -53,6 +53,10 @@ public class SkipTests
         Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");
         Expect.that(await this.ran(hello) == "No test to run. Skipped 4 tests this edit can't reach.");
 
+        // An edit taken back: its test passed in that state before.
+        await this.edit(hello, "app/Shop/Price.sharp", `writeLine("1" + "2")`, `writeLine("12")`);
+        Expect.that(await this.ran(hello) == "No test to run. Skipped 4 tests this edit can't reach.");
+
         // A handler behind TestServer, then the view of its page.
         await this.edit(hello, "app/Home/HomeRoutes.sharp", `title: "hello"`, `title: "howdy"`);
         Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");

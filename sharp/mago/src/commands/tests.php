@@ -1,5 +1,28 @@
 <?php
 
+// This process starts while `sharp test` still builds the project, so what most tests load of the standard library is
+// read first, and what the last build wrote, which most edits leave as it was.
+$library = Sharp\Internal\libraryFolder();
+// A build writes a file by a rename, so one it wrote has another number.
+$written = fn (string $file) => is_file($file) ? [fileinode($file), filesize($file), filectime($file)] : null;
+$read = [];
+foreach ([__DIR__ . '/autoload.php', __DIR__ . '/exports.php', __DIR__ . '/classes.php', "$library/autoload.php",
+    "$library/library/Sharp/Module.sharp", "$library/library/Sharp/Internal/Expectations.sharp",
+    "$library/library/Sharp/Testing/Expect.sharp", "$library/library/Sharp/Testing/FakeClock.sharp",
+    "$library/library/Sharp/Time/Clock.sharp", "$library/library/Sharp/Time/Instant.sharp"] as $file) {
+    if (is_file($file)) {
+        $read[$file] = $written($file);
+        Sharp\Internal\readAhead($file);
+    }
+}
+$listed = json_decode(Sharp\Internal\waitForBuild(), true);
+clearstatcache();
+foreach ($read as $file => $before) {
+    if ($written($file) !== $before) {
+        opcache_invalidate($file, true);
+    }
+}
+
 require __DIR__ . '/autoload.php';
 
 const TEST = 'Sharp\Testing\Test';
@@ -73,14 +96,18 @@ pcntl_signal(SIGUSR2, function () {
     exit(1);
 });
 
-// The jobs every process of the run takes from, sixteen bytes each, until `sharp test` closes it.
-$jobs = fopen(getenv('SHARP_TEST_JOBS'), 'r');
-stream_set_read_buffer($jobs, 0);
-$listed = json_decode(file_get_contents(getenv('SHARP_TEST_LIST')), true);
 $detailed = getenv('SHARP_TEST_DETAILED') !== false;
 $known = [];
-while (strlen($job = (string) fread($jobs, 16)) === 16) {
-    ['test' => $test, 'case' => $case, 'count' => $count, 'stride' => $stride] = unpack('Vtest/Vcase/Vcount/Vstride', $job);
+// Every class of the project is found through this map, so each copy of this process finds it read.
+$files = require __DIR__ . '/classes.php';
+$file = $files[explode('::', $listed[0], 2)[0]] ?? null;
+if ($file !== null) {
+    Sharp\Internal\prepareTests($file);
+}
+// What runs above this line runs once. Each process of the run is a copy of this one, and goes on from here.
+Sharp\Internal\copyProcess();
+// The processes take their jobs from one pipe, until `sharp test` closes it.
+while ([$test, $case, $count, $stride] = Sharp\Internal\testJob()) {
     // Said before the first case runs, so each one this process ends without reporting still fails.
     report(['took' => [$test, $case, $count, $stride]]);
     if ($count === 0) {

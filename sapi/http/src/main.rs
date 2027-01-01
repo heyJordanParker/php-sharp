@@ -10,7 +10,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::time::Duration;
+
+mod tests;
 
 use sharp_server::{App, Builds, Field, Request, Serving, Settings, Slice};
 
@@ -46,6 +49,7 @@ unsafe extern "C" {
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_program_init(compiled: *const c_char);
     fn http_program_run(file: *const c_char) -> c_int;
+    fn http_program_end();
     fn http_extensions(names: *const *const c_char, count: usize);
     fn http_engine_init(heap_hard_limit: usize);
     fn http_fetch_init();
@@ -61,6 +65,7 @@ unsafe extern "C" {
     fn http_take_build(r#ref: *const c_char, length: usize);
     fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
+    fn sharp_trust_generation(build: *const c_char, length: usize);
 }
 
 /// The bytes http_sapi.c passes as `pointer` and `length`.
@@ -255,6 +260,58 @@ fn compiled_folder_above(file: &Path) -> Option<PathBuf> {
         .find(|compiled| compiled.join("autoload.php").is_file())
 }
 
+/// A program's compiled project: its `.sharp` folder, and the number and the path of the newest build in it.
+struct Compiled {
+    folder: PathBuf,
+    build: Option<(u64, PathBuf)>,
+}
+
+impl Compiled {
+    fn of(folder: PathBuf) -> Self {
+        let build = sharp_server::newest_build(&folder.join("generations"));
+
+        Self { folder, build }
+    }
+
+    fn extensions(&self) -> Vec<CString> {
+        self.build.as_ref().map_or_else(Vec::new, |(number, _)| {
+            load_extensions(&self.folder.join("generations").join(number.to_string()))
+        })
+    }
+}
+
+/// Starts the engine for one program, with the words of its command line and the extensions of its project. `false` once
+/// it printed why it can't.
+fn start_program_engine(compiled: Option<&Path>, extensions: Vec<CString>, words: Vec<CString>) -> bool {
+    let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
+    let mut argv: Vec<*mut c_char> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
+    argv.push(null_mut());
+    let Ok(argc) = c_int::try_from(words.len()) else {
+        eprintln!("php-http: too many arguments");
+        return false;
+    };
+    let compiled = compiled.map(|compiled| text(&compiled.to_string_lossy()));
+    // SAFETY: the SAPI's callbacks and the extension names go in before the engine starts, once, on the main thread, and
+    // the names, the words and argv live until the process exits.
+    let started = unsafe {
+        http_program_init(compiled.as_ref().map_or(null(), |text| text.as_ptr()));
+        http_extensions(names.as_ptr(), names.len());
+        let started = php_embed_init(argc, argv.as_mut_ptr()) == 0;
+        if started {
+            http_fetch_init();
+        }
+
+        started
+    };
+    if !started {
+        eprintln!("php-http: the engine failed to start");
+    }
+    // The engine reads each of them until the process exits.
+    std::mem::forget((extensions, names, words, argv));
+
+    started
+}
+
 /// `php-http run <file> [argument...]`: runs the file as the engine's one request, with the program's arguments, and
 /// returns its exit code. Its own path out of `main`: no generations, no listener, no workers.
 fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
@@ -269,36 +326,17 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let compiled = compiled_folder_above(&file);
-    let running = compiled.as_ref().and_then(|compiled| sharp_server::newest_build(&compiled.join("generations")));
-    let extensions = compiled.as_ref().zip(running.as_ref()).map_or_else(Vec::new, |(compiled, (number, _))| {
-        load_extensions(&compiled.join("generations").join(number.to_string()))
-    });
-    let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
+    let compiled = compiled_folder_above(&file).map(Compiled::of);
     let file = file.to_string_lossy().into_owned();
-    let words: Vec<CString> = std::iter::once(file.clone()).chain(arguments).map(|word| text(&word)).collect();
-    let mut argv: Vec<*mut c_char> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
-    argv.push(null_mut());
-    let Ok(argc) = c_int::try_from(words.len()) else {
-        eprintln!("php-http: too many arguments");
-        return ExitCode::from(2);
-    };
-    let file = text(&file);
-    let compiled_text = compiled.as_ref().map(|compiled| text(&compiled.to_string_lossy()));
-    // SAFETY: the SAPI's callbacks and the extension names go in before the engine starts, once, on the main thread, and
-    // the names, the words and argv live until the process exits.
-    unsafe {
-        http_program_init(compiled_text.as_ref().map_or(null(), |text| text.as_ptr()));
-        http_extensions(names.as_ptr(), names.len());
-        if php_embed_init(argc, argv.as_mut_ptr()) != 0 {
-            eprintln!("php-http: the engine failed to start");
-            return ExitCode::FAILURE;
-        }
-        http_fetch_init();
+    let words = std::iter::once(file.clone()).chain(arguments).map(|word| text(&word)).collect();
+    let extensions = compiled.as_ref().map_or_else(Vec::new, Compiled::extensions);
+    if !start_program_engine(compiled.as_ref().map(|compiled| compiled.folder.as_path()), extensions, words) {
+        return ExitCode::FAILURE;
     }
-    if let Some((_, build)) = &running {
+    if let Some((_, build)) = compiled.as_ref().and_then(|compiled| compiled.build.as_ref()) {
         Engine.take_build(build);
     }
+    let file = text(&file);
     // SAFETY: the engine started on this thread, which runs the one request, and file lives past the call.
     let status = unsafe { http_program_run(file.as_ptr()) };
     // SAFETY: the engine's I/O thread takes the call from any thread, and waits for nothing past the milliseconds.
@@ -309,10 +347,94 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
     std::process::exit(status)
 }
 
+/// The `.sharp` folder of the project whose tests this process runs, and the extensions its engine loaded.
+static TESTED: OnceLock<(PathBuf, Vec<CString>)> = OnceLock::new();
+
+/// `php-http test <file> [argument...]`: runs the script of `sharp test` in the `.sharp` folder that holds it, in the
+/// process tests.rs describes. It starts while `sharp` still builds, and its script waits for the build in
+/// `http_wait_for_build`.
+fn run_tests(mut arguments: impl Iterator<Item = String>) -> ExitCode {
+    let Some(file) = arguments.next() else {
+        eprintln!("usage: php-http test <file> [argument...]");
+        return ExitCode::from(2);
+    };
+    let started = tests::take_socket()
+        .and_then(|()| std::fs::canonicalize(&file))
+        .and_then(|file| compiled_folder_above(&file).ok_or_else(|| std::io::ErrorKind::NotFound.into()));
+    let folder = match started {
+        Ok(folder) => folder,
+        Err(error) => {
+            eprintln!("php-http: {file}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let words = std::iter::once(file.clone()).chain(arguments).map(|word| text(&word)).collect();
+    let (folder, extensions) = TESTED.get_or_init(|| {
+        let extensions = Compiled::of(folder.clone()).extensions();
+
+        (folder, extensions)
+    });
+    if !start_program_engine(Some(folder), extensions.clone(), words) {
+        return ExitCode::FAILURE;
+    }
+    // The library is the install's own, built with this engine and never changed, so none of its files is looked at.
+    let library = std::env::current_exe().ok().and_then(|engine| Some(engine.parent()?.join("library/.sharp")));
+    if let Some((folder, (_, build))) = library.and_then(|folder| Some((folder.clone(), Compiled::of(folder).build?))) {
+        let build = text(&folder.join(build).to_string_lossy());
+        // SAFETY: the engine started, and reads the bytes for the call alone.
+        unsafe { sharp_trust_generation(build.as_ptr(), build.as_bytes().len()) };
+    }
+    let file = text(&file);
+    // SAFETY: as in `run_program`. What ends here is a copy, or the process it is a copy of when the script failed before
+    // any test, and each ends its own request.
+    unsafe {
+        let status = http_program_run(file.as_ptr());
+        sharp_io_drain(10_000);
+        http_program_end();
+        libc::_exit(status)
+    }
+}
+
+/// http_sapi.c's `Sharp\Internal\waitForBuild`: returns once `sharp` built the project, with the engine reading that build, and
+/// gives the list of its tests, of `length` bytes, which stays until the process ends.
+/// A build that lists other extensions than the one before it gets an engine of its own.
+#[unsafe(no_mangle)]
+extern "C" fn http_wait_for_build(length: &mut usize) -> *const u8 {
+    let Some((folder, extensions)) = TESTED.get() else {
+        return null();
+    };
+    let failed = |what: &str, error: std::io::Error| -> ! {
+        eprintln!("php-http: {what}: {error}");
+        // SAFETY: nothing of this process is left to end.
+        unsafe { libc::_exit(1) }
+    };
+    match tests::wait_for_build() {
+        Ok(true) => {}
+        // `sharp` has no test to run. The engine holds nothing that outlives its process.
+        // SAFETY: as above.
+        Ok(false) => unsafe { libc::_exit(0) },
+        Err(error) => failed("the socket of sharp test", error),
+    }
+    let compiled = Compiled::of(folder.clone());
+    if compiled.extensions() != *extensions {
+        failed("the engine can't start again", tests::start_again());
+    }
+    let tests = tests::take_tests().unwrap_or_else(|error| failed("the tests of sharp test", error));
+    if let Some((_, build)) = &compiled.build {
+        Engine.take_build(build);
+    }
+    *length = tests.len();
+
+    tests.leak().as_ptr()
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     if std::env::args().nth(1).as_deref() == Some("run") {
         return run_program(arguments.skip(1));
+    }
+    if std::env::args().nth(1).as_deref() == Some("test") {
+        return run_tests(arguments.skip(1));
     }
     let usage = USAGE.lines().next().unwrap_or(USAGE);
     let (Some(script), listen) = (arguments.next(), arguments.next()) else {

@@ -21,6 +21,8 @@ pub use payload::PayloadReader;
 pub use payload::PayloadWriter;
 pub use payload::ValueReader;
 pub use payload::ValueWriter;
+#[cfg(unix)]
+pub use process_group::CopiedGroup;
 pub use process_group::ForegroundProcess;
 pub use process_group::ProcessGroup;
 pub use process_group::exit_successfully_on_stop;

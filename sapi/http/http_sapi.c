@@ -11,6 +11,7 @@
 #include <Zend/zend_smart_str.h>
 #include <Zend/zend_system_id.h>
 #include <ext/json/php_json.h>
+#include <ext/random/php_random.h>
 #include <ext/standard/basic_functions.h>
 #include <ext/standard/head.h>
 #include <php_main.h>
@@ -300,12 +301,90 @@ ZEND_ARG_TYPE_INFO(0, permitCount, IS_LONG, 0)
 ZEND_ARG_TYPE_INFO(0, windowMilliseconds, IS_LONG, 0)
 ZEND_END_ARG_INFO()
 
+/* sapi/http/src/main.rs and tests.rs */
+extern const char *http_wait_for_build(size_t *length);
+extern bool http_test_job(uint8_t job[16]);
+extern void http_copy_process(void);
+
+/* Spec section 35: the process that runs a project's tests starts while `sharp test` still builds the project, and waits
+ * here until it is built. Returns the list of the tests to run. */
+static ZEND_FUNCTION(waitForBuild) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  size_t length = 0;
+  const char *tests = http_wait_for_build(&length);
+  if (tests) {
+    RETURN_STRINGL(tests, length);
+  }
+  RETURN_EMPTY_STRING();
+}
+
+/* Reads the file `file` into opcache's memory, from where a later include takes it. A file read so is not included, where
+ * opcache_compile_file() leaves include_once to skip it. */
+static ZEND_FUNCTION(readAhead) {
+  (void)return_value;
+  zend_string *file;
+  ZEND_PARSE_PARAMETERS_START(1, 1)
+  Z_PARAM_PATH_STR(file)
+  ZEND_PARSE_PARAMETERS_END();
+  zend_function *compile = zend_hash_str_find_ptr(EG(function_table), ZEND_STRL("opcache_compile_file"));
+  if (!compile) {
+    return;
+  }
+  HashTable *included = &EG(included_files);
+  uint32_t before = included->nNumUsed;
+  zval argument, compiled;
+  ZVAL_STR(&argument, file);
+  zend_call_known_function(compile, NULL, NULL, &compiled, 1, &argument, NULL);
+  zval_ptr_dtor(&compiled);
+  while (included->nNumUsed > before) {
+    zend_hash_del_bucket(included, &included->arData[included->nNumUsed - 1]);
+  }
+}
+
+/* Spec section 35: the process that `sharp test` copies for each process that runs its tests goes on in the copies
+ * alone. */
+static ZEND_FUNCTION(copyProcess) {
+  (void)return_value;
+  ZEND_PARSE_PARAMETERS_NONE();
+  http_copy_process();
+}
+
+/* The next job of a test process, as the four numbers `sharp test` wrote, or null once every test ran. */
+static ZEND_FUNCTION(testJob) {
+  ZEND_PARSE_PARAMETERS_NONE();
+  uint32_t job[4];
+  if (!http_test_job((uint8_t *)job)) {
+    RETURN_NULL();
+  }
+  array_init_size(return_value, 4);
+  for (size_t i = 0; i < 4; i++) {
+    add_next_index_long(return_value, job[i]);
+  }
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_waitForBuild, 0, 0, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_readAhead, 0, 1, IS_VOID, 0)
+ZEND_ARG_TYPE_INFO(0, file, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_copyProcess, 0, 0, IS_VOID, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_testJob, 0, 0, IS_ARRAY, 1)
+ZEND_END_ARG_INFO()
+
 /* The functions php-http gives every request, beside the engine's. */
 static const zend_function_entry http_functions[] = {
     ZEND_FE(fastcgi_finish_request, arginfo_fastcgi_finish_request)
         ZEND_NS_FE("Sharp\\Internal", writeResponse, arginfo_writeResponse)
             ZEND_NS_FE("Sharp\\Internal", rateLimit, arginfo_rateLimit)
-                ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset) ZEND_FE_END};
+                ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset)
+                    ZEND_NS_FE("Sharp\\Internal", readAhead, arginfo_readAhead)
+                    ZEND_NS_FE("Sharp\\Internal", waitForBuild, arginfo_waitForBuild)
+                    ZEND_NS_FE("Sharp\\Internal", copyProcess, arginfo_copyProcess)
+                        ZEND_NS_FE("Sharp\\Internal", testJob, arginfo_testJob) ZEND_FE_END};
 
 /* A user opcode handler on each ZEND_FETCH_* opcode: a fetch of an auto global by its name builds it first while it is
  * armed, as zend_is_auto_global does when it compiles code that names it, since code compiled once runs every
@@ -1332,6 +1411,22 @@ int http_program_run(const char *file) {
   }
   zend_end_try();
   return status;
+}
+
+/* The engine's part of a fork, in the copy: what pcntl_fork() does, and random numbers of its own, so two copies name no
+ * temporary file alike. */
+void http_copied(void) {
+  php_child_init();
+  RANDOM_G(combined_lcg_seeded) = false;
+  RANDOM_G(mt19937_seeded) = false;
+  RANDOM_G(fallback_seed_state).initialized = false;
+}
+
+/* Ends the request of a program whose process ends with it: its shutdown functions, destructors and buffers, without
+ * the engine's own end, which only gives back memory. */
+void http_program_end(void) {
+  php_request_shutdown(NULL);
+  fflush(NULL);
 }
 
 /* A whole number of bytes `text`, a line of cgroup v2's memory.max, spells, or 0 when it spells none, as its "max" does. */
