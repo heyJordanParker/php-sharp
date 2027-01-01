@@ -1115,6 +1115,48 @@ class Made
 
 #[cfg(feature = "llvm")]
 #[test]
+fn a_package_s_dates_from_a_timestamp_are_php_s() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Dates
+{
+    public static function run(int $n): int
+    {
+        foreach ([86401, 1.5, -1.25, 1.9999999] as $stamp) {
+            echo DateTimeImmutable::createFromTimestamp($stamp)->format("Y-m-d H:i:s.u P e U"), PHP_EOL;
+        }
+        $at = DateTime::createFromTimestamp($n);
+        echo $at->setMicrosecond(7)->format("s.u"), " ", $at->format("s.u"), PHP_EOL;
+        $immutable = new DateTimeImmutable("@5");
+        echo $immutable->setMicrosecond(8)->format("s.u"), " ", $immutable->format("s.u"), PHP_EOL;
+        return 0;
+    }
+}
+"#;
+
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(3)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Dates.php", source)], b"Dates", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        concat!(
+            "1970-01-02 00:00:01.000000 +00:00 +00:00 86401\n",
+            "1970-01-01 00:00:01.500000 +00:00 +00:00 1\n",
+            "1969-12-31 23:59:58.750000 +00:00 +00:00 -2\n",
+            "1970-01-01 00:00:02.000000 +00:00 +00:00 2\n",
+            "03.000007 03.000007\n",
+            "05.000008 05.000000\n",
+            "0\n",
+        ),
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
 fn a_package_s_direct_calls_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 

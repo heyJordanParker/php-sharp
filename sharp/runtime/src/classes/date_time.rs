@@ -48,6 +48,7 @@ unsafe extern "C" {
         microsecond: c_longlong,
     );
     fn sharp_date_set_timestamp(time: *mut c_void, timestamp: c_longlong);
+    fn sharp_date_set_microsecond(time: *mut c_void, microsecond: c_longlong);
     fn sharp_date_set_zone(time: *mut c_void, zone: *const c_void);
     fn sharp_date_zone_of(time: *const c_void) -> *mut c_void;
     fn sharp_date_clone(time: *const c_void) -> *mut c_void;
@@ -129,6 +130,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"modify", modify),
         (b"setDate", set_date),
         (b"setTime", set_time),
+        (b"setMicrosecond", set_microsecond),
         (b"setTimestamp", set_timestamp),
         (b"setTimezone", set_timezone),
         (b"diff", diff),
@@ -139,6 +141,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     ],
     statics: &[
         (b"createFromFormat", from_format),
+        (b"createFromTimestamp", from_timestamp),
         (b"createFromImmutable", copy_of),
         (b"createFromInterface", copy_of),
         (b"getLastErrors", last_errors),
@@ -153,6 +156,7 @@ pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
     methods: CLASS.methods,
     statics: &[
         (b"createFromFormat", immutable_from_format),
+        (b"createFromTimestamp", immutable_from_timestamp),
         (b"createFromMutable", immutable_copy_of),
         (b"createFromInterface", immutable_copy_of),
         (b"getLastErrors", last_errors),
@@ -737,6 +741,63 @@ unsafe extern "C" fn immutable_from_format(_: *const c_void, arguments: *const W
     formatted(unsafe { passed(arguments, count) }, &IMMUTABLE_TABLE)
 }
 
+/// `createFromTimestamp`: the time of the seconds since 1970, with its fraction of a second, at offset `+00:00`.
+#[expect(clippy::float_arithmetic, reason = "PHP rounds a float's fraction to microseconds")]
+fn stamped(words: &[Words], table: &'static Table, class: &str) -> Words {
+    let values = taken(words);
+    let (seconds, microsecond) = match values.first() {
+        Some(Mixed::Float(timestamp)) => {
+            let seconds = timestamp.trunc();
+            let mut microsecond = ((timestamp % 1.0) * 1_000_000.0).round() as i64;
+            // `i64::MAX` rounds up to the first `f64` that no `i64` holds.
+            if !(seconds >= i64::MIN as f64 && seconds < i64::MAX as f64) {
+                let written = crate::format::sprintf(b"%g", &[Mixed::Float(*timestamp)], &mut |_| {});
+                let written = written.unwrap_or_default();
+                let message = format!(
+                    "{class}::createFromTimestamp(): Argument #1 ($timestamp) must be a finite number between {} and \
+                     {}.999999, {} given",
+                    i64::MIN,
+                    i64::MAX,
+                    String::from_utf8_lossy(&written),
+                );
+
+                return thrown(b"daterangeerror", &message);
+            }
+            let mut seconds = seconds as i64;
+            if microsecond.abs() == 1_000_000 {
+                seconds += microsecond.signum();
+                microsecond = 0;
+            }
+            if microsecond < 0 {
+                seconds -= 1;
+                microsecond += 1_000_000;
+            }
+
+            (seconds, microsecond)
+        }
+        _ => (integer(&values, 0), 0),
+    };
+    match parsed(format!("@{seconds}").as_bytes(), None, None) {
+        Ok(time) => {
+            // SAFETY: the time is timelib's.
+            unsafe { sharp_date_set_microsecond(time.time(), microsecond) };
+
+            Words::new(Mixed::Object(Reference::built_in(table, time)))
+        }
+        Err(message) => thrown(b"datemalformedstringexception", &message),
+    }
+}
+
+unsafe extern "C" fn from_timestamp(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    stamped(unsafe { passed(arguments, count) }, &TABLE, "DateTime")
+}
+
+unsafe extern "C" fn immutable_from_timestamp(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    stamped(unsafe { passed(arguments, count) }, &IMMUTABLE_TABLE, "DateTimeImmutable")
+}
+
 /// An object of the table with the time and zone of the date passed.
 fn copied(words: &[Words], table: &'static Table) -> Words {
     let values = taken(words);
@@ -930,6 +991,25 @@ unsafe extern "C" fn set_time(_: *const c_void, arguments: *const Words, count: 
         let [hour, minute, second, microsecond] = [0, 1, 2, 3].map(|at| integer(values, at));
         // SAFETY: the time is timelib's.
         unsafe { sharp_date_set_time(time.time(), hour, minute, second, microsecond) };
+
+        true
+    })
+}
+
+unsafe extern "C" fn set_microsecond(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    changed(unsafe { passed(arguments, count) }, |time, values, class| {
+        let microsecond = integer(values, 0);
+        if !(0..=999_999).contains(&microsecond) {
+            let message = format!(
+                "{class}::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, {microsecond} given"
+            );
+            thrown(b"daterangeerror", &message);
+
+            return false;
+        }
+        // SAFETY: the time is timelib's.
+        unsafe { sharp_date_set_microsecond(time.time(), microsecond) };
 
         true
     })
