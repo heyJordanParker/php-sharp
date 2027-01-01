@@ -64,6 +64,11 @@ struct SplitExits : llvm::PassInfoMixin<SplitExits> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a short choice whose one way fails where a number overflows work both ways out.
+struct FlatArms : llvm::PassInfoMixin<FlatArms> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has code that divides several times ask for a zero once, before all of it.
 struct EarlyChecks : llvm::PassInfoMixin<EarlyChecks> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

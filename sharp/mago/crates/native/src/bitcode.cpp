@@ -554,6 +554,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(JumpThreadingPass());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
+      cleans.addPass(FlatArms());
       cleans.addPass(EarlyChecks());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
       passes.addPass(WideLoops());

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8615,6 +8615,108 @@ OUTPUT
 echo "A change of a list the source writes stays in its copy"
 }
 
+choices_that_fail() {
+# A choice whose one way fails where a number is too large, and whose other way does not
+cd "$project"
+"$sharp" new console choices-that-fail-app
+cd choices-that-fail-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.OverflowException;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int step(int value)
+    {
+        return value % 2 == 0 ? value / 2 : value * 3 + 1;
+    }
+
+    private static int other(int value, int by)
+    {
+        return value > 10 ? value * by : value - 7;
+    }
+
+    private static int walked(int from)
+    {
+        let value = from;
+        let steps = 0;
+        while (value != 1) {
+            value = value % 2 == 0 ? value / 2 : value * 3 + 1;
+            steps++;
+        }
+
+        return steps;
+    }
+
+    public ExitCode main()
+    {
+        for (const value of [1, 2, 7, 0, -5, Int.MAX, Int.MAX - 1, Int.MIN, Int.MIN + 1, 3074457345618258602, 3074457345618258603]) {
+            try {
+                this.console.writeLine(`${value} ${Commands.step(value)}`);
+            } catch (OverflowException failure) {
+                this.console.writeLine(`${value} ${failure.getMessage()}`);
+            }
+        }
+        for (const value of [11, 10, Int.MIN + 7, Int.MIN + 6, Int.MAX]) {
+            for (const by of [1, 2, -3]) {
+                try {
+                    this.console.writeLine(`${value} ${by} ${Commands.other(value, by)}`);
+                } catch (OverflowException failure) {
+                    this.console.writeLine(`${value} ${by} ${failure.getMessage()}`);
+                }
+            }
+        }
+        for (const value of [27, 97, 6171, 9007199254740993]) {
+            this.console.writeLine(`${value} ${Commands.walked(value)}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/choices-that-fail" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/choices-that-fail" > choices-that-fail.out
+diff - choices-that-fail.out <<'OUTPUT'
+1 4
+2 1
+7 22
+0 0
+-5 -14
+9223372036854775807 Integer overflow
+9223372036854775806 4611686018427387903
+-9223372036854775808 -4611686018427387904
+-9223372036854775807 Integer overflow
+3074457345618258602 1537228672809129301
+3074457345618258603 Integer overflow
+11 1 11
+11 2 22
+11 -3 -33
+10 1 3
+10 2 3
+10 -3 3
+-9223372036854775801 1 -9223372036854775808
+-9223372036854775801 2 -9223372036854775808
+-9223372036854775801 -3 -9223372036854775808
+-9223372036854775802 1 Integer overflow
+-9223372036854775802 2 Integer overflow
+-9223372036854775802 -3 Integer overflow
+9223372036854775807 1 9223372036854775807
+9223372036854775807 2 Integer overflow
+9223372036854775807 -3 Integer overflow
+27 111
+97 118
+6171 261
+9007199254740993 410
+OUTPUT
+echo "A choice fails only for the way it takes"
+}
 
 initialized_structs() {
 # Structs whose fields an initializer writes, in lists and maps
