@@ -1,6 +1,8 @@
 //! A `new`, a call and a static call of a class plain PHP declares, which the PHP compiler writes and the program
 //! finds by its name, as a `.sharp` program declares it with an `extern` line (spec section 29).
 
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
 use mago_names::binding::Binding;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
@@ -105,7 +107,14 @@ impl<'program> Front<'program, '_> {
             return Ok(None);
         };
         let Some(instance) = self.class_of(body, access.object) else {
-            return Ok(None);
+            // Each class of a union declares the property, so it is read by its name from whichever the value is.
+            let types = &self.checked.types().expression_type(access.object).types;
+            let classes = types.iter().all(|atomic| matches!(atomic, TAtomic::Object(TObject::Named(_))));
+            if types.len() < 2 || !classes {
+                return Ok(None);
+            }
+
+            return Ok(Some(self.looked(body, expression, access.object, name.value, b"")?));
         };
         if let Some((get, ..)) = self.accessor(body.tables, &instance, &[name.value, READS].concat()) {
             let object = self.expression(body, access.object)?;
@@ -123,20 +132,32 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(None);
         }
-        let object = self.expression(body, access.object)?;
-        let key = mir::Expression::Boxed(Type::Text, Box::new(mir::Expression::Text(name.value.to_vec())));
-        let from = mir::Expression::Text(instance.class);
+        Ok(Some(self.looked(body, expression, access.object, name.value, &instance.class)?))
+    }
+
+    /// The read of the property `name` of the object by its name, as code of the class `from` reads it.
+    fn looked(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        object: &'program Expression<'program>,
+        name: &[u8],
+        from: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        let object = self.expression(body, object)?;
+        let key = mir::Expression::Boxed(Type::Text, Box::new(mir::Expression::Text(name.to_vec())));
+        let from = mir::Expression::Text(from.to_vec());
         let passed =
             vec![mir::Expression::Boxed(Type::Object, Box::new(object)), mir::Expression::Bool(true), key, from];
 
         let read = mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed);
         let found = self.checked.types().expression_type(expression);
         if let Some(Concrete::Object(_) | Concrete::Value(Type::Object)) = self.concrete(found, body.arguments) {
-            return Ok(Some(mir::Expression::Unboxed(Type::Object, Box::new(read))));
+            return Ok(mir::Expression::Unboxed(Type::Object, Box::new(read)));
         }
         let (kind, answer) = self.table_kind(body, expression);
 
-        Ok(Some(table_answer(body, name.value, read, kind, answer)))
+        Ok(table_answer(body, name, read, kind, answer))
     }
 
     /// A method of a plain class's object read as a function value, which calls the method on that object.
