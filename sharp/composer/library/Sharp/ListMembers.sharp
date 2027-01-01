@@ -192,7 +192,15 @@ public static class ListMembers
                 ? throw new ArgumentException("`chunked` takes a size of 1 or more, and it is smaller.")
                 : global.array_chunk(items, size);
 
-        public bool all(Function<bool(T)> predicate) => !items.any((T item) => !predicate(item));
+        public bool all(Function<bool(T)> predicate)
+        {
+            for (const item of items) {
+                if (!predicate(item)) {
+                    return false;
+                }
+            }
+            return true;
+        }
 
         public TResult fold<TResult>(TResult initial, Function<TResult(TResult, T)> operation) =>
             global.array_reduce(items, operation, initial);
