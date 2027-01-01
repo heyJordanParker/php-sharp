@@ -4272,7 +4272,7 @@ impl Checker<'_> {
                     let joins = operator == b"+" && (left == TEXT || right == TEXT);
                     self.found(if joins { "invalid-operand" } else { "mixed-operand" }, at);
 
-                    return ANY;
+                    return MIXED;
                 }
                 if compares && operator != b"<=>" {
                     self.compares_written(at, first, &operator, second);
@@ -5226,7 +5226,7 @@ impl Checker<'_> {
         let mut twice = false;
         let variadic = self.declarations.members[member as usize].parameters.last().is_some_and(|one| one.variadic);
         if written.len() > count && !variadic {
-            self.found("too-many-arguments", at);
+            self.found("too-many-arguments", written[count]);
         }
         for argument in written {
             let inner = self.parts(argument);
@@ -5696,6 +5696,21 @@ impl Checker<'_> {
         self.data_call(member, &given, at);
         let declared = self.value_of(member);
         self.unfixed_of_member(member, &given, declared, wanted, at);
+        // What is built on a type argument nothing fixes is `Any?`, as today's check takes it.
+        if self
+            .report
+            .found
+            .last()
+            .is_some_and(|found| found.code == "missing-template-parameter" && found.row == at.row)
+        {
+            let count = self.declarations.members[member as usize].type_parameters().len();
+            for number in 0..count {
+                let parameter = self.types.make(Shape::Parameter, (member << 8) | number as u32, &[]);
+                if !given.iter().any(|one| one.0 == parameter) {
+                    given.push((parameter, MIXED));
+                }
+            }
+        }
         if let Some(class) = self.bare_generic(before).filter(|_| named) {
             self.unfixed_of_class(class, &given, ANY, at);
         }

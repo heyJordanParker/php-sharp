@@ -169,7 +169,12 @@ impl Checker<'_> {
                 .iter()
                 .copied()
                 .filter(|member| !unused.contains(member))
-                .filter(|member| uses.get(member).is_none_or(|all| all.iter().all(|(from, _)| unused.contains(from))))
+                // A method's own calls of itself use it for nobody.
+                .filter(|member| {
+                    let counts = |caller: &u32| caller != member && !unused.contains(caller);
+
+                    uses.get(member).is_none_or(|all| !all.iter().any(|(caller, _)| counts(caller)))
+                })
                 .collect();
             if more.is_empty() {
                 break;

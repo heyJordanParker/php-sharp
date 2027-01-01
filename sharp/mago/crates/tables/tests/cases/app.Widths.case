@@ -10,7 +10,7 @@ public class Counter // expect: too-wide-member
     public void quiet() => this.quiet();
     protected void kept() {}
     internal void near() {}
-    private void own() => this.own();
+    private void own() => this.own(); // expect: unused-method
 }
 
 public class Stocked // expect: too-wide-member, unused-class
