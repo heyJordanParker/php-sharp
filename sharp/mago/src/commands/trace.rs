@@ -103,23 +103,13 @@ impl TraceCommand {
                 eprintln!("error: no class of the project has a `main`. Name a method, as `sharp trace Checkout.pay`.");
             }
         }
-        // The namespaces of the names that stand for one declaration, which settle a name several declarations end in.
-        let namespaces: HashSet<String> = self
-            .symbols
-            .iter()
-            .filter_map(|symbol| declaration(&server, symbol).ok())
-            .filter_map(|declaration| namespace_of(&server, &declaration))
-            .collect();
+        let namespaces = self.namespaces(&server);
         for symbol in &self.symbols {
             let (starts, refused) = starts(&server, symbol, &namespaces);
             if let Some(refused) = refused {
                 eprintln!("error: {refused}");
                 if starts.is_empty() {
                     exit = ExitCode::FAILURE;
-                    let mains: Vec<String> = mains(&server).into_iter().map(|main| main.name).collect();
-                    if !mains.is_empty() {
-                        eprintln!("The project starts at {}.", first_of(&mains, NAMESAKES));
-                    }
                 }
             }
             for declaration in starts {
@@ -130,6 +120,11 @@ impl TraceCommand {
         }
 
         if starting.is_empty() {
+            let mains: Vec<String> = mains(&server).into_iter().map(|main| main.name).collect();
+            if !mains.is_empty() && self.symbols.iter().all(|symbol| named(&server, symbol).is_empty()) {
+                eprintln!("The project starts at {}.", first_of(&mains, NAMESAKES));
+            }
+
             return Ok(ExitCode::FAILURE);
         }
 
@@ -157,6 +152,34 @@ impl TraceCommand {
         std::mem::forget(server);
 
         Ok(exit)
+    }
+
+    /// The namespaces that settle a symbol several declarations end in: those of the symbols that name one declaration,
+    /// and the one namespace that holds a declaration of every other symbol.
+    fn namespaces(&self, server: &Server) -> HashSet<String> {
+        let mut settled: HashSet<String> = HashSet::default();
+        let mut shared: Option<HashSet<String>> = None;
+        for symbol in &self.symbols {
+            if let Ok(declaration) = declaration(server, symbol) {
+                settled.extend(namespace_of(server, &declaration));
+
+                continue;
+            }
+            let held: HashSet<String> =
+                named(server, symbol).iter().filter_map(|declaration| namespace_of(server, declaration)).collect();
+            if held.is_empty() {
+                continue;
+            }
+            shared = Some(match shared {
+                Some(shared) => shared.intersection(&held).cloned().collect(),
+                None => held,
+            });
+        }
+        if let Some(shared) = shared.filter(|shared| shared.len() == 1) {
+            settled.extend(shared);
+        }
+
+        settled
     }
 }
 
