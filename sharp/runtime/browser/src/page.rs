@@ -187,6 +187,10 @@ thread_local! {
     static DRAW: RefCell<Option<Reference>> = const { RefCell::new(None) };
     static PARTS: RefCell<Vec<Part>> = const { RefCell::new(Vec::new()) };
     static ROOT: Kept<*mut Block> = const { Kept::new(std::ptr::null_mut()) };
+    /// What the calls that reached the server and ended may have changed there, as their count.
+    static CHANGES: Kept<u32> = const { Kept::new(0) };
+    /// Whether the call that runs now sent anything to the server.
+    static CALLED: Kept<bool> = const { Kept::new(false) };
     /// The soonest time a paused call asked for, in milliseconds.
     static SOONEST: Kept<f64> = const { Kept::new(f64::INFINITY) };
 }
@@ -781,6 +785,9 @@ pub extern "C" fn sharp_page_rows_end(number: i64) {
 struct Task {
     call: Reference,
     chain: i64,
+    /// Whether it only reads what the page shows.
+    reads: bool,
+    sent: bool,
 }
 
 /// The entries of an object's table before its methods.
@@ -826,6 +833,10 @@ fn report(thrown: Option<Reference>) {
 
 /// Runs a function that takes nothing, and goes on with what it waits for in later turns.
 fn run(function: &Reference, waits: bool) {
+    start(function, waits, false);
+}
+
+fn start(function: &Reference, waits: bool, reads: bool) {
     let code = code(function);
     if !waits {
         // SAFETY: the front end gives a function that gives nothing here, which takes its own object alone.
@@ -839,16 +850,20 @@ fn run(function: &Reference, waits: bool) {
     let Given { value, thrown } = unsafe { code(function.object().cast()) };
     report(thrown);
     if let Some(call) = value {
-        goes_on(Task { call, chain: crate::owners::new_chain() });
+        goes_on(Task { call, chain: crate::owners::new_chain(), reads, sent: false });
     }
 }
 
 /// Runs the call to its next wait, and keeps it for the next turn unless it ended.
-fn goes_on(task: Task) {
+fn goes_on(mut task: Task) {
     let before = crate::owners::sharp_chain_run(task.chain);
+    let called = CALLED.replace(false);
     let ended = resumed(&task.call);
+    task.sent |= CALLED.replace(called);
     crate::owners::sharp_chain_run(before);
-    if !ended {
+    if ended {
+        CHANGES.set(CHANGES.get() + u32::from(task.sent && !task.reads));
+    } else {
         TASKS.with_borrow_mut(|tasks| tasks.push(task));
     }
 }
@@ -872,6 +887,17 @@ fn resumed(call: &Reference) -> bool {
     true
 }
 
+/// Starts what reads a value the page shows.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_read(function: ManuallyDrop<Reference>, waits: bool) {
+    start(&function, waits, true);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_changes() -> i64 {
+    CHANGES.get().into()
+}
+
 /// Draws the page with `draw` now and after each event, into the page the server sent or an empty one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_run(draw: ManuallyDrop<Reference>) {
@@ -886,8 +912,10 @@ pub extern "C" fn sharp_page_run(draw: ManuallyDrop<Reference>) {
         part.block.close(false);
     }
     DRAW.set(Some(Reference::clone(&draw)));
+    SOONEST.set(f64::INFINITY);
     redraw();
     sharp_page_place(0);
+    wake_soonest();
 }
 
 fn redraw() {
@@ -907,6 +935,10 @@ pub extern "C" fn sharp_page_turn() {
         goes_on(task);
     }
     redraw();
+    wake_soonest();
+}
+
+fn wake_soonest() {
     if SOONEST.get() < f64::INFINITY {
         wake((SOONEST.get() - crate::clock::milliseconds()).max(0.0));
     }
@@ -990,6 +1022,7 @@ thread_local! {
 pub extern "C" fn sharp_page_fetch(address: ManuallyDrop<Text>, given: ManuallyDrop<Text>) -> i64 {
     let number = CALLS.get() + 1;
     CALLS.set(number);
+    CALLED.set(true);
     // SAFETY: the browser reads both texts before the call returns.
     unsafe { send(number, address.as_ptr(), address.len(), given.as_ptr(), given.len()) };
 

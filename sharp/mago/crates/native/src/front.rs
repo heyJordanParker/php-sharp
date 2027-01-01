@@ -10303,11 +10303,9 @@ impl<'program, 'check> Front<'program, 'check> {
         if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
             && matches!(call.object, Expression::Access(Access::Property(_)))
             && self.writes_response(expression)
+            && let [Argument::Positional(text)] = call.argument_list.arguments.as_slice()
+            && self.type_of(body, text.value)? == Type::Text
         {
-            let mut arguments = call.argument_list.arguments.iter();
-            let (Some(Argument::Positional(text)), None) = (arguments.next(), arguments.next()) else {
-                return self.refuse(expression, "A `write` of other than one argument");
-            };
             let mut parts = Vec::new();
             self.text(body, text.value, &mut parts)?;
 

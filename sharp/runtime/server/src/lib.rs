@@ -1665,31 +1665,34 @@ fn accepts(accepted: &str, encoding: &str) -> bool {
     })
 }
 
+/// What [`file_parts`] gives for a file of the pages', which is kept for good, since another build gives it another name,
+/// and is sent compressed where `accepted` names an encoding it stands in.
+fn page_parts(file: &Path, content_type: &str, accepted: &[u8]) -> Option<(String, Vec<u8>)> {
+    let accepted = std::str::from_utf8(accepted).unwrap_or_default();
+    let encoded = ENCODED.iter().filter(|(encoding, _)| accepts(accepted, encoding)).find_map(|(encoding, ending)| {
+        let mut named = file.as_os_str().to_owned();
+        named.push(ending);
+
+        Some((encoding, std::fs::read(named).ok()?))
+    });
+    let (encoding, bytes) = match encoded {
+        Some((encoding, bytes)) => (format!("\ncontent-encoding: {encoding}"), bytes),
+        None => (String::new(), std::fs::read(file).ok()?),
+    };
+
+    Some((
+        format!(
+            "content-type: {content_type}\ncache-control: public, max-age=31536000, immutable\nvary: accept-encoding{encoding}"
+        ),
+        bytes,
+    ))
+}
+
 /// A file's header lines, its type and modified time, and its bytes. None when the file can't be read, which the front
-/// controller then answers. A file of the pages' is kept for good, since another build gives it another name, and is
-/// sent compressed where `accepted` names an encoding it stands in.
+/// controller then answers.
 fn file_parts(file: &Path, content_type: &str, accepted: &[u8]) -> Option<(String, Vec<u8>)> {
-    let of_a_page = FOLDER.get().is_some_and(|folder| file.parent() == Some(&folder.join(PAGE_FILES)));
-    if of_a_page {
-        let accepted = std::str::from_utf8(accepted).unwrap_or_default();
-        let encoded =
-            ENCODED.iter().filter(|(encoding, _)| accepts(accepted, encoding)).find_map(|(encoding, ending)| {
-                let mut named = file.as_os_str().to_owned();
-                named.push(ending);
-
-                Some((encoding, std::fs::read(named).ok()?))
-            });
-        let (encoding, bytes) = match encoded {
-            Some((encoding, bytes)) => (format!("\ncontent-encoding: {encoding}"), bytes),
-            None => (String::new(), std::fs::read(file).ok()?),
-        };
-
-        return Some((
-            format!(
-                "content-type: {content_type}\ncache-control: public, max-age=31536000, immutable\nvary: accept-encoding{encoding}"
-            ),
-            bytes,
-        ));
+    if FOLDER.get().is_some_and(|folder| file.parent() == Some(&folder.join(PAGE_FILES))) {
+        return page_parts(file, content_type, accepted);
     }
     let mut handle = std::fs::File::open(file).ok()?;
     let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
@@ -3249,6 +3252,31 @@ mod tests {
 
             assert_eq!((open_before, open_after), (true, false));
         });
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_file_of_the_pages_is_sent_in_the_smallest_encoding_a_browser_takes() {
+        let folder = std::env::temp_dir().join(format!("php-http-page-file-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let file = folder.join("app-1.js");
+        for (name, held) in [("app-1.js", "plain"), ("app-1.js.br", "brotli"), ("app-1.js.gz", "gzip")] {
+            std::fs::write(folder.join(name), held).expect("the file");
+        }
+
+        for (accepted, sent, encoding) in [
+            ("gzip, deflate, br", "brotli", Some("br")),
+            ("gzip", "gzip", Some("gzip")),
+            ("br;q=0, gzip;q=0.5", "gzip", Some("gzip")),
+            ("", "plain", None),
+        ] {
+            let (headers, bytes) =
+                page_parts(&file, "text/javascript", accepted.as_bytes()).expect("the file is there");
+            let named = headers.lines().find_map(|line| line.strip_prefix("content-encoding: "));
+
+            assert_eq!((bytes.as_slice(), named), (sent.as_bytes(), encoding), "{accepted}");
+            assert!(headers.contains("immutable"), "{headers}");
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 

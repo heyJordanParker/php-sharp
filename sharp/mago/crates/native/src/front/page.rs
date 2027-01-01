@@ -42,6 +42,7 @@ impl Front<'_, '_> {
             b"pageEnd" => Some(("sharp_page_end", TEXT, &[INT])),
             b"pageMarkup" => Some(("sharp_page_markup", Type::Bool, &[INT, INT, INT, TEXT])),
             b"pageStarts" => Some(("sharp_page_starts", TEXT, &[TEXT, TEXT, TEXT])),
+            b"pageChanges" => Some(("sharp_page_changes", INT, &[])),
             b"pageFetch" => Some(("sharp_page_fetch", INT, &[TEXT, TEXT])),
             b"pageStatus" => Some(("sharp_page_status", INT, &[INT])),
             b"pageAnswer" => Some(("sharp_page_answer", TEXT, &[INT])),
@@ -110,6 +111,12 @@ impl Front<'_, '_> {
                 values.push(self.expression_as(body, key, Some(kind))?);
 
                 mir::Expression::Runtime(symbol, INT, values)
+            }
+            (b"pageRead", [run]) => {
+                let (kind, waits) = self.handler(body, expression, run)?;
+                let values = vec![self.expression_as(body, run, Some(kind))?, mir::Expression::Bool(waits)];
+
+                mir::Expression::Runtime("sharp_page_read", Type::Bool, values)
             }
             (b"jsFunction", [run]) => {
                 let (kind, waits) = self.handler(body, expression, run)?;

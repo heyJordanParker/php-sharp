@@ -144,8 +144,10 @@ pub fn scan_method<'arena>(
     }
 
     metadata.name_span = Some(method.name_span);
-    // A view keeps each function it is given and runs it at an event, so drawing the view has none of its effects.
-    let is_view = class_like_metadata.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View");
+    // A view keeps each function it is given and runs it at an event, so drawing the view has none of its effects, and
+    // what an `@await` of a page calls runs after the page is drawn.
+    let runs_later = class_like_metadata.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View")
+        || class_like_metadata.original_name.as_bytes() == b"Sharp\\Web\\Drawing" && *method.name == *b"wait";
     metadata.parameters = method
         .parameter_list
         .parameters
@@ -158,7 +160,7 @@ pub fn scan_method<'arena>(
                 context,
                 scope,
             )?;
-            parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, !is_view && takes_on_effects(p));
+            parameter.flags.set(MetadataFlags::TAKES_ON_EFFECTS, !runs_later && takes_on_effects(p));
 
             Some(parameter)
         })

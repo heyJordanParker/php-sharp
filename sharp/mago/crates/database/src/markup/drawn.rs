@@ -146,6 +146,16 @@ enum Step<'nodes> {
         cell: usize,
         node: usize,
     },
+    Await {
+        boxed: bool,
+        at: usize,
+        name: Range,
+        call: Range,
+        /// What shows once the value came, before, and if it failed.
+        bodies: [Option<&'nodes [Node]>; 3],
+        cell: usize,
+        node: usize,
+    },
     Component {
         element: &'nodes Element,
         name: String,
@@ -225,10 +235,20 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
 }
 
-/// Whether the view says that it runs in the browser, which its first line does.
+/// Whether the view says that it runs in the browser, which its first line after any comment does.
 #[must_use]
 pub fn runs_in_browser(source: &[u8]) -> bool {
-    source.trim_ascii_start().starts_with(b"@rendermode")
+    after_comments(source).starts_with(b"@rendermode")
+}
+
+/// The source after the white space and the comments it starts with.
+pub(super) fn after_comments(source: &[u8]) -> &[u8] {
+    let mut left = source.trim_ascii_start();
+    while let Some(end) = left.strip_prefix(b"@*").and_then(|rest| rest.windows(2).position(|word| word == b"*@")) {
+        left = left[end + 4..].trim_ascii_start();
+    }
+
+    left
 }
 
 /// Whether the view is drawn as a page is: it runs in the browser, or writes the head of a page, which names the files
@@ -602,6 +622,13 @@ impl Emitter<'_> {
                     let (cell, node) = block.place();
                     block.steps.push(Step::Match { boxed, at: *at, subject: *subject, arms, cell, node });
                 }
+                Node::Await { at, name, call, body, loading, failed } => {
+                    let (cell, node) = block.place();
+                    // The cell after the place's own holds what waits.
+                    block.cells += 1;
+                    let bodies = [Some(&**body), loading.as_deref(), failed.as_deref()];
+                    block.steps.push(Step::Await { boxed, at: *at, name: *name, call: *call, bodies, cell, node });
+                }
                 Node::Element(element) => self.collect_element(element, block, boxed),
                 Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode => {}
                 Node::Problem { at, message } => {
@@ -842,6 +869,9 @@ impl Emitter<'_> {
             Step::For { boxed, at, header, body, cell, node } => {
                 self.rows(at, header, (body, boxed), (number, cell, node));
             }
+            Step::Await { boxed, at, name, call, bodies, cell, node } => {
+                self.waited(at, (name, call), bodies, if boxed { TAG } else { b"div" }, (number, cell, node));
+            }
             Step::Match { boxed, at, subject, arms, cell, node } => {
                 let parent = if boxed { TAG } else { b"div" };
                 self.scaffold(at, "        match (");
@@ -885,6 +915,63 @@ impl Emitter<'_> {
         let inner = self.branch(at, outer, cell, node, branch);
         self.block(body, parent, inner);
         self.scaffold(at, &format!("        Drawing.place(sharpB{inner});\n"));
+    }
+
+    /// Draws what an `@await` shows now: what its call asks with says when the call is made again.
+    fn waited(
+        &mut self,
+        at: usize,
+        (name, (start, end)): (Range, Range),
+        [came, loading, failed]: [Option<&[Node]>; 3],
+        parent: &[u8],
+        place: (usize, usize, usize),
+    ) {
+        let (outer, cell, node) = place;
+        self.builders += 1;
+        let waiting = format!("sharpW{}", self.builders);
+        let end = trimmed_end(self.source, end);
+        let parser = Parser { source: self.source, position: 0, block_depth: 0, problems: Vec::new() };
+        let given = (start..end).find(|&at| self.source[at] == b'(' && parser.balanced(at) == Some(end - 1));
+        let given = given.map_or((end, end), |open| (open + 1, end - 1));
+        let (call, question) = (format!("sharpC{}", self.builders), format!("sharpQ{}", self.builders));
+        self.scaffold(at, &format!("        const {call} = () => "));
+        self.copy(start, end);
+        self.scaffold(
+            at,
+            &format!(
+                ";\n        const {waiting} = Drawing.wait(sharpB{outer}, {}, {call});\n        const {question} = {waiting}.next(",
+                cell + 1
+            ),
+        );
+        if self.source[given.0..given.1].trim_ascii().is_empty() {
+            self.scaffold(at, "\"\"");
+        } else {
+            self.scaffold(at, "Json.encode([");
+            self.value(given.0, given.1);
+            self.scaffold(at, "])");
+        }
+        // What fails is thrown on, so the browser's console says why.
+        self.scaffold(
+            at,
+            &format!(
+                ");\n        if ({question} > 0) {{\n            Drawing.read(async () => {{ try {{ {waiting}.take({question}, await {call}()); }} catch (Throwable sharpThrown) {{ {waiting}.fail({question}); throw sharpThrown; }} }});\n        }}\n        "
+            ),
+        );
+        if let Some(body) = failed {
+            self.scaffold(at, &format!("if ({waiting}.failed) {{\n"));
+            self.inner(at, body, parent, place, 2);
+            self.scaffold(at, "        } else ");
+        }
+        self.scaffold(at, &format!("if ({waiting}.came) {{\n        const "));
+        self.copy(name.0, name.1);
+        self.scaffold(at, &format!(" = {waiting}.value;\n"));
+        self.inner(at, came.unwrap_or_default(), parent, place, 0);
+        self.scaffold(at, "        } else {\n");
+        match loading {
+            Some(body) => self.inner(at, body, parent, place, 1),
+            None => self.scaffold(at, &format!("        Drawing.branch(sharpB{outer}, {cell}, {node}, -1);\n")),
+        }
+        self.scaffold(at, "        }\n");
     }
 
     fn rows(
@@ -1243,5 +1330,113 @@ fn type_start(source: &[u8], start: usize, end: usize) -> usize {
             return at;
         }
         at = word;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(source: &str, packages: &[&str]) -> Lowered {
+        let scripts = Scripts::new(packages.iter().copied(), std::iter::empty());
+
+        lower_drawn(source.as_bytes(), "Shop", Some("App"), Side::Browser, &scripts)
+    }
+
+    fn text(lowered: &Lowered) -> String {
+        String::from_utf8_lossy(&lowered.text).into_owned()
+    }
+
+    #[test]
+    fn a_drawing_reaches_each_node_that_changes() {
+        let text = text(&drawn(
+            "@rendermode InteractiveWebAssembly\n<p class=@this.kind>Hello @this.name</p><button @onclick=@this.more>More</button>\n\n@code {\n    private string name = \"Ada\";\n}",
+            &[],
+        ));
+
+        for call in [
+            "Drawing.attribute(sharpB0, 0, 0, \"class\", `${this.kind}`);",
+            "Drawing.text(sharpB0, 1, 1, this.name);",
+            "Drawing.listen(sharpB0, 2, 2, \"click\", () => this.more());",
+        ] {
+            assert!(text.contains(call), "{call} is not in\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_property_read_twice_is_worked_out_once() {
+        let text = text(&drawn(
+            "<p>@this.found.count() of @this.found.count()</p><b @onclick=@(() => this.show(this.found))>@this.one</b>\n\n@code {\n    private List<int> found => this.all.filter(one => one > 2);\n    private int one => 1;\n}",
+            &[],
+        ));
+
+        assert!(text.contains("private List<int> sharpOnceFound() => this.sharpKeptFound ??= this.found;"), "{text}");
+        assert!(text.contains("this.sharpOnceFound().count()"), "{text}");
+        assert!(text.contains("() => this.show(this.found)"), "a handler reads it when it runs:\n{text}");
+        assert!(!text.contains("sharpOnceOne"), "it is read once:\n{text}");
+    }
+
+    #[test]
+    fn a_member_of_a_package_is_a_tag() {
+        let lowered = drawn(
+            "@import RadixUi.Tabs;\n<Tabs.Root defaultValue=\"one\"><Tabs.List></Tabs.List></Tabs.Root>",
+            &["radix-ui"],
+        );
+        let imports: Vec<&str> = lowered.tags.iter().map(|tag| tag.import.as_str()).collect();
+
+        assert!(lowered.errors.is_empty());
+        assert_eq!(imports, ["RadixUi.Tabs.List", "RadixUi.Tabs.Root"]);
+    }
+
+    #[test]
+    fn an_element_is_given_to_a_function() {
+        let text = text(&drawn("<canvas @attach=@this.chart></canvas>", &[]));
+
+        assert!(text.contains("import Sharp.Web.JsValue;"), "{text}");
+        assert!(text.contains("\"@attach\", () => { this.chart(Packages.argument<JsValue>(0)); });"), "{text}");
+    }
+
+    #[test]
+    fn a_view_a_function_gives_is_shown() {
+        let source = b"<Table cell=@((Row row) => new PriceCell(row: row)) />";
+
+        assert_eq!(shown_components(source), [b"Table".to_vec(), b"PriceCell".to_vec()]);
+    }
+
+    #[test]
+    fn a_page_says_first_that_it_runs_in_the_browser() {
+        assert!(runs_in_browser(b"@rendermode InteractiveWebAssembly\n<p>x</p>"));
+        assert!(runs_in_browser(b"@* app/Web/CartPage.sharphtml *@\n@rendermode InteractiveWebAssembly\n"));
+        assert!(!runs_in_browser(b"<p>@rendermode</p>"));
+    }
+
+    #[test]
+    fn an_await_asks_again_by_what_its_call_is_given() {
+        let text = text(&drawn(
+            "@await (const found = this.desk.search(this.text, 3)) {<p>@found</p>} loading {<i>Wait</i>} catch {<b>No</b>}",
+            &[],
+        ));
+
+        for part in [
+            "const sharpC1 = () => this.desk.search(this.text, 3);",
+            "sharpW1.next(Json.encode([this.text, 3]));",
+            ".failed) {",
+            ".came) {\n        const found = sharpW1.value;",
+        ] {
+            assert!(text.contains(part), "{part} is not in\n{text}");
+        }
+        assert!(
+            drawn("@await (this.desk.all()) {<p>x</p>}", &[])
+                .errors
+                .iter()
+                .any(|error| error.message.contains("names what a call gives"))
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_key_is_an_error() {
+        let lowered = drawn("@for (const row of this.rows) {<p>@row</p>}", &[]);
+
+        assert!(lowered.errors.iter().any(|error| error.message.contains("write `@key=@item.id`")));
     }
 }

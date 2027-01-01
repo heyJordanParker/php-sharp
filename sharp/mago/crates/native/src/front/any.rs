@@ -338,6 +338,17 @@ impl<'program> Front<'program, '_> {
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
             }
+            // An object of a generic class is one of the same type arguments.
+            Some(Concrete::Object(instance))
+                if iterable.is_none()
+                    && let Some(info) = self.info(body.tables, &instance)
+                    && let templates = &body.tables.templates
+                    && !templates
+                        .keys()
+                        .any(|key| *key != instance.class && inheritance::is_a(templates, key, &instance.class)) =>
+            {
+                (mir::Expression::IsOf(vec![info.id], value.clone()), Type::Object)
+            }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
                 let kind = found.kind();

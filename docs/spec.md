@@ -12556,16 +12556,133 @@ Write `@if`, `@for` and `@match` around markup.
 <ul><li>one</ul>   @* compile error: `<li>` is not closed: write `</li>` before `</ul>`. *@
 ```
 
-- **An `@on…` attribute is a compile error,** since the browser would run it and PHP# does not compile for the browser yet: `an event handler runs in the browser, which PHP# does not compile for yet (#2472)`.
+- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
+- **Every error points at the line and the column of the `.sharphtml` file.**
+
+### Pages that run in the browser
+
+Write `@rendermode InteractiveWebAssembly` as the first line of a page whose events PHP# answers.
+
+Such a page's code is compiled to WebAssembly, and the server still sends its HTML. The browser shows that HTML at once, loads the code, and the code takes over the elements that stand there. Every other page stays HTML alone, and links between both kinds load no whole page again. Each page is a route as any other: `HttpResponse.html(new OrdersPage(orders: orders))`.
+
+<!-- example page-in-the-browser
+namespace App.Web;
+
+internal struct Line
+{
+    public Line(internal int id { get; }, internal string name { get; }, internal int pieces { get; init; }) {}
+}
+-->
+```sharphtml
+@* app/Web/CartPage.sharphtml *@
+@rendermode InteractiveWebAssembly
+<h1>@this.pieces pieces</h1>
+<input placeholder="Search" @bind=@this.search />
+<ul>
+@for (const line of this.found) {
+  <li @key=@line.id>
+    @line.name: @line.pieces
+    <button @onclick=@(() => this.more(line))>More</button>
+  </li>
+}
+</ul>
+
+@code {
+    [Parameter] public List<Line> lines { get; init; }
+
+    private string search = "";
+
+    private int pieces => this.lines.sumOf(line => line.pieces);
+    private List<Line> found => this.lines.filter(line => line.name.contains(this.search));
+
+    private void more(Line line)
+    {
+        this.lines = this.lines.map(one => one.id == line.id ? one with { pieces: one.pieces + 1 } : one);
+    }
+}
+```
+
+- **A field of the page is its state,** and so is a parameter, which the page may set after it began with what the server gave. After each event the page is drawn again, and only what shows another value than before changes in the browser. A property the markup reads at several places is worked out once for each drawing.
+- **`@on…` takes the method or the lambda the event runs,** under the browser's name of the event: `@onclick`, `@oninput`, `@onsubmit`, `@onkeydown`. An `async` one goes on after each `await`, and the page is drawn again each time.
+- **`@bind` shows a member in a field and writes what is typed to it.** On a checkbox it is a `bool`.
+- **A row of an `@for` names its item with `@key`,** so a row that moves keeps its elements and what was typed in them. A row without one is a compile error.
+- **A component keeps its own state** for as long as it stands at its place, and takes new parameters with each drawing.
+- **A page with no such first line can't hold an `@on…`:** `an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line`. A component needs no such line: it runs where the page that shows it does.
+- **The browser has no files, no database and no process,** so code of a page that reaches one is a compile error that names the method. The page calls the server for it.
 
 <!-- example view-refused -->
 ```sharphtml
 @* app/Web/Button.sharphtml *@
-<button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, which PHP# does not compile for yet (#2472) *@
+<button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line *@
 ```
 
-- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
-- **Every error points at the line and the column of the `.sharphtml` file.**
+### Calls from a page to the server
+
+Implement `Remote` on a class, and `@inject` it in a page: each of its `async` methods that isn't private runs on the server.
+
+```text
+// app/Orders/OrderDesk.sharp
+public class OrderDesk : Remote
+{
+    public OrderDesk(private Orders orders) {}
+
+    internal async List<Order> search(string text) => await this.orders.named(text);
+
+    internal async void pay(int id) => await this.orders.pay(id);
+}
+
+@* app/Orders/OrdersPage.sharphtml *@
+@rendermode InteractiveWebAssembly
+@inject OrderDesk desk
+
+<input @bind=@this.text />
+@await (const orders = this.desk.search(this.text)) {
+  @for (const order of orders) {
+    <p @key=@order.id>@order.customer <button @onclick=@(() => this.desk.pay(order.id))>Paid</button></p>
+  }
+} loading {
+  <p>Loading the orders</p>
+} catch {
+  <p>The orders did not load.</p>
+}
+
+@code {
+    private string text = "";
+}
+
+// app/Web.sharp, where the server takes the calls
+new Routes(context).remote(this.desk)
+```
+
+- **A call is a `POST` with its values as JSON,** and each value is read as its parameter's type, as `Json.parse` reads it. What the method gives comes back the same way.
+- **`@await (const name = call)` shows what a call gives once it came,** its `loading` block before that, which is also what the server sends, and its `catch` block if the call fails. Both blocks may be left out. The browser's console shows what failed.
+- **An `@await` asks again when what it gives the call changes,** and after each other call of the page to the server, which may have changed the answer. What stands there stays until the new answer comes, and an answer to an older question is dropped.
+- **Only the methods of a class that implements `Remote` can be called,** and only once `remote` names its object in the routes. A page's code holds none of the class's own code.
+- **What the method throws reaches the page as an `IOException`.** So does a server that can't be reached.
+
+### Packages from npm and components of other frameworks
+
+Add a package with `sharp add npm:<name>`, and import it as a class.
+
+```text
+@rendermode InteractiveWebAssembly
+@import DateFns;
+@import ReactDayPicker.DayPicker;
+
+<DayPicker mode="single" selected=@this.day disabled=@((Date day) => DateFns.isWeekend(day)) onSelect=@this.pick />
+```
+
+- **A package's namespace is its name, each word with a capital:** `react-day-picker` is `ReactDayPicker`, `@stripe/stripe-js` is `Stripe.StripeJs`, and the part `swiper/react` is `Swiper.React`. An export is a member of it, and the default export is the import itself as a tag, and `default` as a function. `Tabs.Root` is the member `Root` of the export `Tabs`.
+- **A tag of a component takes the component's own names,** `onSelect` and not `@onselect`, and a function call takes the function's parameters. Both are checked against the package's TypeScript types: a wrong name, a wrong text or a missing value is a compile error.
+- **The app's own components stand in its folders** as `.tsx`, `.jsx`, `.svelte` or `.vue` files: `app/Orders/WeekChart.tsx` is `App.Orders.WeekChart`.
+- **What draws a framework's components is a package too.** `sharp add npm:<name>` adds the one a component needs.
+- **Markup between the tags is the component's content,** PHP#'s own elements with their handlers among it. Markup for another name says `slot="footer"`.
+- **`@bind` and `@bind:open` bind a member to a value a component changes,** as `<Dialog @bind:open=@this.open>` does through `onOpenChange`.
+- **A function that gives an element gives a view:** `itemContent=@((int index, Sale sale) => new SaleRow(sale: sale))`.
+- **`@attach` gives an element to a function,** once it stands in the page: `<canvas @attach=@((JsValue place) => this.chart(place))></canvas>`.
+- **What crosses is checked.** A text, a number, a `bool`, a list and an object with only data come as the type the code names. A `Date` of JavaScript's is a `Date` or an `Instant`. Any other value is a `JsValue`, whose `get`, `call` and `to<T>` read it. What a package throws is a `PackageException`.
+- **A package runs in the browser alone.** The server runs no JavaScript, so the first HTML leaves an empty place for a component.
+- **`sharp add shadcn:<name>` writes a component of shadcn's into `app/Components/Ui/`,** with what it imports and the theme in `app/Web.css`. It is the app's own file from then on.
 
 ## 34. `async`
 

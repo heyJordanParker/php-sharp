@@ -1278,6 +1278,18 @@ function pageStatus(int $call): int {}
 function pageAnswer(int $call): string {}
 
 /**
+ * Starts an `async` function that only reads what the page shows, and `pageChanges` counts the other calls of the page
+ * that reached the server and ended, each of which may have changed it.
+ *
+ * @template T
+ *
+ * @param T $run
+ */
+function pageRead(mixed $run): void {}
+
+function pageChanges(): int {}
+
+/**
  * Makes a node of a page the place of a package's component, gives it a value, and a function it may run.
  */
 function jsTag(int $block, int $cell, int $node, string $name): void {}

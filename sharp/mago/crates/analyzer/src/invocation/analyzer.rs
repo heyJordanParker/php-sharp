@@ -137,7 +137,7 @@ fn listens_to_a_page(codebase: &CodebaseMetadata, target: &InvocationTarget<'_>)
     codebase.get_class_like(*class).is_some_and(|class| {
         class.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View")
             || class.original_name.as_bytes() == b"Sharp\\Web\\Drawing"
-                && method.as_bytes().eq_ignore_ascii_case(b"listen")
+                && [&b"listen"[..], b"read", b"wait"].iter().any(|name| method.as_bytes().eq_ignore_ascii_case(name))
     })
 }
 

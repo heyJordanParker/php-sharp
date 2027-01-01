@@ -14429,7 +14429,7 @@ fn a_class_parses_as_a_struct_does() {
             "9:57 invalid-struct `total` is read twice in `Bill`: by the main constructor parameter `amount` and the property `total`.",
             "7:25 invalid-parse `Money.parse` is `static Result<Money, ParseError> parse(Any? value)`: the engine reads each `Money` through it.",
             "13:50 invalid-struct `Hook.parse` can't read `check`: `Function<bool(int)>` is a function.",
-            "15:56 invalid-struct `Drawing.parse` can't read `shape`: `Shape` is abstract.",
+            "15:56 invalid-struct `Demo.Drawing.parse` can't read `shape`: `Shape` is abstract.",
             "17:52 invalid-struct `Badge.parse` can't read `owner`: `Named` is an interface.",
             "19:56 invalid-struct `Receipt.parse` can't read `stamp`: `Stamp` is a plain PHP class.",
             "21:54 invalid-struct `Wallet.parse` can't read `money`: `Money` has no `parse` that reads a value.",

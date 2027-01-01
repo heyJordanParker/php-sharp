@@ -433,6 +433,16 @@ pub extern "C" fn sharp_page_fetched(_: i64) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_read(_: *const c_void, _: bool) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_changes() -> i64 {
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_status(_: i64) -> i64 {
     0
 }

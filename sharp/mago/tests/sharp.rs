@@ -975,7 +975,7 @@ fn a_view_refuses_an_event_handler() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("src/App/Button.sharphtml:1:"), "{errors:?}");
     assert!(
-        errors[0].contains("an event handler runs in the browser, which PHP# does not compile for yet (#2472)"),
+        errors[0].contains("an event handler runs in the browser, and no page that runs there shows this view"),
         "{errors:?}"
     );
 }

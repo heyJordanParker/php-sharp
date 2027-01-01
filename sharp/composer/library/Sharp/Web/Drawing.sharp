@@ -17,6 +17,7 @@ extern Internal.pageRow uses none;
 extern Internal.pageRowsEnd uses none;
 extern Internal.pageEvent uses none;
 extern Internal.pageRun uses none;
+extern Internal.pageRead uses none;
 
 // What the compiler draws a view that runs in the browser with. On the server each call writes the view's HTML. In the
 // browser a view draws itself again after each event, and a call reaches the page only where the value it is given is
@@ -66,6 +67,16 @@ public static class Drawing
         Internal.pageHold(block, cell, view);
 
         return view;
+    }
+
+    // What keeps the answers of `call`, which only names their type.
+    public static Waiting<T> wait<T>(int block, int cell, Function<Async<T>()> call) =>
+        Drawing.view(block, cell, () => new Waiting<T>());
+
+    // Starts an `async` function that only reads what the page shows.
+    public static void read<T>(T run)
+    {
+        Internal.pageRead(run);
     }
 
     public static int rows(int block, int cell, int node) => Internal.pageRows(block, cell, node);

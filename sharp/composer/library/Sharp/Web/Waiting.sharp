@@ -1,0 +1,49 @@
+namespace Sharp.Web;
+
+import Sharp.Internal;
+
+extern Internal.pageChanges uses none;
+
+// What an `@await` of a page waits for. It asks again once what it asks with changes, and after an event of the page
+// that reached the server, which may have changed the answer. The value that came last stands until the next one does.
+public class Waiting<T>
+{
+    public Waiting() {}
+
+    private string asked = "";
+    private int asks = 0;
+    private List<T> values = [];
+
+    public bool failed { get; private set; } = false;
+    public bool came => this.values.count() > 0;
+    public T value => this.values[0];
+
+    // The number of the question to ask now, or 0 where the answer to it is here or on its way.
+    public int next(string given)
+    {
+        const asked = `${Internal.pageChanges()} ${given}`;
+        if (asked == this.asked) {
+            return 0;
+        }
+        this.asked = asked;
+        this.asks += 1;
+
+        return this.asks;
+    }
+
+    // An answer that comes after a later question is no answer to it.
+    public void take(int question, T value)
+    {
+        if (question == this.asks) {
+            this.values = [value];
+            this.failed = false;
+        }
+    }
+
+    public void fail(int question)
+    {
+        if (question == this.asks) {
+            this.failed = true;
+        }
+    }
+}

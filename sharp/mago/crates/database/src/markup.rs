@@ -133,6 +133,15 @@ enum Node {
     For { at: usize, header: Range, body: Vec<Node> },
     /// `@match`, with its subject and each arm's pattern and block.
     Match { at: usize, subject: Range, arms: Vec<(Range, Vec<Node>)> },
+    /// `@await`, with the name its call's value takes, the call, and what shows once it came, before, and if it failed.
+    Await {
+        at: usize,
+        name: Range,
+        call: Range,
+        body: Vec<Node>,
+        loading: Option<Vec<Node>>,
+        failed: Option<Vec<Node>>,
+    },
     /// A tag, an HTML element or, when its name starts with a capital letter, a component.
     Element(Element),
     /// The `@code { }` block, its members.
@@ -302,12 +311,13 @@ impl Parser<'_> {
             b"if" => self.if_block(at, word_end, open).map(|node| vec![node]),
             b"for" => self.for_block(at, word_end, open).map(|node| vec![node]),
             b"match" => self.match_block(at, word_end, open).map(|node| vec![node]),
+            b"await" => self.await_block(at, word_end, open).map(|node| vec![node]),
             b"code" => self.code_block(at, word_end).map(|node| vec![node]),
             b"rendermode" => {
                 let end = find(self.source, word_end, b"\n").unwrap_or(self.source.len());
                 self.position = end;
                 let mode = self.source[word_end..end].trim_ascii();
-                if mode != b"InteractiveWebAssembly" || !self.source[..at].trim_ascii().is_empty() {
+                if mode != b"InteractiveWebAssembly" || !drawn::after_comments(&self.source[..at]).is_empty() {
                     let message = "`@rendermode InteractiveWebAssembly` is the first line of a view that runs in the browser, and there is no other mode.";
                     return Some(vec![Node::Problem { at, message: message.into() }]);
                 }
@@ -506,6 +516,41 @@ impl Parser<'_> {
         }
 
         Some(Node::If { at, branches, otherwise })
+    }
+
+    fn await_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let (start, end) = self.parenthesized(at, "await")?;
+        let header = &self.source[start..end];
+        let named = header.strip_prefix(b"const ").and_then(|rest| {
+            let length = rest.iter().take_while(|&&byte| is_name_part(byte)).count();
+            let call = rest[length..].trim_ascii_start().strip_prefix(b"=")?.trim_ascii_start();
+
+            (length > 0 && call.trim_ascii_end().ends_with(b")")).then(|| (length, call.len()))
+        });
+        let body = self.block(at, "await", open)?;
+        let loading = self.follows(b"loading").then(|| self.block(at, "loading", open)).flatten();
+        let failed = self.follows(b"catch").then(|| self.block(at, "catch", open)).flatten();
+        let Some((length, call)) = named else {
+            self.problems.push((
+                at,
+                "`@await` names what a call gives, as `@await (const orders = this.desk.list()) { … }`.".into(),
+            ));
+            return None;
+        };
+        let name = (start + 6, start + 6 + length);
+
+        Some(Node::Await { at, name, call: (end - call, end), body, loading, failed })
+    }
+
+    /// Goes past the word where it stands next, and says whether it did.
+    fn follows(&mut self, word: &[u8]) -> bool {
+        let before = self.position;
+        self.skip_whitespace();
+        let here = self.starts_with(word) && !self.peek(word.len()).is_some_and(is_name_part);
+        self.position = if here { self.position + word.len() } else { before };
+
+        here
     }
 
     fn for_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
@@ -1031,6 +1076,7 @@ impl<'source> Emitter<'source> {
                 }
                 self.scaffold(*at, "        }\n");
             }
+            Node::Await { at, .. } => self.error(*at, only_in_browser("@await")),
             Node::Element(element) => self.element(element, builder),
             Node::Code(_) | Node::Import(_) | Node::Inject { .. } | Node::RenderMode => {}
             Node::Problem { at, message } => self.error(*at, message.clone()),
@@ -1069,8 +1115,11 @@ impl<'source> Emitter<'source> {
         let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
         let at = attribute.name.0;
 
-        if name.starts_with("@on") {
-            self.error(at, EVENT_HANDLER.into());
+        if name == "@key" {
+            return;
+        }
+        if name.starts_with('@') {
+            self.error(at, only_in_browser(&name));
             return;
         }
 
@@ -1139,8 +1188,11 @@ impl<'source> Emitter<'source> {
         let mut first = true;
         for attribute in &element.attributes {
             let argument = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
-            if argument.starts_with("@on") {
-                self.error(attribute.name.0, EVENT_HANDLER.into());
+            if argument == "@key" {
+                continue;
+            }
+            if argument.starts_with('@') {
+                self.error(attribute.name.0, only_in_browser(&argument));
                 continue;
             }
             if !first {
@@ -1167,7 +1219,14 @@ impl<'source> Emitter<'source> {
     }
 }
 
-const EVENT_HANDLER: &str = "an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line";
+/// What is wrong with an attribute that only a page in the browser answers, in a view none of those shows.
+fn only_in_browser(attribute: &str) -> String {
+    let what = if attribute.starts_with("@on") { "an event handler".to_owned() } else { format!("`{attribute}`") };
+
+    format!(
+        "{what} runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line"
+    )
+}
 
 fn capitalized(name: &str) -> String {
     let mut characters = name.chars();
