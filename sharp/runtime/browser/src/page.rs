@@ -183,6 +183,7 @@ thread_local! {
     static TASKS: RefCell<Vec<Task>> = const { RefCell::new(Vec::new()) };
     /// What draws the page.
     static DRAW: RefCell<Option<Reference>> = const { RefCell::new(None) };
+    static PARTS: RefCell<Vec<Part>> = const { RefCell::new(Vec::new()) };
     static ROOT: Kept<*mut Block> = const { Kept::new(std::ptr::null_mut()) };
     /// The soonest time a paused call asked for, in milliseconds.
     static SOONEST: Kept<f64> = const { Kept::new(f64::INFINITY) };
@@ -411,6 +412,62 @@ pub unsafe extern "C" fn sharp_js_give(at: i64, cell: i64, node: i64, name: Manu
     }
 }
 
+/// What a function of the page's drew for JavaScript, which stands where a component of a package puts it.
+struct Part {
+    /// The place of the node the part's block goes before, which is the number JavaScript knows the part by.
+    end: u32,
+    block: Box<Block>,
+    draw: Option<Reference>,
+}
+
+/// What [`sharp_page_forget`] finds in the number of a part.
+const PART: u32 = 1 << 31;
+
+#[link(wasm_import_module = "sharp")]
+unsafe extern "C" {
+    /// Makes the element a part stands in, as what the function that runs now gives, and gives the place of its end.
+    safe fn part() -> u32;
+}
+
+/// Starts a part, and gives its block.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_part() -> i64 {
+    let end = part();
+    let mut made = Part { end, block: Box::new(Block::new(end)), draw: None };
+    let number = numbered(&mut made.block);
+    PARTS.with_borrow_mut(|parts| parts.push(made));
+
+    number
+}
+
+/// Draws the part that was started last, whose block `at` is, now and with each drawing of the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_draw(at: i64, draw: ManuallyDrop<Reference>) {
+    // It was started right before.
+    PARTS.with_borrow_mut(|parts| {
+        if let Some(part) = parts.last_mut() {
+            part.draw = Some(Reference::clone(&draw));
+        }
+    });
+    run(&draw, false);
+    sharp_page_place(at);
+}
+
+/// Draws what stands in the components of packages again.
+fn redraw_parts() {
+    let drawn = PARTS.with_borrow_mut(|parts| {
+        let drawn = parts.iter_mut().map(|part| (numbered(&mut part.block), part.draw.clone()));
+
+        drawn.collect::<Vec<_>>()
+    });
+    for (block, draw) in drawn {
+        if let Some(draw) = draw {
+            run(&draw, false);
+            sharp_page_place(block);
+        }
+    }
+}
+
 /// Gives the component at the node a function that runs `run`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_js_hear(
@@ -436,9 +493,20 @@ pub extern "C" fn sharp_js_function(run: ManuallyDrop<Reference>, waits: bool) -
     HANDLERS.with_borrow_mut(|handlers| handlers.add(Handler { run: Reference::clone(&run), waits })).into()
 }
 
-/// Forgets a function [`sharp_js_function`] kept, which JavaScript can't reach any more.
+/// Forgets a function [`sharp_js_function`] kept, or a part, which JavaScript can't reach any more.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_forget(number: u32) {
+    if number & PART != 0 {
+        let gone = PARTS.with_borrow_mut(|parts| {
+            let place = parts.iter().position(|part| part.end == number & !PART)?;
+
+            Some(parts.swap_remove(place))
+        });
+        if let Some(part) = gone {
+            part.block.close(true);
+        }
+        return;
+    }
     let held = HANDLERS.with_borrow_mut(|handlers| handlers.take(number));
     drop(held);
 }
@@ -804,6 +872,9 @@ pub extern "C" fn sharp_page_run(draw: ManuallyDrop<Reference>) {
     }
     // What the page before this one waits for changes only that page.
     drop(TASKS.take());
+    for part in PARTS.take() {
+        part.block.close(false);
+    }
     DRAW.set(Some(Reference::clone(&draw)));
     redraw();
     sharp_page_place(0);
@@ -814,6 +885,7 @@ fn redraw() {
     if let Some(draw) = draw {
         run(&draw, false);
     }
+    redraw_parts();
 }
 
 /// Goes on with what waits, draws the page again, and asks the browser for the next turn a wait needs.

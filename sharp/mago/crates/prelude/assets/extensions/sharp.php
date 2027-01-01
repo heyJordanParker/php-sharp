@@ -1297,6 +1297,17 @@ function jsHear(int $block, int $cell, int $node, string $name, mixed $run): voi
 function jsFunction(mixed $run): int {}
 
 /**
+ * Starts what a function of the page's draws for JavaScript, and draws it.
+ */
+function jsPart(): int {}
+
+/**
+ * @template TDraw
+ * @param TDraw $draw
+ */
+function jsDraw(int $block, mixed $draw): void {}
+
+/**
  * Reads or calls a value of JavaScript's, as `how` says, and `jsThrew` gives what that threw.
  */
 function jsReach(mixed $target, string $name, mixed $given, int $how): mixed {}

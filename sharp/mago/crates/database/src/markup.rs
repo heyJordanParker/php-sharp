@@ -1157,7 +1157,7 @@ impl<'source> Emitter<'source> {
     }
 }
 
-const EVENT_HANDLER: &str = "an event handler runs in the browser, which PHP# does not compile for yet (#2472)";
+const EVENT_HANDLER: &str = "an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line";
 
 fn capitalized(name: &str) -> String {
     let mut characters = name.chars();

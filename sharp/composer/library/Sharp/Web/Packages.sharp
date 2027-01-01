@@ -6,6 +6,8 @@ import Sharp.Internal.Encoded;
 extern Internal.jsTag uses none;
 extern Internal.jsGive uses none;
 extern Internal.jsHear uses none;
+extern Internal.jsPart uses none;
+extern Internal.jsDraw uses none;
 
 // What the classes `sharp` writes for the packages an app lists are made with.
 public static class Packages
@@ -43,6 +45,16 @@ public static class Packages
     public static void answer<T>([Encoded] T value)
     {
         JsValue.reach(null, "", [value], 14);
+    }
+
+    // As `answer`, with what the page draws in a block of its own. It stands in the page for as long as JavaScript keeps
+    // it there.
+    public static int part() => Internal.jsPart();
+
+    // Draws the block, now and each time the page is drawn.
+    public static void draw<T>(int block, T draw)
+    {
+        Internal.jsDraw(block, draw);
     }
 
     // The values a function is called with, whose last ones are a list.

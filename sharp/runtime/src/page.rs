@@ -453,6 +453,14 @@ pub extern "C" fn sharp_js_give(_: i64, _: i64, _: i64, _: ManuallyDrop<Text>, _
 pub extern "C" fn sharp_js_hear(_: i64, _: i64, _: i64, _: ManuallyDrop<Text>, _: ManuallyDrop<Reference>, _: bool) {}
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_part() -> i64 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_js_draw(_: i64, _: ManuallyDrop<Reference>) {}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_js_function(_: ManuallyDrop<Reference>, _: bool) -> i64 {
     0
 }

@@ -229,13 +229,20 @@ pub fn is_drawn(source: &[u8]) -> bool {
     runs_in_browser(source) || source.windows(b"</head>".len()).any(|word| word == b"</head>")
 }
 
-/// The short name of each component the view shows.
+/// The short name of each component the view shows: by a tag, or as what a function gives a component to draw.
 #[must_use]
 pub fn shown_components(source: &[u8]) -> Vec<Vec<u8>> {
-    let tags = source.windows(2).enumerate().filter(|(_, pair)| pair[0] == b'<' && pair[1].is_ascii_uppercase());
+    let named = |before: &'static [u8]| {
+        let places = source.windows(before.len() + 1).enumerate().filter(move |(_, word)| {
+            word.starts_with(before) && word.last().is_some_and(u8::is_ascii_uppercase)
+        });
 
-    tags.map(|(at, _)| source[at + 1..].iter().copied().take_while(|&byte| super::is_name_part(byte)).collect())
-        .collect()
+        places.map(move |(at, _)| {
+            source[at + before.len()..].iter().copied().take_while(|&byte| super::is_name_part(byte)).collect()
+        })
+    };
+
+    named(b"<").chain(named(b"new ")).collect()
 }
 
 /// The tags of components of JavaScript's in the view, which `scripts` says the imports of.

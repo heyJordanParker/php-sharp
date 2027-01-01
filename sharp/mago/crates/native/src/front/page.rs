@@ -48,6 +48,7 @@ impl Front<'_, '_> {
             b"jsTag" => Some(("sharp_js_tag", Type::Bool, &[INT, INT, INT, TEXT])),
             b"jsGive" => Some(("sharp_js_give", Type::Bool, &[INT, INT, INT, TEXT, Type::Mixed])),
             b"jsReach" => Some(("sharp_js_reach", Type::Mixed, &[Type::Mixed, TEXT, Type::Mixed, INT])),
+            b"jsPart" => Some(("sharp_js_part", INT, &[])),
             b"jsThrew" => Some(("sharp_js_threw", TEXT, &[])),
             b"pageEvent" => Some(("sharp_page_event_text", TEXT, &[TEXT])),
             _ => None,
@@ -137,6 +138,13 @@ impl Front<'_, '_> {
                 values.push(self.expression_as(body, view, Some(Type::Object))?);
 
                 mir::Expression::Runtime("sharp_page_hold", Type::Bool, values)
+            }
+            (b"jsDraw", [block, draw]) => {
+                let kind = self.type_of(body, draw)?;
+                let mut values = ints(body, &[block])?;
+                values.push(self.expression_as(body, draw, Some(kind))?);
+
+                mir::Expression::Runtime("sharp_js_draw", Type::Bool, values)
             }
             (b"pageRun", [draw]) => {
                 let kind = self.type_of(body, draw)?;

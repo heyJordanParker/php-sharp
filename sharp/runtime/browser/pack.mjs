@@ -215,7 +215,7 @@ const declare = async () => {
   const write = (path, name, lines) => {
     const parts = path.split('.')
     const namespace = parts.slice(0, -1).join('.')
-    const imports = ['Sharp.Text.Html', 'Sharp.Text.View', 'Sharp.Web.Drawing', 'Sharp.Web.JsValue', 'Sharp.Web.Packages']
+    const imports = ['Sharp.Text.Component', 'Sharp.Text.Html', 'Sharp.Text.View', 'Sharp.Web.Drawing', 'Sharp.Web.JsValue', 'Sharp.Web.Packages']
       .filter((one) => lines.some((line) => new RegExp(`\\b${one.split('.').at(-1)}\\b`).test(line)))
     outputs[`${[...parts.slice(0, -1), name].join('/')}.sharp`] =
       `${namespace ? `namespace ${namespace};\n\n` : ''}${imports.map((one) => `import ${one};\n`).join('')}\n${lines.join('\n')}\n`
@@ -235,6 +235,15 @@ const declare = async () => {
       read.push(`Packages.${nothing ? 'optional' : 'argument'}<${one}>(${at})`)
     }
     const gives = signature ? kinds(checker.getReturnTypeOfSignature(signature)) : undefined
+    // An element of the framework's is what a view of the app draws.
+    const element = signature && flat(checker.getReturnTypeOfSignature(signature)).some((one) => one.getProperty('props') && one.getProperty('type') && one.getProperty('key'))
+    if (element) {
+      const held = read.map((one, at) => `const taken${at} = ${one}; `).join('')
+      return {
+        type: `Function<Component(${taken.join(', ')})>`,
+        run: `() => { ${held}const part = Packages.part(); Packages.draw(part, () => { Drawing.open(part, "<!--\\u{1}2-->", 1, 1); ${local}(${read.map((_, at) => `taken${at}`).join(', ')}).render().drawAt(part, 0, 0); }); }`,
+      }
+    }
     const nothing = !gives || gives.none || gives.names.has('other') && gives.some.some((one) => one.flags & ts.TypeFlags.Any)
       || flat(checker.getReturnTypeOfSignature(signature)).some((one) => one.flags & (ts.TypeFlags.Void | ts.TypeFlags.Any))
     const answer = nothing ? 'void' : optional(scalar(gives) ?? fresh(), gives.empty)

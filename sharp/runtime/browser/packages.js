@@ -4,7 +4,7 @@
 const NULL = 0, FALSE = 1, TRUE = 2, NUMBER = 3, TEXT = 4, LIST = 5, OBJECT = 6, HELD = 7, DAY = 8, MOMENT = 9, THROWN = 10
 // What `reach` does with a value, as JsValue.sharp numbers them.
 const GET = 0, CALL = 1, MAKE = 2, SET = 3, PACKAGE = 4, WHOLE = 5, AS_DAY = 6, KEEP = 7, GLOBAL = 8, SETTLE = 9,
-  SETTLED = 10, FUNCTION = 11, TELL = 12, ARGUMENT = 13, ANSWER = 14, CHANGED = 15
+  PART = 1 << 31, SETTLED = 10, FUNCTION = 11, TELL = 12, ARGUMENT = 13, ANSWER = 14, CHANGED = 15
 
 export const packages = (app) => (page) => {
   const { nodes, text, view, hold, write } = page
@@ -104,6 +104,7 @@ export const packages = (app) => (page) => {
     call = { given, gives: undefined, void: true }
     try {
       page.exports().sharp_page_call(number)
+      if (call.gives?.drawn) return call.gives
       // A function that works a value out is called while its component draws, so what it changed shows after that.
       if (call.void && !drawing) redrawn()
       else if (!later) { later = true; queueMicrotask(redrawn) }
@@ -150,6 +151,42 @@ export const packages = (app) => (page) => {
       }
       case ANSWER: call.gives = given[0]; call.void = false; return
       default: return given[0]
+    }
+  }
+
+  // What the page draws where a function of its stands for an element, as a table's cell. The same call gives the same
+  // one again, so what stands in it stays.
+  const drawn = new Set()
+  let turn = null
+  const shown = (number, held, tag, given) => {
+    if (!turn) { turn = {}; queueMicrotask(() => { turn = null }) }
+    const same = held.get(given[0]) ?? []
+    let box = same.find((one) => one.turn !== turn && one.given.length === given.length && one.given.every((value, at) => Object.is(value, given[at])))
+    if (!box) {
+      box = called(number, given)
+      if (!box?.drawn) return box
+      box.given = given
+      box.held = held
+      held.set(given[0], [...same, box])
+      drawn.add(box)
+    }
+    box.turn = turn
+    box.used = performance.now()
+    const at = part(box)
+    return ready.get(app.components[tag.name].by).jsx('sharp-part', { at }, `p${at}`)
+  }
+  // A component may show what it asked for a while later.
+  const sweep = () => {
+    for (const box of drawn) {
+      if (parts.get(box.place)?.now?.isConnected || performance.now() - box.used < 1000) continue
+      drawn.delete(box)
+      parts.delete(box.place)
+      const same = box.held.get(box.given[0]).filter((one) => one !== box)
+      if (same.length) box.held.set(box.given[0], same)
+      else box.held.delete(box.given[0])
+      page.exports().sharp_page_forget((box.end | PART) >>> 0)
+      nodes[box.end] = null
+      ;(page.free[1] ??= []).push(box.end)
     }
   }
 
@@ -274,6 +311,7 @@ export const packages = (app) => (page) => {
       else if (framework(tag)) { changed.delete(tag); roots.add(root(tag)) }
       for (const tag of roots) if (!draw(tag)) changed.add(tag)
     }
+    if (drawn.size) sweep()
   }
   const touch = (node) => {
     for (; node && node.nodeType === 1; node = node.parentNode) {
@@ -329,8 +367,18 @@ export const packages = (app) => (page) => {
       },
       hear(at, name, length, number) {
         const { tag } = nodes[at]
-        tag.props[text(name, length)] = (...given) => tag.gone ? undefined : called(number, given)
+        const held = new Map()
+        tag.props[text(name, length)] = (...given) => tag.gone ? undefined : shown(number, held, tag, given)
         changed.add(tag)
+      },
+      part() {
+        const box = document.createElement('sharp-box'), end = box.appendChild(document.createTextNode(''))
+        box.drawn = true
+        box.end = page.take(1)
+        nodes[box.end] = end
+        call.gives = box
+        call.void = false
+        return box.end
       },
     },
   }

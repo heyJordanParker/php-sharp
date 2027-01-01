@@ -322,7 +322,7 @@ export async function start(source, root = document, more = {}) {
     },
   }
   const extra = more.packages?.({
-    nodes, text, decode, view,
+    nodes, text, decode, view, take, free,
     write: (value) => writer.encode(value),
     hold: (bytes) => (held = bytes).length,
     exports: () => page,
