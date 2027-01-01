@@ -1443,8 +1443,7 @@ mod text {
             parts,
             std::iter::repeat_with(|| {
                 let rest = &text[from..];
-                let found = near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest));
-                let length = found.unwrap_or(rest.len());
+                let length = first_of(byte, rest).unwrap_or(rest.len());
                 from += length + 1;
 
                 Text::cut(rest, length)
@@ -1498,7 +1497,7 @@ mod text {
     #[inline]
     fn found(delimiter: &[u8], rest: &[u8]) -> Option<usize> {
         match *delimiter {
-            [byte] => near(byte, rest).unwrap_or_else(|| memchr::memchr(byte, rest)),
+            [byte] => first_of(byte, rest),
             _ => memchr::memmem::find(rest, delimiter),
         }
     }
@@ -1517,16 +1516,85 @@ mod text {
         cut(place, rest, found(&delimiter, rest).map(|at| (at, delimiter.len())), last.as_deref())
     }
 
-    /// Where the byte is, when it is one of the first 8. The parts of a text are mostly short, and a search of a long
-    /// one takes longer to start.
+    /// As [`sharp_text_next_part`], as a text that lies in the caller's room and names the bytes where they are.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_part_cut(
+        room: &mut std::mem::MaybeUninit<value::CutRoom>,
+        place: &mut i64,
+        text: Taken,
+        delimiter: Taken,
+    ) {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+
+        lay(room, place, rest, found(&delimiter, rest).map(|at| (at, delimiter.len())));
+    }
+
+    /// As [`sharp_text_next_line`], as a text that lies in the caller's room and names the bytes where they are.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_next_line_cut(
+        room: &mut std::mem::MaybeUninit<value::CutRoom>,
+        place: &mut i64,
+        text: Taken,
+    ) {
+        let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
+
+        lay(room, place, rest, line_end(rest));
+    }
+
+    /// Where the first line of `rest` ends and how long what ends it is.
+    fn line_end(rest: &[u8]) -> Option<(usize, usize)> {
+        let found = memchr::memchr2(b'\n', b'\r', rest);
+
+        found.map(|at| (at, 1 + usize::from(rest[at..].starts_with(b"\r\n"))))
+    }
+
+    /// As [`cut`], into the caller's room.
+    fn lay(
+        room: &mut std::mem::MaybeUninit<value::CutRoom>,
+        place: &mut i64,
+        rest: &[u8],
+        found: Option<(usize, usize)>,
+    ) {
+        let part = match found {
+            Some((at, length)) => {
+                *place += (at + length) as i64;
+
+                &rest[..at]
+            }
+            None => {
+                *place = -1;
+
+                rest
+            }
+        };
+        value::lay_part(room, part, 0);
+    }
+
+    /// Where the byte first is in the text.
     #[inline]
-    fn near(byte: u8, rest: &[u8]) -> Option<Option<usize>> {
+    fn first_of(byte: u8, rest: &[u8]) -> Option<usize> {
+        match rest.first_chunk() {
+            Some(whole) => near(byte, value::word(*whole)).or_else(|| memchr::memchr(byte, rest)),
+            None => near_end(byte, rest),
+        }
+    }
+
+    /// Where the byte is among the first 8. The parts of a text are mostly short, and a search of a long one takes
+    /// longer to start.
+    #[inline]
+    fn near(byte: u8, word: u64) -> Option<usize> {
         const ONES: u64 = 0x0101_0101_0101_0101;
 
-        let first = value::word(*rest.first_chunk()?) ^ (ONES * u64::from(byte));
+        let first = word ^ (ONES * u64::from(byte));
         let found = first.wrapping_sub(ONES) & !first & (ONES << 7);
 
-        (found != 0).then(|| Some(found.trailing_zeros() as usize / 8))
+        (found != 0).then(|| found.trailing_zeros() as usize / 8)
+    }
+
+    /// As [`near`], of a text that ends before its 8th byte.
+    #[inline(never)]
+    fn near_end(byte: u8, rest: &[u8]) -> Option<usize> {
+        near(byte, value::word_of(rest, 0)).filter(|&at| at < rest.len())
     }
 
     /// The line of the text from `place`, and moves the place past where it ends, or below 0 at the end. `last` is the
@@ -1534,13 +1602,13 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_text_next_line(place: &mut i64, text: Taken, last: Option<Taken>) -> Text {
         let rest = text.get(usize::try_from(*place).unwrap_or(usize::MAX)..).unwrap_or_default();
-        let found = memchr::memchr2(b'\n', b'\r', rest);
 
-        cut(place, rest, found.map(|at| (at, 1 + usize::from(rest[at..].starts_with(b"\r\n")))), last.as_deref())
+        cut(place, rest, line_end(rest), last.as_deref())
     }
 
     /// The bytes of `rest` before what was found, which gives where it is and its length, with `place` moved past both.
     /// The memory of `last` goes to it where nothing else holds that.
+    #[inline]
     fn cut(place: &mut i64, rest: &[u8], found: Option<(usize, usize)>, last: Option<&Text>) -> Text {
         let Some((at, length)) = found else {
             *place = -1;

@@ -10,6 +10,7 @@ use inkwell::AddressSpace;
 use inkwell::IntPredicate;
 use inkwell::basic_block::BasicBlock;
 use inkwell::types::BasicType;
+use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
@@ -27,6 +28,7 @@ use super::borrow::without_site;
 use super::layouts;
 use super::lettered;
 use super::loops::Turns;
+use super::parts;
 use super::signs;
 use super::value_type;
 use crate::mir::Binary;
@@ -1824,6 +1826,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.site = outer;
 
             return value;
+        }
+        if let Expression::Mutate(symbol, place, given, _) = part
+            && let Some((_, cuts)) = parts::NEXT.iter().find(|(next, _)| next == symbol)
+            && let Some((_, given)) = given.split_last()
+        {
+            let (_, slot) = self.place(place, &[])?;
+            let room = self.room(self.context.i64_type().array_type(CUT_WORDS).into())?;
+            let mut passed: Vec<BasicValueEnum<'context>> = vec![room.into(), slot.into()];
+            for given in given {
+                passed.push(self.borrowed(given)?);
+            }
+            let function = self.letter_function(cuts, &passed, None);
+            let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
+            self.builder.build_call(function, &passed, "")?;
+
+            return Ok(room.into());
         }
 
         let (value, lent) = self.read_beside(part, &[])?;

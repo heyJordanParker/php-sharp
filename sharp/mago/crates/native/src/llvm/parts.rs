@@ -24,7 +24,7 @@ use crate::mir::Type;
 
 /// The functions of sharp/runtime that only read the texts they are given, beside those of [`super::READS_BYTES`]. A
 /// text they give is none of those, nor names the bytes of one.
-const READS: [&str; 11] = [
+const READS: [&str; 14] = [
     letters::BYTE,
     letters::FIRST_POINT,
     letters::NEXT,
@@ -36,7 +36,24 @@ const READS: [&str; 11] = [
     "sharp_mb_substr",
     "sharp_mb_trim",
     "sharp_text_characters_from",
+    "sharp_text_kept",
+    "sharp_text_next_line",
+    "sharp_text_next_part",
 ];
+
+/// The functions that give one part of a text after another, and the one of each that lays it in the function's room.
+/// The first takes the part before it last, whose memory can go to the next.
+pub(super) const NEXT: [(&str, &str); 2] =
+    [("sharp_text_next_part", "sharp_text_next_part_cut"), ("sharp_text_next_line", "sharp_text_next_line_cut")];
+
+/// The text that a value is a part of.
+fn part_of<'body>(value: &'body Expression, program: &Program) -> Option<&'body Expression> {
+    match without_site(value) {
+        Expression::Call(called, values) if letters::is_substring(&program.functions[called.0]) => values.first(),
+        Expression::Mutate(symbol, _, values, _) if NEXT.iter().any(|(next, _)| next == symbol) => values.first(),
+        _ => None,
+    }
+}
 
 /// Which parameters of each function hold a text that the function only reads.
 pub(super) struct Reads(Vec<Vec<bool>>);
@@ -82,9 +99,7 @@ impl Reads {
             for (at, statement) in list.iter().enumerate() {
                 if let Statement::Set(local, value) = statement
                     && local.0 >= function.parameters
-                    && let Expression::Call(called, values) = without_site(value)
-                    && letters::is_substring(&program.functions[called.0])
-                    && let Some(Expression::Local(of)) = values.first().map(without_site)
+                    && let Some(Expression::Local(of)) = part_of(value, program).map(without_site)
                     && named.reads_only(*local)
                     && (!lender.local(*of) || (of.0 < function.parameters && lender.is_fixed(*of)))
                     && !lender.local(*local)
@@ -127,7 +142,8 @@ fn stays_until_read(statements: &[Statement], local: Local, of: Local, count: us
                 each_named(node, &mut |named| found += usize::from(named == local));
             }
         });
-        if at == 0 && found != 1 {
+        // The part before may be named where the next one is cut.
+        if at == 0 && !(1..=2).contains(&found) {
             return false;
         }
         if found > before {
@@ -167,7 +183,8 @@ impl Named {
             Node::Statement(Statement::End(_)) => return,
             // One write, of the part itself.
             Node::Statement(Statement::Set(local, value))
-                if local.0 >= self.parameters && matches!(without_site(value), Expression::Call(..)) =>
+                if local.0 >= self.parameters
+                    && matches!(without_site(value), Expression::Call(..) | Expression::Mutate(..)) =>
             {
                 *self.read.entry(*local).or_default() += 1;
             }

@@ -2253,15 +2253,20 @@ fn cut_longer(room: &mut std::mem::MaybeUninit<CutRoom>, of: &Text, start: u64, 
     if start > stop || stop > of.len() as u64 || !of.is_ascii() {
         return false;
     }
-    let part = &of[start as usize..stop as usize];
+    // Its bytes are ASCII, as the whole text's are.
+    lay_part(room, &of[start as usize..stop as usize], ASCII);
+
+    true
+}
+
+/// Writes the part of a text into the caller's room as a text no holder frees. Its bytes, of which `checked` says what
+/// they are, or 0 where that is not known, stay where they are.
+pub(crate) fn lay_part(room: &mut std::mem::MaybeUninit<CutRoom>, part: &[u8], checked: u64) {
     if part.len() <= UNKEPT {
         lay_cut(room, &INLINE, None, part.len(), (word_of(part, 0), word_of(part, WORD)));
     } else {
-        // Its bytes are ASCII, as the whole text's are.
-        lay_cut(room, &CUT, Some(NonNull::from(part).cast()), part.len(), (ASCII, 0));
+        lay_cut(room, &CUT, Some(NonNull::from(part).cast()), part.len(), (checked, 0));
     }
-
-    true
 }
 
 /// Writes a text of the length into the room, whose bytes are where `start` says, or else the two words after it.
@@ -2892,13 +2897,26 @@ impl<T: Element> List<T> {
         }
     }
 
+    /// Has the list become a copy, which no other holder reads.
+    #[cold]
+    #[inline(never)]
+    fn part(&mut self)
+    where
+        T: Clone,
+    {
+        // The one empty list that many hold becomes one whose first elements lie in its own object.
+        let room = if self.is_empty() { Self::with_room(LEAST_ROOM, BESIDE) } else { None };
+        *self = room.unwrap_or_else(|| Self::copy_of(self));
+    }
+
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
+    #[inline]
     fn own(&mut self) -> &mut Elements<T>
     where
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::copy_of(self)));
+            self.part();
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
@@ -2910,13 +2928,6 @@ impl<T: Element> List<T> {
         T: Clone,
     {
         let leads = T::COUNTS && element.leads();
-        // The one empty list that many hold becomes one whose first elements lie in its own object.
-        if self.holders() > 1
-            && self.is_empty()
-            && let Some(list) = Self::with_room(LEAST_ROOM, BESIDE)
-        {
-            *self = list;
-        }
         self.own().push(element);
         if leads && self.is_green() {
             self.lead();
