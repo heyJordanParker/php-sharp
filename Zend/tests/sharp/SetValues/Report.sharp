@@ -97,13 +97,13 @@ public class Report
     public static bool badgeHolds(Badge badge) => match (badge) {
             Badge.Marked(Set<string> tags) => Report.holdsTags(tags),
             Badge.Counted(Map<string, int> counts) => Report.holdsCounts(counts),
-            Badge.Nested(List<Set<int>> rows) => Report.holdsRow(rows[0]),
+            Badge.Nested(List<Set<int>> rows) => Report.holdsRow(rows.getOrNull(0)),
             Badge.Blank => false,
         };
 
-    public static bool rowsHold(Rows e) => Report.holdsRow(e.rows[0]);
+    public static bool rowsHold(Rows e) => Report.holdsRow(e.rows.getOrNull(0));
 
-    public static bool gridHolds(Grid grid) => Report.holdsRow(grid.rows[0]);
+    public static bool gridHolds(Grid grid) => Report.holdsRow(grid.rows.getOrNull(0));
 
     public static string rowsOf(Rows e)
     {

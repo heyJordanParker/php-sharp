@@ -96,8 +96,8 @@ public static class Report
             reads.has(Report.property(typeof(Account), "note")),
             parameters.count(),
             typeof(Account).constructor() == typeof(Account).constructor(),
-            tuple[0] == typeof([string name, bool done]).tupleElements()[0],
-            tuple[0] == tuple[1],
+            tuple.getOrNull(0) == typeof([string name, bool done]).tupleElements().getOrNull(0),
+            tuple.getOrNull(0) == tuple.getOrNull(1),
         ];
     }
 

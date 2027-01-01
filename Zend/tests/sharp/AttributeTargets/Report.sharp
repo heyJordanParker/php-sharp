@@ -29,10 +29,10 @@ public static class Report
         [
             Report.labels(Report.getter("opened").attributes<Entity>()),
             Report.labels(Report.getter("counter").attributes<Entity>()),
-            Report.labels(Report.setter("counter").parameters()[0].attributes<Entity>()),
+            Report.labels(Report.setter("counter").parameters().getOrNull(0)?.attributes<Entity>() ?? []),
             Report.labels(Report.setter("days").attributes<Entity>()),
             Report.labels(Report.getter("total").attributes<Entity>()),
             Report.labels(Report.setter("total").attributes<Entity>()),
-            Report.labels(Report.setter("total").parameters()[0].attributes<Entity>()),
+            Report.labels(Report.setter("total").parameters().getOrNull(0)?.attributes<Entity>() ?? []),
         ];
 }

@@ -104,7 +104,7 @@ public class Gauge
 {
     public Gauge(private Environment environment) { }
 
-    public string tenth() => this.environment.arguments()[10];   // throws ArgumentOutOfRangeException when the run has fewer arguments
+    public string tenth() => this.environment.arguments().getOrNull(10) ?? "none";   // "none" when the run has fewer arguments
 }
 ```
 
@@ -120,7 +120,7 @@ module
 ```
 <!-- run run-takes-services
 public ExampleRun(private Gauge gauge) { }
-this.gauge.tenth();   // throws ArgumentOutOfRangeException
+this.gauge.tenth();   // "none"
 -->
 <!-- expect run-takes-services -->
 

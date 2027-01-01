@@ -13,7 +13,7 @@ public class Report
     internal static List<Any?> approved()
     {
         const make = typeof(Forms).methods().first(method => method.name == "make");
-        const bounded = make.typeParameters()[0].bound() == typeof(Element);
+        const bounded = make.typeParameters().getOrNull(0)?.bound() == typeof(Element);
         const made =
             make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
         const element = made(new Forms(), ["email"]);

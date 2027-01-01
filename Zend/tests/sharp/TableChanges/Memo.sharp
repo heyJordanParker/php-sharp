@@ -29,7 +29,10 @@ public class Memo
 
     public List<int> stepped()
     {
-        this.steps[0] = this.step();
+        const first = this.step();
+        if (this.steps.isNotEmpty()) {
+            this.steps[0] = first;
+        }
         return this.steps;
     }
 
@@ -59,7 +62,11 @@ public class Memo
     public static List<int> raised(Basket basket)
     {
         basket.total += Memo.reset(basket);
-        basket.sizes[0] += Memo.grow(basket);
+        const grown = Memo.grow(basket);
+        if (basket.sizes.count() < 2) {
+            throw new InvalidOperationException("The basket holds fewer than two sizes.");
+        }
+        basket.sizes[0] += grown;
         return [basket.total, basket.sizes[0], basket.sizes[1]];
     }
 

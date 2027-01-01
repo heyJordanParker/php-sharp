@@ -58,8 +58,9 @@ public static class Report
         const mixed = holder.first(property => property.name == "mixed").type;
         const boxes = holder.first(property => property.name == "boxes").type;
         const pair = holder.first(property => property.name == "pair").type;
-        const item = typeof(Crate).properties()[0].type.nonNullable();
-        const box = boxes.typeArguments()[0];
+        const item = typeof(Crate).properties().getOrNull(0)?.type.nonNullable();
+        const box =
+            boxes.typeArguments().getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.");
         return [
             toneClass.kind() == TypeKind.Named,
             toneClass.genericDefinition()?.name(),
@@ -79,8 +80,8 @@ public static class Report
             item.name(),
             item.bound() == typeof(Mark),
             typeof(Crate).typeParameters().map(parameter => parameter.name()),
-            typeof(Crate).typeParameters()[0].bound() == typeof(Mark),
-            typeof(Crate<Mark>).properties()[0].type == typeof(Mark?),
+            typeof(Crate).typeParameters().getOrNull(0)?.bound() == typeof(Mark),
+            typeof(Crate<Mark>).properties().getOrNull(0)?.type == typeof(Mark?),
             typeof(Crate).typeArguments() == [],
             typeof(Mark & Labeled).kind() == TypeKind.Intersection,
             typeof(Mark & Labeled).intersectionMembers() == [typeof(Labeled), typeof(Mark)],

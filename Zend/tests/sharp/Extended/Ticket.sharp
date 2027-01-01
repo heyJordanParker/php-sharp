@@ -9,6 +9,8 @@ public class Ticket
         List<int> counts = [];
         counts.bump();
         counts.bump();
-        return `${typeof(Ticket).label()} ${typeof(Ticket).name()} ${counts.count()} ${counts[1]} ${new Ticket().codeOf()}`;
+        return `${typeof(Ticket).label()} ${typeof(Ticket).name()} ${counts.count()} ${(counts.getOrNull(
+     1,
+ ) ?? throw new ArgumentOutOfRangeException("index", "No element at 1."))} ${new Ticket().codeOf()}`;
     }
 }

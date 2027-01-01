@@ -202,7 +202,7 @@ public class Commands
         const first = await this.migrations(project);
         Expect.that(first.count() == 1);
         Expect.that(await this.files.exists(project.path("app/Migrations/ModelSnapshot.sharp")));
-        const initial = await this.source(project, first[0]);
+        const initial = await this.source(project, Expect.require(first.getOrNull(0)));
         Expect.that(initial.split("schema.createTable(").count() == 3);
         Expect.that(initial.split("schema.createIndex(").count() == 2);
 
@@ -255,7 +255,7 @@ module
         const changed = await project.sharp(["migrations", "add", "Nicknames"]);
         Expect.that(changed.exitCode == 0);
         const second = (await this.migrations(project)).filter(name => !first.contains(name));
-        const nicknames = await this.source(project, second[0]);
+        const nicknames = await this.source(project, Expect.require(second.getOrNull(0)));
         Expect.that(nicknames.split("schema.createTable").count() == 1);
         Expect.that(nicknames.split("schema.addColumn").count() == 2);
         Expect.that(nicknames.split("schema.createIndex").count() == 2);
@@ -281,7 +281,7 @@ module
         const renamed = await project.sharp(["migrations", "add", "Remarks"]);
         Expect.that(renamed.exitCode == 0);
         const third = (await this.migrations(project)).filter(name => !first.contains(name) && !second.contains(name));
-        const remarks = await this.source(project, third[0]);
+        const remarks = await this.source(project, Expect.require(third.getOrNull(0)));
         Expect.that(remarks.contains(`schema.renameColumn("users", "note", "remark")`));
         Expect.that(remarks.split("schema.dropColumn(").count() == 3);
         Expect.that(remarks.split("schema.addColumn").count() == 3);

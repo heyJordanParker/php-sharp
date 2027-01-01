@@ -107,7 +107,10 @@ public class Entry : Model
     private static bool own(string name) => Own.tryFrom(name) != null;
 
     private static Property property(string name) =>
-        typeof(Entry).properties().filter(property => property.name == name)[0];
+        typeof(Entry)
+            .properties()
+            .filter(property => property.name == name)
+            .getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.");
 
     internal List<Any?> reflected()
     {

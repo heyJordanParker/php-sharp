@@ -74,7 +74,7 @@ public class Holdings
     // A plain PHP parameter that takes only an object takes the Map or the Set itself.
     public string payloadClass() => Probe.className(this.payload);
 
-    public string firstRowClass() => Probe.className(this.rows[0]);
+    public string firstRowClass() when this.rows.isNotEmpty() => Probe.className(this.rows[0]);
 
     public static string countsClass() => Probe.className(Holdings.counts);
 

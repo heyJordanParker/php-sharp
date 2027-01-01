@@ -165,7 +165,7 @@ array(1) {
     int(2)
   }
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 2 in Pantry.sharp on line 58
+Sharp\ArgumentException: `Pantry.setPast` takes sizes.count() > 2, and got sizes = array. in Pantry.sharp on line 57
 array(1) {
   ["pie"]=>
   int(7)
@@ -233,8 +233,8 @@ array(3) {
   [2]=>
   int(9)
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 3 in Pantry.sharp on line 126
-Sharp\ArgumentOutOfRangeException: Undefined array key -1 in Pantry.sharp on line 126
+Sharp\ArgumentException: `Pantry.inserted` takes index <= sizes.count(), and got sizes = array, index = 3. in Pantry.sharp on line 125
+Sharp\ArgumentException: `Pantry.inserted` takes 0 <= index, and got index = -1. in Pantry.sharp on line 125
 bool(true)
 bool(false)
 array(3) {
@@ -308,11 +308,11 @@ array(2) {
   int(4)
 }
 int(5)
-Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 175
+Sharp\ArgumentException: `Pantry.last` takes sizes.isNotEmpty(), and got sizes = array. in Pantry.sharp on line 175
 int(5)
 int(-9)
-Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 178
-Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 180
+Sharp\ArgumentException: `Pantry.largest` takes sizes.isNotEmpty(), and got sizes = array. in Pantry.sharp on line 180
+Sharp\ArgumentException: `Pantry.smallest` takes sizes.isNotEmpty(), and got sizes = array. in Pantry.sharp on line 182
 int(3)
 int(1)
 int(1)
@@ -369,5 +369,5 @@ array(1) {
 string(13) "true 1 true 0"
 string(14) "true 1 false 0"
 NULL
-DivisionByZeroError: Modulo by zero in Pantry.sharp on line 83
+DivisionByZeroError: Modulo by zero in Pantry.sharp on line 85
 NULL

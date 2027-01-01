@@ -73,16 +73,16 @@ public class Carton
             this.payload.values(),
         )} ${this.levels.count()} ${this.levels[Level.High] ?? -1} ${Probe.join(",", this.numbers.toList())}`;
 
-    public int secondDoubled() => this.counts[1] * 2;
+    public int secondDoubled() when this.counts.count() >= 2 => this.counts[1] * 2;
 
-    public int bumpSecond()
+    public int bumpSecond() when this.counts.count() >= 2
     {
         this.counts[1] += 1;
 
         return this.counts[1];
     }
 
-    public int incrementSecond()
+    public int incrementSecond() when this.counts.count() >= 2
     {
         this.counts[1]++;
 
@@ -133,6 +133,9 @@ public class Carton
 
     public static int bumpTotal()
     {
+        if (Carton.totals.count() < 2) {
+            throw new InvalidOperationException("The totals hold no second one.");
+        }
         Carton.totals[1] += 1;
 
         return Carton.totals[1];
@@ -239,7 +242,14 @@ public class Carton
         return marks is List<int> ? Probe.join(",", marks) : "bool";
     }
 
-    public int gridFirst() => this.grid[0][0];
+    public int gridFirst() when this.grid.isNotEmpty()
+    {
+        if (this.grid[0].isEmpty()) {
+            throw new InvalidOperationException("The first row is empty.");
+        }
+
+        return this.grid[0][0];
+    }
 
     public string countsText() => Probe.join(",", this.counts);
 
@@ -250,7 +260,14 @@ public class Carton
 
     public static List<int> totals { get; set; } = [1, 2];
 
-    public static int secondTotal() => Carton.totals[1] * 2;
+    public static int secondTotal()
+    {
+        if (Carton.totals.count() < 2) {
+            throw new InvalidOperationException("The totals hold no second one.");
+        }
+
+        return Carton.totals[1] * 2;
+    }
 
     // The constructor sets it, so it is uninitialized only once plain PHP unsets it.
     public List<int> later { get; set; }

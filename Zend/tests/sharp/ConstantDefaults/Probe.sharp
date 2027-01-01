@@ -6,7 +6,15 @@ public static class Probe
 {
     static Method method(string name) => typeof(Make).methods().first(method => method.name == name);
 
-    static Parameter last(string name) => Probe.method(name).parameters().last();
+    static Parameter last(string name)
+    {
+        const parameters = Probe.method(name).parameters();
+        if (parameters.isEmpty()) {
+            throw new InvalidOperationException(`${name} takes nothing.`);
+        }
+
+        return parameters.last();
+    }
 
     public static bool hasConstantDefault(string name) => Probe.last(name).hasConstantDefault;
 

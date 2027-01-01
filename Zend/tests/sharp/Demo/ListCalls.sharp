@@ -6,11 +6,13 @@ public class ListCalls
 
     public static List<string> distinct(List<string> values) => values.distinct();
 
-    public static List<int> slice(List<int> values, int start) => values.slice(start);
+    public static List<int> slice(List<int> values, int start) when 0 <= start && start <= values.count() =>
+        values.slice(start);
 
-    public static List<int> between(List<int> values, int start, int end) => values.slice(start, end);
+    public static List<int> between(List<int> values, int start, int end)
+        when 0 <= start && start <= end && end <= values.count() => values.slice(start, end);
 
-    public static List<List<int>> chunked(List<int> values, int size) => values.chunked(size);
+    public static List<List<int>> chunked(List<int> values, int size) when size >= 1 => values.chunked(size);
 
     public static bool allPositive(List<int> values) => values.all(value => value > 0);
 

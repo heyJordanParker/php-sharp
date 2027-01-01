@@ -8,5 +8,8 @@ public class Payment : Model
     public extern int totalCents { get; set; }
 
     public static Property property(string name) =>
-        typeof(Payment).properties().filter(property => property.name == name)[0];
+        typeof(Payment)
+            .properties()
+            .filter(property => property.name == name)
+            .getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.");
 }

@@ -15,13 +15,17 @@ public static class Words
         for (let row = 1; row <= fromBytes.count(); row++) {
             List<int> current = [row];
             for (let column = 1; column <= toBytes.count(); column++) {
-                const replaced = fromBytes[row - 1] == toBytes[column - 1] ? 0 : 1;
-                current.add(Math.min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + replaced));
+                const replaced = fromBytes.getOrNull(row - 1) == toBytes.getOrNull(column - 1) ? 0 : 1;
+                current.add(Math.min(
+                    (previous.getOrNull(column) ?? 0) + 1,
+                    (current.getOrNull(column - 1) ?? 0) + 1,
+                    (previous.getOrNull(column - 1) ?? 0) + replaced,
+                ));
             }
             previous = current;
         }
 
-        return previous[toBytes.count()];
+        return previous.getOrNull(toBytes.count()) ?? 0;
     }
 
     public static string capitalized(string text) => text.capitalized();

@@ -16,7 +16,9 @@ public class Pantry
     {
         let grown = sizes;
         grown.add(4);
-        grown[0] = 9;
+        if (grown.isNotEmpty()) {
+            grown[0] = 9;
+        }
         return grown;
     }
 
@@ -52,7 +54,7 @@ public class Pantry
         return rows.entries();
     }
 
-    public static List<int> setPast(List<int> sizes)
+    public static List<int> setPast(List<int> sizes) when sizes.count() > 2
     {
         let past = sizes;
         past[2] = 1;
@@ -120,7 +122,7 @@ public class Pantry
         return this.sizes.count();
     }
 
-    public static List<int> inserted(List<int> sizes, int index, int size)
+    public static List<int> inserted(List<int> sizes, int index, int size) when 0 <= index && index <= sizes.count()
     {
         let changed = sizes;
         changed.insert(index, size);
@@ -170,14 +172,14 @@ public class Pantry
         basket.lines.clear();
     }
 
-    public static int last(List<int> sizes)
+    public static int last(List<int> sizes) when sizes.isNotEmpty()
     {
         return sizes.last();
     }
 
-    public static int largest(List<int> sizes) => sizes.max();
+    public static int largest(List<int> sizes) when sizes.isNotEmpty() => sizes.max();
 
-    public static int smallest(List<int> sizes) => sizes.min();
+    public static int smallest(List<int> sizes) when sizes.isNotEmpty() => sizes.min();
 
     public static int counted(bool listed, List<int> sizes, Map<string, int> stock)
     {

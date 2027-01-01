@@ -337,14 +337,32 @@ array(10) {
   [9]=>
   NULL
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 201
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 208
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 215
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 219
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 221
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 223
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 225
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 238
+array(1) {
+  [0]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(1) {
+  [0]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(1) {
+  [0]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+NULL
+NULL
+NULL
+NULL
+NULL
 int(0)
 array(2) {
   [0]=>
@@ -352,29 +370,29 @@ array(2) {
   [1]=>
   bool(false)
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 227
+bool(false)
 array(2) {
   [0]=>
   int(3)
   [1]=>
   NULL
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
+NULL
 array(2) {
   [0]=>
   string(6) "size 3"
   [1]=>
   string(4) "none"
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 231
+string(4) "none"
 array(2) {
   [0]=>
   int(1)
   [1]=>
   int(5)
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 2 in Grid.sharp on line 258
-Sharp\ArgumentOutOfRangeException: Undefined array key -1 in Grid.sharp on line 258
+Sharp\ArgumentException: `Grid.replaced` takes at < sizes.count(), and got sizes = array, at = 2. in Grid.sharp on line 284
+Sharp\ArgumentException: `Grid.replaced` takes 0 <= at, and got at = -1. in Grid.sharp on line 284
 array(6) {
   [0]=>
   int(12)
@@ -403,7 +421,7 @@ array(3) {
   [2]=>
   float(1.75)
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Grid.sharp on line 290
+Sharp\ArgumentException: `Grid.stepPast` takes sizes.count() > 5, and got sizes = array. in Grid.sharp on line 316
 array(2) {
   [0]=>
   array(2) {
@@ -473,13 +491,13 @@ array(2) {
     int(3)
   }
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Grid.sharp on line 130
-Sharp\ArgumentOutOfRangeException: Undefined array key 1 in Grid.sharp on line 56
-Sharp\ArgumentOutOfRangeException: Undefined array key 2 in Grid.sharp on line 137
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 243
-Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 249
+Sharp\ArgumentException: `Grid.missing` takes row < grid.count(), and got grid = array, row = 5. in Grid.sharp on line 144
+Sharp\ArgumentException: `Grid.cleared` takes row < grid.count(), and got grid = array, row = 1. in Grid.sharp on line 55
+Sharp\ArgumentException: `Grid.missingWrite` takes row < maps.count(), and got maps = array, row = 2. in Grid.sharp on line 151
+Sharp\ArgumentException: `Grid.rowsMissing` takes row < this.rows.count(), and got row = 9. in Grid.sharp on line 270
+Sharp\ArgumentException: `Grid.tableMissing` takes row < this.table.count(), and got row = 9. in Grid.sharp on line 276
 int(8)
-Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 39
+Sharp\ArgumentException: `Point.moved` takes row < points.count(), and got points = array, row = 5. in Point.sharp on line 37
 array(7) {
   [0]=>
   int(0)
@@ -496,5 +514,5 @@ array(7) {
   [6]=>
   NULL
 }
-Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 27
-Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 32
+NULL
+NULL

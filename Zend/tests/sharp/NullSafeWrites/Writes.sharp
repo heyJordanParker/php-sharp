@@ -48,8 +48,10 @@ public class Writes
     public void indexes(Order? order, string keyB, string keyA, string keyVip)
     {
         order?.tags[keyVip] = true;
-        order?.counts[0] += 5;
-        order?.counts[1]++;
+        if (order != null && order.counts.count() >= 2) {
+            order.counts[0] += 5;
+            order.counts[1]++;
+        }
         order?.stock[keyA] = 1;
         order?.stock[keyB] ??= 2;
     }

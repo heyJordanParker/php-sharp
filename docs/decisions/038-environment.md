@@ -18,7 +18,7 @@ public class Deploy
 {
     public Deploy(private Environment environment) { }                                   // compiles; Deploy has the Environment effect
     public string region() => this.environment.variable("AWS_REGION") ?? "us-east-1";   // compiles
-    public string target() => this.environment.arguments()[1];                         // compiles
+    public string target() => this.environment.arguments().getOrNull(1) ?? "";       // compiles
 }
 
 public string origin() => _SERVER["HTTP_HOST"];                                        // parse error

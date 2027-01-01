@@ -40,24 +40,26 @@ public class Grid
     } = [[1], null];
     private int calls = 0;
 
-    public static List<List<int>> changed(List<List<int>> grid)
+    public static List<List<int>> changed(List<List<int>> grid) when grid.count() >= 2
     {
         let rows = grid;
         rows[0].add(5);
         rows[1].insert(0, 7);
         rows[0].remove(1);
-        rows[1][0] = 8;
+        if (rows[1].isNotEmpty()) {
+            rows[1][0] = 8;
+        }
         return rows;
     }
 
-    public static List<List<int>> cleared(List<List<int>> grid, int row)
+    public static List<List<int>> cleared(List<List<int>> grid, int row) when 0 <= row && row < grid.count()
     {
         let rows = grid;
         rows[row].clear();
         return rows;
     }
 
-    public static List<List<int>> kept(List<List<int>> grid)
+    public static List<List<int>> kept(List<List<int>> grid) when grid.isNotEmpty()
     {
         List<List<int>> copy = grid;
         let grown = grid;
@@ -65,14 +67,16 @@ public class Grid
         return [copy[0], grown[0]];
     }
 
-    public static List<List<List<int>>> deep(List<List<List<int>>> cube)
+    public static List<List<List<int>>> deep(List<List<List<int>>> cube) when cube.count() >= 2
     {
         let layers = cube;
-        layers[1][0].add(3);
+        if (layers[1].isNotEmpty()) {
+            layers[1][0].add(3);
+        }
         return layers;
     }
 
-    public static List<Set<int>> sets(List<Set<int>> sets)
+    public static List<Set<int>> sets(List<Set<int>> sets) when sets.count() >= 2
     {
         let changed = sets;
         changed[0].add(4);
@@ -86,25 +90,34 @@ public class Grid
         string keyB,
         string keyC,
         string keyA,
-    ) {
+    ) when maps.count() >= 2 {
         let changed = maps;
         changed[0].remove(keyA);
         changed[1][keyC] = 3;
+        if (changed.count() < 2) {
+            throw new InvalidOperationException("The List holds fewer than two Maps.");
+        }
         changed[1][keyB] ??= 9;
+        if (changed.count() < 1) {
+            throw new InvalidOperationException("The List holds no Map.");
+        }
         changed[0][keyD] ??= 4;
         return changed;
     }
 
-    public List<List<int>> held()
+    public List<List<int>> held() when this.rows.count() >= 2
     {
         this.rows[0].add(9);
         this.rows[1].clear();
         return this.rows;
     }
 
-    public List<Map<string, int>> hooked(string keyA, string keyB)
+    public List<Map<string, int>> hooked(string keyA, string keyB) when this.tallies.isNotEmpty()
     {
         this.tallies[0][keyB] = 2;
+        if (this.tallies.count() < 1) {
+            throw new InvalidOperationException("No Map is held.");
+        }
         this.tallies[0].remove(keyA);
         return this.tallies;
     }
@@ -120,11 +133,14 @@ public class Grid
     public List<List<int>> once(List<List<int>> grid)
     {
         let rows = grid;
-        rows[this.next()].remove(2);
+        const at = this.next();
+        if (0 <= at && at < rows.count()) {
+            rows[at].remove(2);
+        }
         return rows;
     }
 
-    public static List<List<int>> missing(List<List<int>> grid, int row)
+    public static List<List<int>> missing(List<List<int>> grid, int row) when 0 <= row && row < grid.count()
     {
         let rows = grid;
         rows[row].add(1);
@@ -132,19 +148,20 @@ public class Grid
     }
 
     public static List<Map<string, int>> missingWrite(List<Map<string, int>> maps, int row, string keyC)
+        when 0 <= row && row < maps.count()
     {
         let changed = maps;
         changed[row][keyC] = 3;
         return changed;
     }
 
-    public List<List<int>> emptied()
+    public List<List<int>> emptied() when this.table.isNotEmpty()
     {
         this.table[0].clear();
         return this.table;
     }
 
-    internal static List<Any?> skipped(List<List<int>?> grid)
+    internal static List<Any?> skipped(List<List<int>?> grid) when grid.count() >= 2
     {
         let rows = grid;
         rows[0]?.add(5);
@@ -153,7 +170,7 @@ public class Grid
         return [rows, rows[1]?.remove(1), rows[1]?.contains(1), rows[1]?.count()];
     }
 
-    internal List<Any?> spareSkipped()
+    internal List<Any?> spareSkipped() when this.spare.count() >= 2
     {
         this.spare[0]?.add(5);
         this.spare[1]?.add(6);
@@ -161,7 +178,7 @@ public class Grid
         return [this.spare, this.spare[1]?.remove(1), this.spare[1]?.contains(1), this.spare[1]?.count()];
     }
 
-    internal List<Any?> linesSkipped()
+    internal List<Any?> linesSkipped() when this.lines.count() >= 2
     {
         this.lines[0]?.add(5);
         this.lines[1]?.add(6);
@@ -174,17 +191,20 @@ public class Grid
         List<Map<string, int>?> maps,
         List<Set<int>?> sets,
         string keyA,
-    ) {
+    ) when grid.isNotEmpty() && maps.isNotEmpty() && sets.isNotEmpty() {
         let rows = grid;
         let tables = maps;
         let groups = sets;
         rows[0]?.insert(0, 1);
         groups[0]?.add(1);
         groups[0]?.clear();
+        if (groups.count() < 1) {
+            throw new InvalidOperationException("No Set is held.");
+        }
         return [
             rows,
             rows[0]?.indexOf(1),
-            rows[0]?.last(),
+            rows[0]?.getOrNull((rows[0]?.count() ?? 0) - 1),
             rows[0]?.entries(),
             tables,
             tables[0]?.remove(keyA),
@@ -198,53 +218,61 @@ public class Grid
     public static List<List<int>?> pastAdd(List<List<int>?> grid)
     {
         let rows = grid;
-        rows[9]?.add(1);
+        if (rows.count() > 9) {
+            rows[9]?.add(1);
+        }
         return rows;
     }
 
     public static List<List<int>?> pastClear(List<List<int>?> grid)
     {
         let rows = grid;
-        rows[9]?.clear();
+        if (rows.count() > 9) {
+            rows[9]?.clear();
+        }
         return rows;
     }
 
     public static List<List<int>?> pastRemove(List<List<int>?> grid)
     {
         let rows = grid;
-        rows[9]?.remove(1);
+        if (rows.count() > 9) {
+            rows[9]?.remove(1);
+        }
         return rows;
     }
 
-    public static int? pastCount(List<List<int>?> grid) => grid[9]?.count();
+    public static int? pastCount(List<List<int>?> grid) => grid.getOrNull(9)?.count();
 
-    public static bool? pastContains(List<List<int>?> grid) => grid[9]?.contains(1);
+    public static bool? pastContains(List<List<int>?> grid) => grid.getOrNull(9)?.contains(1);
 
-    internal static Any? pastEntries(List<List<int>?> grid) => grid[9]?.entries();
+    internal static Any? pastEntries(List<List<int>?> grid) => grid.getOrNull(9)?.entries();
 
-    public int? spareMissing() => this.spare[9]?.count();
+    public int? spareMissing() => this.spare.getOrNull(9)?.count();
 
-    public static bool tested(List<int?> sizes, int at) => sizes[at] is int;
+    public static bool tested(List<int?> sizes, int at) => sizes.getOrNull(at) is int;
 
-    public static int? cast(List<int?> sizes, int at) => sizes[at] as int;
+    public static int? cast(List<int?> sizes, int at) => sizes.getOrNull(at) as int;
 
-    public static string matched(List<int?> sizes, int at) => match (sizes[at]) {
+    public static string matched(List<int?> sizes, int at) => match (sizes.getOrNull(at)) {
             int size => `size ${size}`,
             default => "none",
         };
 
     public void linesMissing()
     {
-        this.lines[9]?.add(7);
+        if (this.lines.count() > 9) {
+            this.lines[9]?.add(7);
+        }
     }
 
-    public List<List<int>> rowsMissing(int row)
+    public List<List<int>> rowsMissing(int row) when 0 <= row && row < this.rows.count()
     {
         this.rows[row].add(7);
         return this.rows;
     }
 
-    public List<List<int>> tableMissing(int row)
+    public List<List<int>> tableMissing(int row) when 0 <= row && row < this.table.count()
     {
         this.table[row].add(7);
         return this.table;
@@ -252,14 +280,14 @@ public class Grid
 
     public static List<int> doubled(SupportCollection<int, List<int>> rows) => rows[0].map(n => n * 2);
 
-    public static List<int> replaced(List<int> sizes, int at, int value)
+    public static List<int> replaced(List<int> sizes, int at, int value) when 0 <= at && at < sizes.count()
     {
         let changed = sizes;
         changed[at] = value;
         return changed;
     }
 
-    public static List<int> stepped(List<int> sizes)
+    public static List<int> stepped(List<int> sizes) when sizes.count() >= 3
     {
         let steps = sizes;
         steps[0] += 10;
@@ -275,6 +303,7 @@ public class Grid
     }
 
     internal static List<Any> joined(List<string> names, List<float> ratios)
+        when names.isNotEmpty() && ratios.isNotEmpty()
     {
         let marked = names;
         let raised = ratios;
@@ -284,31 +313,41 @@ public class Grid
         return [marked, raised, before];
     }
 
-    public static int stepPast(List<int> sizes)
+    public static int stepPast(List<int> sizes) when sizes.count() > 5
     {
         let steps = sizes;
         return steps[5]++;
     }
 
-    public List<List<int>> rowsReplaced()
+    public List<List<int>> rowsReplaced() when this.rows.count() >= 2
     {
-        this.rows[0][1] = 9;
+        if (this.rows[0].count() > 1) {
+            this.rows[0][1] = 9;
+        }
         this.rows[1] = [4, 5];
-        this.rows[1][0] += 1;
+        if (this.rows[1].isNotEmpty()) {
+            this.rows[1][0] += 1;
+        }
         return this.rows;
     }
 
-    public List<List<int>> tableReplaced()
+    public List<List<int>> tableReplaced() when this.table.count() >= 2
     {
         this.table[1] = [7];
-        this.table[0][0] += 5;
+        if (this.table[0].isNotEmpty()) {
+            this.table[0][0] += 5;
+        }
         return this.table;
     }
 
     public List<List<int>> stepOnce(List<List<int>> grid)
     {
         let rows = grid;
-        rows[this.next()][this.next()] += 10;
+        const outer = this.next();
+        const inner = this.next();
+        if (0 <= outer && outer < rows.count() && 0 <= inner && inner < rows[outer].count()) {
+            rows[outer][inner] += 10;
+        }
         return rows;
     }
 

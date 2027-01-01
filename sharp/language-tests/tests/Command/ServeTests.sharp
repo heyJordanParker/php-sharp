@@ -107,8 +107,13 @@ public class Web
 
         const table = (await running.readError()).split("\n").filter(line => line.contains("  "));
         Expect.that(table.count() == 3);
-        Expect.that(table[1].startsWith("sharp run, on 1 core ") && table[1].endsWith("2.0s"));
-        Expect.that(table[2].startsWith("  reply, 2 times ") && table[2].endsWith("2.0s"));
+        Expect.that(
+            (table.getOrNull(1) ?? "").startsWith("sharp run, on 1 core ")
+            && (table.getOrNull(1) ?? "").endsWith("2.0s"),
+        );
+        Expect.that(
+            (table.getOrNull(2) ?? "").startsWith("  reply, 2 times ") && (table.getOrNull(2) ?? "").endsWith("2.0s"),
+        );
         await project.remove();
     }
 
@@ -189,10 +194,10 @@ ${busy}
         const sleeps = words.indexOf("sleeps") ?? 0;
         await project.remove();
 
-        return words[works + 1].startsWith("1.")
-        && words[works + 3].startsWith("0.")
-        && words[sleeps + 1].startsWith("0.")
-        && words[sleeps + 3].startsWith("1.");
+        return (words.getOrNull(works + 1) ?? "").startsWith("1.")
+        && (words.getOrNull(works + 3) ?? "").startsWith("0.")
+        && (words.getOrNull(sleeps + 1) ?? "").startsWith("0.")
+        && (words.getOrNull(sleeps + 3) ?? "").startsWith("1.");
     }
 
     private static string replying(string reply) =>

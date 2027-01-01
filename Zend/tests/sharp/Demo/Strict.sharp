@@ -18,6 +18,9 @@ public class Strict
 
     public static int at(List<int> counts, Collection<int, int> keys)
     {
-        return counts[keys.firstOrFail()];
+        return counts.getOrNull(keys.firstOrFail()) ?? throw new ArgumentOutOfRangeException(
+            "index",
+            "No such element.",
+        );
     }
 }

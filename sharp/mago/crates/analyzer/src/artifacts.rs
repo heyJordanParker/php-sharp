@@ -109,6 +109,9 @@ pub struct AnalysisArtifacts {
     /// Whether the body these are the artifacts of runs a `return;` with no value, so a lambda whose every path ends
     /// returns `void` rather than `never`.
     pub(crate) returns_without_value: bool,
+    /// Whether the body indexes a PHP# `List` that is no tuple, in a read or a write, so the facts of its paths show
+    /// each index is in range, spec section 12.
+    pub(crate) has_list_index: bool,
     pub inferred_yield_key_types: Vec<TUnion>,
     pub inferred_yield_value_types: Vec<TUnion>,
     pub symbol_references: SymbolReferences,
@@ -236,6 +239,7 @@ impl AnalysisArtifacts {
             named_arguments: HashMap::default(),
             inferred_return_types: Vec::new(),
             returns_without_value: false,
+            has_list_index: false,
             inferred_yield_key_types: Vec::new(),
             inferred_yield_value_types: Vec::new(),
             if_true_assertions: HashMap::default(),

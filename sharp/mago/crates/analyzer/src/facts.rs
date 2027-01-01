@@ -34,18 +34,22 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::ConstructorInitializer;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::For;
 use mago_syntax::cst::ForBody;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::PatternMatchArm;
 use mago_syntax::cst::PatternMatchArmBody;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::UnaryPostfixOperator;
+use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::WhileBody;
 use mago_word::Word;
 use mago_word::word;
@@ -127,7 +131,7 @@ pub(crate) fn check_calls<'arena>(
     initializer: Option<&ConstructorInitializer<'arena>>,
     body: FunctionLikeBody<'_, 'arena>,
 ) {
-    if !context.codebase.has_conditions() || !context.dialect.is_sharp() {
+    if !context.dialect.is_sharp() || !(context.codebase.has_conditions() || artifacts.has_list_index) {
         return;
     }
 
@@ -314,6 +318,44 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
                     let value = self.term(declaration.value);
                     if is_plain(&value) {
                         facts.values.push((name.span.start.offset, value));
+                    } else if !self.writes(&self.normal(&value)) {
+                        let local = Term::Local { name: word(name.value), declaration: name.span.start.offset };
+                        // A copy of a local or a property holds what was known of the value it copies.
+                        if matches!(value, Term::Local { .. } | Term::Property { .. }) {
+                            let copied: Vec<(Term, bool)> = facts
+                                .known
+                                .iter()
+                                .filter(|(test, _)| test.holds(&mut |part| *part == value))
+                                .map(|(test, holds)| {
+                                    (test.replaced(&mut |part| (*part == value).then(|| local.clone())), *holds)
+                                })
+                                .collect();
+                            facts.known.extend(copied);
+                        }
+                        // What it reads only, as the size of a list, it equals until one of them is written.
+                        let same =
+                            Term::Binary { operator: word(b"=="), left: Box::new(local), right: Box::new(value) };
+                        facts.learn(&same, true);
+                    }
+                    // A written list holds the elements it is written with, until one of them is removed or added.
+                    if let Some(size) = self.fixed_size(declaration.value)
+                        && let Ok(size) = i64::try_from(size)
+                    {
+                        let local = Term::Local { name: word(name.value), declaration: name.span.start.offset };
+                        let count = Term::Call {
+                            object: Some(Box::new(local)),
+                            class: None,
+                            name: word(b"count"),
+                            arguments: vec![],
+                        };
+                        facts.learn(
+                            &Term::Binary {
+                                operator: word(b"=="),
+                                left: Box::new(count),
+                                right: Box::new(Term::Int(size)),
+                            },
+                            true,
+                        );
                     }
                 }
 
@@ -380,6 +422,9 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
                 }
                 self.repeated(Node::Statement(statement), facts);
                 let mut inside = facts.clone();
+                if let Some(bound) = self.loop_bound(r#for) {
+                    inside.learn(&bound, true);
+                }
                 for condition in r#for.conditions.iter() {
                     self.expression(condition, &mut inside);
                     let condition = self.term(condition);
@@ -529,7 +574,13 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
     fn expression(&mut self, expression: &'ast Expression<'arena>, facts: &mut Facts) {
         match expression {
             Expression::Binary(Binary { lhs, operator, rhs }) => {
-                self.expression(lhs, facts);
+                match (operator, lhs.unparenthesized()) {
+                    // A `List` index never reads null, which its own rule refuses, so `??` reads no index here.
+                    (BinaryOperator::NullCoalesce(_), Expression::ArrayAccess(_)) => {
+                        self.parts(Node::Expression(lhs.unparenthesized()), facts);
+                    }
+                    _ => self.expression(lhs, facts),
+                }
                 let when_left = match operator {
                     BinaryOperator::And(_) | BinaryOperator::LowAnd(_) => Some(true),
                     BinaryOperator::Or(_) | BinaryOperator::LowOr(_) => Some(false),
@@ -562,19 +613,29 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
                 let subject = self.term(r#match.expression);
                 self.arms(&subject, r#match.arms.iter(), facts);
             }
+            Expression::ArrayAccess(access) => {
+                self.parts(Node::Expression(expression), facts);
+                self.check_list_index(access, false, facts);
+            }
             Expression::Assignment(assignment) => {
                 self.parts(Node::Expression(assignment.lhs), facts);
                 self.expression(assignment.rhs, facts);
+                // `??=` reads the index first, which a `List` refuses as `??` does.
+                if !matches!(assignment.operator, AssignmentOperator::Coalesce(_)) {
+                    self.check_written_index(assignment.lhs, facts);
+                }
                 self.write(assignment.lhs, facts);
             }
             Expression::UnaryPrefix(unary) => {
-                self.expression(unary.operand, facts);
                 if unary.operator.is_increment_or_decrement() {
+                    self.written_operand(unary.operand, facts);
                     self.write(unary.operand, facts);
+                } else {
+                    self.expression(unary.operand, facts);
                 }
             }
             Expression::UnaryPostfix(unary) => {
-                self.expression(unary.operand, facts);
+                self.written_operand(unary.operand, facts);
                 self.write(unary.operand, facts);
             }
             Expression::Call(call) => {
@@ -623,20 +684,152 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
 
     /// Forgets what a write to `target` changes.
     fn write(&mut self, target: &'ast Expression<'arena>, facts: &mut Facts) {
+        self.write_keeping_sizes(target, facts, None);
+    }
+
+    /// Forgets what a write to `target` changes. A write to an element of a `List` gives the `List` the size it had, so
+    /// a test that reads only the size of the local it reaches stays known, where `through_lists` says every index on
+    /// the way reads a `List`. It is None for a target that is no index.
+    fn write_keeping_sizes(
+        &mut self,
+        target: &'ast Expression<'arena>,
+        facts: &mut Facts,
+        through_lists: Option<bool>,
+    ) {
         match target {
             Expression::ConstantAccess(access) => match self.context.resolved_names.binding(&access.name) {
                 Some(Binding::Local(local)) => {
-                    facts.forget_local(local.declaration.start.offset);
+                    if through_lists == Some(true) {
+                        facts.forget_local_keeping_sizes(local.declaration.start.offset, self);
+                    } else {
+                        facts.forget_local(local.declaration.start.offset);
+                    }
                     if local.kind == LocalKind::Const {
                         self.constants.insert(local.declaration.start.offset);
                     }
                 }
                 _ => facts.forget_mutable(self),
             },
-            Expression::ArrayAccess(access) => self.write(access.array, facts),
+            Expression::ArrayAccess(access) => {
+                let through_lists = self.is_list(access.array) && through_lists.unwrap_or(true);
+                self.write_keeping_sizes(access.array, facts, Some(through_lists));
+            }
             Expression::ArrayAppend(append) => self.write(append.array, facts),
-            Expression::Parenthesized(parenthesized) => self.write(parenthesized.expression, facts),
+            Expression::Parenthesized(parenthesized) => {
+                self.write_keeping_sizes(parenthesized.expression, facts, through_lists);
+            }
+            // A write to an element of a `List` a property holds changes no size.
+            _ if through_lists == Some(true) => facts.forget_mutable_keeping_sizes(self),
             _ => facts.forget_mutable(self),
+        }
+    }
+
+    /// What a `for` loop that only its one step moves knows in its body: `i >= init` for a step up, `i <= init` for a
+    /// step down, where the loop declares `i`, and neither `i` nor what `init` reads is written anywhere else in it.
+    fn loop_bound(&mut self, r#for: &'ast For<'arena>) -> Option<Term> {
+        let declaration = r#for.declaration.as_ref()?;
+        let names = declaration.target.names();
+        let [name] = names.as_slice() else {
+            return None;
+        };
+        let offset = name.span.start.offset;
+        let increments: Vec<&'ast Expression<'arena>> = r#for.increments.iter().copied().collect();
+        let steps: Vec<(usize, bool)> = increments
+            .iter()
+            .enumerate()
+            .filter_map(|(place, increment)| self.step(increment, offset).map(|up| (place, up)))
+            .collect();
+        let [(step, up)] = steps.as_slice() else {
+            return None;
+        };
+
+        let init = self.term(declaration.value);
+        if self.writes(&self.normal(&init)) {
+            return None;
+        }
+        let local = Term::Local { name: word(name.value), declaration: offset };
+        let operator = if *up { word(b">=") } else { word(b"<=") };
+        let bound = Term::Binary { operator, left: Box::new(local), right: Box::new(init) };
+
+        // The bound holds while nothing but the step writes what it names.
+        let mut probe = Facts::default();
+        probe.learn(&bound, true);
+        for condition in r#for.conditions.iter() {
+            self.repeated(Node::Expression(condition), &mut probe);
+        }
+        for (place, increment) in increments.iter().enumerate() {
+            if place != *step {
+                self.repeated(Node::Expression(increment), &mut probe);
+            }
+        }
+        match &r#for.body {
+            ForBody::Statement(body) => self.repeated(Node::Statement(body), &mut probe),
+            ForBody::ColonDelimited(body) => {
+                for statement in body.statements.iter() {
+                    self.repeated(Node::Statement(statement), &mut probe);
+                }
+            }
+        }
+
+        probe.known.contains(&(bound.clone(), true)).then_some(bound)
+    }
+
+    /// Whether `increment` moves the local declared at `declaration` up (true) or down (false), and nothing else: `i++`,
+    /// `++i`, `i += k`, `i--`, `--i` and `i -= k`, where `k` is a whole number that is not below zero.
+    fn step(&mut self, increment: &'ast Expression<'arena>, declaration: u32) -> Option<bool> {
+        let is_local = |target: &Expression<'_>| {
+            matches!(target.unparenthesized(), Expression::ConstantAccess(access)
+                if matches!(self.context.resolved_names.binding(&access.name),
+                    Some(Binding::Local(local)) if local.declaration.start.offset == declaration))
+        };
+        match increment.unparenthesized() {
+            Expression::UnaryPostfix(unary) if is_local(unary.operand) => {
+                Some(matches!(unary.operator, UnaryPostfixOperator::PostIncrement(_)))
+            }
+            Expression::UnaryPrefix(unary) if is_local(unary.operand) => match unary.operator {
+                UnaryPrefixOperator::PreIncrement(_) => Some(true),
+                UnaryPrefixOperator::PreDecrement(_) => Some(false),
+                _ => None,
+            },
+            Expression::Assignment(assignment) if is_local(assignment.lhs) => {
+                let up = match assignment.operator {
+                    AssignmentOperator::Addition(_) => true,
+                    AssignmentOperator::Subtraction(_) => false,
+                    _ => return None,
+                };
+
+                matches!(self.term(assignment.rhs), Term::Int(by) if by >= 0).then_some(up)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `expression` is a `List` that is no tuple.
+    fn is_list(&self, expression: &Expression<'_>) -> bool {
+        self.artifacts.get_expression_type(expression).is_some_and(|found| {
+            !found.types.is_empty()
+                && found
+                    .types
+                    .iter()
+                    .all(|atomic| matches!(atomic, TAtomic::Array(TArray::List(list)) if list.tuple_names.is_none()))
+        })
+    }
+
+    /// Reads the operand of a write that reads it first, as `++` does, and refuses an index of a `List` it writes.
+    fn written_operand(&mut self, operand: &'ast Expression<'arena>, facts: &mut Facts) {
+        match operand.unparenthesized() {
+            Expression::ArrayAccess(access) => {
+                self.parts(Node::Expression(operand.unparenthesized()), facts);
+                self.check_list_index(access, true, facts);
+            }
+            _ => self.expression(operand, facts),
+        }
+    }
+
+    /// Refuses the write of an index of a `List` that the facts don't show in range.
+    fn check_written_index(&mut self, target: &'ast Expression<'arena>, facts: &Facts) {
+        if let Expression::ArrayAccess(access) = target.unparenthesized() {
+            self.check_list_index(access, true, facts);
         }
     }
 
@@ -646,15 +839,63 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
         if !self.writes(&self.normal(&term)) {
             return;
         }
+        if self.runs_members_of_collections(expression, call) {
+            // Such a call changes what it takes by reference, and nothing else.
+            for passed in self.given_by_reference(expression, call) {
+                match self.term(passed) {
+                    Term::Property { name, .. } => facts.forget_property(self, name),
+                    Term::Local { .. } => {}
+                    // A change to an element of a `List` changes the size of that element and no other.
+                    Term::Index { .. } => {
+                        self.write_keeping_sizes(passed, facts, None);
+                        facts.forget_element_sizes(self);
+                    }
+                    _ => facts.forget_mutable(self),
+                }
+                self.forget_local_passed(passed, facts);
+            }
+
+            return;
+        }
 
         facts.forget_mutable(self);
         for passed in self.given_by_reference(expression, call) {
-            if let Expression::ConstantAccess(access) = passed
-                && let Some(Binding::Local(local)) = self.context.resolved_names.binding(&access.name)
-            {
-                facts.forget_local(local.declaration.start.offset);
-            }
+            self.forget_local_passed(passed, facts);
         }
+    }
+
+    /// Forgets what a call that gives `passed` a new value changes of the local it is.
+    fn forget_local_passed(&self, passed: &'ast Expression<'arena>, facts: &mut Facts) {
+        if let Expression::ConstantAccess(access) = passed
+            && let Some(Binding::Local(local)) = self.context.resolved_names.binding(&access.name)
+        {
+            facts.forget_local(local.declaration.start.offset);
+        }
+    }
+
+    /// Whether `call` runs only extension members, with no lambda passed for them to run: what such a call changes is
+    /// what it takes by reference.
+    fn runs_members_of_collections(&self, expression: &'ast Expression<'arena>, call: &'ast Call<'arena>) -> bool {
+        let arguments = match call {
+            Call::Method(call) => &call.argument_list,
+            Call::NullSafeMethod(call) => &call.argument_list,
+            _ => return false,
+        };
+        if arguments.arguments.iter().any(|argument| {
+            matches!(argument.value().unparenthesized(), Expression::Closure(_) | Expression::ArrowFunction(_))
+        }) {
+            return false;
+        }
+        let mut callees = self.artifacts.get_callees(expression).peekable();
+        callees.peek().is_some()
+            && callees.all(|target| match target {
+                CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } => self
+                    .context
+                    .codebase
+                    .get_method(*class, *method)
+                    .is_some_and(|method| method.flags.is_extension_method()),
+                _ => false,
+            })
     }
 
     /// What `call` passes to a `ref` parameter or receiver, which the call gives a new value: all it passes, where the
@@ -798,6 +1039,13 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
 
 impl Facts {
     fn learn(&mut self, test: &Term, holds: bool) {
+        // A true `&&` and a false `||` each state both of their sides, and each side is forgotten alone.
+        if let Term::Binary { operator, left, right } = test
+            && (holds && operator.as_bytes() == b"&&" || !holds && operator.as_bytes() == b"||")
+        {
+            self.learn(left, holds);
+            self.learn(right, holds);
+        }
         self.known.push((test.clone(), holds));
     }
 
@@ -807,9 +1055,44 @@ impl Facts {
         self.values.retain(|(local, _)| *local != declaration);
     }
 
+    /// Forgets what a write to an element of the `List` a local holds changes: each test that names the local, except
+    /// those that only read its size.
+    fn forget_local_keeping_sizes(&mut self, declaration: u32, path: &Path<'_, '_, '_>) {
+        let names = |term: &Term| matches!(term, Term::Local { declaration: named, .. } if *named == declaration);
+        self.known.retain(|(test, _)| {
+            !path.normal(test).replaced(&mut |part| counts(part).then_some(Term::Int(0))).holds(&mut |term| names(term))
+        });
+        self.values.retain(|(local, _)| *local != declaration);
+    }
+
     /// Forgets each test of what a write elsewhere, an `await` or a call may change.
     fn forget_mutable(&mut self, path: &Path<'_, '_, '_>) {
         self.known.retain(|(test, _)| !path.changes(&path.normal(test)));
+    }
+
+    /// Forgets each test that names the property `name` of any object.
+    fn forget_property(&mut self, path: &Path<'_, '_, '_>, name: Word) {
+        self.known.retain(|(test, _)| {
+            !path.normal(test).holds(&mut |term| matches!(term, Term::Property { name: named, .. } if *named == name))
+        });
+    }
+
+    /// Forgets each test of what a write to an element of a `List` may change, except those that only read sizes.
+    fn forget_mutable_keeping_sizes(&mut self, path: &Path<'_, '_, '_>) {
+        self.known.retain(|(test, _)| {
+            !path.changes(&path.normal(test).replaced(&mut |part| counts(part).then_some(Term::Int(0))))
+        });
+    }
+
+    /// Forgets each test that reads the size of an element of a `List`.
+    fn forget_element_sizes(&mut self, path: &Path<'_, '_, '_>) {
+        self.known.retain(|(test, _)| {
+            !path.normal(test).holds(&mut |part| {
+                counts(part)
+                    && matches!(part, Term::Call { arguments, .. }
+                        if arguments.iter().any(|argument| argument.holds(&mut |term| matches!(term, Term::Index { .. }))))
+            })
+        });
     }
 
     /// Keeps what `other` knows too.

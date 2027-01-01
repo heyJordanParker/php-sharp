@@ -27,15 +27,15 @@ public static class Report
     {
         const methods = typeof(Box<Order>).methods();
         return [
-            methods[0].type == typeof(Order),
-            methods[0].parameters()[0].type == typeof(List<Order>),
-            methods[0].parameters()[0].type.typeArguments() == [typeof(Order)],
-            methods[0].parameters()[1].type == typeof(int|string),
-            methods[1].type == typeof(List<Order>?),
-            typeof(Box<Shipment>).methods()[0].type == typeof(Shipment),
-            typeof(Box<Shipment>).methods()[1].type == typeof(List<Shipment>?),
-            methods[4].attributes<Object>().count() == 1,
-            methods[4].parameters()[0].attributes<Object>().count() == 1,
+            methods.getOrNull(0)?.type == typeof(Order),
+            methods.getOrNull(0)?.parameters().getOrNull(0)?.type == typeof(List<Order>),
+            methods.getOrNull(0)?.parameters().getOrNull(0)?.type.typeArguments() == [typeof(Order)],
+            methods.getOrNull(0)?.parameters().getOrNull(1)?.type == typeof(int|string),
+            methods.getOrNull(1)?.type == typeof(List<Order>?),
+            typeof(Box<Shipment>).methods().getOrNull(0)?.type == typeof(Shipment),
+            typeof(Box<Shipment>).methods().getOrNull(1)?.type == typeof(List<Shipment>?),
+            methods.getOrNull(4)?.attributes<Object>().count() == 1,
+            methods.getOrNull(4)?.parameters().getOrNull(0)?.attributes<Object>().count() == 1,
         ];
     }
 }

@@ -16,10 +16,18 @@ public class Tally
 
     public static string counted(Map<string?, int> counts) => Json.encode(counts.keys());
 
-    public static float first(List<float> amounts) => amounts[0];
+    public static float first(List<float> amounts) =>
+        (amounts.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."));
 
-    public static int largest(Collection<int, List<int>> sizes) =>
-        (sizes.first() ?? throw new IOException("no sizes")).max();
+    public static int largest(Collection<int, List<int>> sizes)
+    {
+        const first = sizes.first() ?? throw new IOException("no sizes");
+        if (first.isEmpty()) {
+            throw new IOException("no sizes");
+        }
+
+        return first.max();
+    }
 
     internal static string kind(Any? value) => match (value) {
             List<int> numbers => "ints",

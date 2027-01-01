@@ -50,8 +50,8 @@ public final class CountTests
 
         const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
         Expect.that(blocks.count() == 1);
-        Expect.that(blocks[0].startsWith("failed CountTests.small("));
-        Expect.that(blocks[0].contains("), and 5 more of its 6 cases ("));
+        Expect.that((blocks.getOrNull(0) ?? "").startsWith("failed CountTests.small("));
+        Expect.that((blocks.getOrNull(0) ?? "").contains("), and 5 more of its 6 cases ("));
         Expect.that(RunnerTests.summary(result) == "✘ 6 tests: 6 failed, 0 passed.");
         await project.remove();
     }
@@ -134,7 +134,7 @@ public final class EndsTests
 
         const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
         Expect.that(blocks.count() == 1);
-        Expect.that(blocks[0].startsWith("failed EndsTests.ends ("));
+        Expect.that((blocks.getOrNull(0) ?? "").startsWith("failed EndsTests.ends ("));
         Expect.that(result.output.contains("  it ended its process, with exit code 3."));
         Expect.that(RunnerTests.summary(result) == "✘ 3 tests: 1 failed, 2 passed.");
         await project.remove();
@@ -210,7 +210,7 @@ public class SignalTests
 
         const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
         Expect.that(blocks.count() == 1);
-        Expect.that(blocks[0].startsWith("failed SignalTests.unhandled ("));
+        Expect.that((blocks.getOrNull(0) ?? "").startsWith("failed SignalTests.unhandled ("));
         Expect.that(result.output.contains("  it ended its process, by SIGTERM."));
         Expect.that(RunnerTests.summary(result) == "✘ 2 tests: 1 failed, 1 passed.");
         await project.remove();
@@ -542,6 +542,6 @@ public final class ${name}
             result.output.split("\n").filter(
                 line => line.startsWith("✔") || line.startsWith("✘ ") || line.startsWith("No test to run"),
             );
-        return Expect.require(summaries.last());
+        return Expect.require(summaries.getOrNull(summaries.count() - 1));
     }
 }

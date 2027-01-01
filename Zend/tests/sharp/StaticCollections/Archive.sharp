@@ -18,7 +18,9 @@ public class Archive
     public static List<string> retitle(string title)
     {
         Archive.titles = ["draft", "notes"];
-        Archive.titles[0] = title;
+        if (Archive.titles.isNotEmpty()) {
+            Archive.titles[0] = title;
+        }
         return Archive.titles;
     }
 

@@ -15,7 +15,7 @@ A call site keeps a type list the request made in its run-time cache, as it keep
 ### Chosen: type arguments ride on the object and on the call
 
 <!-- example decision-072-chosen: statements
-public class Repository { public T first<T>(List<T> rows) => rows[0]; }
+public class Repository { public T? first<T>(List<T> rows) => rows.getOrNull(0); }
 public class Pages { public static PaginatedList<Order> orders() => new PaginatedList<Order>([]); }
 List<Order> rows = [new Order()];
 Repository repository = new Repository();

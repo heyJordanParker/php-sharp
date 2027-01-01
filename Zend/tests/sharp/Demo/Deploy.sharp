@@ -20,7 +20,10 @@ public class Deploy
 
     public string target()
     {
-        return this.environment.arguments()[1];
+        return (this.environment.arguments().getOrNull(1) ?? throw new ArgumentOutOfRangeException(
+            "index",
+            "No element at 1.",
+        ));
     }
 
     public string folder()

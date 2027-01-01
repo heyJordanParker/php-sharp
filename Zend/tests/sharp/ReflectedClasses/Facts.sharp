@@ -29,7 +29,7 @@ public static class Facts
             typeof(Dictionary).enumBackingType(),
             typeof(Level).enumCases().map(found => found.name),
             typeof(Level).enumCases().map(found => found.backingValue),
-            typeof(Level).enumCases()[1].value as Level == Level.High,
+            typeof(Level).enumCases().getOrNull(1)?.value as Level == Level.High,
             typeof(Level).enumCases().map(found => found.attributes<Field>().count()),
         ];
 
@@ -58,7 +58,7 @@ public static class Facts
             constructor.visibility == Visibility.Public,
             constructor.parameters().map(parameter => parameter.name),
             constructor.parameters().map(parameter => parameter.isOptional),
-            constructor.parameters()[1].attributes<Field>().count(),
+            constructor.parameters().getOrNull(1)?.attributes<Field>().count(),
             typeof(Dictionary).methods().any(method => method.name == "__construct"),
             typeof(Labeled).constructor(),
         ];

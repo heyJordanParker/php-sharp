@@ -6,5 +6,6 @@ public class PaginatedList<TItem : DatabaseEntity>
         private List<TItem> rows,
     ) {}
 
-    public TItem first() => this.rows[0];
+    public TItem first() =>
+        (this.rows.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."));
 }

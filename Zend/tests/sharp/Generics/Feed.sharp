@@ -6,5 +6,6 @@ public class Feed<TItem : DatabaseEntity>
         private List<TItem> items,
     ) {}
 
-    public TItem next() => this.items[0];
+    public TItem next() =>
+        (this.items.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."));
 }

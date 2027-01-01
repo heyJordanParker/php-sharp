@@ -815,6 +815,7 @@ pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
     parent_artifacts.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
     parent_artifacts.listings.extend(std::mem::take(&mut artifacts.listings));
     parent_artifacts.pending_readonly_property_writes.append(&mut artifacts.pending_readonly_property_writes);
+    parent_artifacts.has_list_index |= artifacts.has_list_index;
 
     Ok(artifacts)
 }

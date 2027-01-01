@@ -9,5 +9,5 @@ public class Limits
     public const Map<string, int> PER_SIZE = ["small": 2, "large": 5];
     private const string CODE = "lim";
 
-    public static string code() => typeof(Limits).constants()[2].value() as string ?? "";
+    public static string code() => typeof(Limits).constants().getOrNull(2)?.value() as string ?? "";
 }

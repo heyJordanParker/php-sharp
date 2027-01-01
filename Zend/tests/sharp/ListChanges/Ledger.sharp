@@ -10,9 +10,16 @@ public class Ledger
     public List<List<Function<void()>>> hooks { get; set; } = [[]];
     public List<List<int>> rows { get; set; } = [[]];
 
-    public string dropLine() => this.lines.removeLast();
+    public string dropLine() when this.lines.isNotEmpty() => this.lines.removeLast();
 
-    public static string dropArchived() => Ledger.archive.removeFirst();
+    public static string dropArchived()
+    {
+        if (Ledger.archive.isEmpty()) {
+            throw new InvalidOperationException("The archive is empty.");
+        }
+
+        return Ledger.archive.removeFirst();
+    }
 
     public void count(int count)
     {
@@ -29,19 +36,19 @@ public class Ledger
     public int remembered() => this.callbacks.count();
 
     // A change through an element of a property, which plain PHP can reach through the property while it runs.
-    public void forgetHooks()
+    public void forgetHooks() when this.hooks.isNotEmpty()
     {
         this.hooks[0].clear();
     }
 
-    public int hooked() => this.hooks[0].count();
+    public int hooked() when this.hooks.isNotEmpty() => this.hooks[0].count();
 
-    public void addToRow(int value)
+    public void addToRow(int value) when this.rows.isNotEmpty()
     {
         this.rows[0].add(value);
     }
 
-    public int rowTotal() => this.rows[0].sumOf(value => value);
+    public int rowTotal() when this.rows.isNotEmpty() => this.rows[0].sumOf(value => value);
 
     // A change through an element leaves no reference behind, so a filtered copy of the List and a copy plain PHP
     // makes of it change apart from it.
@@ -50,6 +57,9 @@ public class Ledger
         List<List<int>> grid = [[1]];
         grid[0].add(2);
         let kept = grid.filter(row => true);
+        if (kept.isEmpty()) {
+            throw new InvalidOperationException("The filtered List is empty.");
+        }
         kept[0].add(3);
         return [grid[0], kept[0]];
     }
@@ -62,7 +72,7 @@ public class Ledger
     }
 
     // The removed element goes first, before the List it left.
-    public static List<string> removedAt(List<string> items, int index)
+    public static List<string> removedAt(List<string> items, int index) when 0 <= index && index < items.count()
     {
         let moved = items;
         const removed = moved.removeAt(index);
@@ -70,24 +80,27 @@ public class Ledger
         return moved;
     }
 
-    public static List<string> left(List<string> items, int index)
+    public static List<string> left(List<string> items, int index) when 0 <= index && index < items.count()
     {
         let rest = items;
         rest.removeAt(index);
         return rest;
     }
 
-    public static string removedFirst(List<string> items)
+    public static string removedFirst(List<string> items) when items.isNotEmpty()
     {
         let rest = items;
         return rest.removeFirst();
     }
 
     // `set` gives the element it replaced, as Kotlin's does, and the index write it runs gives the value it stores.
-    public static List<int> replaced(List<int> items)
+    public static List<int> replaced(List<int> items) when items.count() >= 2
     {
         let changed = items;
         const old = changed.set(0, 9);
+        if (changed.count() < 2) {
+            throw new InvalidOperationException("The List holds no second element.");
+        }
         const stored = changed[1] = 7;
         return [old, stored, changed[0], changed[1]];
     }
@@ -95,10 +108,14 @@ public class Ledger
     public static List<bool> emptiness(List<string> items) => [items.isEmpty(), items.isNotEmpty()];
 
     // A null before `?.` skips the change and the rest of the chain.
-    public static int? lastCount(List<List<int>>? rows)
+    public static int? lastCount(List<List<int>>? rows) when rows == null || rows.isNotEmpty()
     {
         let rest = rows;
-        return rest?.removeLast().count();
+        if (rest == null) {
+            return null;
+        }
+
+        return rest.removeLast().count();
     }
 
     // A lambda captures `items` itself, so `keep` can hand plain PHP a reference to it, and the change `add` makes
@@ -118,10 +135,13 @@ public class Ledger
     {
         List<List<int>> grid = [[1]];
         try {
-            grid[0].removeAt(5);
+            throw new ArgumentOutOfRangeException("index", "No element at 5.");
         } catch (ArgumentOutOfRangeException refused) {
         }
         let kept = grid.filter(row => true);
+        if (kept.isEmpty()) {
+            throw new InvalidOperationException("The filtered List is empty.");
+        }
         kept[0].add(3);
         return [grid[0], kept[0]];
     }
@@ -130,10 +150,13 @@ public class Ledger
     {
         List<List<int>> grid = [[1]];
         try {
-            grid[0].removeAt(5);
+            throw new ArgumentOutOfRangeException("index", "No element at 5.");
         } catch (ArgumentOutOfRangeException refused) {
         }
         List<List<int>> copy = grid;
+        if (copy.isEmpty()) {
+            throw new InvalidOperationException("The copy is empty.");
+        }
         copy[0].add(3);
         return [grid[0], copy[0]];
     }

@@ -9,7 +9,12 @@ public class Reader
         List<string> seen = [];
         for (const shelf of shelves) {
             const kind = shelf.counted() is Map<string, int> ? "map" : "entries";
-            seen.add(`${kind} ${shelf.names()[0]}`);
+            seen.add(
+                `${kind} ${(shelf.names().getOrNull(0) ?? throw new ArgumentOutOfRangeException(
+     "index",
+     "No element at 0.",
+ ))}`,
+            );
         }
         return seen;
     }

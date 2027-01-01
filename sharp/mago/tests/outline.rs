@@ -258,7 +258,7 @@ fn a_sharp_file_prints_its_symbols_imports_and_references() {
 fn each_function_like_names_the_type_a_call_on_its_result_resolves_against() {
     let (output, outline) = outline_of_source(
         "app/Shop/Orders.sharp",
-        "namespace Shop;\n\nimport App.Http.Response;\n\npublic class Orders\n{\n    public Orders() { }\n    public Response respond() => new Response();\n    public Response? find() => null;\n    public PaginatedList<Order> page() => new PaginatedList<Order>();\n    public T first<T>(List<T> items) => items[0];\n    public int|string key() => 1;\n    public Countable & Traversable both() => this;\n    public void clear() { }\n    law keepsItself(int a) => a == a;\n    public string label() => \"\";\n    public List<Order> all() => [];\n}\n",
+        "namespace Shop;\n\nimport App.Http.Response;\n\npublic class Orders\n{\n    public Orders() { }\n    public Response respond() => new Response();\n    public Response? find() => null;\n    public PaginatedList<Order> page() => new PaginatedList<Order>();\n    public T first<T>(List<T> items) => items.getOrNull(0) ?? throw new Exception(\"empty\");\n    public int|string key() => 1;\n    public Countable & Traversable both() => this;\n    public void clear() { }\n    law keepsItself(int a) => a == a;\n    public string label() => \"\";\n    public List<Order> all() => [];\n}\n",
     );
     let return_types: Vec<(&str, &Value)> = outline["symbols"][0]["children"]
         .as_array()

@@ -121,7 +121,7 @@ public class ShortTests
             result.output.split("\n").filter(
                 line => line.startsWith("✔") || line.startsWith("✘ ") || line.startsWith("No test to run"),
             );
-        return Expect.require(summaries.last());
+        return Expect.require(summaries.getOrNull(summaries.count() - 1));
     }
 
     private async void edit(Project project, string file, string from, string to)

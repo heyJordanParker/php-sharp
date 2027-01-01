@@ -1403,8 +1403,22 @@ private List<Line> lines = [];
 ```csharp
 public Line this[int index]
 {
-    get => this.lines[index];
-    set => this.lines[index] = value;
+    get
+    {
+        if (index < 0 || index >= this.lines.count()) {
+            throw new ArgumentOutOfRangeException("index", `There is no line ${index}.`);
+        }
+
+        return this.lines[index];
+    }
+    set
+    {
+        if (index < 0 || index >= this.lines.count()) {
+            throw new ArgumentOutOfRangeException("index", `There is no line ${index}.`);
+        }
+
+        this.lines[index] = value;
+    }
 }
 ```
 
@@ -2877,7 +2891,7 @@ string? first = null;
 for (const lines of messages.values()) {
     lines.get(0);                               // compile error: `lines` is a `List<string>` or a `Map<int|string, string>`, since plain PHP's `array<string>` holds either, and `get` is a `Map`'s. Test it with `is` first.
     if (lines is List<string> list) {
-        first = list[0];
+        first = list.getOrNull(0);
     }
 }
 first;                                          // "The price must be at least 0."
@@ -2981,13 +2995,13 @@ image.resize(...options);                                 // compile error: only
 
 ### Indexing collections
 
-Read a `List` with `list[i]`, which throws when the index is missing, and a `Map` with `map[key]`, which gives `null` when the key is missing.
+Read a `List` with `list[i]` where the build shows the index is in the list, and with `list.getOrNull(i)` anywhere else. Read a `Map` with `map[key]`, which gives `null` when the key is missing.
 
 <!-- example guide-indexing -->
 ```csharp
 public class Stock
 {
-    public int first(List<int> counts) => counts[0];
+    public int first(List<int> counts) => counts.getOrNull(0) ?? 0;
 
     public int count(Map<string, int> stock, string sku) => stock[sku] ?? 0;
 }
@@ -2995,11 +3009,11 @@ public class Stock
 
 **Indexing:**
 
-- A `List` read, `x[i]`, throws `ArgumentOutOfRangeException` when the index is missing, whatever follows it. `x.getOrNull(i)` is the safe read, so `x[i] ?? fallback` is a compile error that names `getOrNull`.
+- A `List` read, `x[i]`, compiles where the build shows that `0 <= i && i < x.count()`: a test before it, the `when` of its method, a `for` loop over the list's indexes, or a list of a known length. Anywhere else it is a compile error that names `x.getOrNull(i)`, the safe read, which gives null past either end, so `x[i] ?? fallback` is a compile error that names `getOrNull` too.
 - A `Map` read, `x[key]`, gives `TValue?`, null when the key is missing.
-- `x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the end. Appending is `add`.
+- `x[i] = v` on a `List` replaces the element at `i`, and compiles under the same condition as a read. Appending is `add`.
 - `x[key] = v` on a `Map` inserts or replaces the key.
-- A `List` index is an `int`. Any wider index, such as `int|string` or `Any`, is a compile error. A negative index is never in a `List`, so `items[-1]` throws `ArgumentOutOfRangeException`, and the last item is `items.last()`.
+- A `List` index is an `int`. Any wider index, such as `int|string` or `Any`, is a compile error. A negative index is never in a `List`, so `items[-1]` is a compile error, and the last item is `items.last()`.
 
 <!-- example index-rules: statements
 List<Line> lines = [];
@@ -3011,11 +3025,12 @@ int|string id = 1;
 string plan = "pro";
 -->
 ```csharp
-const first = lines[0];       // throws ArgumentOutOfRangeException when lines is empty
-lines[0] = line;              // replaces the element at 0; throws ArgumentOutOfRangeException when lines is empty
+const first = lines[0];       // compile error: lines may be empty; write lines.getOrNull(0)
+lines[0] = line;              // compile error: lines may be empty; check lines.count() first
+items[0] = 9;                 // replaces the element at 0: items holds three elements
 plans[plan] = pro;            // inserts or replaces
 plans.count();                // compiles: reads plans
-items[-1];                    // throws ArgumentOutOfRangeException: write items.last()
+items[-1];                    // compile error: a List has no negative index; write items.last()
 items.last();                 // the last item
 items.getOrNull(5);           // null: index 5 is missing
 items[5] ?? 0;                // compile error: a List read throws when the index is missing; write items.getOrNull(5) ?? 0
@@ -3207,7 +3222,10 @@ lines.sortedBy(l => l.amount);
 lines.sortedBy(l => [l.product.id, l.amount]);
 lines.sortedByDescending(l => l.amount);
 lines.sortedWith((a, b) => a.amount <=> b.amount);
-lines.minBy(l => l.amount);
+if (lines.isNotEmpty()) {
+    lines.minBy(l => l.amount);
+    lines.slice(0, 1);
+}
 lines.firstOrNull(l => l.free);
 lines.indexOfFirst(l => l.free);
 lines.partition(l => l.free);
@@ -3215,13 +3233,12 @@ lines.all(l => l.amount > 0);
 lines.fold(0, (total, l) => total + l.amount);
 lines.reversed();
 lines.distinct();
-lines.slice(1, 3);
 lines.chunked(2);
 lines.windowed(2);
 ```
 
 - Methods that read return a new collection.
-- `first` throws `InvalidOperationException` when nothing matches, and a `slice` range outside the list throws `ArgumentOutOfRangeException`, as a bare index read does. `firstOrNull` gives null instead. `minBy` and `maxBy` throw `InvalidOperationException` on an empty list, as `max()` does. A `chunked` or `windowed` size below 1 throws `ArgumentException`.
+- `first(predicate)` throws `InvalidOperationException` when nothing matches, and `firstOrNull(predicate)` gives null instead. `first()` and `firstOrNull()` read the first element, and `singleOrNull()` gives the only element of a list that holds one, and null otherwise. `first()`, `last()`, `min()`, `max()`, `minBy` and `maxBy` take a list that is not empty, a `slice` takes a range inside the list, and a `chunked` or `windowed` takes a size of 1 or more, each as a `when` of the method (section 7), so a call that doesn't show it is a compile error, as a bare index read is.
 - A `sortedBy` key of type `T` or `T?` compiles exactly when `<` compiles on two non-null `T` values. The nullable part is allowed, and it sorts first. So does a key of `minBy`, `maxBy` and `sortedByDescending`. Every sort is stable, so equal keys keep their order.
 - **A tuple key orders element by element:** `[l.product.id, l.amount]` sorts by the product, then by the amount. It compiles exactly when each element's type is a key, and a null element sorts first. A `List` that is no tuple has no order. `sortedWith` takes a comparison of two elements, below 0 when the first goes first, for any other order.
 - A method takes on the effects of each function it is given (section 29), so `lines.map(l => l.name)` is pure.
@@ -3245,7 +3262,7 @@ lines.count();                // 0
 plans.count();                // 0
 ```
 
-A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each throws `ArgumentOutOfRangeException` on an empty list or an index outside the list. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
+A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each takes a list that is not empty, or an index inside the list, as a `when` of the method (section 7), and `insert(i, v)` takes an index from 0 to the list's size. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
 
 ### `parallel()`
 
@@ -8345,16 +8362,16 @@ import App.Shelf.Product;
 ```csharp
 const properties = typeof(Product).properties();
 properties.map(property => property.name);                  // ["name", "label"]: a field is no property
-properties[0].visibility == Visibility.Public;              // true
-properties[0].setVisibility;                                // null: name is get-only
+properties.getOrNull(0)?.visibility == Visibility.Public;              // true
+properties.getOrNull(0)?.setVisibility;                                // null: name is get-only
 const fields = typeof(Product).fields();
 fields.map(stored => stored.name);                          // ["tags", "stock", "name"]: label stores nothing
-fields[0].type == typeof(List<string>);                     // true
-fields[0].type.typeArguments() == [typeof(string)];         // true
-fields[1].type == typeof(int?);                             // true
-fields[1].attributes<Field>().count();                      // 1
-fields[1].declaringClass == typeof(Product);                // true
-fields[1].visibility == Visibility.Private;                 // true
+fields.getOrNull(0)?.type == typeof(List<string>);                     // true
+fields.getOrNull(0)?.type.typeArguments() == [typeof(string)];         // true
+fields.getOrNull(1)?.type == typeof(int?);                             // true
+fields.getOrNull(1)?.attributes<Field>().count();                      // 1
+fields.getOrNull(1)?.declaringClass == typeof(Product);                // true
+fields.getOrNull(1)?.visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true
 ```
 
@@ -8380,18 +8397,18 @@ import App.Shelf.Crate;
 -->
 ```csharp
 const methods = typeof(Crate<string>).methods();
-methods[0].name;                                              // "first"
-methods[0].type == typeof(string?);                           // true
-methods[0].isStatic;                                          // false
-methods[0].isVirtual;                                         // false: a PHP# method is closed unless `virtual`
-methods[0].declaringClass.name();                             // "App.Shelf.Crate"
-methods[0].visibility == Visibility.Public;                   // true
-methods[0].parameters().map(parameter => parameter.name);     // ["items", "limit"]
-methods[0].parameters()[0].type == typeof(List<string>);      // true
-methods[0].parameters()[1].isOptional;                        // true
-methods[0].parameters()[1].isVariadic;                        // false
-methods[0].parameters()[1].hasConstantDefault;                // true
-methods[0].parameters()[1].defaultValue();                    // 1
+methods.getOrNull(0)?.name;                                              // "first"
+methods.getOrNull(0)?.type == typeof(string?);                           // true
+methods.getOrNull(0)?.isStatic;                                          // false
+methods.getOrNull(0)?.isVirtual;                                         // false: a PHP# method is closed unless `virtual`
+methods.getOrNull(0)?.declaringClass.name();                             // "App.Shelf.Crate"
+methods.getOrNull(0)?.visibility == Visibility.Public;                   // true
+methods.getOrNull(0)?.parameters().map(parameter => parameter.name);     // ["items", "limit"]
+methods.getOrNull(0)?.parameters().getOrNull(0)?.type == typeof(List<string>);      // true
+methods.getOrNull(0)?.parameters().getOrNull(1)?.isOptional;                        // true
+methods.getOrNull(0)?.parameters().getOrNull(1)?.isVariadic;                        // false
+methods.getOrNull(0)?.parameters().getOrNull(1)?.hasConstantDefault;                // true
+methods.getOrNull(0)?.parameters().getOrNull(1)?.defaultValue();                    // 1
 ```
 
 **`method(name)`, `property(name)` and `field(name)` read one member by its name,** as .NET's `Type.GetMethod(name)` does. Each gives the element of `methods()`, `properties()` or `fields()` whose `name` equals `name` exactly, so `typeof(Bin).method("weigh") == typeof(Bin).methods()[0]` holds and a `Map<Method, V>` key still matches, and gives null for a name no member has, and for a type that is no class, whose lists are `[]`. A read costs about what PHP's `ReflectionClass::getMethod` costs, whatever the class's member count: the first read of a class's members keeps a table of the list by name beside the list, and each later read is one hash lookup, where `methods().first(...)` runs its predicate once per method.
@@ -8413,7 +8430,7 @@ public class Bin
 import App.Shelf.Bin;
 -->
 ```csharp
-typeof(Bin).method("weigh") == typeof(Bin).methods()[0];      // true: the one `methods()` holds
+typeof(Bin).method("weigh") == typeof(Bin).methods().getOrNull(0);      // true: the one `methods()` holds
 typeof(Bin).method("missing");                                // null
 typeof(Bin).property("size")?.name;                           // "size"
 typeof(Bin).field("size")?.name;                              // "size"
@@ -8445,12 +8462,12 @@ import App.Shelf.Holder;
 -->
 ```csharp
 const properties = typeof(Holder).properties();
-properties[0].type.tupleElements().map(element => element.name);   // ["method", "count"]
-properties[1].type.isNullable();                                   // true
-properties[1].type.nonNullable().kind() == TypeKind.Function;      // true
-properties[1].type.parameterTypes() == [typeof(string)];           // true
-properties[2].type.nonNullable().name();                           // "TItem"
-typeof(Holder).typeParameters()[0].bound() == typeof(Any?);        // true
+properties.getOrNull(0)?.type.tupleElements().map(element => element.name);   // ["method", "count"]
+properties.getOrNull(1)?.type.isNullable();                                   // true
+properties.getOrNull(1)?.type.nonNullable().kind() == TypeKind.Function;      // true
+properties.getOrNull(1)?.type.parameterTypes() == [typeof(string)];           // true
+properties.getOrNull(2)?.type.nonNullable().name();                           // "TItem"
+typeof(Holder).typeParameters().getOrNull(0)?.bound() == typeof(Any?);        // true
 typeof(List<int>).genericDefinition() == typeof(List);             // true
 typeof(List).makeGenericType([typeof(int)]) == typeof(List<int>);  // true
 typeof(int?).nonNullable() == typeof(int);                         // true
@@ -8485,8 +8502,8 @@ import App.Shelf.Level;
 typeof(Level).isEnum();                                       // true
 typeof(Level).enumBackingType() == typeof(int);               // true
 typeof(Level).enumCases().map(found => found.name);           // ["Low", "High"]
-typeof(Level).enumCases()[1].backingValue;                    // 2
-typeof(Level).enumCases()[1].value as Level == Level.High;    // true
+typeof(Level).enumCases().getOrNull(1)?.backingValue;                    // 2
+typeof(Level).enumCases().getOrNull(1)?.value as Level == Level.High;    // true
 typeof(Level).baseType();                                     // null
 ```
 
@@ -8515,12 +8532,12 @@ import App.Shelf.Limits;
 ```csharp
 const constants = typeof(Limits).constants();
 constants.map(constant => constant.name);                     // ["MAX", "PER_SIZE", "CODE"]
-constants[0].type == typeof(int);                             // true
-constants[0].value();                                         // 10
-constants[1].type == typeof(Map<string, int>);                // true
-constants[1].value() as Map<string, int> == Limits.PER_SIZE;  // true
-constants[2].declaringClass == typeof(Limits);                // true
-constants[2].value();                                         // throws Error
+constants.getOrNull(0)?.type == typeof(int);                             // true
+constants.getOrNull(0)?.value();                                         // 10
+constants.getOrNull(1)?.type == typeof(Map<string, int>);                // true
+constants.getOrNull(1)?.value() as Map<string, int> == Limits.PER_SIZE;  // true
+constants.getOrNull(2)?.declaringClass == typeof(Limits);                // true
+constants.getOrNull(2)?.value();                                         // throws Error
 ```
 
 **`constructor()` and `createInstance` reach a class's constructor through its class value.** `constructor()` gives a `Constructor`, with its `visibility`, `parameters()` and `attributes<TAttribute : Object>()`, or null for a class without one. `createInstance(arguments)` creates an object of the class, with the class value's type arguments, by its constructor with the `List<Any?>` of arguments, which the calling code reaches as a direct `new` would. It throws `ArgumentException` for an abstract class, an interface or an enum, and for arguments the constructor's parameters don't take. Building an object has no effect, so it is pure for a class PHP# constructors build, and takes the constructor lines of the plain PHP classes its class value can name (section 29). A `Property` reads the state of such an object:
@@ -8551,9 +8568,9 @@ const made = typeof(Account).createInstance(["ada"]);
 made.owner;                                                   // "ada"
 typeof(Account).createInstance([]);                           // throws ArgumentException
 const properties = typeof(Account).properties();
-properties[0].getter();                                       // null: id is stored
-properties[2].getter()?.name;                                 // "$doubled::get"
-properties[1].isInitialized(made);                            // true: the constructor set owner
+properties.getOrNull(0)?.getter();                                       // null: id is stored
+properties.getOrNull(2)?.getter()?.name;                                 // "$doubled::get"
+properties.getOrNull(1)?.isInitialized(made);                            // true: the constructor set owner
 ```
 
 ### Family tags and `parse` through reflection
@@ -8679,7 +8696,7 @@ public final class Store
 }
 ```
 
-### Property reflection and delegates
+### Reflection values as keys
 
 Key a `Map` by a reflection value to hold one entry per member.
 
@@ -8689,14 +8706,20 @@ Key a `Map` by a reflection value to hold one entry per member.
 public class Ledger { public int total { get; set; } = 0; public int add(int amount) => this.total + amount; }
 -->
 ```csharp
-typeof(Ledger).methods()[0] == typeof(Ledger).methods()[0];   // true
-Map<Method, List<string>> uses = [typeof(Ledger).methods()[0]: ["audit"]];
-uses[typeof(Ledger).methods()[0]] ?? [];                      // ["audit"]
-Map<Property, int> reads = [typeof(Ledger).properties()[0]: 1];
-reads[typeof(Ledger).properties()[0]] ?? 0;                   // 1
+const method = typeof(Ledger).methods().getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "none");
+const property = typeof(Ledger).properties().getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "none");
+method == typeof(Ledger).methods().getOrNull(0);   // true
+Map<Method, List<string>> uses = [method: ["audit"]];
+uses[method] ?? [];                                // ["audit"]
+Map<Property, int> reads = [property: 1];
+reads[property] ?? 0;                              // 1
 ```
 
 **A class value of a built-in generic type answers `is` as a user generic's does,** so `typeof(List<string>)` is a `Class<List>`, a `Class<List<Any?>>` and a `Class<Iterable<Any?>>`, and a `Map`'s and a `Set`'s class values are a `Class<Map>`, a `Class<Set>` and a `Class<Iterable<Any?>>`, as `typeof(Crate<Mark>)` is a `Class<Crate>`.
+
+### Property reflection and delegates
+
+Read and write a property, and call a method, through its reflection.
 
 **`get` and `set` use a property through its reflection, and `createDelegate` and `createInvoker` call a method through its.** They are the one way PHP# names a member by a value (decision 94). `property.get(receiver)` gives the property's value as `Any?`, running a computed property's `get`, and `property.set(receiver, value)` writes it. Each reaches the property as a direct use from the calling code would: a private member only from its class, a protected one from the class and its subclasses, and an `internal` one from its namespace and those below it, plain PHP's code included. The standard library reads and writes an object the app hands it, as `Sharp.Data` does an entity and `RoutePath` a route, whatever the access of its class and members, and the app's own code keeps its access rules. A use the calling code can't make throws `Error`, as does a write of a get-only property. Each value is checked against its type as a direct PHP# use's is, so a wrong one throws `TypeError`, and so does a receiver that isn't of the property's class. `property.isInitialized(receiver)` and `property.hasDefaultValue` only read the declaration and the object, so each is pure. `get` and `set` each run code its caller can't see, a `get` or a `set`, so each may have every effect (section 29), and code that must keep to its `uses`, as an implementation of a pure interface method, can't call it. A `Field` is how that code reads and writes what an object stores:
 
@@ -8718,10 +8741,10 @@ import App.Shelf.Counter;
 ```csharp
 const counter = new Counter();
 const properties = typeof(Counter).properties();
-properties[0].set(counter, 5);
-properties[0].get(counter);                                   // 5
-properties[1].get(counter);                                   // 10
-properties[1].set(counter, 4);                                // throws Error
+properties.getOrNull(0)?.set(counter, 5);
+properties.getOrNull(0)?.get(counter);                                   // 5
+properties.getOrNull(1)?.get(counter);                                   // 10
+properties.getOrNull(1)?.set(counter, 4);                                // throws Error
 ```
 
 **`createDelegate<TFunction>()` makes a method a value of the function type `TFunction`, so a call through reflection keeps to a `uses`.** `method.createDelegate<Function<Relation(Order) uses Database>>()` gives a function that calls the method. An instance method takes its receiver as the type's first parameter, of the class value `methods()` read it from, of a class below it, or of a class it extends, `Object` included, so a base class walks a subclass's methods with its own type, and a call with a receiver of another class throws `TypeError`. A static method takes no receiver and runs on that class value. `property.getter()` and `property.setter()` give their accessor's value the same way, so `getter().createDelegate<Function<int(Order)>>()` reads a computed property. The method fits the type as a function assigned to it must (section 21): the type passes each parameter the method needs, each parameter type it passes is within the method's, the method's result is within the type's, and a sync method's result fits `void` and `Any?`, and the type's `uses` lists each effect the method's body has (section 29). A plain PHP method has the effects its `extern` line declares, read as a call reads them, and every effect when the line says `uses any`, so `Function<string(IOException)>` holds `getMessage`, which the standard library declares pure. A method that doesn't fit throws `ArgumentException` that names it and the reason, as "`App.Shop.Order.notify` has the effect `App.Shop.Mailer`, and `Function<int(App.Shop.Order) uses Sharp.Data.Database>` allows only `Sharp.Data.Database`.", and so does a call on a receiver whose override has an effect the type doesn't list. So a call of the value has only the effects its type lists, the checker types the call by the type alone, and `createDelegate` itself is pure. The calling code reaches the method as a direct call would when it makes the value:
@@ -8837,7 +8860,7 @@ internal class FieldAudit : Audit
 
     public int reads() => this.count;
 
-    public Any? read(Object target) => typeof(FieldAudit).fields()[0].get(target);   // compiles: a field's read runs no code
+    public Any? read(Object target) => typeof(FieldAudit).fields().getOrNull(0)?.get(target);   // compiles: a field's read runs no code
 }
 ```
 
@@ -8850,7 +8873,7 @@ internal class PropertyAudit : Audit
 {
     public int count { get; } = 1;
 
-    public Any? read(Object target) => typeof(PropertyAudit).properties()[0].get(target);   // compile error: read must be pure, and get may have every effect
+    public Any? read(Object target) => typeof(PropertyAudit).properties().getOrNull(0)?.get(target);   // compile error: read must be pure, and get may have every effect
 }
 ```
 
@@ -8914,7 +8937,7 @@ import App.InputElement;
 -->
 ```csharp
 const make = typeof(Forms).method("make") ?? throw new ArgumentOutOfRangeException("name", "make");
-make.typeParameters()[0].bound() == typeof(Element);            // true
+make.typeParameters().getOrNull(0)?.bound() == typeof(Element);            // true
 make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
 ```
 
@@ -9038,12 +9061,13 @@ public class Actions
 const method = typeof(Actions).method("publish") ?? throw new ArgumentOutOfRangeException("name", "publish");
 method.attributes<Access>().count();                                 // 2: built objects, arguments gone
 const written = method.attributeData<Access>();
-written[0].type == typeof(Access);                                   // true
-written[0].arguments == [Level.Edit];                                // true
-written[1].arguments == [typeof(System)];                            // true
-const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), built with no effect
+const first = written.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "none");
+first.type == typeof(Access);                                   // true
+first.arguments == [Level.Edit];                                // true
+written.getOrNull(1)?.arguments == [typeof(System)];            // true
+const access = first.type.createInstance(first.arguments);      // the same Access(Level.Edit), built with no effect
 const review = typeof(Actions).method("review") ?? throw new ArgumentOutOfRangeException("name", "review");
-review.attributeData<Access>()[0].arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
+review.attributeData<Access>().getOrNull(0)?.arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
 ```
 
 **A class value of a generic class can carry its type arguments or leave them out.** `typeof(PaginatedList<Order>)` is a `Class<PaginatedList<Order>>`, and `new (pages)()` creates a `PaginatedList<Order>`. A `Class<PaginatedList>` leaves them out, so `new` names them, `new (any)<Order>()`, or takes them from its arguments or the declared type its object goes into, as any `new` does (section 11). `new (any)()` that nothing fixes them for is a compile error.
@@ -9856,7 +9880,7 @@ public class Load
 
     public Result<ExitCode, ImportError> main()
     {
-        const rows = try this.reader.read(this.environment.arguments()[1]);   // an Err writes "Error: file missing" and exits 1
+        const rows = try this.reader.read(this.environment.arguments().getOrNull(1) ?? "");   // an Err writes "Error: file missing" and exits 1
         this.store.save(rows);
         return Result.Ok(ExitCode.success);
     }
@@ -11237,7 +11261,7 @@ public class Deploy
     public Deploy(private Environment environment) { }
 
     public string region() => this.environment.variable("AWS_REGION") ?? "us-east-1";
-    public string target() => this.environment.arguments()[1];   // throws ArgumentOutOfRangeException when no argument was passed
+    public string target() => this.environment.arguments().getOrNull(1) ?? "";   // "" when no argument was passed
 }
 ```
 
@@ -11269,7 +11293,7 @@ module
 ```
 <!-- run environment
 public ExampleRun(private Deploy deploy) { }
-this.deploy.target();   // throws ArgumentOutOfRangeException
+this.deploy.target();   // ""
 -->
 
 `Deploy` holds an `Environment`, so it has that effect (see the rule on a class's effects below).
